@@ -1773,13 +1773,28 @@ impl ScreenshotEditorWindow {
         if self.tool == Tool::Select {
             return self.begin_select_gesture(point, event.click_count, false, window, cx);
         }
+        self.drawing_tool_press(point, event.click_count, ended_edit, window, cx)
+    }
+
+    /// A drawing tool's press at `point` in frame space: a grab of an object,
+    /// or the start of a new drawing. Text spends a press on empty canvas
+    /// ending an edit or dropping the selection. Redact drops the selection
+    /// and draws at once, so every drag outside an object is a new redaction;
+    /// a click that never becomes a drag still draws nothing.
+    fn drawing_tool_press(
+        &mut self,
+        point: (f64, f64),
+        click_count: usize,
+        ended_edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.drawing_press_grabs(point, window) {
-            return self.begin_select_gesture(point, event.click_count, true, window, cx);
+            return self.begin_select_gesture(point, click_count, true, window, cx);
         }
-        // Redact and Text spend the first press on empty canvas deselecting.
         if matches!(self.tool, Tool::Text | Tool::Mask) {
             let had_selection = self.selected_annotation.take().is_some();
-            if ended_edit || had_selection {
+            if self.tool == Tool::Text && (ended_edit || had_selection) {
                 cx.notify();
                 return true;
             }
@@ -2464,6 +2479,9 @@ impl ScreenshotEditorWindow {
                     self.project
                         .annotations
                         .retain(|live| live.id != annotation.id);
+                    if self.selected_annotation.as_deref() == Some(annotation.id.as_str()) {
+                        self.selected_annotation = None;
+                    }
                     self.refresh_mask_overlays(window, cx);
                 }
                 cx.notify();
@@ -6253,6 +6271,58 @@ mod tests {
         let mask = &saved.annotations[0];
         assert_eq!(mask.annotation_type, AnnotationType::Mask);
         assert_eq!((mask.x, mask.y, mask.width, mask.height), (20., 20., 100., 60.));
+    }
+
+    /// With a redaction selected, a drag that starts outside it draws a second
+    /// one straight away. A click that never becomes a drag draws nothing and
+    /// leaves nothing selected. Text still spends that press on the selection.
+    #[gpui::test]
+    fn a_second_redaction_draws_on_the_first_drag(cx: &mut gpui::TestAppContext) {
+        let (editor, _bundle, cx) = mask_editor(cx);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.tool = Tool::Mask;
+            editor
+                .project
+                .annotations
+                .push(shape(AnnotationType::Mask, 10., 10., 30., 30.));
+            editor.selected_annotation = Some("a".into());
+
+            assert!(editor.drawing_tool_press((100., 50.), 1, false, window, cx));
+            let Some(Gesture::Create(creating)) = editor.annotation_state.gesture.take() else {
+                panic!("the first drag outside the selection draws");
+            };
+            editor.annotation_state.gesture = Some(Gesture::Create(editor.drag_create(
+                creating,
+                (160., 90.),
+                false,
+            )));
+            assert!(editor.annotation_mouse_up(window, cx));
+            assert_eq!(editor.project.annotations.len(), 2);
+            let drawn = editor.project.annotations[1].clone();
+            assert_eq!(drawn.annotation_type, AnnotationType::Mask);
+            assert_eq!(
+                (drawn.x, drawn.y, drawn.width, drawn.height),
+                (100., 50., 60., 40.)
+            );
+            assert_eq!(
+                editor.selected_annotation.as_deref(),
+                Some(drawn.id.as_str())
+            );
+
+            assert!(editor.drawing_tool_press((150., 20.), 1, false, window, cx));
+            assert!(editor.annotation_mouse_up(window, cx));
+            assert_eq!(editor.project.annotations.len(), 2, "a click draws nothing");
+            assert_eq!(editor.selected_annotation, None);
+
+            editor.tool = Tool::Text;
+            editor.selected_annotation = Some("a".into());
+            assert!(editor.drawing_tool_press((150., 20.), 1, false, window, cx));
+            assert!(
+                editor.annotation_state.gesture.is_none(),
+                "Text only deselects"
+            );
+            assert_eq!(editor.selected_annotation, None);
+        });
     }
 
     /// A new frame clips a saved mask into the image but never deletes it;

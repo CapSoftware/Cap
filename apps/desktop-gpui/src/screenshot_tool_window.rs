@@ -5,7 +5,7 @@
 //! keyboard shortcuts pane first when they are not. Opened from Settings ›
 //! Shortcuts and from onboarding; the logic lives in `screenshot_shortcuts`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, Global, Hsla,
@@ -25,12 +25,22 @@ pub const WIDTH: f32 = 460.;
 pub const HEIGHT: f32 = 310.;
 /// Between the last check and the buttons.
 const SECTION_GAP: f32 = 20.;
+const LOGIN_ROW: f32 = 48.;
+
+fn opening_height(login_row: bool) -> f32 {
+    if login_row {
+        HEIGHT + LOGIN_ROW
+    } else {
+        HEIGHT
+    }
+}
 
 const BUTTON_WIDTH: f32 = 120.;
 const BUTTON_HEIGHT: f32 = 32.;
 const BUTTON_GAP: f32 = 12.;
 /// How often the card looks at the macOS shortcuts and screen access.
 const POLL: Duration = Duration::from_secs(1);
+const ALL_IN_ONE_GRACE: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -55,6 +65,7 @@ pub struct ScreenshotToolWindow {
     /// Use Cap was pressed while macOS still had the keys: the pane is open,
     /// and the card finishes by itself once they are free.
     waiting: bool,
+    free_since: Option<Instant>,
     keys_free: Option<bool>,
     screen_allowed: Option<bool>,
     /// One sender per caller waiting on this window; dropped when it goes.
@@ -65,12 +76,22 @@ pub struct ScreenshotToolWindow {
 /// Open the card, or bring an open one forward. The task ends when the flow
 /// is over, so a caller can re-read the shortcuts.
 pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
+    let login_row = assigns && crate::login_item::offer_box();
+    if login_row {
+        crate::login_item::show_choice();
+    }
     let (closed, on_close) = flume::bounded::<()>(1);
     // An open card takes on the stronger request: the setup flow assigns even
     // if the card was opened only to turn the macOS keys off.
     if let Some(handle) = cx.try_global::<ToolWindow>().and_then(|tool| tool.0)
         && handle
             .update(cx, |view, window, cx| {
+                // The setup flow adds the Open at login row to a card opened
+                // only to turn the macOS keys off: make room for it.
+                if login_row && !view.assigns {
+                    let height = window.viewport_size().height + px(LOGIN_ROW);
+                    window.resize(size(px(WIDTH), height));
+                }
                 view.assigns |= assigns;
                 view.closed.push(closed.clone());
                 window.activate_window();
@@ -84,7 +105,7 @@ pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
             let _ = on_close.recv_async().await;
         });
     }
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(opening_height(login_row))), cx);
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -181,6 +202,7 @@ impl ScreenshotToolWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         window.on_window_should_close(cx, |_, cx| {
+            crate::login_item::take_choice();
             cx.defer(|cx| {
                 if cx.has_global::<ToolWindow>() {
                     cx.global_mut::<ToolWindow>().0 = None;
@@ -195,7 +217,8 @@ impl ScreenshotToolWindow {
                 else {
                     break;
                 };
-                let free = screenshot_shortcuts::keys_free(&read.await);
+                let owned = read.await;
+                let free = screenshot_shortcuts::keys_free(&owned);
                 let screen = cx
                     .background_executor()
                     .spawn(async { crate::permissions::granted_now(OSPermission::ScreenRecording) })
@@ -210,7 +233,15 @@ impl ScreenshotToolWindow {
                         cx.notify();
                     }
                     if free && this.waiting {
-                        this.finish(window, cx);
+                        let since = *this.free_since.get_or_insert_with(Instant::now);
+                        if !this.assigns
+                            || since.elapsed() >= ALL_IN_ONE_GRACE
+                            || !screenshot_shortcuts::waits_for_all_in_one_key(&owned, cx)
+                        {
+                            this.finish(window, cx);
+                        }
+                    } else {
+                        this.free_since = None;
                     }
                 });
                 if alive.is_err() {
@@ -226,6 +257,7 @@ impl ScreenshotToolWindow {
             checking: false,
             assigns,
             waiting: false,
+            free_since: None,
             keys_free: None,
             screen_allowed: None,
             closed: vec![closed],
@@ -237,6 +269,7 @@ impl ScreenshotToolWindow {
         if cx.has_global::<ToolWindow>() {
             cx.global_mut::<ToolWindow>().0 = None;
         }
+        crate::login_item::take_choice();
         self.closed.clear();
         window.remove_window();
     }
@@ -245,13 +278,26 @@ impl ScreenshotToolWindow {
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = false;
         let closed = std::mem::take(&mut self.closed);
-        if !(self.assigns && screenshot_shortcuts::assign_system_defaults(cx)) {
+        // Read, not taken: the box stays as ticked while the ⇧⌘5 question is
+        // up, and closing the card clears it.
+        let open_at_login = crate::login_item::peek_choice();
+        if !self.assigns {
             self.close(window, cx);
             drop(closed);
             return;
         }
-        // The ⇧⌘5 question sits on this window; it closes once answered.
-        let answered = screenshot_shortcuts::ask_all_in_one();
+        if !screenshot_shortcuts::assign_system_defaults(cx) {
+            self.close(window, cx);
+            screenshot_shortcuts::after_keys_taken(open_at_login, cx);
+            drop(closed);
+            return;
+        }
+        // The card stepped down for System Settings; the ⇧⌘5 question sits
+        // on it, so it comes back above before asking.
+        set_level(window, crate::platform::MAIN_WINDOW_LEVEL + 1);
+        window.activate_window();
+        cx.activate(true);
+        let answered = screenshot_shortcuts::ask_all_in_one(Some(&*window));
         cx.spawn_in(window, async move |this, cx| {
             let yes = answered.recv_async().await.unwrap_or(false);
             this.update_in(cx, |this, window, cx| {
@@ -259,6 +305,7 @@ impl ScreenshotToolWindow {
                     screenshot_shortcuts::assign_all_in_one(cx);
                 }
                 this.close(window, cx);
+                screenshot_shortcuts::after_keys_taken(open_at_login, cx);
             })
             .ok();
             drop(closed);
@@ -447,6 +494,58 @@ impl ScreenshotToolWindow {
             .into_any_element()
     }
 
+    fn open_at_login_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let on = crate::login_item::choice();
+        let accent = Hsla::from(theme.blue_9);
+        div()
+            .id("screenshot-tool-open-at-login")
+            .w_full()
+            .min_h(px(40.))
+            .px(px(14.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(18.))
+                    .mx(px(2.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(on, |el| el.bg(accent))
+                    .when(!on, |el| {
+                        el.border(px(1.5)).border_color(Hsla::from(theme.gray_7))
+                    })
+                    .when(on, |el| {
+                        el.child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(12.))
+                                .text_color(gpui::white()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .line_height(px(17.))
+                    .text_color(Hsla::from(theme.gray_12))
+                    .child(tr::login_item::with_keys()),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                crate::login_item::set_choice(!on);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn open_shortcuts_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         open_shortcuts_pane(window, cx);
     }
@@ -530,6 +629,10 @@ impl Render for ScreenshotToolWindow {
             )
             .child(shortcuts)
             .child(screen)
+            .children(
+                (self.assigns && crate::login_item::offer_box())
+                    .then(|| self.open_at_login_box(cx)),
+            )
             .child(
                 div()
                     .mt(px(SECTION_GAP - 8.))
@@ -562,4 +665,15 @@ fn fit_height(height: gpui::Pixels, window: &mut Window) {
         return;
     }
     window.on_next_frame(move |window, _| window.resize(size(px(WIDTH), height)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_login_row_gets_its_own_room() {
+        assert_eq!(opening_height(false), HEIGHT);
+        assert_eq!(opening_height(true), HEIGHT + LOGIN_ROW);
+    }
 }

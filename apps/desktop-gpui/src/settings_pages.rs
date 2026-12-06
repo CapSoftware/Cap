@@ -1255,7 +1255,7 @@ pub(crate) fn shortcut_label(action: &str) -> &'static str {
 /// capitalized for the description.
 #[derive(Clone, Copy)]
 struct ShortcutEffect {
-    /// Completes "Saved. Press ⌘⇧4 in any app to ...".
+    /// Completes "Saved. Press ⇧⌘4 in any app to ...".
     phrase: fn() -> &'static str,
     /// The row's description.
     sentence: fn() -> &'static str,
@@ -1573,13 +1573,11 @@ const NEEDS_MODIFIER: fn() -> &'static str = if cfg!(target_os = "macos") {
 
 const UNSUPPORTED_KEY: fn() -> &'static str = tr::settings::shortcuts::unsupported_key;
 
-/// `HotkeyText`'s key list: modifiers in ⌘⌃⌥⇧ order, then the main key.
-/// [`ui::kbd_symbol`] does the per-OS glyph mapping.
+/// `HotkeyText`'s key list: modifiers in the macOS menu order (⌃⌥⇧⌘, and
+/// Ctrl, Alt, Shift, Win or Super elsewhere), as the menu bar shows them,
+/// then the main key. [`ui::kbd_symbol`] does the per-OS glyph mapping.
 pub(crate) fn hotkey_display_keys(hotkey: &Hotkey) -> Vec<String> {
     let mut keys = Vec::new();
-    if hotkey.meta {
-        keys.push("meta".to_string());
-    }
     if hotkey.ctrl {
         keys.push("ctrl".to_string());
     }
@@ -1589,15 +1587,15 @@ pub(crate) fn hotkey_display_keys(hotkey: &Hotkey) -> Vec<String> {
     if hotkey.shift {
         keys.push("shift".to_string());
     }
+    if hotkey.meta {
+        keys.push("meta".to_string());
+    }
     keys.push(hotkey.code.clone());
     keys
 }
 
 fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     let mut keys = Vec::new();
-    if modifiers.platform {
-        keys.push("meta".to_string());
-    }
     if modifiers.control {
         keys.push("ctrl".to_string());
     }
@@ -1606,6 +1604,9 @@ fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     }
     if modifiers.shift {
         keys.push("shift".to_string());
+    }
+    if modifiers.platform {
+        keys.push("meta".to_string());
     }
     keys
 }
@@ -2364,20 +2365,30 @@ impl SettingsWindow {
             .gap(px(8.))
             .p(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED, |row| {
-                row.child(self.button(
-                    "shortcuts-use-system-defaults",
-                    (ui::ButtonVariant::Gray, None),
-                    if crate::print_screen::SUPPORTED {
-                        tr::print_screen::use_print_screen()
+            .when(
+                crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED,
+                |row| {
+                    let holds = if crate::print_screen::SUPPORTED {
+                        crate::print_screen::holds_key(&self.pages.hotkeys)
                     } else {
-                        tr::shot_entry::shortcuts::use_system_defaults()
-                    },
-                    self.pages.system_defaults_running,
-                    cx,
-                    |this, _window, cx| this.use_system_default_shortcuts(cx),
-                ))
-            })
+                        crate::screenshot_shortcuts::holds_any_system_key(&self.pages.hotkeys)
+                    };
+                    let label = match (crate::print_screen::SUPPORTED, holds) {
+                        (true, true) => tr::print_screen::give_back(),
+                        (true, false) => tr::print_screen::use_print_screen(),
+                        (false, true) => tr::shot_entry::shortcuts::give_back(),
+                        (false, false) => tr::shot_entry::shortcuts::use_system_defaults(),
+                    };
+                    row.child(self.button(
+                        "shortcuts-use-system-defaults",
+                        (ui::ButtonVariant::Gray, None),
+                        label,
+                        self.pages.system_defaults_running,
+                        cx,
+                        move |this, _window, cx| this.use_system_default_shortcuts(holds, cx),
+                    ))
+                },
+            )
             .child(self.button(
                 "shortcuts-restore-defaults",
                 (ui::ButtonVariant::Gray, None),
@@ -2452,17 +2463,18 @@ impl SettingsWindow {
             .update(cx, |input, cx| input.set_text(text, cx));
     }
 
-    pub(crate) fn use_system_default_shortcuts(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn use_system_default_shortcuts(&mut self, give_back: bool, cx: &mut Context<Self>) {
         if self.pages.system_defaults_running {
             return;
         }
         self.shortcuts_cancel(cx);
         self.pages.system_defaults_running = true;
         self.pages.shortcut_saved = None;
-        let flow = if crate::print_screen::SUPPORTED {
-            crate::print_screen::run(cx)
-        } else {
-            crate::screenshot_shortcuts::run(true, cx)
+        let flow = match (crate::print_screen::SUPPORTED, give_back) {
+            (true, true) => crate::print_screen::give_back(cx),
+            (true, false) => crate::print_screen::run(cx),
+            (false, true) => crate::screenshot_shortcuts::give_back(cx),
+            (false, false) => crate::screenshot_shortcuts::run(true, cx),
         };
         self.pages.hotkeys = store::hotkeys_raw();
         cx.notify();
@@ -9507,11 +9519,15 @@ mod tests {
     fn combos_read_naturally_inside_a_sentence() {
         assert_eq!(
             hotkey_inline_text(&hotkey("Digit4", true, false, false, true)),
-            "⌘⇧4"
+            "⇧⌘4"
         );
         assert_eq!(
             hotkey_inline_text(&hotkey("KeyR", false, true, true, false)),
             "⌃⌥R"
+        );
+        assert_eq!(
+            hotkey_inline_text(&hotkey("Digit4", true, true, true, false)),
+            "⌃⌥⌘4"
         );
         assert_eq!(
             hotkey_inline_text(&hotkey("Slash", true, false, false, false)),
@@ -9624,7 +9640,7 @@ mod tests {
         };
         assert_eq!(
             hotkey_display_keys(&hotkey),
-            ["meta", "alt", "shift", "KeyS"]
+            ["alt", "shift", "meta", "KeyS"]
         );
     }
 

@@ -853,6 +853,58 @@ fn the_key_hints_show_for_the_first_three_area_captures() {
 }
 
 #[test]
+fn the_picker_mode_follows_text_capture_then_the_timer() {
+    assert_eq!(PickerMode::of(false, None), PickerMode::Area);
+    assert_eq!(PickerMode::of(false, Some(3)), PickerMode::Timer(3));
+    assert_eq!(PickerMode::of(true, None), PickerMode::Text);
+    assert_eq!(PickerMode::of(true, Some(3)), PickerMode::Text);
+}
+
+#[test]
+fn the_area_picker_reads_as_before() {
+    assert_eq!(PickerMode::Area.help(), tr::capture_overlay::picker::idle());
+    assert_eq!(
+        PickerMode::Area.keys(true),
+        tr::capture_overlay::hints::keys_mac()
+    );
+    assert_eq!(
+        PickerMode::Area.keys(false),
+        tr::capture_overlay::hints::keys()
+    );
+    assert_eq!(PickerMode::Area.badge(), None);
+}
+
+#[test]
+fn the_timer_picker_says_when_it_captures() {
+    let timer = PickerMode::Timer(3);
+    assert_eq!(
+        timer.help(),
+        "Drag for an area · click a window · captured after 3 s"
+    );
+    assert_ne!(timer.help(), PickerMode::Area.help());
+    // ⌃ and ⇧ still apply to the screenshot the countdown takes.
+    assert_eq!(timer.keys(true), tr::capture_overlay::hints::keys_mac());
+    assert_eq!(timer.keys(false), tr::capture_overlay::hints::keys());
+    assert_eq!(timer.badge(), Some(("icons/timer.svg", "Timer")));
+}
+
+#[test]
+fn the_text_picker_says_it_copies_text_and_drops_screenshot_keys() {
+    let text = PickerMode::Text;
+    assert_eq!(
+        text.help(),
+        "Drag over text or click a window to copy its text"
+    );
+    for mac in [true, false] {
+        let keys = text.keys(mac);
+        assert_eq!(keys, "Arrows nudge 1 pt · Esc cancels");
+        assert!(!keys.contains('⌃') && !keys.contains("Ctrl"));
+        assert!(!keys.contains("background"));
+    }
+    assert_eq!(text.badge(), Some(("icons/scan-text.svg", "Copy Text")));
+}
+
+#[test]
 fn capture_strings_read_as_written_in_english() {
     assert_eq!(tr::capture_overlay::action::previous_area(), "Same Area Again");
     assert_eq!(tr::capture_overlay::action::self_timer(), "Timer");

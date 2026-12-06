@@ -2413,7 +2413,8 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
             (
                 hide_main_for_picker(cx)
                     | prepared.cleared
-                    | crate::pinned_screenshots::hide_chrome_for_picker(cx),
+                    | crate::pinned_screenshots::hide_chrome_for_picker(cx)
+                    | crate::controls_window::hide_for_picker(cx),
                 prepared.icons_painted,
             )
         },
@@ -2518,6 +2519,7 @@ fn exclude_captures_from_grab(cx: &mut App) {
 /// its own, so the hold [`prepare_screen_for_picker`] took is let go.
 fn picker_screen_ready(cx: &mut App) {
     crate::pinned_screenshots::release_picker_hold(cx);
+    crate::controls_window::release_picker_hold(cx);
     crate::overlay_backdrop::exclude_from_grabs(Vec::new());
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         cx.global_mut::<PickerIconsHeld>().0 = false;
@@ -6339,6 +6341,20 @@ pub fn save_open_screenshot_edits(
         .ok()
 }
 
+/// Whether an editor is open on the capture at `bundle`.
+pub fn screenshot_editor_open(bundle: &Path, cx: &App) -> bool {
+    let key = editor_key(bundle);
+    if OPENING_EDITORS.with(|opening| opening.borrow().contains(&key)) {
+        return true;
+    }
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows
+            .screenshot_editors
+            .iter()
+            .any(|(existing, _)| existing == &key)
+    })
+}
+
 /// Open (or focus) the editor for a `.cap` bundle.
 ///
 /// `ShowCapWindow::Editor` looks the path up in `EditorWindowIds` and reuses
@@ -8785,6 +8801,11 @@ fn open_controls(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
+            // A desktop that decorates windows itself (KWin) would frame the
+            // bar with a title bar, and keep drawing it while the bar is off
+            // screen for a screenshot.
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui::WindowDecorations::Client),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             // No titlebar at all: with one, the panel still draws standard
@@ -9150,8 +9171,9 @@ fn screenshot_landed(
         })
         .detach();
     }
-    // With its own card on, a screenshot no longer joins the Studio stack.
-    let studio_card = !rule_deletes && !card_settings.after.show_card;
+    // With its own card on, a screenshot no longer joins the Studio stack,
+    // and a "Screenshot an area and ..." shortcut does only its one thing.
+    let studio_card = !rule_deletes && !card_settings.after.show_card && after_capture.is_none();
     crate::recordings_overlay::screenshot_captured(studio_card.then_some(png.as_path()), cx);
     if !rule_deletes {
         crate::pinned_screenshots::remember_screenshot(&png, cx);

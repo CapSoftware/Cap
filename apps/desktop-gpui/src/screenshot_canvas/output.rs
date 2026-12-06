@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AsyncWindowContext, Context, Global, Window};
+use cap_gpui_kernels::image_meta::{self, ImageMeta};
 use image::RgbaImage;
 
 use crate::i18n::tr;
@@ -257,37 +258,51 @@ fn flatten_onto_white(image: &RgbaImage) -> image::RgbImage {
     })
 }
 
-pub fn write_image(image: &RgbaImage, format: SaveFormat, path: &Path) -> Result<(), String> {
-    match format {
+/// The resolution and colour profile of the capture in `bundle`, for a file
+/// of its edited pixels. Reads the bundle, so off the main thread.
+pub fn file_meta(bundle: &Path) -> ImageMeta {
+    let info = crate::screenshot_output::CaptureInfo::load(bundle);
+    crate::screenshot_output::pixel_meta(Some(bundle), &info)
+}
+
+pub fn write_image(
+    image: &RgbaImage,
+    format: SaveFormat,
+    path: &Path,
+    meta: &ImageMeta,
+) -> Result<(), String> {
+    let bytes = match format {
         SaveFormat::Png => {
-            let bytes = crate::screenshot_export::encode_rgba_png(image.as_raw(), image.width(), image.height())?;
-            std::fs::write(path, bytes).map_err(|error| error.to_string())
+            let (width, height) = image.dimensions();
+            let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
+            image_meta::tag_png(png, meta)
         }
         SaveFormat::Jpeg => {
-            let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
-            let mut writer = std::io::BufWriter::new(file);
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 92)
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92)
                 .encode_image(&flatten_onto_white(image))
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            image_meta::tag_jpeg(bytes, meta)
         }
         SaveFormat::WebP => {
-            let file = std::fs::File::create(path).map_err(|error| error.to_string())?;
-            let writer = std::io::BufWriter::new(file);
-            image::codecs::webp::WebPEncoder::new_lossless(writer)
+            let mut bytes = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
                 .encode(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgba8)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            image_meta::tag_webp(bytes, meta)
         }
-        SaveFormat::Heic => write_heic(image, path),
-        SaveFormat::Project => Err("A project is not an image".into()),
-    }
+        SaveFormat::Heic => return write_heic(image, path, meta),
+        SaveFormat::Project => return Err("A project is not an image".into()),
+    };
+    std::fs::write(path, bytes).map_err(|error| error.to_string())
 }
 
 /// HEIC through the system's own encoder (`sips`), from a PNG.
 #[cfg(target_os = "macos")]
-fn write_heic(image: &RgbaImage, path: &Path) -> Result<(), String> {
+fn write_heic(image: &RgbaImage, path: &Path, meta: &ImageMeta) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let png = dir.path().join("image.png");
-    write_image(image, SaveFormat::Png, &png)?;
+    write_image(image, SaveFormat::Png, &png, meta)?;
     let status = std::process::Command::new("/usr/bin/sips")
         .args(["-s", "format", "heic"])
         .arg(&png)
@@ -305,7 +320,7 @@ fn write_heic(image: &RgbaImage, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn write_heic(_image: &RgbaImage, _path: &Path) -> Result<(), String> {
+fn write_heic(_image: &RgbaImage, _path: &Path, _meta: &ImageMeta) -> Result<(), String> {
     Err("HEIC is only available on macOS".into())
 }
 
@@ -599,9 +614,13 @@ impl ScreenshotEditorWindow {
         self.render_output_image(true, window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let target = edited_path(&bundle);
+                let source = bundle.clone();
                 let written = cx
                     .background_executor()
-                    .spawn(async move { write_image(&image, SaveFormat::Png, &target).map(|()| target) })
+                    .spawn(async move {
+                        let meta = file_meta(&source);
+                        write_image(&image, SaveFormat::Png, &target, &meta).map(|()| target)
+                    })
                     .await;
                 this.update_in(cx, |this, window, cx| {
                     this.canvas.output.writing = false;
@@ -727,11 +746,12 @@ impl ScreenshotEditorWindow {
             .detach();
             return;
         }
+        let bundle = self.bundle.clone();
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let saved = cx
                     .background_executor()
-                    .spawn(async move { write_image(&image, format, &dest) })
+                    .spawn(async move { write_image(&image, format, &dest, &file_meta(&bundle)) })
                     .await;
                 this.update_in(cx, |this, window, cx| match saved {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
@@ -774,9 +794,10 @@ impl ScreenshotEditorWindow {
             .detach();
             return;
         }
+        let bundle = self.bundle.clone();
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
-                let saved = save_with_panel(image, format, &name, cx).await;
+                let saved = save_with_panel(image, format, &name, bundle, cx).await;
                 this.update_in(cx, |this, window, cx| match saved {
                     Ok(true) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
                     Ok(false) => {}
@@ -827,7 +848,8 @@ impl ScreenshotEditorWindow {
                         cx.background_executor()
                             .spawn(async move {
                                 let path = unique_path(&dir, &name, format.extension());
-                                write_image(&image, format, &path).map(|()| Some(path))
+                                write_image(&image, format, &path, &file_meta(&bundle))
+                                    .map(|()| Some(path))
                             })
                             .await
                     }
@@ -944,11 +966,14 @@ impl ScreenshotEditorWindow {
     #[cfg(target_os = "macos")]
     pub(crate) fn print_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
+        let bundle = self.bundle.clone();
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let written = cx
                     .background_executor()
-                    .spawn(async move { write_temp_png(&image, &name, "print") })
+                    .spawn(async move {
+                        write_temp_png(&image, &name, "print", &file_meta(&bundle))
+                    })
                     .await;
                 let ns = this
                     .update_in(cx, |_, window, _| crate::platform::ns_window(window))
@@ -975,12 +1000,15 @@ impl ScreenshotEditorWindow {
     #[cfg(target_os = "macos")]
     pub(crate) fn share_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();
+        let bundle = self.bundle.clone();
         let anchor = self.canvas.anchor_bounds(super::CanvasAnchor::More);
         self.with_output_image(window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let written = cx
                     .background_executor()
-                    .spawn(async move { write_temp_png(&image, &name, "share") })
+                    .spawn(async move {
+                        write_temp_png(&image, &name, "share", &file_meta(&bundle))
+                    })
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
                     Ok(path) => {
@@ -1014,11 +1042,14 @@ impl ScreenshotEditorWindow {
             return;
         }
         let name = self.output_name();
+        let bundle = self.bundle.clone();
         self.with_output_image(window, cx, move |this, image, window, cx| {
             this.canvas.output.drag_task = Some(cx.spawn_in(window, async move |this, cx| {
                 let written = cx
                     .background_executor()
-                    .spawn(async move { write_temp_png(&image, &name, "drag") })
+                    .spawn(async move {
+                        write_temp_png(&image, &name, "drag", &file_meta(&bundle))
+                    })
                     .await;
                 this.update(cx, |this, cx| {
                     if let Ok(path) = written {
@@ -1157,6 +1188,7 @@ async fn save_with_panel(
     image: RgbaImage,
     format: SaveFormat,
     name: &str,
+    bundle: PathBuf,
     cx: &mut AsyncWindowContext,
 ) -> Result<bool, String> {
     let extension = format.extension();
@@ -1166,12 +1198,17 @@ async fn save_with_panel(
         return Ok(false);
     };
     cx.background_executor()
-        .spawn(async move { write_image(&image, format, &dest) })
+        .spawn(async move { write_image(&image, format, &dest, &file_meta(&bundle)) })
         .await
         .map(|()| true)
 }
 
-fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBuf, String> {
+fn write_temp_png(
+    image: &RgbaImage,
+    name: &str,
+    purpose: &str,
+    meta: &ImageMeta,
+) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("cap-screenshot-output").join(purpose);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let safe: String = name
@@ -1179,7 +1216,7 @@ fn write_temp_png(image: &RgbaImage, name: &str, purpose: &str) -> Result<PathBu
         .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
         .collect();
     let path = dir.join(format!("{safe}.png"));
-    write_image(image, SaveFormat::Png, &path)?;
+    write_image(image, SaveFormat::Png, &path, meta)?;
     Ok(path)
 }
 
@@ -1625,16 +1662,19 @@ mod tests {
         image.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
         for format in [SaveFormat::Png, SaveFormat::Jpeg, SaveFormat::WebP] {
             let path = dir.path().join(format!("out.{}", format.extension()));
-            write_image(&image, format, &path).unwrap();
+            write_image(&image, format, &path, &ImageMeta::default()).unwrap();
             let read = image::open(&path).unwrap();
             assert_eq!((read.width(), read.height()), (8, 4), "{format:?}");
         }
         let clear = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 0]));
         let clear_path = dir.path().join("clear.jpg");
-        write_image(&clear, SaveFormat::Jpeg, &clear_path).unwrap();
+        write_image(&clear, SaveFormat::Jpeg, &clear_path, &ImageMeta::default()).unwrap();
         let jpeg = image::open(&clear_path).unwrap().to_rgb8();
         assert!(jpeg.pixels().all(|p| p.0.iter().all(|c| *c > 245)));
-        assert!(write_image(&image, SaveFormat::Project, &dir.path().join("x")).is_err());
+        assert!(
+            write_image(&image, SaveFormat::Project, &dir.path().join("x"), &ImageMeta::default())
+                .is_err()
+        );
     }
 
     #[test]

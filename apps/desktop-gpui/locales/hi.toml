@@ -71,9 +71,8 @@ discord = "Discord समुदाय से जुड़ें"
 
 [tray]
 import_media = "मीडिया इम्पोर्ट करें…"
-no_recent_items = "हाल की कोई रिकॉर्डिंग नहीं"
+library = "लाइब्रेरी…"
 open_main_window = "मुख्य विंडो खोलें"
-previous = "हाल की रिकॉर्डिंग"
 recording_mode = "रिकॉर्डिंग मोड"
 quit = "Cap से बाहर निकलें"
 record_area = "क्षेत्र रिकॉर्ड करें"
@@ -90,8 +89,6 @@ take_screenshot = "स्क्रीनशॉट लें"
 tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
 upload_logs = "लॉग अपलोड करें"
 version = "Cap v{version}"
-view_all_recordings = "सभी रिकॉर्डिंग देखें"
-view_all_screenshots = "सभी स्क्रीनशॉट देखें"
 
 [streaming_mode]
 meeting = "मीटिंग"
@@ -106,6 +103,11 @@ instant = "Instant"
 screenshot = "स्क्रीनशॉट"
 studio = "Studio"
 
+[tray.recent]
+recording = "रिकॉर्डिंग"
+row = "{kind} · {when}"
+screenshot = "स्क्रीनशॉट"
+
 [tray.row]
 area = "क्षेत्र"
 display = "डिस्प्ले"
@@ -114,6 +116,7 @@ window = "विंडो"
 
 [tray.section]
 more = "और"
+pins = "पिन"
 recent = "हाल के"
 record = "रिकॉर्ड"
 screenshot = "स्क्रीनशॉट"
@@ -158,6 +161,10 @@ label = "Dock आइकन हमेशा दिखाएँ"
 [settings.general.app.notifications]
 description = "क्लिपबोर्ड पर कॉपी करने, फ़ाइलें सहेजने और अन्य कामों के लिए सूचनाएँ दिखाएँ। आपको अपने सिस्टम की सूचना सेटिंग्स में Cap को अनुमति देनी पड़ सकती है।"
 label = "सिस्टम सूचनाएँ"
+
+[settings.general.app.open_at_login]
+description = "लॉग इन करते ही Cap को बैकग्राउंड में शुरू करें, ताकि आपके शॉर्टकट तुरंत काम करें।"
+label = "लॉग इन पर खोलें"
 
 [settings.general.recording]
 description = "रिकॉर्ड करते समय और रोकने के बाद का व्यवहार।"
@@ -342,7 +349,7 @@ empty_matching = "कोई मिलता-जुलता स्क्री�
 import = "इमेज इम्पोर्ट करें"
 load_more = "और लोड करें"
 open_folder = "फ़ोल्डर खोलें"
-save_as = "इस रूप में सेव करें"
+save_as = "एक्सपोर्ट करें…"
 title = "स्क्रीनशॉट"
 
 [settings.quality]
@@ -4741,6 +4748,12 @@ pin = "पिन किए गए स्क्रीनशॉट"
 scrolling = "स्क्रॉलिंग स्क्रीनशॉट"
 
 [shot_entry.shortcuts]
+give_back = "⇧⌘3 और ⇧⌘4 macOS को वापस दें…"
+give_back_confirm = "वापस दें"
+give_back_failed_message = "Cap अपने शॉर्टकट सेव नहीं कर सका, इसलिए कुछ नहीं बदला। फिर से कोशिश करें।"
+give_back_failed_title = "Cap अभी भी इन कुंजियों का इस्तेमाल कर रहा है"
+give_back_message = "Cap ⇧⌘3, ⇧⌘4 और ⇧⌘5 का इस्तेमाल बंद कर देगा। खुलने वाली विंडो में macOS के स्क्रीनशॉट शॉर्टकट फिर से चालू करें।"
+give_back_title = "स्क्रीनशॉट कुंजियाँ macOS को वापस दें?"
 no_results = "कोई शॉर्टकट मेल नहीं खाता।"
 not_disabled = "macOS अभी भी ⇧⌘3 और ⇧⌘4 इस्तेमाल करता है। इन्हें Cap में इस्तेमाल करने के लिए उसके स्क्रीनशॉट शॉर्टकट बंद करें।"
 options_title = "विकल्प"
@@ -4777,8 +4790,18 @@ shortcuts = "macOS के स्क्रीनशॉट शॉर्टकट �
 
 [shot_entry.onboarding]
 description = "macOS के बजाय Cap स्क्रीनशॉट के लिए ⇧⌘3 और ⇧⌘4 इस्तेमाल करें।"
+done = "⇧⌘4 अब एक क्षेत्र चुनता है और ⇧⌘3 पूरी डिस्प्ले कैप्चर करता है।"
+print_screen_description = "Print Screen अब Snipping Tool के बजाय Cap का क्षेत्र चुनने वाला टूल खोलता है।"
+print_screen_done = "Print Screen अब Cap से एक क्षेत्र चुनता है।"
 set_up = "सेट अप करें"
 title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
+
+[url_api.notice]
+image = "किसी दूसरे ऐप ने Cap में एक इमेज खोली"
+open_failed = "यह इमेज नहीं खुल सकी: {error}"
+opening = "किसी दूसरे ऐप ने Cap से “{name}” खोलने को कहा"
+screenshot = "किसी दूसरे ऐप ने Cap से स्क्रीनशॉट लिया"
+settings = "सेटिंग्स"
 
 [url_api.prompt]
 allow = "अनुमति दें"
@@ -4895,7 +4918,7 @@ keys = "Space अभी कैप्चर · Esc रद्द करें"
 display_disconnected = "डिस्प्ले डिस्कनेक्ट हो गया। स्क्रीनशॉट रद्द हुआ।"
 
 [capture_overlay.settings]
-capture_title = "पिकर"
+capture_title = "चुनते समय"
 crosshair_title = "क्रॉसहेयर"
 timer_label = "टाइमर की अवधि"
 timer_value = "{seconds} सेकंड"
@@ -4924,6 +4947,12 @@ nothing_to_restore_body = "Cap को वापस लाने के लिए
 sign_in_to_upload = "स्क्रीनशॉट अपलोड करने के लिए साइन इन करें"
 editor_busy = "एडिटर का काम पूरा होने दें, फिर दोबारा कोशिश करें।"
 link_update_failed = "शेयर किया गया लिंक अपडेट नहीं हो सका। Cap फिर से कोशिश करेगा।"
+change_failed = "इमेज बदली नहीं जा सकी"
+moved_to_trash = "ट्रैश में भेजा गया"
+moved_to_recycle_bin = "रीसायकल बिन में भेजा गया"
+trash_failed = "ट्रैश में नहीं भेजा जा सका"
+no_recycle_bin = "इस ड्राइव में रीसायकल बिन नहीं है, इसलिए कुछ भी डिलीट नहीं हुआ।"
+undo = "पहले जैसा करें"
 
 [screenshot_card.menu]
 close = "बंद करें"
@@ -4931,18 +4960,40 @@ hide = "अभी के लिए छिपाएँ"
 open_editor = "एडिट करें"
 pin = "पिन करें"
 quick_look = "Quick Look"
-save_as = "इस रूप में सेव करें…"
+save_as = "एक्सपोर्ट करें…"
 show_in_explorer = "Explorer में दिखाएँ"
 show_in_finder = "Finder में दिखाएँ"
 show_in_folder = "फ़ोल्डर में दिखाएँ"
 upload = "लिंक पाएँ"
 extract_text = "टेक्स्ट कॉपी करें"
+turn = "घुमाएँ और पलटें"
+turn_left = "बाएँ घुमाएँ"
+turn_right = "दाएँ घुमाएँ"
+flip_horizontal = "आड़ा पलटें"
+flip_vertical = "खड़ा पलटें"
+resize = "आकार बदलें"
+resize_other = "दूसरा आकार…"
+open_with = "इसमें खोलें"
+open_with_choose = "इसमें खोलें…"
+share = "शेयर करें…"
+email = "ईमेल"
+print = "प्रिंट करें…"
+move_to_trash = "ट्रैश में भेजें"
+move_to_recycle_bin = "डिलीट करें"
+upload_with_options = "विकल्पों के साथ लिंक पाएँ…"
+
+[screenshot_card.link_options]
+title = "नया लिंक"
+name = "नाम"
+name_placeholder = "स्क्रीनशॉट का नाम"
+organization = "संगठन"
+default_organization = "आपका डिफ़ॉल्ट"
+cancel = "रद्द करें"
 
 [screenshot_card.after_capture]
 open = "बदलें"
 at_least_one = "कम से कम एक चुनें।"
 copy = "क्लिपबोर्ड पर कॉपी करें"
-description = "तय करें कि स्क्रीनशॉट लेने के बाद क्या होना चाहिए।"
 open_editor = "एडिटर खोलें"
 pin = "पिन करें"
 save = "सेव करें"
@@ -5010,6 +5061,8 @@ first_title = "आपका पहला स्क्रीनशॉट"
 first_body = "इसे किसी भी ऐप में ड्रैग करें, या और देखने के लिए उस पर पॉइंटर ले जाएँ।"
 got_it = "समझ गया"
 keys_preview = "प्रीव्यू"
+keys_copy = "कॉपी"
+keys_save = "सेव"
 keys_swipe = "छिपाने के लिए नीचे स्वाइप करें"
 
 [capture_output]
@@ -5036,7 +5089,7 @@ window_title = "विंडो स्क्रीनशॉट"
 with_wallpaper = "वॉलपेपर के साथ"
 
 [text_capture]
-overlay_pill = "टेक्स्ट"
+overlay_pill = "टेक्स्ट कॉपी करें"
 
 [text_capture.link]
 copy = "कॉपी करें"
@@ -5053,7 +5106,7 @@ detect_links_description = "जब टेक्स्ट सिर्फ़ ए�
 keep_line_breaks = "लाइन ब्रेक रखें"
 keep_line_breaks_description = "हर लाइन वैसे ही कॉपी करें जैसी दिखती है। बंद होने पर लाइनें पैराग्राफ़ में जुड़ जाती हैं।"
 language = "भाषा"
-title = "स्क्रीन से टेक्स्ट"
+title = "स्क्रीन से टेक्स्ट कॉपी करें"
 
 [text_capture.shortcuts]
 with_line_breaks = "टेक्स्ट कॉपी करें, लाइनें रखें"
@@ -5088,7 +5141,7 @@ copy = "कॉपी करें"
 extract_text = "टेक्स्ट कॉपी करें"
 lock = "क्लिक आर-पार"
 open_annotation_tool = "संपादित करें"
-save = "इस रूप में सेव करें…"
+save = "एक्सपोर्ट करें…"
 border = "बॉर्डर"
 opacity = "अपारदर्शिता"
 rounded_corners = "गोल कोने"
@@ -5118,7 +5171,7 @@ close_all = "सभी पिन बंद करें"
 hide_pins = "पिन छिपाएँ"
 pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
 show_pins = "पिन दिखाएँ"
-unlock_pins = "पिन अनलॉक करें"
+unlock_pins = "क्लिक आर-पार बंद करें"
 
 [capture_history]
 all = "सभी"
@@ -5133,7 +5186,7 @@ dont_ask = "दोबारा न पूछें"
 get_link = "लिंक पाएँ"
 hours_ago = { one = "{count} घंटा पहले", other = "{count} घंटे पहले" }
 just_now = "अभी-अभी"
-keep_history = "कितने समय रखें"
+keep_history = "कैप्चर कितने समय रखें"
 minutes_ago = { one = "{count} मिनट पहले", other = "{count} मिनट पहले" }
 nothing_to_restore = "अभी कुछ नहीं। नए कैप्चर यहाँ दिखेंगे।"
 open_editor = "संपादित करें"
@@ -5165,6 +5218,7 @@ keep_one_week = "1 सप्ताह"
 keep_one_month = "1 महीना"
 other_title = "अन्य"
 reset_warnings = "“दोबारा न पूछें” वाले सभी सवाल फिर से दिखाएँ"
+reset_warnings_done = "हो गया"
 
 [scrolling_capture]
 menu = "स्क्रॉलिंग स्क्रीनशॉट"
@@ -5185,6 +5239,7 @@ grab_failed = "Cap अभी इस हिस्से को कैप्चर
 [all_in_one]
 capture = "कैप्चर"
 help = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें · R रिकॉर्ड करता है · Esc"
+help_selected = "⏎ कैप्चर करता है · समायोजित करने के लिए किनारे खींचें · Esc"
 
 [all_in_one.mode]
 area = "क्षेत्र"
@@ -5198,12 +5253,12 @@ window = "विंडो"
 [all_in_one.hint]
 area = "क्षेत्र"
 fullscreen = "पूरा डिस्प्ले"
-toggle_fullscreen = "पूरा डिस्प्ले"
+toggle_fullscreen = "डिस्प्ले भरें"
 with_key = "{action} ({key})"
 not_available = "अभी उपलब्ध नहीं"
 record = "रिकॉर्ड"
 scrolling = "स्क्रॉलिंग स्क्रीनशॉट"
-text_capture = "टेक्स्ट कॉपी करें"
+text_capture = "स्क्रीन से टेक्स्ट कॉपी करें"
 timer = "टाइमर"
 window = "विंडो"
 
@@ -5245,11 +5300,11 @@ yellow = "पीला"
 
 [screenshot_tools.control]
 arrow_style = "तीर की शैली"
-color = "रंग"
 counter_style = "काउंटर शैली"
 dim = "मंद"
 intensity = "तीव्रता"
 lock_canvas = "कैनवस लॉक करें"
+more_colors = "और रंग"
 none = "रूप बदलने के लिए कोई टूल चुनें या कोई आकार चुनें।"
 points = "{size} pt"
 redact_style = "छिपाने की शैली"
@@ -5366,6 +5421,7 @@ show_more = "और दिखाएँ"
 copy = "कॉपी करें"
 drag_me = "खींचें"
 pin = "पिन करें"
+save = "सेव करें"
 share = "शेयर करें"
 upload = "लिंक पाएँ"
 
@@ -5431,11 +5487,26 @@ title = "विंडो"
 [screenshot_canvas.zoom]
 fit = "फ़िट करें"
 
+[login_item]
+failed_message = "आपके सिस्टम ने इसकी अनुमति नहीं दी। अपने लॉग इन या स्टार्टअप आइटम में Cap देखें, फिर Settings, General में दोबारा कोशिश करें।"
+failed_title = "Cap लॉग इन पर नहीं खुल सकता"
+offer_accept = "लॉग इन पर खोलें"
+offer_cancel = "अभी नहीं"
+offer_message = "आपकी स्क्रीनशॉट कुंजियाँ तभी काम करती हैं जब Cap चल रहा हो। Cap हर बार लॉग इन करने पर बैकग्राउंड में शुरू हो सकता है। आप इसे Settings, General में बदल सकते हैं।"
+offer_title = "लॉग इन पर Cap खोलें?"
+with_keys = "लॉग इन पर Cap भी खोलें, ताकि रीस्टार्ट के बाद भी कुंजियाँ काम करें"
+
 [print_screen]
 accept = "Print Screen इस्तेमाल करें"
 cancel = "अभी नहीं"
 failed_message = "Cap Windows की सेटिंग नहीं बदल सका। Settings, Accessibility, Keyboard में Print Screen से स्क्रीन कैप्चर खोलने वाला विकल्प बंद करें, फिर दोबारा कोशिश करें।"
 failed_title = "Print Screen अब भी Snipping Tool खोलता है"
+give_back = "Print Screen Windows को वापस दें..."
+give_back_confirm = "वापस दें"
+give_back_message = "Cap Print Screen का इस्तेमाल बंद कर देगा और Windows सेटिंग को डिफ़ॉल्ट पर लौटा देगा।"
+give_back_settings_message = "Cap ने Print Screen छोड़ दिया, लेकिन Windows सेटिंग नहीं बदल सका। इसे Windows Settings में फिर से चालू करें।"
+give_back_settings_title = "Windows ने Print Screen वापस नहीं लिया"
+give_back_title = "Print Screen Windows को वापस दें?"
 in_use_message = "कोई दूसरा ऐप पहले से Print Screen इस्तेमाल कर रहा है। Cap ने आपके शॉर्टकट और Windows सेटिंग जैसे थे वैसे ही छोड़ दिए हैं।"
 in_use_title = "Print Screen पहले से इस्तेमाल में है"
 message = "Print Screen दबाने पर Windows Snipping Tool खोलता है। Cap इसे बंद करके Print Screen को “क्षेत्र का स्क्रीनशॉट” शॉर्टकट के लिए इस्तेमाल कर सकता है। आप इसे Windows Settings में फिर से चालू कर सकते हैं।"
@@ -5449,6 +5520,13 @@ idle = "क्षेत्र के लिए खींचें · विं�
 [capture_overlay.hints]
 keys_mac = "कॉपी के लिए ⌃ दबाए रखें · ⇧ बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
 keys = "कॉपी के लिए Ctrl दबाए रखें · Shift बिना बैकग्राउंड · ऐरो से 1 pt खिसकाएँ"
+
+[capture_overlay.mode]
+timer_label = "टाइमर"
+text_label = "टेक्स्ट कॉपी करें"
+timer_help = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें · {seconds} सेकंड बाद कैप्चर"
+text_help = "टेक्स्ट कॉपी करने के लिए उस पर खींचें या विंडो पर क्लिक करें"
+text_keys = "ऐरो से 1 pt खिसकाएँ · Esc रद्द करें"
 
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C से कॉपी करें"
@@ -5476,3 +5554,15 @@ declined = "स्क्रीनशॉट शॉर्टकट मंज़ू
 pending = "जब आपका डेस्कटॉप पूछे, तो Cap के स्क्रीनशॉट शॉर्टकट मंज़ूर करें।"
 ready = "स्क्रीनशॉट शॉर्टकट हर ऐप में काम करते हैं। उन्हें अपने डेस्कटॉप की कीबोर्ड सेटिंग्स में बदलें।"
 unavailable = "यह डेस्कटॉप ऐप्स को ग्लोबल शॉर्टकट जोड़ने नहीं देता, इसलिए स्क्रीनशॉट शॉर्टकट हर ऐप में काम न करें।"
+
+[pro_link]
+badge = "Pro"
+message = "लिंक पाएँ स्क्रीनशॉट अपलोड करता है और एक लिंक कॉपी करता है जिसे कोई भी खोल सकता है। कॉपी, सेव, एडिट और पिन मुफ़्त रहते हैं।"
+not_now = "अभी नहीं"
+title = "लिंक पाएँ Cap Pro का हिस्सा है"
+tooltip = "लिंक पाएँ · Pro"
+upgrade = "अपग्रेड करें"
+
+[screenshot_output.notch_crop]
+label = "नॉच वाली पट्टी हटाएँ"
+description = "फ़ुल स्क्रीन में चल रहे ऐप के डिस्प्ले स्क्रीनशॉट में कैमरा नॉच के पास की काली पट्टी नहीं आती।"

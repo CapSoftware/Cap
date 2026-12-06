@@ -13,7 +13,11 @@ const MAX_Y_EDGE: usize = 3;
 
 /// Show `NSSharingServicePicker` for `path`, hanging off `anchor` (window
 /// coordinates, top-left origin). False if AppKit would not show it.
-pub(super) fn show_share_picker(window: &Window, path: &Path, anchor: Option<Bounds<Pixels>>) -> bool {
+pub(crate) fn show_share_picker(
+    window: &Window,
+    path: &Path,
+    anchor: Option<Bounds<Pixels>>,
+) -> bool {
     let Some(ns) = crate::platform::ns_window(window) else {
         return false;
     };
@@ -60,7 +64,7 @@ pub(super) fn show_share_picker(window: &Window, path: &Path, anchor: Option<Bou
 
 /// Print `path` scaled to fit one page, through the system print panel. Runs
 /// the panel's own modal loop, so call it with no app borrow held.
-pub(super) fn print_image(ns: &objc2_app_kit::NSWindow, path: &Path) -> bool {
+pub(crate) fn print_image(ns: &objc2_app_kit::NSWindow, path: &Path) -> bool {
     const PAGINATION_FIT: isize = 1;
     const SCALE_PROPORTIONALLY_UP_OR_DOWN: usize = 3;
     let _ = ns;

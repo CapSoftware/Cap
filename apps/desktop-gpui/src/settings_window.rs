@@ -910,6 +910,7 @@ pub struct SettingsWindow {
     pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
     pub(crate) screenshot_shortcuts_scroll_request: bool,
     has_cap_pro: bool,
+    pub(crate) open_at_login: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
     pub(crate) tool_key_listening: Option<crate::screenshot_tools::KeySlot>,
@@ -943,6 +944,7 @@ pub struct SettingsWindow {
     /// cancels, so a re-toggle mid-flight replaces the ticker rather than
     /// racing it -- the main window's resize rule.
     placeholders_task: Option<gpui::Task<()>>,
+    warnings_reset: Option<gpui::Task<()>>,
     /// The zoom slider's track rect, captured during prepaint -- the row is
     /// inside a resizable pane, so it cannot be computed.
     slider_track: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -988,6 +990,18 @@ impl SettingsWindow {
             cx.defer(crate::app_windows::settings_closed);
             true
         });
+        // Open at login can change in System Settings or Task Manager while
+        // this window is open.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && crate::login_item::supported() {
+                let on = crate::login_item::enabled();
+                if on != this.open_at_login {
+                    this.open_at_login = on;
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
 
         // Both fields are built up front so their focus handles outlive a page
         // change, and because `TextInputState`'s blur listener needs a window.
@@ -1095,6 +1109,7 @@ impl SettingsWindow {
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
+            open_at_login: crate::login_item::supported() && crate::login_item::enabled(),
             plan_refresh_pending: false,
             plan_refresh_failed: false,
             tool_key_listening: None,
@@ -1115,6 +1130,7 @@ impl SettingsWindow {
             capture_output,
             placeholders: ui::CollapsibleState::new(false),
             placeholders_task: None,
+            warnings_reset: None,
             slider_track: Rc::new(Cell::new(None)),
             slider_dragging: false,
             bitrate_slider_track: Rc::new(Cell::new(None)),
@@ -2807,8 +2823,6 @@ impl SettingsWindow {
         };
 
         let mut sections = vec![self.render_after_capture(cx)];
-        sections.extend(self.render_screenshot_card(cx));
-        sections.push(self.render_sounds_section(cx).into_any_element());
         sections.push(self.render_files_section(cx).into_any_element());
         sections.extend(self.render_capture_settings(cx));
         sections.push(self.render_all_in_one_settings(cx));
@@ -2816,6 +2830,8 @@ impl SettingsWindow {
         sections.extend(self.render_text_recognition(cx));
         sections.extend(crate::pinned_screenshots::settings::section(self, cx));
         sections.push(self.render_capture_history(cx).into_any_element());
+        sections.extend(self.render_screenshot_card(cx));
+        sections.push(self.render_sounds_section(cx).into_any_element());
         sections.push(
             self.section(
                 tr::settings::screenshots::title(),
@@ -3706,60 +3722,98 @@ impl SettingsWindow {
         )
     }
 
-    /// The macOS-only App section: `hideDockIcon`, `enableNotifications`.
+    /// The App section: the Dock row where there is a Dock, Open at login
+    /// where Cap can register for it, and `enableNotifications`.
     fn render_app_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = Vec::new();
+        if shows_dock_row() {
+            rows.push(
+                self.setting_row(
+                    tr::settings::general::app::dock_icon::label(),
+                    Some(tr::settings::general::app::dock_icon::description()),
+                    // The row is the *inverse* of the stored key.
+                    self.toggle(
+                        "hide-dock-icon",
+                        tr::settings::general::app::dock_icon::label(),
+                        !self.settings.hide_dock_icon,
+                        cx,
+                        |this, cx| {
+                            this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
+                            let value = this.settings.hide_dock_icon;
+                            this.write_bool("hideDockIcon", value, cx);
+                            // `GeneralSettingsStore::set` -> the store
+                            // listener -> `schedule_macos_dock_visibility_sync`.
+                            // Deferred past the debounced write, which is
+                            // what the sync then reads back.
+                            cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
+        rows.extend(self.render_open_at_login(cx));
+        rows.push(
+            self.setting_row(
+                tr::settings::general::app::notifications::label(),
+                Some(tr::settings::general::app::notifications::description()),
+                self.toggle(
+                    "enable-notifications",
+                    tr::settings::general::app::notifications::label(),
+                    self.settings.enable_notifications,
+                    cx,
+                    |this, cx| {
+                        // The Tauri handler asks for the notification
+                        // permission before enabling; nothing here
+                        // posts notifications yet, so there is nothing
+                        // to ask for.
+                        this.settings.enable_notifications = !this.settings.enable_notifications;
+                        let value = this.settings.enable_notifications;
+                        this.write_bool("enableNotifications", value, cx);
+                    },
+                )
+                .into_any_element(),
+            ),
+        );
         self.section(
             tr::settings::general::app::title(),
             Some(tr::settings::general::app::description()),
             None,
-            vec![
-                self.rows(vec![
-                    self.setting_row(
-                        tr::settings::general::app::dock_icon::label(),
-                        Some(tr::settings::general::app::dock_icon::description()),
-                        // The row is the *inverse* of the stored key.
-                        self.toggle(
-                            "hide-dock-icon",
-                            tr::settings::general::app::dock_icon::label(),
-                            !self.settings.hide_dock_icon,
-                            cx,
-                            |this, cx| {
-                                this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
-                                let value = this.settings.hide_dock_icon;
-                                this.write_bool("hideDockIcon", value, cx);
-                                // `GeneralSettingsStore::set` -> the store
-                                // listener -> `schedule_macos_dock_visibility_sync`.
-                                // Deferred past the debounced write, which is
-                                // what the sync then reads back.
-                                cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::app::notifications::label(),
-                        Some(tr::settings::general::app::notifications::description()),
-                        self.toggle(
-                            "enable-notifications",
-                            tr::settings::general::app::notifications::label(),
-                            self.settings.enable_notifications,
-                            cx,
-                            |this, cx| {
-                                // The Tauri handler asks for the notification
-                                // permission before enabling; nothing here
-                                // posts notifications yet, so there is nothing
-                                // to ask for.
-                                this.settings.enable_notifications =
-                                    !this.settings.enable_notifications;
-                                let value = this.settings.enable_notifications;
-                                this.write_bool("enableNotifications", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                ])
+            vec![self.rows(rows).into_any_element()],
+        )
+    }
+
+    fn render_open_at_login(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !crate::login_item::supported() {
+            return None;
+        }
+        Some(
+            self.setting_row(
+                tr::settings::general::app::open_at_login::label(),
+                Some(tr::settings::general::app::open_at_login::description()),
+                self.toggle(
+                    "open-at-login",
+                    tr::settings::general::app::open_at_login::label(),
+                    self.open_at_login,
+                    cx,
+                    |this, cx| {
+                        let want = !this.open_at_login;
+                        let changed = crate::login_item::set(want).is_ok();
+                        this.open_at_login = crate::login_item::enabled();
+                        cx.notify();
+                        if !changed {
+                            cx.spawn(async move |_, _| {
+                                crate::platform::alert_dialog(
+                                    tr::login_item::failed_title(),
+                                    tr::login_item::failed_message(),
+                                );
+                            })
+                            .detach();
+                        }
+                    },
+                )
                 .into_any_element(),
-            ],
+            ),
         )
     }
 
@@ -5335,6 +5389,7 @@ impl SettingsWindow {
     /// "Other": the reset button turns the confirms that were set
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
         self.section(
             tr::settings::capture_history::other_title(),
             None,
@@ -5343,17 +5398,48 @@ impl SettingsWindow {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .justify_end()
+                    .gap(px(10.))
+                    .when(self.warnings_reset.is_some(), |row| {
+                        row.child(
+                            div()
+                                .id("reset-warning-dialogs-done")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .text_size(px(12.))
+                                .text_color(theme.settings_muted())
+                                .child(
+                                    svg()
+                                        .path("icons/check.svg")
+                                        .size(px(12.))
+                                        .text_color(theme.settings_muted()),
+                                )
+                                .child(tr::settings::capture_history::reset_warnings_done()),
+                        )
+                    })
                     .child(self.button(
                         "reset-warning-dialogs",
                         (ui::ButtonVariant::Gray, None),
                         tr::settings::capture_history::reset_warnings(),
                         false,
                         cx,
-                        |_, _, _| {
+                        |this, _, cx| {
                             if !crate::screenshot_wiring::reset_warning_dialogs() {
                                 tracing::error!("resetting warning dialogs failed");
+                                return;
                             }
+                            this.warnings_reset = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(2)).await;
+                                this.update(cx, |this, cx| {
+                                    this.warnings_reset = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                            }));
+                            cx.notify();
                         },
                     ))
                     .into_any_element(),
@@ -5766,6 +5852,12 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+/// Only macOS has a Dock to show Cap in: elsewhere the activation policy
+/// is a no-op, so the toggle would change nothing.
+fn shows_dock_row() -> bool {
+    cfg!(target_os = "macos")
+}
+
 mod screenshot_output_page;
 mod annotate_page;
 #[cfg(test)]
@@ -5792,6 +5884,13 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_row_shows_only_where_it_does_something() {
+        assert_eq!(shows_dock_row(), cfg!(target_os = "macos"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!crate::platform::set_activation_policy(true));
+    }
 
     fn offered(ceiling: FrameRateCeiling) -> Vec<StudioFrameRate> {
         frame_rate_options(ceiling).map(|(rate, _)| *rate).collect()

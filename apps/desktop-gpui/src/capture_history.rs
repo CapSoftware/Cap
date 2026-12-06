@@ -863,18 +863,6 @@ pub fn band_frame(display: Frame) -> Frame {
     }
 }
 
-/// What a drag out of the band is named: the name Save gives the capture.
-fn drag_name(pretty_name: &str) -> String {
-    crate::editor_export::export_file_name(
-        if pretty_name.trim().is_empty() {
-            "Screenshot"
-        } else {
-            pretty_name
-        },
-        "png",
-    )
-}
-
 /// Where named drag copies live; each is kept long enough for a drop.
 fn drag_dir() -> PathBuf {
     std::env::temp_dir().join("cap-recent-drag")
@@ -900,29 +888,41 @@ fn sweep_drag_copies() {
     }
 }
 
-/// Which copy a drag would hand out: the file and when it last changed, so a
-/// later edit gets a fresh copy.
-type DragKey = (PathBuf, Option<SystemTime>);
+/// Which copy a drag would hand out: the file, when it last changed and the
+/// name it goes out under, so a later edit or File name template gets a
+/// fresh copy.
+type DragKey = (PathBuf, Option<SystemTime>, String);
 
-fn drag_key(file: &Path) -> DragKey {
+fn drag_key(bundle: &Path, file: &Path) -> DragKey {
     let modified = std::fs::metadata(file)
         .and_then(|meta| meta.modified())
         .ok();
-    (file.to_path_buf(), modified)
+    (file.to_path_buf(), modified, drag_out_name(bundle, file))
+}
+
+fn drag_out_name(bundle: &Path, file: &Path) -> String {
+    let extension = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("png");
+    crate::screenshot_output::drag_out_file_name(bundle, extension)
 }
 
 /// A screenshot's named copy, made ahead of a drag: a drag hands over a file
 /// under the capture's own name, like a card's, not the library's
 /// `original.png` or `edited.png`. Blocking: copies the image.
 fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
-    let file = item.file()?;
-    let bundle_key = item
-        .bundle
+    named_drag_copy(&item.bundle, &item.file()?)
+}
+
+/// Blocking: copies the image.
+pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
+    let bundle_key = bundle
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let dir = drag_dir().join(bundle_key);
-    let named = dir.join(drag_name(&item.name));
+    let named = dir.join(drag_out_name(bundle, file));
     // Each writer copies to its own file and renames it into place, so the
     // named path only ever holds a whole image, even when a drag and the
     // background copy race.
@@ -930,7 +930,7 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
     let writer = WRITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
     let copied = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::copy(&file, &part))
+        .and_then(|_| std::fs::copy(file, &part))
         .and_then(|_| std::fs::rename(&part, &named));
     if copied.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -1442,7 +1442,7 @@ pub struct HistoryView {
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
-    thumbs: HashMap<PathBuf, Arc<RenderImage>>,
+    thumbs: HashMap<PathBuf, Thumb>,
     decoding: HashSet<PathBuf>,
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
@@ -1599,10 +1599,11 @@ impl HistoryView {
         let Some(file) = item.file() else {
             return;
         };
+        let bundle = item.bundle.clone();
         cx.spawn(async move |this, cx| {
             let key = cx
                 .background_executor()
-                .spawn(async move { drag_key(&file) })
+                .spawn(async move { drag_key(&bundle, &file) })
                 .await;
             let start = this
                 .update(cx, |view, _| {
@@ -1639,7 +1640,7 @@ impl HistoryView {
         if item.kind != Kind::Screenshot {
             return Some(file);
         }
-        let key = drag_key(&file);
+        let key = drag_key(&item.bundle, &file);
         if let Some(copy) = self.drag_copies.get(&key).filter(|copy| copy.is_file()) {
             return Some(copy.clone());
         }
@@ -1685,7 +1686,7 @@ impl HistoryView {
         let image = self
             .selected_item()
             .and_then(|item| item.thumbnail)
-            .and_then(|path| self.thumbs.get(&path).cloned());
+            .and_then(|path| self.thumbs.get(&path).map(|thumb| thumb.full.clone()));
         let display = self.display;
         match image {
             Some(image) => cx.defer(move |cx| open_preview(&display, image, cx)),
@@ -1920,8 +1921,9 @@ impl HistoryView {
             .collect();
         for path in evicted {
             // The preview window holds its own copy on its own atlas.
-            if let Some(image) = self.thumbs.remove(&path) {
-                let _ = window.drop_image(image);
+            if let Some(thumb) = self.thumbs.remove(&path) {
+                let _ = window.drop_image(thumb.full);
+                let _ = window.drop_image(thumb.tile);
             }
         }
 
@@ -2572,7 +2574,7 @@ impl HistoryView {
             .thumbnail
             .as_ref()
             .and_then(|path| self.thumbs.get(path))
-            .cloned();
+            .map(|thumb| thumb.tile.clone());
         let palette = self.palette();
         let surface = Hsla::from(rgba(palette.surface));
         let body = match image {
@@ -3046,7 +3048,15 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
-fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
+/// A capture's decoded image: `full` for the Space preview, and `tile`
+/// already cut to the card's shape, because a cover-fit image draws past a
+/// card it doesn't match (a tall scrolling capture ran over the caption).
+struct Thumb {
+    full: Arc<RenderImage>,
+    tile: Arc<RenderImage>,
+}
+
+fn decode_thumbnail(path: &Path) -> Option<Thumb> {
     let image = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -3058,7 +3068,32 @@ fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
     } else {
         image
     };
-    Some(library::rgba_to_render_image(image.to_rgba8()))
+    let tile = card_tile(&image);
+    Some(Thumb {
+        full: library::rgba_to_render_image(image.to_rgba8()),
+        tile: library::rgba_to_render_image(tile.to_rgba8()),
+    })
+}
+
+/// The part of `image` a card shows, at twice the card's size: the centre,
+/// as a cover fit would show it, except that a capture more than twice as
+/// tall as the card's shape (a scrolling capture) shows its top.
+fn card_tile(image: &image::DynamicImage) -> image::DynamicImage {
+    let (width, height) = (image.width().max(1), image.height().max(1));
+    let card = CARD_W / CARD_H;
+    let (x, y, w, h) = if width as f32 / height as f32 >= card {
+        let w = ((height as f32 * card).round() as u32).clamp(1, width);
+        ((width - w) / 2, 0, w, height)
+    } else {
+        let h = ((width as f32 / card).round() as u32).clamp(1, height);
+        let y = if height > h * 2 { 0 } else { (height - h) / 2 };
+        (0, y, width, h)
+    };
+    image.crop_imm(x, y, w, h).resize_exact(
+        (CARD_W * 2.) as u32,
+        (CARD_H * 2.) as u32,
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 /// The band's native material and its show and hide, which move the whole
@@ -3613,7 +3648,14 @@ mod tests {
         let file = make_drag_copy(&shot).unwrap();
         assert_eq!(
             file.file_name().unwrap().to_string_lossy(),
-            drag_name("Mi TV (Area) 2026-12-04 11.28 PM")
+            crate::screenshot_output::drag_out_file_name(&shot.bundle, "png")
+        );
+        assert!(
+            !file
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("Mi TV")
         );
         assert_ne!(file.file_name().unwrap(), "edited.png");
         assert_eq!(std::fs::read(&file).unwrap(), b"edited");
@@ -3820,7 +3862,7 @@ mod tests {
                 disabled_message(),
                 "Recent Captures is off. Turn it on in Settings.",
             ),
-            (tr::capture_history::keep_history(), "Keep For"),
+            (tr::capture_history::keep_history(), "Keep Captures For"),
             (tr::capture_history::clear_history(), "Clear Recent…"),
             (tr::capture_history::clear_title(), "Clear recent captures?"),
             (
@@ -3885,5 +3927,32 @@ mod tests {
         assert_eq!(tr::capture_history::remove_title(), "Remove from Recent?");
         let labels: Vec<_> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         assert_eq!(labels, ["Off", "1 day", "3 days", "1 week", "1 month"]);
+    }
+
+    #[test]
+    fn card_tiles_fit_the_card_and_show_a_tall_capture_from_the_top() {
+        let tall = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(400, 3000, |_, y| {
+            if y < 200 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 255, 255])
+            }
+        }));
+        let tile = card_tile(&tall).to_rgba8();
+        assert_eq!(
+            tile.dimensions(),
+            ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)
+        );
+        assert_eq!(tile.get_pixel(tile.width() / 2, 4)[0], 255);
+
+        for (width, height) in [(1600, 1000), (370, 260), (1000, 1000), (3000, 40), (1, 1)] {
+            let image = image::DynamicImage::new_rgba8(width, height);
+            let tile = card_tile(&image);
+            assert_eq!(
+                (tile.width(), tile.height()),
+                ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32),
+                "{width}x{height}"
+            );
+        }
     }
 }

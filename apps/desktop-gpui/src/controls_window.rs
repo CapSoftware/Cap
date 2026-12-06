@@ -33,6 +33,9 @@ pub struct ControlsWindow {
     has_microphone: bool,
     #[cfg(target_os = "linux")]
     confirmation_pending: bool,
+    /// Linux: off screen while a screenshot grabs ([`hide_for_capture`]).
+    #[cfg(target_os = "linux")]
+    hidden_for_capture: bool,
     /// Repaints the timer. An inactive window is repainted lazily by the
     /// platform, so the tick both notifies and asks for a frame explicitly.
     _tick: gpui::Task<()>,
@@ -186,6 +189,8 @@ impl ControlsWindow {
             has_microphone,
             #[cfg(target_os = "linux")]
             confirmation_pending: false,
+            #[cfg(target_os = "linux")]
+            hidden_for_capture: false,
             _tick: gpui::Task::ready(()),
             ticking_live: false,
             level_bar,
@@ -1388,7 +1393,11 @@ impl ControlsWindow {
 }
 
 impl Render for ControlsWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        #[cfg(target_os = "linux")]
+        if self.hidden_for_capture {
+            return div().size_full().into_any_element();
+        }
         self.theme.refresh(window, cx, false);
         let issue = self.issue(cx);
 
@@ -1435,6 +1444,253 @@ impl Render for ControlsWindow {
                 this.child(self.render_draw_tools(cx))
             })
             .child(self.render_bar(cx))
+            .into_any_element()
+    }
+}
+
+/// Screenshots leave the recording bar out on every system. macOS and Windows
+/// leave it out of their grabs while it stays on screen; Linux grabs what is on
+/// screen, so there the bar steps off screen for a grab (unmapped on X11, an
+/// empty frame on Wayland) and comes back once the grab has its pixels.
+///
+/// One capture's hold on the bar, from [`hide_for_capture`] to
+/// [`show_after_capture`]. A hold that outlives its time limit has let go
+/// already, and ending it then does nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureHold {
+    #[cfg(target_os = "linux")]
+    id: Option<u64>,
+    /// The bar was on screen: the caller's cue to let a frame land before
+    /// grabbing.
+    pub was_up: bool,
+}
+
+pub fn hide_for_capture(cx: &mut gpui::App) -> CaptureHold {
+    #[cfg(target_os = "linux")]
+    {
+        let (id, was_up) = capture_hold::begin(false, cx);
+        CaptureHold {
+            id: Some(id),
+            was_up,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        CaptureHold::default()
+    }
+}
+
+/// [`hide_for_capture`] for a picker's freeze grab, held until the picker is
+/// up ([`release_picker_hold`]). Returns whether the bar was on screen.
+pub fn hide_for_picker(cx: &mut gpui::App) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        capture_hold::begin(true, cx).1
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
+/// The picker is up, or could not open: its freeze grab is done.
+pub fn release_picker_hold(cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    capture_hold::end_picker(cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+}
+
+/// The grab `hold` made room for has its pixels.
+pub fn show_after_capture(hold: CaptureHold, cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = hold.id {
+        capture_hold::end(id, cx);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (hold, cx);
+}
+
+/// A scrolling capture takes its frames from the screen for as long as its
+/// worker runs, so the bar stays away from its start (`true`) until its last
+/// frame (`false`). Each session's start and end pair up: one whose worker
+/// finishes late leaves a newer session's hold in place.
+pub fn hold_for_scrolling(held: bool, cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    capture_hold::scrolling(held, cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (held, cx);
+}
+
+#[cfg(target_os = "linux")]
+mod capture_hold {
+    use std::time::Duration;
+
+    use gpui::App;
+
+    /// The longest one grab keeps the bar away: the capture ends its hold
+    /// itself; this is only for one that never reports back.
+    const LONGEST: Duration = Duration::from_secs(5);
+
+    #[derive(Default)]
+    struct Holds {
+        holds: Vec<u64>,
+        next: u64,
+        /// The hold a picker's freeze grab took.
+        picker: Option<u64>,
+        /// Scrolling captures whose worker is still taking frames.
+        scrolling: u32,
+    }
+
+    impl gpui::Global for Holds {}
+
+    impl Holds {
+        fn active(&self) -> bool {
+            !self.holds.is_empty() || self.scrolling > 0
+        }
+
+        fn scrolling(&mut self, held: bool) {
+            self.scrolling = if held {
+                self.scrolling + 1
+            } else {
+                self.scrolling.saturating_sub(1)
+            };
+        }
+
+        fn take(&mut self, picker: bool) -> u64 {
+            self.next += 1;
+            self.holds.push(self.next);
+            if picker {
+                self.picker = Some(self.next);
+            }
+            self.next
+        }
+
+        /// Ends `hold`. False when it had ended already.
+        fn end(&mut self, hold: u64) -> bool {
+            let before = self.holds.len();
+            self.holds.retain(|held| *held != hold);
+            if self.picker == Some(hold) {
+                self.picker = None;
+            }
+            self.holds.len() != before
+        }
+    }
+
+    pub(super) fn begin(picker: bool, cx: &mut App) -> (u64, bool) {
+        let hold = cx.default_global::<Holds>().take(picker);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(LONGEST).await;
+            let _ = cx.update(|cx| end(hold, cx));
+        })
+        .detach();
+        (hold, sync(cx))
+    }
+
+    pub(super) fn end_picker(cx: &mut App) {
+        if let Some(hold) = cx.try_global::<Holds>().and_then(|holds| holds.picker) {
+            end(hold, cx);
+        }
+    }
+
+    pub(super) fn end(hold: u64, cx: &mut App) {
+        if cx.has_global::<Holds>() && cx.global_mut::<Holds>().end(hold) {
+            sync(cx);
+        }
+    }
+
+    pub(super) fn scrolling(held: bool, cx: &mut App) {
+        cx.default_global::<Holds>().scrolling(held);
+        sync(cx);
+    }
+
+    /// Takes the bar off screen while any hold is on, and back once none is.
+    /// Returns whether this call took it off screen.
+    fn sync(cx: &mut App) -> bool {
+        let hidden = cx.try_global::<Holds>().is_some_and(Holds::active);
+        let Some(handle) = cx
+            .try_global::<crate::app_windows::AppWindows>()
+            .and_then(|windows| windows.controls)
+        else {
+            return false;
+        };
+        handle
+            .update(cx, |view, window, cx| {
+                if view.hidden_for_capture == hidden {
+                    return false;
+                }
+                view.hidden_for_capture = hidden;
+                if crate::platform::x11_window_id(window).is_some()
+                    && let Err(error) = crate::platform::set_x11_window_visible(window, !hidden)
+                {
+                    tracing::debug!(%error, "recording bar could not leave the screen");
+                }
+                tracing::info!(hidden, "recording bar for a screenshot");
+                cx.notify();
+                hidden
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Holds;
+
+        #[test]
+        fn the_bar_comes_back_once_every_grab_has_its_pixels() {
+            let mut holds = Holds::default();
+            let picker = holds.take(true);
+            let shot = holds.take(false);
+            assert!(holds.active());
+            assert!(holds.end(picker));
+            assert_eq!(holds.picker, None);
+            assert!(holds.active(), "the screenshot still holds the bar");
+            assert!(holds.end(shot));
+            assert!(!holds.active());
+            assert!(!holds.end(shot), "a hold ends once");
+        }
+
+        #[test]
+        fn a_late_end_leaves_a_newer_capture_holding_the_bar() {
+            let mut holds = Holds::default();
+            let first = holds.take(false);
+            // The first capture's time limit lets go of it.
+            assert!(holds.end(first));
+            let second = holds.take(false);
+            // The first capture reports back late: nothing of the second's goes.
+            assert!(!holds.end(first));
+            assert!(holds.active());
+            assert!(holds.end(second));
+            assert!(!holds.active());
+        }
+
+        #[test]
+        fn a_scrolling_capture_holds_the_bar_until_it_ends() {
+            let mut holds = Holds::default();
+            holds.scrolling(true);
+            let shot = holds.take(false);
+            holds.end(shot);
+            assert!(holds.active());
+            holds.scrolling(false);
+            assert!(!holds.active());
+        }
+
+        #[test]
+        fn an_old_scrolling_worker_ending_late_leaves_the_new_session_holding() {
+            let mut holds = Holds::default();
+            holds.scrolling(true);
+            // Done: the panels close; a new session starts before the old
+            // worker has its last frame.
+            holds.scrolling(true);
+            holds.scrolling(false);
+            assert!(holds.active(), "the new session still holds the bar");
+            holds.scrolling(false);
+            assert!(!holds.active());
+            holds.scrolling(false);
+            assert!(!holds.active(), "an extra end does not wrap around");
+        }
     }
 }
 

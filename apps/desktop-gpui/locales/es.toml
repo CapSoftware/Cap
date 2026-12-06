@@ -71,9 +71,8 @@ discord = "Unirse a la comunidad de Discord"
 
 [tray]
 import_media = "Importar contenido…"
-no_recent_items = "No hay grabaciones recientes"
+library = "Biblioteca…"
 open_main_window = "Abrir ventana principal"
-previous = "Grabaciones recientes"
 recording_mode = "Modo de grabación"
 quit = "Salir de Cap"
 record_area = "Grabar área"
@@ -90,8 +89,6 @@ take_screenshot = "Hacer una captura de pantalla"
 tooltip_recording = "Cap - Detener grabación"
 upload_logs = "Subir registros"
 version = "Cap v{version}"
-view_all_recordings = "Ver todas las grabaciones"
-view_all_screenshots = "Ver todas las capturas de pantalla"
 
 [streaming_mode]
 meeting = "Reunión"
@@ -106,6 +103,11 @@ instant = "Instant"
 screenshot = "Captura de pantalla"
 studio = "Studio"
 
+[tray.recent]
+recording = "Grabación"
+row = "{kind} · {when}"
+screenshot = "Captura de pantalla"
+
 [tray.row]
 area = "Área"
 display = "Pantalla"
@@ -114,6 +116,7 @@ window = "Ventana"
 
 [tray.section]
 more = "Más"
+pins = "Fijadas"
 recent = "Recientes"
 record = "Grabar"
 screenshot = "Captura"
@@ -158,6 +161,10 @@ label = "Mostrar siempre el icono en el Dock"
 [settings.general.app.notifications]
 description = "Muestra notificaciones al copiar al portapapeles, guardar archivos y más. Puede que tengas que permitir Cap en los ajustes de notificaciones del sistema."
 label = "Notificaciones del sistema"
+
+[settings.general.app.open_at_login]
+description = "Inicia Cap en segundo plano al iniciar sesión para que tus atajos funcionen al momento."
+label = "Abrir al iniciar sesión"
 
 [settings.general.recording]
 description = "Comportamiento durante la grabación y al detenerla."
@@ -342,7 +349,7 @@ empty_matching = "No hay capturas de pantalla que coincidan"
 import = "Importar imagen"
 load_more = "Cargar más"
 open_folder = "Abrir carpeta"
-save_as = "Guardar como"
+save_as = "Exportar…"
 title = "Capturas de pantalla"
 
 [settings.quality]
@@ -1220,7 +1227,7 @@ no_matching_displays = "No hay pantallas que coincidan"
 no_matching_windows = "No hay ventanas que coincidan"
 no_windows = "No se encontraron ventanas"
 notes = "Notas"
-read_text = "Texto"
+read_text = "Copiar texto"
 scrolling = "Desplazar"
 timer = "Temporizador"
 window = "Ventana"
@@ -4741,6 +4748,12 @@ pin = "Capturas fijadas"
 scrolling = "Captura con desplazamiento"
 
 [shot_entry.shortcuts]
+give_back = "Devolver ⇧⌘3 y ⇧⌘4 a macOS…"
+give_back_confirm = "Devolver"
+give_back_failed_message = "Cap no pudo guardar sus atajos, así que no cambió nada. Inténtalo de nuevo."
+give_back_failed_title = "Cap sigue usando estas teclas"
+give_back_message = "Cap deja de usar ⇧⌘3, ⇧⌘4 y ⇧⌘5. En la ventana que se abre, vuelve a activar los atajos de captura de macOS."
+give_back_title = "¿Devolver las teclas de captura a macOS?"
 no_results = "Ningún atajo coincide."
 not_disabled = "macOS todavía usa ⇧⌘3 y ⇧⌘4. Desactiva sus atajos de captura para usarlos en Cap."
 options_title = "Opciones"
@@ -4777,8 +4790,18 @@ shortcuts = "Desactivar los atajos de captura de macOS"
 
 [shot_entry.onboarding]
 description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de macOS."
+done = "⇧⌘4 ahora selecciona un área y ⇧⌘3 captura toda la pantalla."
+print_screen_description = "Impr Pant abre el selector de área de Cap en lugar de la Herramienta Recortes."
+print_screen_done = "Impr Pant ahora selecciona un área con Cap."
 set_up = "Configurar"
 title = "¿Usar Cap para capturas de pantalla?"
+
+[url_api.notice]
+image = "Otra app abrió una imagen en Cap"
+open_failed = "No se pudo abrir la imagen: {error}"
+opening = "Otra app pidió a Cap que abra «{name}»"
+screenshot = "Otra app hizo una captura de pantalla con Cap"
+settings = "Ajustes"
 
 [url_api.prompt]
 allow = "Permitir"
@@ -4895,7 +4918,7 @@ keys = "Espacio captura ya · Esc cancela"
 display_disconnected = "Pantalla desconectada. Captura de pantalla cancelada."
 
 [capture_overlay.settings]
-capture_title = "Selector"
+capture_title = "Al seleccionar"
 crosshair_title = "Cruz"
 timer_label = "Duración del temporizador"
 timer_value = "{seconds} segundos"
@@ -4924,6 +4947,12 @@ nothing_to_restore_body = "Cap no encontró ninguna captura cerrada recientement
 sign_in_to_upload = "Inicia sesión para subir capturas de pantalla"
 editor_busy = "Espera a que el editor termine y vuelve a intentarlo."
 link_update_failed = "No se pudo actualizar el enlace compartido. Cap lo volverá a intentar."
+change_failed = "No se pudo cambiar la imagen"
+moved_to_trash = "Movido a la Papelera"
+moved_to_recycle_bin = "Movido a la Papelera de reciclaje"
+trash_failed = "No se pudo mover a la Papelera"
+no_recycle_bin = "Esta unidad no tiene Papelera de reciclaje, así que no se eliminó nada."
+undo = "Deshacer"
 
 [screenshot_card.menu]
 close = "Cerrar"
@@ -4931,18 +4960,40 @@ hide = "Ocultar por ahora"
 open_editor = "Editar"
 pin = "Fijar"
 quick_look = "Vista rápida"
-save_as = "Guardar como…"
+save_as = "Exportar…"
 show_in_explorer = "Mostrar en el Explorador"
 show_in_finder = "Mostrar en el Finder"
 show_in_folder = "Mostrar en la carpeta"
 upload = "Obtener enlace"
 extract_text = "Copiar texto"
+turn = "Girar y voltear"
+turn_left = "Girar a la izquierda"
+turn_right = "Girar a la derecha"
+flip_horizontal = "Voltear horizontalmente"
+flip_vertical = "Voltear verticalmente"
+resize = "Cambiar tamaño"
+resize_other = "Otro tamaño…"
+open_with = "Abrir con"
+open_with_choose = "Abrir con…"
+share = "Compartir…"
+email = "Correo"
+print = "Imprimir…"
+move_to_trash = "Mover a la Papelera"
+move_to_recycle_bin = "Eliminar"
+upload_with_options = "Obtener enlace con opciones…"
+
+[screenshot_card.link_options]
+title = "Nuevo enlace"
+name = "Nombre"
+name_placeholder = "Nombre de la captura"
+organization = "Organización"
+default_organization = "Tu predeterminada"
+cancel = "Cancelar"
 
 [screenshot_card.after_capture]
 open = "Cambiar"
 at_least_one = "Elige al menos una."
 copy = "Copiar al portapapeles"
-description = "Decide qué debe pasar después de hacer una captura."
 open_editor = "Abrir el editor"
 pin = "Fijarla"
 save = "Guardar"
@@ -5010,6 +5061,8 @@ first_title = "Tu primera captura de pantalla"
 first_body = "Arrástrala a cualquier app o pasa el puntero para ver más."
 got_it = "Entendido"
 keys_preview = "vista previa"
+keys_copy = "copiar"
+keys_save = "guardar"
 keys_swipe = "desliza hacia abajo para ocultar"
 
 [capture_output]
@@ -5036,7 +5089,7 @@ window_title = "Capturas de ventanas"
 with_wallpaper = "Con fondo de pantalla"
 
 [text_capture]
-overlay_pill = "Texto"
+overlay_pill = "Copiar texto"
 
 [text_capture.link]
 copy = "Copiar"
@@ -5053,7 +5106,7 @@ detect_links_description = "Si el texto es un único enlace, se copia como enlac
 keep_line_breaks = "Mantener los saltos de línea"
 keep_line_breaks_description = "Copia cada línea tal como aparece. Si lo desactivas, las líneas se unen en párrafos."
 language = "Idioma"
-title = "Texto de la pantalla"
+title = "Copiar texto de la pantalla"
 
 [text_capture.shortcuts]
 with_line_breaks = "Copiar texto, mantener líneas"
@@ -5088,7 +5141,7 @@ copy = "Copiar"
 extract_text = "Copiar texto"
 lock = "Clic a través"
 open_annotation_tool = "Editar"
-save = "Guardar como…"
+save = "Exportar…"
 border = "Borde"
 opacity = "Opacidad"
 rounded_corners = "Esquinas redondeadas"
@@ -5118,7 +5171,7 @@ close_all = "Cerrar todas las fijadas"
 hide_pins = "Ocultar fijadas"
 pin_last = "Fijar la última captura"
 show_pins = "Mostrar fijadas"
-unlock_pins = "Desbloquear fijadas"
+unlock_pins = "Desactivar clic a través"
 
 [capture_history]
 all = "Todo"
@@ -5133,7 +5186,7 @@ dont_ask = "No volver a preguntar"
 get_link = "Obtener enlace"
 hours_ago = { one = "hace {count} hora", many = "hace {count} de horas", other = "hace {count} horas" }
 just_now = "Ahora mismo"
-keep_history = "Conservar"
+keep_history = "Conservar capturas durante"
 minutes_ago = { one = "hace {count} minuto", many = "hace {count} de minutos", other = "hace {count} minutos" }
 nothing_to_restore = "Nada todavía. Las nuevas capturas aparecen aquí."
 open_editor = "Editar"
@@ -5165,6 +5218,7 @@ keep_one_week = "1 semana"
 keep_one_month = "1 mes"
 other_title = "Otros"
 reset_warnings = "Volver a mostrar las preguntas «No volver a preguntar»"
+reset_warnings_done = "Listo"
 
 [scrolling_capture]
 menu = "Captura de pantalla con desplazamiento"
@@ -5185,6 +5239,7 @@ grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para gu
 [all_in_one]
 capture = "Capturar"
 help = "Arrastra para un área · haz clic en una ventana · R graba · Esc"
+help_selected = "⏎ captura · arrastra los bordes para ajustar · Esc"
 
 [all_in_one.mode]
 area = "Área"
@@ -5198,12 +5253,12 @@ window = "Ventana"
 [all_in_one.hint]
 area = "Área"
 fullscreen = "Pantalla completa"
-toggle_fullscreen = "Pantalla completa"
+toggle_fullscreen = "Llenar la pantalla"
 with_key = "{action} ({key})"
 not_available = "Aún no disponible"
 record = "Grabar"
 scrolling = "Captura con desplazamiento"
-text_capture = "Copiar texto"
+text_capture = "Copiar texto de la pantalla"
 timer = "Temporizador"
 window = "Ventana"
 
@@ -5245,11 +5300,11 @@ yellow = "Amarillo"
 
 [screenshot_tools.control]
 arrow_style = "Estilo de flecha"
-color = "Color"
 counter_style = "Estilo del contador"
 dim = "Oscurecer"
 intensity = "Intensidad"
 lock_canvas = "Bloquear lienzo"
+more_colors = "Más colores"
 none = "Elige una herramienta o selecciona una forma para cambiar su aspecto."
 points = "{size} pt"
 redact_style = "Estilo de ocultación"
@@ -5366,6 +5421,7 @@ show_more = "Mostrar más"
 copy = "Copiar"
 drag_me = "Arrastrar"
 pin = "Fijar"
+save = "Guardar"
 share = "Compartir"
 upload = "Obtener enlace"
 
@@ -5431,11 +5487,26 @@ title = "Ventana"
 [screenshot_canvas.zoom]
 fit = "Ajustar"
 
+[login_item]
+failed_message = "Tu sistema no lo permitió. Revisa Cap en los elementos de inicio de sesión o de arranque y vuelve a intentarlo en Ajustes, General."
+failed_title = "Cap no puede abrirse al iniciar sesión"
+offer_accept = "Abrir al iniciar sesión"
+offer_cancel = "Ahora no"
+offer_message = "Tus teclas de captura solo funcionan mientras Cap está abierto. Cap puede iniciarse en segundo plano cada vez que inicias sesión. Puedes cambiarlo en Ajustes, General."
+offer_title = "¿Abrir Cap al iniciar sesión?"
+with_keys = "Abrir también Cap al iniciar sesión, para que las teclas funcionen tras reiniciar"
+
 [print_screen]
 accept = "Usar Impr Pant"
 cancel = "Ahora no"
 failed_message = "Cap no pudo cambiar la configuración de Windows. Desactiva la opción de usar la tecla Impr Pant para abrir la captura de pantalla en Configuración, Accesibilidad, Teclado, y vuelve a intentarlo."
 failed_title = "Impr Pant sigue abriendo la Herramienta Recortes"
+give_back = "Devolver Impr Pant a Windows..."
+give_back_confirm = "Devolver"
+give_back_message = "Cap deja de usar Impr Pant y restablece el ajuste de Windows a su valor predeterminado."
+give_back_settings_message = "Cap dejó de usar Impr Pant, pero no pudo cambiar el ajuste de Windows. Vuelve a activarlo en la Configuración de Windows."
+give_back_settings_title = "Windows no recuperó Impr Pant"
+give_back_title = "¿Devolver Impr Pant a Windows?"
 in_use_message = "Otra app ya usa Impr Pant. Cap dejó tus atajos y la configuración de Windows como estaban."
 in_use_title = "Impr Pant ya está en uso"
 message = "Windows abre la Herramienta Recortes al pulsar Impr Pant. Cap puede desactivarlo y usar Impr Pant para el atajo «Captura de un área». Puedes volver a activarlo en la Configuración de Windows."
@@ -5449,6 +5520,13 @@ idle = "Arrastra para un área · haz clic en una ventana"
 [capture_overlay.hints]
 keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
 keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
+
+[capture_overlay.mode]
+timer_label = "Temporizador"
+text_label = "Copiar texto"
+timer_help = "Arrastra para un área · haz clic en una ventana · se captura tras {seconds} s"
+text_help = "Arrastra sobre el texto o haz clic en una ventana para copiar su texto"
+text_keys = "Las flechas mueven 1 pt · Esc cancela"
 
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C copia"
@@ -5476,3 +5554,15 @@ declined = "Los atajos de captura no se aprobaron, así que puede que no funcion
 pending = "Aprueba los atajos de captura de Cap cuando tu escritorio lo pida."
 ready = "Los atajos de captura funcionan en todas las apps. Cámbialos en los ajustes de teclado de tu escritorio."
 unavailable = "Este escritorio no permite que las apps añadan atajos globales, así que puede que los atajos de captura no funcionen en todas las apps."
+
+[pro_link]
+badge = "Pro"
+message = "Obtener enlace sube la captura y copia un enlace que cualquiera puede abrir. Copiar, Guardar, Editar y Fijar siguen siendo gratis."
+not_now = "Ahora no"
+title = "Obtener enlace es parte de Cap Pro"
+tooltip = "Obtener enlace · Pro"
+upgrade = "Mejorar plan"
+
+[screenshot_output.notch_crop]
+label = "Quitar la franja del notch"
+description = "Las capturas de la pantalla omiten la franja negra junto al notch de la cámara cuando una app está a pantalla completa."

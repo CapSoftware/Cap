@@ -12,9 +12,11 @@
 //! What happens after a capture (card, copy, save, upload, editor) is read
 //! from [`settings`].
 
+mod actions;
 pub(crate) mod anim;
 mod hover_keys;
 mod layout;
+mod link_options;
 mod native;
 pub(crate) use native::choose_save_path_in;
 mod preview;
@@ -47,6 +49,8 @@ const DONE_VISIBLE: Duration = Duration::from_millis(700);
 /// How long "Link copied" stays.
 const LINK_VISIBLE: Duration = Duration::from_millis(1500);
 const FAILURE_VISIBLE: Duration = Duration::from_secs(5);
+/// How long "Moved to Trash" and its Undo stay before the card closes.
+const TRASHED_VISIBLE: Duration = Duration::from_secs(5);
 /// Thumbnails are drawn at this many times the largest card width, so they
 /// stay sharp on Retina screens.
 const THUMBNAIL_SCALE: f32 = 2.;
@@ -62,6 +66,8 @@ pub(crate) enum Job {
     Copy,
     Save,
     Upload,
+    Change,
+    Trash,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +95,20 @@ impl CardState {
             Self::Failed(Job::Copy, _) => tr::recordings_overlay::progress::copy_failed(),
             Self::Failed(Job::Save, _) => tr::recordings_overlay::progress::save_failed(),
             Self::Failed(Job::Upload, _) => tr::recordings_overlay::progress::share_failed(),
+            Self::Busy(Job::Change) | Self::Done(Job::Change) => return None,
+            Self::Failed(Job::Change, _) => tr::screenshot_card::change_failed(),
+            Self::Busy(Job::Trash) => return None,
+            Self::Done(Job::Trash) => trashed_title(),
+            Self::Failed(Job::Trash, _) => tr::screenshot_card::trash_failed(),
         })
+    }
+}
+
+fn trashed_title() -> &'static str {
+    if cfg!(windows) {
+        tr::screenshot_card::moved_to_recycle_bin()
+    } else {
+        tr::screenshot_card::moved_to_trash()
     }
 }
 
@@ -122,6 +141,9 @@ pub(crate) struct Card {
     /// can keep the copied image there instead).
     pub link_copied: bool,
     saved_to: Option<PathBuf>,
+    /// The saved file just moved to the Trash and a copy of it, while Undo
+    /// can put it back exactly as it was.
+    trashed: Option<(PathBuf, PathBuf)>,
     pub added: Instant,
     pub swipe_dx: f32,
     pub swipe_dy: f32,
@@ -162,6 +184,12 @@ pub(crate) struct Card {
 impl Card {
     fn thumbnail_dir(&self) -> PathBuf {
         cache_root().join(self.id.to_string())
+    }
+
+    /// Whether After capture or Save wrote the capture to a file. Read while
+    /// drawing, so it does not look at the disk.
+    fn has_saved_file(&self) -> bool {
+        self.saved_to.is_some()
     }
 
     /// The image the card stands for: the edited one once the editor has
@@ -431,7 +459,7 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         if after.upload {
             let keep_image =
                 after.copy && stack.prefs.clipboard_when_both == settings::ClipboardWhenBoth::Image;
-            stack.upload_and_copy(id, !keep_image, cx);
+            stack.upload_and_copy(id, !keep_image, None, cx);
         }
     });
     #[cfg(debug_assertions)]
@@ -675,16 +703,35 @@ async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), S
 
 /// The link for the capture at `bundle`, which shows `shown` unless it has
 /// an edit: see [`share_turn`]. `None` when a newer request for the same
-/// capture took over; that one hands out the link. Every Get link of a
+/// capture took over (that one hands out the link), or when the plan has no
+/// links and the Pro dialog took over. Every Get link of a
 /// screenshot goes through here: the card's, the pin's and the editor's.
 pub(crate) async fn share_link(
     bundle: PathBuf,
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Option<String>, String> {
+    share_link_with(bundle, shown, None, cx).await
+}
+
+/// What the person chose for a new link: its name and organization. A
+/// capture that already has a link keeps it as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinkOptions {
+    pub name: Option<String>,
+    pub organization_id: Option<String>,
+}
+
+/// [`share_link`], with `options` for a link made now.
+pub(crate) async fn share_link_with(
+    bundle: PathBuf,
+    shown: PathBuf,
+    options: Option<LinkOptions>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Option<String>, String> {
     take_open_edits(&bundle, cx).await?;
     let slot = upload_slot(&bundle);
-    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone())).await? {
+    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone(), options)).await? {
         Shared::Link(link) => Ok(Some(link)),
         Shared::Superseded => Ok(None),
         Shared::SignIn => {
@@ -695,13 +742,49 @@ pub(crate) async fn share_link(
             });
             Err(tr::editor::export::sign_in_required().to_string())
         }
+        // The Pro dialog says why; the card or editor just goes back to rest.
         Shared::Upgrade => {
-            cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
-            Err(tr::editor::export::upgrade_message().to_string())
+            cx.update(crate::auth::offer_pro_for_links);
+            Ok(None)
         }
         Shared::Gone | Shared::NoLink => {
             Err("The screenshot's record no longer exists.".to_string())
         }
+    }
+}
+
+/// A new link for `png`, made with the person's chosen name and organization.
+async fn upload_with_options(
+    png: PathBuf,
+    options: LinkOptions,
+    cx: &mut gpui::AsyncApp,
+) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
+    use crate::recordings_overlay::ScreenshotUpload;
+    use crate::upload::ScreenshotShareOutcome;
+    let bytes = cx
+        .background_executor()
+        .spawn(async move { std::fs::read(&png) })
+        .await
+        .map_err(|error| format!("Could not read the screenshot: {error}"))?;
+    let upload = gpui_tokio::Tokio::spawn(cx, async move {
+        crate::upload::upload_named_screenshot(
+            bytes,
+            "image/png",
+            options.organization_id,
+            options.name,
+        )
+        .await
+    });
+    match upload.await {
+        Ok(Ok(Some(ScreenshotShareOutcome::Uploaded(item)))) => Ok(ScreenshotUpload::Uploaded {
+            id: item.id,
+            link: item.link,
+        }),
+        Ok(Ok(Some(ScreenshotShareOutcome::NotAuthenticated))) => Ok(ScreenshotUpload::SignIn),
+        Ok(Ok(Some(ScreenshotShareOutcome::UpgradeRequired))) => Ok(ScreenshotUpload::Upgrade),
+        Ok(Ok(None)) => Ok(ScreenshotUpload::Gone),
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("Upload task failed: {error}")),
     }
 }
 
@@ -783,7 +866,7 @@ trait ShareOps {
     fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String>;
 }
 
-struct AppShare(gpui::AsyncApp);
+struct AppShare(gpui::AsyncApp, Option<LinkOptions>);
 
 impl ShareOps for AppShare {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
@@ -809,7 +892,13 @@ impl ShareOps for AppShare {
         update: bool,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
         let mut cx = self.0.clone();
-        crate::recordings_overlay::upload_screenshot_file(image, video_id, update, &mut cx).await
+        match (&self.1, &video_id) {
+            (Some(options), None) => upload_with_options(image, options.clone(), &mut cx).await,
+            _ => {
+                crate::recordings_overlay::upload_screenshot_file(image, video_id, update, &mut cx)
+                    .await
+            }
+        }
     }
 
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
@@ -1086,7 +1175,7 @@ fn update_shared_link(png: &Path, cx: &mut App) {
                 .and_then(|model| model.update(cx, |stack, cx| stack.begin_link_update(&png, cx)))
         });
         let slot = upload_slot(&bundle);
-        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone())).await;
+        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone(), None)).await;
         match &result {
             Ok(LinkUpdate::Updated) => tracing::info!("screenshot share link updated to the edit"),
             Ok(LinkUpdate::Gone) => tracing::info!("screenshot share link was deleted on the web"),
@@ -1783,6 +1872,13 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
             if let Some(window) = window {
                 window
                     .update(cx, |view, window, cx| view.save(card, false, window, cx))
+                    .ok();
+            }
+        }
+        Key::LinkOptions => {
+            if let Some(window) = window {
+                window
+                    .update(cx, |view, window, cx| view.link_options(card, window, cx))
                     .ok();
             }
         }
@@ -2841,6 +2937,7 @@ impl Stack {
                 state: CardState::Idle,
                 link_copied: true,
                 saved_to: None,
+                trashed: None,
                 added: Instant::now(),
                 swipe_dx: 0.,
                 swipe_dy: 0.,
@@ -2884,12 +2981,13 @@ impl Stack {
             0 => card.thumbnail_dir(),
             edits => card.thumbnail_dir().join(format!("edit-{edits}")),
         };
-        let stem = card.stem.clone();
+        let bundle = card.bundle.clone();
         // Sized to the card as it is now; a bigger card size makes new ones.
         let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
-        let task = cx
-            .background_executor()
-            .spawn(async move { write_thumbnails(&png, &dir, &stem, width) });
+        let task = cx.background_executor().spawn(async move {
+            let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
+            write_thumbnails(&png, &dir, &drag_name, width)
+        });
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |stack, cx| {
@@ -3221,6 +3319,7 @@ impl Stack {
         let visible = card.visible;
         let linger = match &state {
             CardState::Done(Job::Upload) => Some(LINK_VISIBLE),
+            CardState::Done(Job::Trash) => Some(TRASHED_VISIBLE),
             CardState::Done(_) => Some(DONE_VISIBLE),
             CardState::Failed(..) => Some(FAILURE_VISIBLE),
             _ => None,
@@ -3310,7 +3409,14 @@ impl Stack {
         true
     }
 
-    fn finish(&mut self, id: u64, job: Job, result: Result<(), String>, then: Then, cx: &mut Context<Self>) {
+    fn finish(
+        &mut self,
+        id: u64,
+        job: Job,
+        result: Result<(), String>,
+        then: Then,
+        cx: &mut Context<Self>,
+    ) {
         let visible = match self.card_mut(id) {
             Some(card) => {
                 card.job = None;
@@ -3375,7 +3481,9 @@ impl Stack {
                     card_message(crate::recordings_overlay::failure_message(
                         match job {
                             Job::Upload => crate::recordings_overlay::ActionKind::Share,
-                            Job::Save => crate::recordings_overlay::ActionKind::Save,
+                            Job::Save | Job::Change | Job::Trash => {
+                                crate::recordings_overlay::ActionKind::Save
+                            }
                             Job::Copy => crate::recordings_overlay::ActionKind::Copy,
                         },
                         error,
@@ -3586,13 +3694,44 @@ impl Stack {
     }
 
     pub fn upload(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.upload_and_copy(id, true, cx);
+        self.upload_and_copy(id, true, None, cx);
+    }
+
+    /// Get link with the name and organization chosen in its options. Only
+    /// ever from the person's own click or key.
+    pub fn upload_with(&mut self, id: u64, options: LinkOptions, cx: &mut Context<Self>) {
+        self.upload_and_copy(id, true, Some(options), cx);
+    }
+
+    /// Whether the capture already has a link, which keeps its name.
+    pub fn has_link(&self, id: u64) -> bool {
+        self.card(id).is_some_and(|card| {
+            RecordingMeta::load_for_project(&card.bundle)
+                .ok()
+                .and_then(|meta| meta.sharing)
+                .is_some()
+        })
+    }
+
+    /// The name Save would give the capture, to start its link's name from.
+    pub fn link_name(&self, id: u64) -> Option<String> {
+        let card = self.card(id)?;
+        Some(crate::screenshot_output::template_stem(
+            &crate::screenshot_output::OutputSettings::load(),
+            &crate::screenshot_output::CaptureInfo::load(&card.bundle),
+        ))
     }
 
     /// Uploads the card, and copies the link when `copy_link`. Only an
     /// after-capture upload that runs next to an after-capture Copy may
     /// leave the clipboard alone (the Clipboard setting).
-    fn upload_and_copy(&mut self, id: u64, copy_link: bool, cx: &mut Context<Self>) {
+    fn upload_and_copy(
+        &mut self,
+        id: u64,
+        copy_link: bool,
+        options: Option<LinkOptions>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_start(id) {
             return;
         }
@@ -3613,7 +3752,7 @@ impl Stack {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let (result, then) = match share_link(bundle, shown, cx).await {
+            let (result, then) = match share_link_with(bundle, shown, options, cx).await {
                 Ok(Some(link)) => {
                     if copy_link {
                         cx.update(|cx| {
@@ -3781,6 +3920,214 @@ impl Stack {
         }
     }
 
+    /// The file After capture or Save wrote, while it is still there.
+    pub fn saved_file(&self, id: u64) -> Option<PathBuf> {
+        self.card(id)?
+            .saved_to
+            .clone()
+            .filter(|path| path.is_file())
+    }
+
+    /// The saved file can go to the Trash or Recycle Bin from the card.
+    pub fn can_trash(&self, id: u64) -> bool {
+        self.saved_file(id)
+            .is_some_and(|path| actions::can_trash(&path))
+    }
+
+    /// Whether an editor is open on the card's capture, which then owns its
+    /// turns and sizes.
+    pub fn editing(&self, id: u64, cx: &App) -> bool {
+        self.card(id)
+            .is_some_and(|card| crate::app_windows::screenshot_editor_open(&card.bundle, cx))
+    }
+
+    /// Turns, flips or resizes the capture: the card, the saved file, a pin
+    /// and Recent Captures all show the result, and the editor opens on it.
+    pub fn change(
+        &mut self,
+        id: u64,
+        change: crate::screenshot_canvas::turn::Change,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing(id, cx) || !self.begin(id, Job::Change, cx) {
+            return;
+        }
+        let Some((bundle, png, saved)) = self
+            .card(id)
+            .map(|card| (card.bundle.clone(), card.png.clone(), self.saved_file(id)))
+        else {
+            return;
+        };
+        let task = gpui_tokio::Tokio::spawn_result(cx, {
+            let bundle = bundle.clone();
+            async move {
+                crate::screenshot_canvas::turn::change_capture(bundle, change)
+                    .await
+                    .map_err(anyhow::Error::msg)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let changed = task.await;
+            match changed {
+                Ok(edited) => {
+                    cx.update(|cx| crate::screenshot_wiring::editor_done(&png, &edited, cx));
+                    let rewrite = saved.map(|file| {
+                        cx.update(|cx| {
+                            crate::screenshot_output::rewrite_saved_file(bundle, file.clone(), cx)
+                        })
+                    });
+                    let rewritten = match rewrite {
+                        Some(task) => Some(task.await),
+                        None => None,
+                    };
+                    this.update(cx, |stack, cx| {
+                        let failed = match rewritten {
+                            Some(Ok(file)) => {
+                                if let Some(card) = stack.card_mut(id) {
+                                    card.saved_to = Some(file);
+                                }
+                                None
+                            }
+                            Some(Err(error)) => {
+                                tracing::error!(
+                                    error,
+                                    "rewriting the saved file after a change failed"
+                                );
+                                Some(error)
+                            }
+                            None => None,
+                        };
+                        match failed {
+                            Some(error) => {
+                                let state = CardState::Failed(Job::Save, card_message(error));
+                                stack.set_state(id, state, Then::Stay, cx);
+                            }
+                            None => {
+                                if let Some(card) = stack.card_mut(id) {
+                                    card.state = CardState::Idle;
+                                }
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                }
+                Err(error) => {
+                    tracing::error!(%error, ?change, "changing the screenshot failed");
+                    this.update(cx, |stack, cx| {
+                        let state = CardState::Failed(Job::Change, card_message(error.to_string()));
+                        stack.set_state(id, state, Then::Stay, cx);
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Moves the saved file to the Trash or Recycle Bin. The capture stays in
+    /// the library; the card says so with Undo for a moment, then closes.
+    pub fn trash(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.saved_file(id) else {
+            return;
+        };
+        if !self.begin(id, Job::Trash, cx) {
+            return;
+        }
+        static TRASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let backup = cache_root().join("trashed").join(format!(
+            "{id}-{}",
+            TRASHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let task = cx.background_executor().spawn({
+            let (file, backup) = (file.clone(), backup.clone());
+            async move {
+                let copy = backup.join(file.file_name().unwrap_or_default());
+                std::fs::create_dir_all(&backup)
+                    .and_then(|()| std::fs::copy(&file, &copy))
+                    .map_err(|error| error.to_string())?;
+                actions::move_to_trash(&file).inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&backup);
+                })?;
+                Ok::<_, String>(copy)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let moved = task.await;
+            this.update(cx, |stack, cx| match moved {
+                Ok(copy) => {
+                    tracing::info!("screenshot card moved its saved file to the trash");
+                    if let Some(card) = stack.card_mut(id) {
+                        card.saved_to = None;
+                        card.trashed = Some((file, copy));
+                    }
+                    stack.set_state(id, CardState::Done(Job::Trash), Then::Close, cx);
+                    // Undo goes with the card; the copy goes a little after.
+                    remove_later_after(backup, TRASHED_VISIBLE * 2, cx.background_executor());
+                }
+                Err(error) => {
+                    tracing::error!(error, "moving the saved screenshot to the trash failed");
+                    let state = CardState::Failed(Job::Trash, card_message(error));
+                    stack.set_state(id, state, Then::Stay, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Undo of [`Self::trash`]: the same file comes back where it was, and
+    /// the card stays.
+    pub fn undo_trash(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((file, copy)) = self.card_mut(id).and_then(|card| {
+            let trashed = card.trashed.take()?;
+            // Cancels the close that was waiting.
+            card.settle = None;
+            card.state = CardState::Busy(Job::Save);
+            Some(trashed)
+        }) else {
+            return;
+        };
+        cx.notify();
+        let written = cx.background_executor().spawn(async move {
+            if !file.exists() {
+                std::fs::copy(&copy, &file)
+                    .map_err(|error| format!("Could not put back {}: {error}", file.display()))?;
+            }
+            Ok::<_, String>(file)
+        });
+        cx.spawn(async move |this, cx| {
+            let written = written.await;
+            this.update(cx, |stack, cx| match written {
+                Ok(file) => {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.saved_to = Some(file);
+                        card.state = CardState::Idle;
+                    }
+                    cx.notify();
+                }
+                Err(error) => {
+                    let state = CardState::Failed(Job::Save, card_message(error));
+                    stack.set_state(id, state, Then::Stay, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The file handed to another app, email, print or share: the saved
+    /// file, else the copy a drag would hand over (named like a save), else
+    /// the capture itself.
+    pub fn hand_off(&self, id: u64) -> Option<PathBuf> {
+        let card = self.card(id)?;
+        Some(
+            self.saved_file(id)
+                .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
+                .unwrap_or_else(|| card.content().to_path_buf()),
+        )
+    }
+
     /// Pins the capture above other windows; the card stays.
     pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) {
@@ -3839,6 +4186,8 @@ impl Stack {
             Key::Copy => self.copy(id, false, cx),
             Key::Annotate => self.annotate(id, cx),
             Key::Upload => self.upload(id, cx),
+            // Needs a window for its options; see `hotkey_event`.
+            Key::LinkOptions => {}
             Key::Close => self.close(id, cx),
             Key::QuickLook => self.toggle_preview(id, cx),
             // Needs a window for "ask"; see `hotkey_pressed`.
@@ -3886,9 +4235,21 @@ impl Stack {
         .detach();
     }
 
-    pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
+    pub fn drag_file(&mut self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
         const DRAG_WIDTH: f64 = 130.;
-        let card = self.card(id)?;
+        let card = self.card_mut(id)?;
+        // The name follows the File name template as it is now: a copy made
+        // before a change to it is renamed, not copied again.
+        if let Some(made) = card.drag_file.clone().filter(|file| file.exists()) {
+            let named = made.with_file_name(crate::screenshot_output::drag_out_file_name(
+                &card.bundle,
+                "png",
+            ));
+            if named != made && std::fs::rename(&made, &named).is_ok() {
+                card.drag_file = Some(named);
+            }
+        }
+        let card = &*card;
         let file = card
             .drag_file
             .clone()
@@ -4095,10 +4456,15 @@ struct Thumbnails {
     aspect: f32,
 }
 
-/// A small sharp copy and a blurred one for the hover state, and a hard link
-/// (or copy) of the capture under its own name, which is what a drag hands
-/// to other apps instead of `original.png`.
-fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Thumbnails, String> {
+/// A small sharp copy and a blurred one for the hover state, and a copy of
+/// the capture as `drag_name` (the name Save would give it), which is what a
+/// drag hands to other apps instead of `original.png`.
+fn write_thumbnails(
+    png: &Path,
+    dir: &Path,
+    drag_name: &str,
+    width: u32,
+) -> Result<Thumbnails, String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let image = image::open(png).map_err(|error| error.to_string())?;
     let aspect = image.width() as f32 / image.height().max(1) as f32;
@@ -4114,7 +4480,7 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
         .map_err(|error| error.to_string())?;
     let drag_dir = dir.join("file");
     std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
-    let drag_file = drag_dir.join(format!("{stem}.png"));
+    let drag_file = drag_dir.join(drag_name);
     // A copy, not a link: an app that edits the dropped file in place must
     // not change the capture Cap keeps. On APFS the copy is a clone.
     if !drag_file.exists() {
@@ -4161,6 +4527,16 @@ const THUMBNAILS_LINGER: Duration = Duration::from_secs(60);
 fn forget_thumbnails(card: &Card, cx: &mut App) {
     evict_images(card_images(card), cx);
     remove_later(card.thumbnail_dir(), cx.background_executor());
+}
+
+fn remove_later_after(dir: PathBuf, after: Duration, executor: &gpui::BackgroundExecutor) {
+    let timer = executor.timer(after);
+    executor
+        .spawn(async move {
+            timer.await;
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .detach();
 }
 
 fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {
@@ -4275,7 +4651,8 @@ mod thumbnail_tests {
             .save(&png)
             .unwrap();
         let width = (settings::SIZE_STEPS[2] * THUMBNAIL_SCALE) as u32;
-        let made = write_thumbnails(&png, &root.join("thumbs"), "Capture", width).unwrap();
+        let made = write_thumbnails(&png, &root.join("thumbs"), "Capture.png", width).unwrap();
+        assert!(made.drag_file.ends_with("file/Capture.png"));
         assert!(made.sharp.ends_with(format!("sharp-{width}.png")));
         assert!(made.blurred.ends_with(format!("blurred-{width}.png")));
         let sharp = image::open(&made.sharp).unwrap();

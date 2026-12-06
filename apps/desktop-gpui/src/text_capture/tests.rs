@@ -672,7 +672,7 @@ fn the_toast_sits_by_the_selection_and_stays_on_screen() {
 fn english_strings_read_as_written() {
     use crate::i18n::tr::text_capture as t;
     for (actual, expected) in [
-        (t::overlay_pill(), "Text"),
+        (t::overlay_pill(), "Copy Text"),
         (t::link::title(), "Found a link"),
         (t::link::open(), "Open"),
         (t::link::copy(), "Copy"),
@@ -694,7 +694,7 @@ fn english_strings_read_as_written() {
             t::toast::initializing(),
             "Getting text recognition ready. This happens after an install or macOS update.",
         ),
-        (t::settings::title(), "Text from screen"),
+        (t::settings::title(), "Copy text from screen"),
         (
             t::settings::description(),
             "How Copy Text from Screen reads a selection. Recognition runs on this device.",

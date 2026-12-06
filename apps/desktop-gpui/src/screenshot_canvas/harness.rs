@@ -252,7 +252,7 @@ impl ScreenshotEditorWindow {
                 .spawn(async move {
                     let _ = std::fs::create_dir_all(&dir);
                     let path = super::output::unique_path(&dir, &name, format.extension());
-                    match super::output::write_image(&image, format, &path) {
+                    match super::output::write_image(&image, format, &path, &Default::default()) {
                         Ok(()) => tracing::info!(path = %path.display(), "canvas harness saved"),
                         Err(error) => tracing::error!("canvas harness save failed: {error}"),
                     }

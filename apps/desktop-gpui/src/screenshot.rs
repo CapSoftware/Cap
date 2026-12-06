@@ -209,7 +209,8 @@ fn capture_without_overlays(
     picker_held: bool,
     cx: &mut App,
 ) {
-    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx);
+    let bar_hold = crate::controls_window::hide_for_capture(cx);
+    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx) | bar_hold.was_up;
     #[cfg(target_os = "linux")]
     let (settle, held_picker) = if picker_held {
         // It has drawn its empty frame already; the pause stays for what
@@ -256,6 +257,10 @@ fn capture_without_overlays(
         .zip(crate::capture_overlay::cursor::target_frame(&target));
     let frozen = options.frozen.clone();
     let finish = options.clone();
+    let notch = window_shot
+        .is_none()
+        .then(|| crate::notch_crop::band_for(&target))
+        .flatten();
     let icons_hiding = crate::desktop_icons::begin_capture(cx);
     // The settle is for a live grab only: pixels cut from the frozen frame
     // were taken before anything here was on screen.
@@ -275,7 +280,7 @@ fn capture_without_overlays(
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let png = capture_and_write(target, frozen, cursor, window_shot).await?;
+        let png = capture_and_write(target, frozen, cursor, window_shot, notch).await?;
         if shutter_on_capture {
             crate::screenshot_output::play_screenshot_sound(
                 crate::screenshot_output::ScreenshotSound::Shutter,
@@ -291,12 +296,18 @@ fn capture_without_overlays(
             options: finish,
             ends_icon_capture: true,
             held_picker,
+            bar_hold,
         },
         cx,
     );
 }
 
-pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
+pub(crate) fn save_captured(
+    image: image::DynamicImage,
+    target: ScreenCaptureTarget,
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    cx: &mut App,
+) {
     let automation_target = crate::automation::screenshot_target(&target);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         crate::screenshot_output::play_screenshot_sound(
@@ -309,10 +320,11 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
         task,
         automation_target,
         Finish {
-            after: None,
+            after,
             options: CaptureOptions::default(),
             ends_icon_capture: false,
             held_picker: Vec::new(),
+            bar_hold: Default::default(),
         },
         cx,
     );
@@ -326,6 +338,8 @@ struct Finish {
     ends_icon_capture: bool,
     /// Wayland: the emptied picker windows kept up until the copy is written.
     held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
+    /// Linux: the recording bar, off screen until the grab has its pixels.
+    bar_hold: crate::controls_window::CaptureHold,
 }
 
 fn deliver(
@@ -334,8 +348,11 @@ fn deliver(
     finish: Finish,
     cx: &mut App,
 ) {
+    let bar_hold = finish.bar_hold;
     cx.spawn(async move |cx| {
-        let captured = match task.await {
+        let captured = task.await;
+        cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
+        let captured = match captured {
             Ok(png) => {
                 tracing::info!(path = %png.display(), "screenshot captured");
                 Some(png)
@@ -367,6 +384,7 @@ fn deliver(
                 options,
                 ends_icon_capture,
                 held_picker,
+                ..
             } = finish;
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
@@ -431,6 +449,7 @@ async fn capture_and_write(
     frozen: Option<FrozenCrop>,
     cursor: Option<(crate::capture_overlay::cursor::CursorShot, ((f64, f64), f64))>,
     window_shot: Option<WindowShotPlan>,
+    notch: Option<crate::notch_crop::Band>,
 ) -> anyhow::Result<PathBuf> {
     let (image, bare_window) = match (window_shot, frozen) {
         // The desktop clicked in the window picker: the wallpaper and icons,
@@ -483,6 +502,9 @@ async fn capture_and_write(
             None,
         ),
     };
+    // Read before the pointer is drawn in, so a pointer over the strip
+    // does not keep it.
+    let notch_rows = crate::notch_crop::rows_to_crop(&image, notch);
     let image = match cursor {
         Some((shot, (origin, points_wide))) if points_wide > 0. => {
             let scale = image.width() as f64 / points_wide;
@@ -490,6 +512,7 @@ async fn capture_and_write(
         }
         _ => image,
     };
+    let image = crate::notch_crop::crop(image, notch_rows);
 
     let capture_info = crate::screenshot_output::capture_info(&target);
     write_bundle(&target, image, capture_info, bare_window).await
@@ -566,7 +589,8 @@ async fn write_bundle(
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;
 
-    write_image_and_sidecar(&bundle, image, bare_window).await
+    let meta = crate::screenshot_output::capture_meta(&capture_info);
+    write_image_and_sidecar(&bundle, image, bare_window, meta).await
 }
 
 /// Writes the screenshot and, for a window capture, the bare window beside
@@ -577,13 +601,14 @@ async fn write_image_and_sidecar(
     bundle: &std::path::Path,
     image: image::DynamicImage,
     bare_window: Option<crate::window_shot::Sidecar>,
+    meta: cap_gpui_kernels::image_meta::ImageMeta,
 ) -> anyhow::Result<PathBuf> {
     let sidecar = bare_window.map(|sidecar| {
         let bundle = bundle.to_path_buf();
         tokio::task::spawn_blocking(move || crate::window_shot::write_sidecar(&bundle, sidecar))
     });
     let png = bundle.join("original.png");
-    write_png(png.clone(), image).await?;
+    write_png(png.clone(), image, meta).await?;
     if let Some(sidecar) = sidecar {
         match sidecar.await {
             Ok(Some(wallpaper)) => {
@@ -599,7 +624,11 @@ async fn write_image_and_sidecar(
 /// The Tauri encode settings (`recording.rs:2987-3016`): RGB stays RGB, a
 /// capture past 8MP trades compression for speed, adaptive filtering either
 /// way. Blocking work, so off the runtime workers.
-async fn write_png(path: PathBuf, image: image::DynamicImage) -> anyhow::Result<()> {
+async fn write_png(
+    path: PathBuf,
+    image: image::DynamicImage,
+    meta: cap_gpui_kernels::image_meta::ImageMeta,
+) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
         let width = image.width();
         let height = image.height();
@@ -616,8 +645,11 @@ async fn write_png(path: PathBuf, image: image::DynamicImage) -> anyhow::Result<
 
         let file =
             std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        cap_gpui_kernels::codec::write_png_file(
-            file,
+        cap_gpui_kernels::codec::write_png(
+            cap_gpui_kernels::image_meta::PngChunkWriter::new(
+                std::io::BufWriter::new(file),
+                cap_gpui_kernels::image_meta::png_chunks(&meta),
+            ),
             &data,
             width,
             height,
@@ -658,7 +690,7 @@ mod write_tests {
             meta: placement.clone(),
             wallpaper: None,
         };
-        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar))
+        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar), Default::default())
             .await
             .unwrap();
 

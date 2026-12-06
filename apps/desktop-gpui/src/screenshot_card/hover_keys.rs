@@ -1,5 +1,5 @@
-//! The card's keys (⌘C, ⌘S, ⌘E, ⌘U, ⌘W and Space; Ctrl on Windows and
-//! Linux) work only while the pointer is over a card. The card never takes
+//! The card's keys (⌘C, ⌘S, ⌘E, ⌘U, ⌥⌘U, ⌘W and Space; Ctrl on Windows
+//! and Linux) work only while the pointer is over a card. The card never takes
 //! the keyboard, so the keys are held as system shortcuts for exactly that
 //! long: registered when the pointer enters a card, released when it leaves.
 //! The app the person is typing in gets them back the moment it does.
@@ -15,16 +15,19 @@ pub enum Key {
     Save,
     Annotate,
     Upload,
+    /// Get link with a name and organization chosen first.
+    LinkOptions,
     Close,
     QuickLook,
 }
 
 impl Key {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Copy,
         Self::Save,
         Self::Annotate,
         Self::Upload,
+        Self::LinkOptions,
         Self::Close,
         Self::QuickLook,
     ];
@@ -34,7 +37,7 @@ impl Key {
             Self::Copy => Code::KeyC,
             Self::Save => Code::KeyS,
             Self::Annotate => Code::KeyE,
-            Self::Upload => Code::KeyU,
+            Self::Upload | Self::LinkOptions => Code::KeyU,
             Self::Close => Code::KeyW,
             Self::QuickLook => Code::Space,
         }
@@ -48,6 +51,7 @@ impl Key {
         };
         match self {
             Self::QuickLook => HotKey::new(None, self.code()),
+            Self::LinkOptions => HotKey::new(Some(modifier | Modifiers::ALT), self.code()),
             _ => HotKey::new(Some(modifier), self.code()),
         }
     }
@@ -64,11 +68,13 @@ impl Key {
             (Self::Save, "cmd") => &["cmd", "S"],
             (Self::Annotate, "cmd") => &["cmd", "E"],
             (Self::Upload, "cmd") => &["cmd", "U"],
+            (Self::LinkOptions, "cmd") => &["alt", "cmd", "U"],
             (Self::Close, "cmd") => &["cmd", "W"],
             (Self::Copy, _) => &["ctrl", "C"],
             (Self::Save, _) => &["ctrl", "S"],
             (Self::Annotate, _) => &["ctrl", "E"],
             (Self::Upload, _) => &["ctrl", "U"],
+            (Self::LinkOptions, _) => &["ctrl", "alt", "U"],
             (Self::Close, _) => &["ctrl", "W"],
             (Self::QuickLook, _) => &["Space"],
         }

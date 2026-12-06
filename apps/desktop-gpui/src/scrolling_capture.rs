@@ -87,6 +87,7 @@ static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
 static FADE_CLOCK: Mutex<Option<FadeClock>> = Mutex::new(None);
 /// Set while a started session's dim replaces the picker's.
 static HANDING_OFF: AtomicBool = AtomicBool::new(false);
+static FROM_LINK: AtomicBool = AtomicBool::new(false);
 
 /// Linux needs panels the mouse goes through and a region the backdrop
 /// leaves open: X11 shapes, or on Wayland input regions, with the panels
@@ -145,6 +146,7 @@ enum FadeClock {
 }
 
 fn choose_area(cx: &mut App) {
+    FROM_LINK.store(false, Ordering::Release);
     tracing::info!("scrolling capture: choose the area");
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
     PICKER_ARMED.store(true, Ordering::Release);
@@ -220,7 +222,27 @@ fn target_scale(cx: &mut App) -> f64 {
 }
 
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
+    FROM_LINK.store(false, Ordering::Release);
     begin_in(target, Phase::Capturing, cx);
+}
+
+pub fn begin_for_link(target: ScreenCaptureTarget, start_now: bool, cx: &mut App) {
+    if !supported() {
+        tracing::info!("scrolling capture is not available on this platform");
+        return;
+    }
+    let phase = if start_now {
+        Phase::Capturing
+    } else {
+        Phase::Ready
+    };
+    let running = cx.has_global::<SessionWindows>();
+    begin_in(target, phase, cx);
+    // A capture already running refused this request and keeps its own
+    // choice.
+    if !running {
+        FROM_LINK.store(cx.has_global::<SessionWindows>(), Ordering::Release);
+    }
 }
 
 fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
@@ -252,6 +274,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             open(region, target, phase, first, cx);
             if cx.has_global::<SessionWindows>() {
                 hold_desktop_icons(cx);
+                crate::controls_window::hold_for_scrolling(true, cx);
             }
             if !cx.has_global::<SessionWindows>() {
                 HANDING_OFF.store(false, Ordering::Release);
@@ -2434,7 +2457,9 @@ fn cancel(cx: &mut App) {
     let Some(session) = close_windows(cx) else {
         return;
     };
+    FROM_LINK.store(false, Ordering::Release);
     release_desktop_icons(cx);
+    crate::controls_window::hold_for_scrolling(false, cx);
     session.update(cx, |session, _| {
         session.shared.stop.store(true, Ordering::Release);
         session.worker.take();
@@ -2483,9 +2508,19 @@ fn done(cx: &mut App) {
             close_windows(cx);
         });
         let image = task.await;
-        cx.update(|cx| release_desktop_icons(cx));
+        cx.update(|cx| {
+            release_desktop_icons(cx);
+            crate::controls_window::hold_for_scrolling(false, cx);
+        });
         cx.update(|cx| match image {
-            Some(image) => crate::screenshot::save_captured(image, target, cx),
+            Some(image) => crate::screenshot::save_captured(
+                image,
+                target,
+                FROM_LINK
+                    .swap(false, Ordering::AcqRel)
+                    .then_some(crate::screenshot_entry::AfterCapture::Link(None)),
+                cx,
+            ),
             None => {
                 tracing::error!("scrolling capture produced no image");
                 app_windows::screenshot_finished(
