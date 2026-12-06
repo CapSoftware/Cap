@@ -104,10 +104,7 @@ pub fn open(
             is_minimizable: false,
             ..Default::default()
         },
-        move |window, cx| {
-            crate::theme::bind_window(window, cx);
-            cx.new(|cx| LinkOptionsView::new(request, Box::new(done), window, cx))
-        },
+        move |window, cx| cx.new(|cx| LinkOptionsView::new(request, Box::new(done), window, cx)),
     );
     match opened {
         Ok(handle) => {
@@ -136,6 +133,7 @@ pub struct LinkOptionsView {
 
 impl LinkOptionsView {
     fn new(request: Request, done: Done, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::theme::bind_window(window, cx);
         let theme = Theme::for_window(window, cx, false);
         let name = cx.new(|cx| {
             let mut state = ui::TextInputState::single_line(window, cx);
