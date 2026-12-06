@@ -9,6 +9,8 @@ mod settings_section;
 mod sound;
 mod toast;
 
+pub use toast::LinkNotice;
+
 #[cfg(target_os = "macos")]
 mod child;
 #[cfg(target_os = "macos")]
@@ -835,4 +837,12 @@ fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     {
         a.to_lowercase().cmp(&b.to_lowercase())
     }
+}
+
+/// Says, in Cap's own bubble, that another app used Cap through a link: a
+/// screenshot it started was taken, or an image it named was opened. Never
+/// in a screenshot, and shown after the capture, so it costs the capture
+/// nothing.
+pub fn show_link_notice(notice: LinkNotice, cx: &mut App) {
+    toast::show(toast::Kind::Link(notice), None, cx);
 }

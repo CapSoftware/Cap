@@ -648,6 +648,9 @@ pub fn run_for_link(
 }
 
 pub fn after_capture_extras(after: AfterCapture, png: &Path, cx: &mut App) {
+    if let AfterCapture::Link(_) = after {
+        crate::text_capture::show_link_notice(crate::text_capture::LinkNotice::Screenshot, cx);
+    }
     if after.pins()
         && let Some(pin) = pin_capture(cx)
     {

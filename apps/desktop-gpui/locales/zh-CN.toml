@@ -4780,6 +4780,11 @@ description = "用 ⇧⌘3 和 ⇧⌘4 进行 Cap 截图，代替 macOS 自带�
 set_up = "设置"
 title = "使用 Cap 截图吗？"
 
+[url_api.notice]
+image = "另一个应用在 Cap 中打开了图片"
+screenshot = "另一个应用用 Cap 截取了屏幕"
+settings = "设置"
+
 [url_api.prompt]
 allow = "允许"
 deny = "不允许"

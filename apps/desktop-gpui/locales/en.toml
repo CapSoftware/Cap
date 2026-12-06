@@ -4782,6 +4782,11 @@ description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS 
 set_up = { text = "Set up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
 title = "Use Cap for screenshots?"
 
+[url_api.notice]
+image = { text = "Another app opened an image in Cap", context = "Short notice after a cap-desktop:// link from another app opened an image file in Cap." }
+screenshot = { text = "Another app took a screenshot with Cap", context = "Short notice after a cap-desktop:// link from another app took a screenshot." }
+settings = { text = "Settings", context = "Button on that notice: opens the setting that lets other apps control Cap." }
+
 [url_api.prompt]
 allow = "Allow"
 deny = "Don't Allow"

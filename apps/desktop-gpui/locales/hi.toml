@@ -4780,6 +4780,11 @@ description = "macOS के बजाय Cap स्क्रीनशॉट क�
 set_up = "सेट अप करें"
 title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
 
+[url_api.notice]
+image = "किसी दूसरे ऐप ने Cap में एक इमेज खोली"
+screenshot = "किसी दूसरे ऐप ने Cap से स्क्रीनशॉट लिया"
+settings = "सेटिंग्स"
+
 [url_api.prompt]
 allow = "अनुमति दें"
 deny = "अनुमति न दें"

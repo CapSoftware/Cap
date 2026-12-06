@@ -69,6 +69,17 @@ pub enum Kind {
     },
     /// The display a screenshot was waiting on was unplugged.
     DisplayDisconnected,
+    /// Another app used Cap through a `cap-desktop://` link.
+    Link(LinkNotice),
+}
+
+/// What another app did through a link, said once it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkNotice {
+    /// A screenshot a link started was taken.
+    Screenshot,
+    /// A link opened an image file into Cap.
+    Image,
 }
 
 /// Text that went on the clipboard: what was read and how it is laid out, and
@@ -111,6 +122,7 @@ impl Kind {
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
+            Self::Link(_) => Duration::from_secs(4),
         }
     }
 
@@ -126,6 +138,8 @@ impl Kind {
             Self::DisplayDisconnected => {
                 tr::capture_overlay::timer::display_disconnected().to_string()
             }
+            Self::Link(LinkNotice::Screenshot) => tr::url_api::notice::screenshot().to_string(),
+            Self::Link(LinkNotice::Image) => tr::url_api::notice::image().to_string(),
         }
     }
 
@@ -140,13 +154,14 @@ impl Kind {
                 ("icons/link.svg", theme.blue_9.into())
             }
             Self::DisplayDisconnected => ("icons/unplug.svg", theme.gray_11.into()),
+            Self::Link(_) => ("icons/link.svg", theme.gray_11.into()),
         }
     }
 
     fn interactive(&self) -> bool {
         matches!(
             self,
-            Self::Copied(_) | Self::CopiedLink { .. } | Self::FoundLink { .. }
+            Self::Copied(_) | Self::CopiedLink { .. } | Self::FoundLink { .. } | Self::Link(_)
         )
     }
 
@@ -272,6 +287,9 @@ fn pill_size(kind: &Kind, cx: &App) -> Size<Pixels> {
     }
     if kind.before().is_some() {
         width += GAP + control_width(tr::text_capture::toast::undo(), cx);
+    }
+    if let Kind::Link(_) = kind {
+        width += GAP + control_width(tr::url_api::notice::settings(), cx);
     }
     if let Kind::FoundLink { link } = kind {
         width += GAP
@@ -466,6 +484,18 @@ impl Toast {
             .child(label)
     }
 
+    /// Settings › General, where "Allow other apps to control Cap" is.
+    fn link_settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.button("link-notice-settings", tr::url_api::notice::settings())
+            .on_click(cx.listener(|this, _, _, cx| {
+                let generation = this.generation;
+                cx.defer(move |cx| {
+                    close_generation(generation, cx);
+                    app_windows::open_settings(crate::settings_window::Page::General, cx);
+                });
+            }))
+    }
+
     fn undo_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.button("text-capture-undo", tr::text_capture::toast::undo())
             .on_click(cx.listener(|this, _, _, cx| this.undo(cx)))
@@ -485,6 +515,7 @@ impl Render for Toast {
             Kind::FoundLink { link } => Some(link.clone()),
             _ => None,
         };
+        let from_link = matches!(self.kind, Kind::Link(_));
         div()
             .size_full()
             .p(px(MARGIN))
@@ -533,6 +564,7 @@ impl Render for Toast {
                         pill.child(self.layout_switch(keep, cx))
                     })
                     .when_some(link, |pill, link| pill.child(self.found_link(&link, cx)))
+                    .when(from_link, |pill| pill.child(self.link_settings_button(cx)))
                     .when(undoable, |pill| pill.child(self.undo_button(cx))),
             )
     }
@@ -649,6 +681,9 @@ fn log_controls(kind: &Kind, bounds: Bounds<Pixels>, pill: Size<Pixels>, cx: &Ap
             0.,
         );
     }
+    if let Kind::Link(_) = kind {
+        take(&mut right, "settings", tr::url_api::notice::settings(), GAP);
+    }
     if let Kind::FoundLink { .. } = kind {
         take(&mut right, "copy", tr::text_capture::link::copy(), GAP);
         take(&mut right, "open", tr::text_capture::link::open(), 0.);
@@ -667,6 +702,8 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::CopiedLink { .. } => "copied link",
         Kind::FoundLink { .. } => "found link",
         Kind::DisplayDisconnected => "display disconnected",
+        Kind::Link(LinkNotice::Screenshot) => "link screenshot",
+        Kind::Link(LinkNotice::Image) => "link image",
     }
 }
 
