@@ -543,11 +543,10 @@ pub fn body_svg(
     let defs = format!(
         concat!(
             r##"<linearGradient id="bandV" x1="0" y1="0" x2="0" y2="1">"##,
-            r##"<stop offset="0" stop-color="{lighter}"/>"##,
-            r##"<stop offset="0.12" stop-color="{light}"/>"##,
-            r##"<stop offset="0.5" stop-color="{base}"/>"##,
-            r##"<stop offset="0.88" stop-color="{shade}"/>"##,
-            r##"<stop offset="1" stop-color="{deep}"/>"##,
+            r##"<stop offset="0" stop-color="{light}"/>"##,
+            r##"<stop offset="{v1}" stop-color="{base}"/>"##,
+            r##"<stop offset="{v2}" stop-color="{base}"/>"##,
+            r##"<stop offset="1" stop-color="{shade}"/>"##,
             "</linearGradient>",
             r##"<linearGradient id="bandH" x1="0" y1="0" x2="1" y2="0">"##,
             r##"<stop offset="0" stop-color="{deep}" stop-opacity="0.55"/>"##,
@@ -602,8 +601,8 @@ pub fn body_svg(
     body.push_str(&format!(
         r##"<path d="{chamfer}" fill="none" stroke="{lighter}" stroke-opacity="{alpha}" stroke-width="{width}"/>"##,
         lighter = metal.lighter.hex(),
-        alpha = 0.35 * metal.specular,
-        width = (band * 0.12).max(hair),
+        alpha = 0.6 * metal.specular,
+        width = (band * 0.14).max(hair),
     ));
     body.push_str(&format!(r##"<path d="{glass}" fill="{BEZEL_BLACK}"/>"##));
     body.push_str(&format!(r##"<path d="{glass}" fill="url(#glassSheen)"/>"##));
