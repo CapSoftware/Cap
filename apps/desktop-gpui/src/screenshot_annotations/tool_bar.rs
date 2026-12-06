@@ -730,7 +730,7 @@ impl ScreenshotEditorWindow {
             .bg(theme.gray_3);
         for (index, slot) in tools::TOOL_SLOTS.into_iter().enumerate() {
             if index > 0 {
-                group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(theme.gray_5));
+                group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0());
             }
             group = group.child(self.render_tool_slot(index, slot, quiet, cx));
         }
@@ -767,7 +767,7 @@ impl ScreenshotEditorWindow {
         };
         let menu_open = group.is_some() && self.annotation_state.group_menu == group;
         let foreground: Hsla = if active {
-            gpui::white()
+            theme.blue_11.into()
         } else {
             theme.gray_12.into()
         };
@@ -782,7 +782,10 @@ impl ScreenshotEditorWindow {
             .w(px(TOOL_PITCH - 1.))
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
-            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
+            .when(!active, |this| {
+                this.hover(|style| style.bg(theme.gray_4))
+                    .active(|style| style.bg(theme.gray_5))
+            })
             .child(
                 svg()
                     .path(tool.icon())
@@ -831,7 +834,10 @@ impl ScreenshotEditorWindow {
             .items_center()
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
-            .when(active, |this| this.bg(theme.blue_9))
+            .when(active, |this| {
+                this.bg(selected_tool_fill(&theme))
+                    .shadow(selected_tool_shadow(&theme))
+            })
             .when(!active && menu_open, |this| this.bg(theme.gray_5))
             .child(
                 canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
@@ -3257,4 +3263,36 @@ fn build_cursor(cursor: EditorCursor) -> Option<objc2::rc::Retained<objc2::runti
         ];
         Retained::from_raw(cursor)
     }
+}
+
+fn selected_tool_fill(theme: &Theme) -> Hsla {
+    if theme.is_dark() {
+        theme.gray_6.into()
+    } else {
+        gpui::white()
+    }
+}
+
+fn selected_tool_shadow(theme: &Theme) -> Vec<gpui::BoxShadow> {
+    let dark = theme.is_dark();
+    vec![
+        gpui::BoxShadow {
+            color: if dark {
+                gpui::hsla(0., 0., 1., 0.08)
+            } else {
+                gpui::hsla(0., 0., 0., 0.07)
+            },
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., if dark { 0.32 } else { 0.10 }),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
 }
