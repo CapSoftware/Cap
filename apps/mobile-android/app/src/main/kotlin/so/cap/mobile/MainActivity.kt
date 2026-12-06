@@ -1,0 +1,266 @@
+package so.cap.mobile
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.browser.auth.AuthTabIntent
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsService
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.net.toUri
+import androidx.lifecycle.DEFAULT_ARGS_KEY
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.MutableCreationExtras
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import so.cap.kit.AuthCallback
+import so.cap.mobile.app.AppModel
+import so.cap.mobile.app.AppVersion
+import so.cap.mobile.app.Phase
+import so.cap.mobile.app.SessionHolder
+import so.cap.mobile.app.SessionModel
+import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.designsystem.LocalCapEnvironment
+import so.cap.mobile.designsystem.LocalImageLoader
+import so.cap.mobile.features.auth.FirstRunScreen
+import so.cap.mobile.features.auth.SignInScreen
+import so.cap.mobile.features.auth.authTabBrowser
+import so.cap.mobile.features.cap.CapDetailModels
+import so.cap.mobile.features.cap.LocalPictureInPicture
+import so.cap.mobile.features.cap.PictureInPicture
+import so.cap.mobile.features.cap.PictureInPictureContent
+import so.cap.mobile.features.cap.PictureInPictureParamsEffect
+import so.cap.mobile.features.settings.SettingsScreen
+
+class MainActivity : ComponentActivity() {
+    private val services
+        get() = (application as CapApplication).services
+
+    private val model: AppModel by viewModels {
+        viewModelFactory {
+            initializer {
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                AppModel(
+                    services.vault,
+                    services.api,
+                    scope,
+                    services.unauthorized,
+                    services::removeLocalData,
+                    MutableCreationExtras(this)
+                        .apply { set(DEFAULT_ARGS_KEY, Bundle.EMPTY) }
+                        .createSavedStateHandle(),
+                )
+            }
+        }
+    }
+
+    private val sessions: SessionHolder by viewModels {
+        viewModelFactory {
+            initializer {
+                val services = services
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                SessionHolder(model.phase, scope) { credentials, sessionScope ->
+                    SessionModel(services.api, services.cache, credentials, sessionScope)
+                }
+            }
+        }
+    }
+
+    private val capModels: CapDetailModels by viewModels {
+        viewModelFactory {
+            initializer {
+                CapDetailModels(
+                    application,
+                    services.api,
+                    services.media,
+                    services.playback,
+                    (application as CapApplication).nowPlaying,
+                )
+            }
+        }
+    }
+
+    private lateinit var pictureInPicture: PictureInPicture
+
+    private var browserClosed = false
+
+    private val authTab =
+        AuthTabIntent.registerActivityResultLauncher(this) { result ->
+            val callback = result.resultUri?.takeIf { result.resultCode == AuthTabIntent.RESULT_OK }
+            when {
+                callback != null -> model.finishAuthTab(callback.toString())
+                result.resultCode == AuthTabIntent.RESULT_CANCELED -> browserClosed = true
+                else -> signIn?.failProvider()
+            }
+        }
+
+    private val signIn
+        get() = (model.phase.value as? Phase.SignedOut)?.signIn
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val pictureInPicture = PictureInPicture(this)
+        this.pictureInPicture = pictureInPicture
+        addOnPictureInPictureModeChangedListener { mode ->
+            pictureInPicture.modeChanged(
+                active = mode.isInPictureInPictureMode,
+                closed = lifecycle.currentState == Lifecycle.State.CREATED,
+            )
+        }
+        if (savedInstanceState == null) intent?.dataString?.let(model::open)
+        setContent {
+            CompositionLocalProvider(
+                LocalImageLoader provides services.images,
+                LocalCapEnvironment provides services.environment,
+                LocalPictureInPicture provides pictureInPicture,
+            ) {
+                CapTheme {
+                    PictureInPictureParamsEffect(pictureInPicture)
+                    Box(Modifier.fillMaxSize()) {
+                        Root(
+                            model,
+                            sessions,
+                            capModels,
+                            services.version,
+                            services.firstRun,
+                            ::signInWith,
+                        )
+                        pictureInPicture.player?.let { PictureInPictureContent(it) }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) pictureInPicture.enterIfPlaying()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.dataString?.let(model::open)
+    }
+
+    // A browser without Auth Tab returns through the cap://auth intent filter, and the platform
+    // delivers the closed tab's cancelled result before that intent. Waiting for onResume, which
+    // always follows onNewIntent, lets the callback be read while the sign-in is still pending.
+    override fun onResume() {
+        super.onResume()
+        if (browserClosed) {
+            browserClosed = false
+            signIn?.cancelProvider()
+        }
+    }
+
+    private fun signInWith(provider: String) {
+        val signIn = signIn ?: return
+        val url = signIn.startProvider(provider)?.toUri() ?: return
+        val customTabs = Intent(CustomTabsService.ACTION_CUSTOM_TABS_CONNECTION)
+        val customTabsBrowsers =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentServices(
+                    customTabs,
+                    PackageManager.ResolveInfoFlags.of(0),
+                )
+            } else {
+                packageManager.queryIntentServices(customTabs, 0)
+            }
+        val browser =
+            authTabBrowser(
+                Intent(Intent.ACTION_VIEW, url).resolveActivity(packageManager)?.packageName,
+                customTabsBrowsers.map { it.serviceInfo.packageName },
+            ) {
+                CustomTabsClient.isAuthTabSupported(this, it)
+            }
+        val tab = AuthTabIntent.Builder().setEphemeralBrowsingEnabled(true).build()
+        tab.intent.setPackage(browser)
+        try {
+            tab.launch(authTab, url, AuthCallback.SCHEME)
+        } catch (_: ActivityNotFoundException) {
+            signIn.failProvider()
+        }
+    }
+}
+
+private const val PHASE_FADE_MILLIS = 300
+
+@Composable
+private fun Root(
+    model: AppModel,
+    sessions: SessionHolder,
+    capModels: CapDetailModels,
+    version: AppVersion,
+    firstRun: so.cap.mobile.app.FirstRunPreferences,
+    onProvider: (String) -> Unit,
+) {
+    val phase by model.phase.collectAsState()
+    AnimatedContent(
+        targetState = phase,
+        transitionSpec = {
+            fadeIn(tween(PHASE_FADE_MILLIS, easing = EaseInOut)) togetherWith
+                fadeOut(tween(PHASE_FADE_MILLIS, easing = EaseInOut))
+        },
+        contentKey = { (it as? Phase.SignedIn)?.credentials?.apiKey },
+    ) { current ->
+        when (current) {
+            is Phase.SignedOut -> SignInScreen(current.signIn, current.notice, onProvider)
+            is Phase.SignedIn -> {
+                var firstRunComplete by
+                    remember(current.credentials) {
+                        mutableStateOf(firstRun.completed())
+                    }
+                if (firstRunComplete) {
+                    sessions.session
+                        ?.takeIf { it.credentials == current.credentials }
+                        ?.let { session ->
+                            MainShell(
+                                session = session,
+                                capModels = capModels,
+                                shareLink = model.pendingShareLink,
+                                onShareLinkOpened = { model.pendingShareLink = null },
+                                settings = {
+                                    SettingsScreen(
+                                        version,
+                                        model.isSigningOut,
+                                        onSignOut = { model.signOut() },
+                                    )
+                                },
+                            )
+                        }
+                } else {
+                    FirstRunScreen(firstRun) {
+                        firstRun.setCompleted(true)
+                        firstRunComplete = true
+                    }
+                }
+            }
+        }
+    }
+}
