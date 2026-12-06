@@ -943,7 +943,6 @@ pub struct SettingsWindow {
     /// cancels, so a re-toggle mid-flight replaces the ticker rather than
     /// racing it -- the main window's resize rule.
     placeholders_task: Option<gpui::Task<()>>,
-    /// Set for the two seconds the reset button shows its "Done" check.
     warnings_reset: Option<gpui::Task<()>>,
     /// The zoom slider's track rect, captured during prepaint -- the row is
     /// inside a resizable pane, so it cannot be computed.
@@ -2809,9 +2808,6 @@ impl SettingsWindow {
             ]
         };
 
-        // What happens to a capture and where it goes first, then how you
-        // pick and what lands in the image, then the features after the
-        // capture, and the card's own look and sounds last.
         let mut sections = vec![self.render_after_capture(cx)];
         sections.push(self.render_files_section(cx).into_any_element());
         sections.extend(self.render_capture_settings(cx));
@@ -5339,8 +5335,7 @@ impl SettingsWindow {
     }
 
     /// "Other": the reset button turns the confirms that were set
-    /// to "Don't ask for confirmation" back on, and says so with a check
-    /// beside it for two seconds.
+    /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         self.section(
