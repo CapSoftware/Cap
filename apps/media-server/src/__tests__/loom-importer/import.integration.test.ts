@@ -12,11 +12,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "bun";
 import { createJob, generateJobId, getJob } from "../../lib/job-manager";
+import { createTempFile, type TempFileHandle } from "../../lib/temp-files";
 import { Semaphore } from "../../loom-importer/fetch";
 import {
 	type ImporterSettings,
 	type ImportRequest,
 	runLoomImport,
+	uploadPreviews,
 } from "../../loom-importer/job";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
@@ -817,6 +819,36 @@ describe("runLoomImport", () => {
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toContain("not allowed");
 	});
+
+	test.each([true, false])(
+		"removes the preview GIF after cancellation (already rendered: %s)",
+		async (alreadyRendered) => {
+			const preview = await createTempFile(".gif");
+			const controller = new AbortController();
+			const thumbnail = Promise.withResolvers<Buffer>();
+			const gif = Promise.withResolvers<TempFileHandle>();
+			try {
+				await writeFile(preview.path, "rendered gif");
+				if (alreadyRendered) gif.resolve(preview);
+				const finished = uploadPreviews(
+					request(
+						"cancelled-preview",
+						`${base}/media/hls/master.m3u8?${SIGNATURE}`,
+					),
+					controller.signal,
+					thumbnail.promise,
+					gif.promise,
+				);
+				controller.abort(new Error("Shutting down"));
+				thumbnail.reject(controller.signal.reason);
+				if (!alreadyRendered) gif.resolve(preview);
+				await expect(finished).rejects.toThrow("Shutting down");
+				expect(await Bun.file(preview.path).exists()).toBe(false);
+			} finally {
+				await preview.cleanup();
+			}
+		},
+	);
 
 	test("leaves no working files behind", async () => {
 		expect(await readdir(join(root, "work"))).toEqual([]);
