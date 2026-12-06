@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -19,6 +20,7 @@ import so.cap.kit.CapApi
 import so.cap.kit.CapApiError
 import so.cap.kit.CapJson
 import so.cap.kit.CapsPage
+import so.cap.kit.Folder
 import so.cap.kit.SnapshotCache
 import so.cap.kit.UploadPhase
 import so.cap.mobile.app.ApiServer.Companion.json
@@ -84,6 +86,17 @@ class LibraryModelTest {
             runBlocking { release.await() }
             return reply
         }
+    }
+
+    @Test
+    fun aNewFolderBringsTheListToTheTopOnlyOnce() {
+        val model = model { page() }
+        assertFalse(model.takeFolderInsertion())
+
+        model.insert(Folder(id = "f_new", name = "Launch", parentId = null))
+
+        assertTrue(model.takeFolderInsertion())
+        assertFalse(model.takeFolderInsertion())
     }
 
     @Test

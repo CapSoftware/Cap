@@ -38,7 +38,27 @@ class ScreenshotProjects(
         }
     }
 
-    fun create(width: Int, height: Int, writeSource: (OutputStream) -> Unit): ScreenshotProject {
+    private val sessions = Any()
+    private var generation = 0
+
+    fun session(): Int = synchronized(sessions) { generation }
+
+    fun create(
+        width: Int,
+        height: Int,
+        session: Int = session(),
+        writeSource: (OutputStream) -> Unit,
+    ): ScreenshotProject =
+        synchronized(sessions) {
+            if (session != generation) throw IOException("The account changed")
+            createNow(width, height, writeSource)
+        }
+
+    private fun createNow(
+        width: Int,
+        height: Int,
+        writeSource: (OutputStream) -> Unit,
+    ): ScreenshotProject {
         val project = ScreenshotProject(UUID.randomUUID().toString(), width, height)
         val directory = directory(project.id)
         if (!directory.mkdirs()) throw IOException("Couldn't create the screenshot")
@@ -81,11 +101,13 @@ class ScreenshotProjects(
         edits.trySend(Edit(project, onFailure))
     }
 
-    fun removeAll() {
-        pending.clear()
-        root.deleteRecursively()
-        exports.deleteRecursively()
-    }
+    fun removeAll() =
+        synchronized(sessions) {
+            generation++
+            pending.clear()
+            root.deleteRecursively()
+            exports.deleteRecursively()
+        }
 
     private fun directory(id: String): File = File(root, id)
 

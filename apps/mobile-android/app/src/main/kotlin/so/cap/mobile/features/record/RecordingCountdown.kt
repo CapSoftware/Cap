@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class RecordingCountdown(
     private val scope: CoroutineScope,
@@ -26,16 +27,18 @@ class RecordingCountdown(
         if (remaining != null || job?.isActive == true) return false
         val version = ++generation
         job =
-            // Playback and camera frames can monopolise the main looper for longer than the
-            // countdown, so its clock must not depend on that looper.
-            scope.launch(dispatcher, start = CoroutineStart.UNDISPATCHED) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 if (seconds > 0) {
-                    var current = seconds
-                    remaining = current
-                    while (current > 0) {
-                        delay(tickMillis)
-                        current--
-                        remaining = if (current == 0) null else current
+                    remaining = seconds
+                    // Playback and camera frames can monopolise the main looper for longer than
+                    // the countdown, so its clock must not depend on that looper.
+                    withContext(dispatcher) {
+                        var current = seconds
+                        while (current > 0) {
+                            delay(tickMillis)
+                            current--
+                            remaining = if (current == 0) null else current
+                        }
                     }
                 }
                 if (version != generation) return@launch

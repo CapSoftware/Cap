@@ -127,7 +127,10 @@ fun startStudioExport(
     val output = StudioSize(width.toDouble(), height.toDouble())
     val frame = StudioLayout.frame(project, output)
     val cameraRect = frame.camera.takeIf { camera != null && project.showsCamera }
-    val hold = camera?.takeIf { cameraRect != null }?.let { CameraHold.of(context, it) }
+    val hold =
+        camera
+            ?.takeIf { cameraRect != null }
+            ?.let { CameraHold.of(it, out.absoluteFile.parentFile) }
     val holdMs = if (hold != null) CAMERA_HOLD_MILLIS else 0L
     val sequences =
         mutableListOf(
@@ -455,7 +458,7 @@ internal class CameraHold private constructor(private val file: File) {
     }
 
     companion object {
-        fun of(context: Context, camera: File): CameraHold? {
+        fun of(camera: File, directory: File?): CameraHold? {
             val retriever = MediaMetadataRetriever()
             val frame =
                 try {
@@ -468,7 +471,7 @@ internal class CameraHold private constructor(private val file: File) {
                 } ?: return null
             var file: File? = null
             return try {
-                val still = File.createTempFile("camera-hold", ".png", context.cacheDir)
+                val still = File.createTempFile("camera-hold", ".png", directory)
                 file = still
                 still.outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 CameraHold(still)

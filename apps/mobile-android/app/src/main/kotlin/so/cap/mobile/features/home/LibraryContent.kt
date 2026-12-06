@@ -102,7 +102,7 @@ fun LibraryContent(
     }
     val folderInsertionStamp = library.folderInsertionStamp
     LaunchedEffect(folderInsertionStamp) {
-        if (folderInsertionStamp > 0) listState.scrollToItem(0)
+        if (library.takeFolderInsertion()) listState.scrollToItem(0)
     }
     val folders = library.folders
     val showsFolders = library.key.folderId == null && folders.isNotEmpty()
