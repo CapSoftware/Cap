@@ -85,7 +85,7 @@ export const FileInput: React.FC<FileInputProps> = ({
 		};
 	}, [previewUrl, isLocalPreview]);
 
-	const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDragEnter = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		if (!disabled) {
@@ -93,13 +93,13 @@ export const FileInput: React.FC<FileInputProps> = ({
 		}
 	};
 
-	const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDragLeave = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		setIsDragging(false);
 	};
 
-	const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDragOver = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		if (!disabled) {
@@ -108,7 +108,7 @@ export const FileInput: React.FC<FileInputProps> = ({
 		}
 	};
 
-	const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+	const handleDrop = (e: React.DragEvent<HTMLButtonElement>) => {
 		e.preventDefault();
 		e.stopPropagation();
 		setIsDragging(false);
@@ -254,6 +254,7 @@ export const FileInput: React.FC<FileInputProps> = ({
 						</div>
 						<Tooltip content="Remove icon">
 							<Button
+								type="button"
 								variant="outline"
 								size="xs"
 								className="!p-0 size-7 group"
@@ -268,8 +269,10 @@ export const FileInput: React.FC<FileInputProps> = ({
 						</Tooltip>
 					</div>
 				) : (
-					<div
-						onClick={() => !disabled && fileInputRef.current?.click()}
+					<button
+						type="button"
+						disabled={disabled || isLoading}
+						onClick={() => fileInputRef.current?.click()}
 						onDragEnter={handleDragEnter}
 						onDragOver={handleDragOver}
 						onDragLeave={handleDragLeave}
@@ -293,10 +296,10 @@ export const FileInput: React.FC<FileInputProps> = ({
 								icon={faCloudUpload}
 							/>
 						)}
-						<p className="truncate text-[13px] text-gray-11">
+						<span className="truncate text-[13px] text-gray-11">
 							{isLoading ? "Uploading..." : "Upload or drop an image"}
-						</p>
-					</div>
+						</span>
+					</button>
 				)}
 			</div>
 			<Input
