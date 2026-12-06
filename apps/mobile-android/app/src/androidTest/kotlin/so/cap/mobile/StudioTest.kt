@@ -61,6 +61,7 @@ import so.cap.kit.StudioRecording
 import so.cap.kit.StudioSize
 import so.cap.kit.StudioTrack
 import so.cap.kit.ZoomSegment
+import so.cap.mobile.app.RecordingDefaults
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioExportResult
 import so.cap.mobile.features.studio.startStudioExport
@@ -92,7 +93,22 @@ class StudioTest {
             )
         }
         app.services.studioProjects.removeAll()
+        useTheDefaultRecordingSettings()
         launchStudio()
+    }
+
+    private fun useTheDefaultRecordingSettings() {
+        val settings = app.services.settings
+        val defaults = RecordingDefaults()
+        settings.setRecordingQuality(defaults.quality)
+        settings.setRecordingFramesPerSecond(defaults.framesPerSecond)
+        settings.setRecordingCountdownSeconds(defaults.countdownSeconds)
+        settings.setRecordingCameraOn(defaults.cameraOn)
+        settings.setRecordingMicrophoneOn(defaults.microphoneOn)
+        val saved = runBlocking {
+            withTimeoutOrNull(WAIT_MILLIS) { settings.recordingDefaults.first { it == defaults } }
+        }
+        assertNotNull("The recording settings did not return to their defaults", saved)
     }
 
     private fun launchStudio() {
