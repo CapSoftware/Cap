@@ -553,18 +553,20 @@ pub fn active(action: ShotAction, cx: &App) -> bool {
 }
 
 pub fn run(action: ShotAction, cx: &mut App) {
-    run_armed(action, None, cx);
+    set_armed(None);
+    run_unarmed(action, cx);
 }
 
 /// A bare link that captures with no picker (Display, Previous Area) follows
-/// the link rules: no upload by itself, and the notice.
+/// the link rules: no upload by itself, and the notice. Previous Area with no
+/// area yet opens the area picker instead, which keeps the choice.
 pub fn run_from_link(action: ShotAction, cx: &mut App) {
-    run_armed(action, Some(AfterCapture::Link(None)), cx);
+    let opens_picker = action == ShotAction::PreviousArea && !visible(action, cx);
+    run_for_link(None, opens_picker, |cx| run_unarmed(action, cx), cx);
 }
 
-fn run_armed(action: ShotAction, armed: Option<AfterCapture>, cx: &mut App) {
+fn run_unarmed(action: ShotAction, cx: &mut App) {
     tracing::info!(?action, "screenshot entry");
-    set_armed(armed);
     if let Some(hook) = hook(action, cx) {
         (hook.run)(cx);
         return;
@@ -1020,7 +1022,23 @@ mod tests {
         assert_eq!(
             take_armed().0,
             Some(AfterCapture::Link(None)),
-            "a bare link capture is a link capture"
+            "with no area yet, the picker it opens keeps the link's choice"
+        );
+        cx.update(|cx| {
+            register(
+                ShotAction::PreviousArea,
+                Hook {
+                    visible: |_| true,
+                    ..Hook::new(|_| {})
+                },
+                cx,
+            )
+        });
+        cx.update(|cx| run_from_link(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            None,
+            "a capture that never took the choice leaves nothing for a later one"
         );
         set_armed(Some(AfterCapture::Copy));
         cx.update(|cx| run(ShotAction::PreviousArea, cx));
