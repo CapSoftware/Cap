@@ -39,6 +39,9 @@
     <string name="captions_no_audio">This recording has no audio.</string>
     <string name="captions_unsupported">On-device transcription isn’t supported on this device. Cap still transcribes your video after you upload it.</string>
     <string name="cuts_none">No ums or long silences found.</string>
+    <string name="cuts_pauses">Long pauses</string>
+    <string name="cuts_pauses_without_model">Found on this phone. No speech model needed.</string>
+    <string name="cuts_find_pauses">Find pauses</string>
     <string name="cuts_ums_and_silences">ums and silences</string>
     <string name="cuts_shorter">shorter</string>
     <string name="cuts_footer">Switch one off to keep it. Nothing is cut until you export.</string>

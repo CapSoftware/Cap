@@ -102,6 +102,42 @@ class StudioCaptionsPanelTest {
         }
     }
 
+    @Test
+    fun cleanupFindsPausesBeforeTheSpeechModelIsInstalled() {
+        assertFindsPausesWithout(SpeechModelStatus.Absent)
+    }
+
+    @Test
+    fun cleanupFindsPausesOnAPhoneThatCannotRunTheSpeechModel() {
+        assertFindsPausesWithout(SpeechModelStatus.Unsupported)
+    }
+
+    private fun assertFindsPausesWithout(status: SpeechModelStatus) {
+        var started = 0
+        compose.setContent {
+            CapTheme(darkTheme = true) {
+                CleanupPanel(
+                    cuts = null,
+                    fillersUnavailable = false,
+                    state = StudioSpeech.State.Idle,
+                    modelStatus = status,
+                    modelBytes = 1,
+                    onTranscribe = { started++ },
+                    onCancel = {},
+                    onDownloadModel = {},
+                    onUseMobileData = {},
+                    onSeek = {},
+                    onApply = {},
+                    onClose = {},
+                )
+            }
+        }
+
+        compose.onNode(hasText("Find pauses")).performClick()
+
+        compose.runOnIdle { assertEquals(1, started) }
+    }
+
     private fun project() =
         StudioProject(
             id = "captions-test",

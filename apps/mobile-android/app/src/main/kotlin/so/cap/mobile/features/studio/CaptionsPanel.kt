@@ -242,6 +242,7 @@ internal fun SpeechSetup(
     onCancel: () -> Unit,
     onDownloadModel: () -> Unit,
     onUseMobileData: () -> Unit,
+    pausesWithoutModel: Boolean = false,
 ) {
     when (state) {
         StudioSpeech.State.Listening,
@@ -256,9 +257,19 @@ internal fun SpeechSetup(
         StudioSpeech.State.Idle -> Unit
     }
     if (modelStatus != SpeechModelStatus.Ready) {
+        if (pausesWithoutModel && !state.working) {
+            TranscribeRow(
+                title = stringResource(R.string.cuts_pauses),
+                detail = stringResource(R.string.cuts_pauses_without_model),
+                label = stringResource(R.string.cuts_find_pauses),
+                onClick = onTranscribe,
+            )
+        }
         SpeechModelRows(modelStatus, modelBytes, onDownloadModel, onUseMobileData)
     } else if (!state.working) {
         TranscribeRow(
+            title = stringResource(R.string.captions_show),
+            detail = stringResource(R.string.captions_on_device),
             label =
                 stringResource(
                     if (transcribeAgain) R.string.captions_transcribe_again
@@ -315,7 +326,7 @@ private fun SpeechProgressRow(state: StudioSpeech.State, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun TranscribeRow(label: String, onClick: () -> Unit) {
+private fun TranscribeRow(title: String, detail: String, label: String, onClick: () -> Unit) {
     val hairline = CapTheme.colors.editorHairline
     Row(
         Modifier.fillMaxWidth()
@@ -326,16 +337,8 @@ private fun TranscribeRow(label: String, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
-                stringResource(R.string.captions_show),
-                color = CapTheme.colors.editorText,
-                style = CapType.rowTitle,
-            )
-            Text(
-                stringResource(R.string.captions_on_device),
-                color = CapTheme.colors.textSecondary,
-                style = CapType.metadata,
-            )
+            Text(title, color = CapTheme.colors.editorText, style = CapType.rowTitle)
+            Text(detail, color = CapTheme.colors.textSecondary, style = CapType.metadata)
         }
         PanelTextButton(label, onClick, tag = "studio-transcribe")
     }
@@ -473,6 +476,7 @@ fun CleanupPanel(
                     onCancel = onCancel,
                     onDownloadModel = onDownloadModel,
                     onUseMobileData = onUseMobileData,
+                    pausesWithoutModel = true,
                 )
             cuts.isEmpty() ->
                 Text(
