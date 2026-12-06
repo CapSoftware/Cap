@@ -178,6 +178,7 @@ type MobileProfileInput = (typeof Mobile.MobileProfileInput)["Type"];
 type MobileProfileImageInput = (typeof Mobile.MobileProfileImageInput)["Type"];
 type MobilePushTokenInput = (typeof Mobile.MobilePushTokenInput)["Type"];
 type MobileEventsInput = (typeof Mobile.MobileEventsInput)["Type"];
+type MobilePlatform = (typeof Mobile.MobilePlatform)["Type"];
 type MobileNotificationPreferences =
 	(typeof Mobile.MobileNotificationPreferences)["Type"];
 type MobileNotificationPreferencesInput =
@@ -3002,6 +3003,7 @@ const readHeader = (
 const trackMobileCapView = Effect.fn("Mobile.trackCapView")(function* (
 	videoId: Video.VideoId,
 	sessionId: string,
+	platform: MobilePlatform | undefined,
 	request: HttpServerRequest.HttpServerRequest,
 ) {
 	const user = yield* CurrentUser;
@@ -3050,9 +3052,9 @@ const trackMobileCapView = Effect.fn("Mobile.trackCapView")(function* (
 				country: readHeader(request, "x-vercel-ip-country"),
 				region: readHeader(request, "x-vercel-ip-country-region"),
 				city: readHeader(request, "x-vercel-ip-city"),
-				browser: "Cap for iOS",
+				browser: platform === "android" ? "Cap for Android" : "Cap for iOS",
 				device: "mobile",
-				os: "iOS",
+				os: platform === "android" ? "Android" : "iOS",
 				user_id: user.id,
 			},
 		])
@@ -3952,7 +3954,12 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 					)
 					.handle("trackCapView", ({ path, payload, request }) =>
 						withMappedErrors(
-							trackMobileCapView(path.id, payload.sessionId, request),
+							trackMobileCapView(
+								path.id,
+								payload.sessionId,
+								payload.platform,
+								request,
+							),
 						).pipe(withMobileVideoAccess(request, path.id)),
 					)
 					.handle("reportCap", ({ path, payload, request }) =>
