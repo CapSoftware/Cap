@@ -666,8 +666,9 @@ pub fn redact_region(
 }
 
 /// The level a redaction draws at: the chosen one, raised so the tallest line
-/// of text it covers (`text_height` pixels) is never readable. Below the floor
-/// the chosen level still scales the result, so lighter levels stay lighter.
+/// of text it covers (`text_height` pixels) is never readable. Above the floor
+/// half the chosen level still counts, so lighter levels stay lighter, and the
+/// result scales with the image, so a larger export matches the preview.
 pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_height: u32) -> f64 {
     let per_pixel = match (redaction, pixelate) {
         (Redaction::NoisyPixelate, _) => REDACT_FLOOR_PIXELATE,
@@ -676,8 +677,7 @@ pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_heigh
         (Redaction::Legacy, false) => REDACT_FLOOR_SMOOTH_BLUR,
     };
     let floor = f64::from(text_height) * per_pixel;
-    let weight = 1. + level.clamp(0., REDACT_FLOOR_SPAN) / REDACT_FLOOR_SPAN;
-    level.max(floor * weight)
+    level.max(floor + level.max(0.) / 2.)
 }
 
 /// Floor levels per pixel of text height. Text recognition over 11 to 40 pt
@@ -687,8 +687,6 @@ pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_heigh
 pub const REDACT_FLOOR_PIXELATE: f64 = 0.5;
 pub const REDACT_FLOOR_SECURE_BLUR: f64 = 0.9;
 pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.8;
-/// The chosen level at which the floor doubles.
-pub const REDACT_FLOOR_SPAN: f64 = 50.;
 
 /// Steps between neighbouring pixels below this (on the 0..=765 sum of a
 /// pixel's colour bytes) are never edges.
@@ -702,9 +700,10 @@ fn colour_sum(pixel: &[u8]) -> u32 {
 }
 
 /// The tallest run of rows inside `region` that cross text: rows with at
-/// least three edges, an edge being a step between neighbouring pixels of at
-/// least a quarter of the region's strongest step (a soft edge over several
-/// pixels counts once). Text lines are separated by rows with no such edges,
+/// least three edges, an edge being a visible step between neighbouring
+/// pixels (a soft edge over several pixels counts once). The step is fixed,
+/// not relative to the strongest one, so faint text next to black text
+/// still counts. Text lines are separated by rows with no such edges,
 /// and so are lines on a panel whose sides are the only edges in the row, so
 /// this is the height of the largest line. A region with no quiet row, such as
 /// a photo, reports its own height; a flat one reports 0. The sum of the colour
@@ -719,29 +718,16 @@ pub fn ink_height(
     }
     let start = x0 as usize * 4;
     let end = start + width as usize * 4;
-    let rows = || (y0..y0 + height).map(|y| &rgba[y as usize * stride..][start..end]);
-    let mut peak = 0;
-    for row in rows() {
-        let mut previous = colour_sum(&row[..4]);
-        for pixel in row.chunks_exact(4).skip(1) {
-            let sum = colour_sum(pixel);
-            peak = peak.max(sum.abs_diff(previous));
-            previous = sum;
-        }
-    }
-    if peak < INK_MIN_STEP {
-        return 0;
-    }
-    let threshold = (peak / 4).max(INK_MIN_STEP);
     let (mut longest, mut run) = (0, 0);
-    for row in rows() {
+    for y in y0..y0 + height {
+        let row = &rgba[y as usize * stride..][start..end];
         let (mut edges, mut last) = (0, 0i8);
         let mut previous = colour_sum(&row[..4]);
         for pixel in row.chunks_exact(4).skip(1) {
             let sum = colour_sum(pixel);
-            let sign = if sum >= previous + threshold {
+            let sign = if sum >= previous + INK_MIN_STEP {
                 1
-            } else if previous >= sum + threshold {
+            } else if previous >= sum + INK_MIN_STEP {
                 -1
             } else {
                 0
@@ -984,7 +970,6 @@ mod tests {
         let rgba = text_like(120, 100, 10, 18, 9, 3);
         let stride = 120 * 4;
         assert_eq!(ink_height(&rgba, stride, (0, 0, 120, 100)), 18);
-        // One line taller than the rest wins.
         let first = text_like(120, 100, 10, 18, 9, 1);
         let second = text_like(120, 100, 40, 30, 0, 1);
         let tall: Vec<u8> = first.iter().zip(&second).map(|(a, b)| *a.min(b)).collect();
@@ -994,19 +979,15 @@ mod tests {
             .flat_map(|p| [p[2], p[1], p[0], p[3]])
             .collect();
         assert_eq!(ink_height(&bgra, stride, (0, 0, 120, 100)), 18);
-        // Flat: nothing to hide. No ink-free row: the region's own height.
         assert_eq!(ink_height(&[200u8; 40 * 40 * 4], 160, (0, 0, 40, 40)), 0);
         let noise: Vec<u8> = (0..40 * 30 * 4u32)
             .map(|i| (i.wrapping_mul(37) % 251) as u8)
             .collect();
         assert_eq!(ink_height(&noise, 160, (0, 0, 40, 30)), 30);
-        // A smooth gradient has no edges at all.
         let ramp: Vec<u8> = (0..40 * 30u32)
             .flat_map(|i| [(i % 40 * 6) as u8, 90, 90, 255])
             .collect();
         assert_eq!(ink_height(&ramp, 160, (0, 0, 40, 30)), 0);
-        // A dark panel under part of the region: its sides are the only edges
-        // in its rows, so the height is still the text line's.
         let mut panel = text_like(120, 100, 10, 18, 9, 1);
         for y in 35..95 {
             for x in 0..60 {
@@ -1015,6 +996,19 @@ mod tests {
             }
         }
         assert_eq!(ink_height(&panel, stride, (0, 0, 120, 100)), 18);
+
+        let mut faint = vec![255u8; 160 * 100 * 4];
+        let mut strokes = |rows: std::ops::Range<u32>, columns: std::ops::Range<u32>, grey: u8| {
+            for y in rows {
+                for x in columns.clone().filter(|x| (x / 3 + y) % 4 == 0) {
+                    let at = ((y * 160 + x) * 4) as usize;
+                    faint[at..at + 3].copy_from_slice(&[grey; 3]);
+                }
+            }
+        };
+        strokes(10..18, 0..40, 0);
+        strokes(30..90, 50..150, 200);
+        assert_eq!(ink_height(&faint, 160 * 4, (0, 0, 160, 100)), 60);
         assert_eq!(ink_height(&rgba, stride, (0, 0, 0, 10)), 0);
     }
 
@@ -1026,7 +1020,6 @@ mod tests {
             Redaction::Legacy,
         ] {
             for pixelate in [true, false] {
-                // A 60 px line at the slider's minimum is raised to its floor.
                 let per_pixel = match (redaction, pixelate) {
                     (Redaction::NoisyPixelate, _) | (Redaction::Legacy, true) => {
                         REDACT_FLOOR_PIXELATE
@@ -1036,9 +1029,7 @@ mod tests {
                 };
                 let minimum = redact_level(redaction, pixelate, 4., 60);
                 assert!(minimum >= 60. * per_pixel, "{redaction:?} {pixelate}");
-                // Stored levels below the slider, from older projects, too.
                 assert!(redact_level(redaction, pixelate, 1., 60) >= 60. * per_pixel);
-                // Every step up the slider is still a step up.
                 let mut previous = 0.;
                 for level in [4., 6., 10., 16., 17.4, 24., 34., 46., 50.] {
                     let drawn = redact_level(redaction, pixelate, level, 60);
@@ -1046,10 +1037,29 @@ mod tests {
                     assert!(drawn >= level);
                     previous = drawn;
                 }
-                // Small text already covered at the chosen level is untouched,
-                // and so is a region with nothing on it.
                 assert_eq!(redact_level(redaction, pixelate, 46., 4), 46.);
                 assert_eq!(redact_level(redaction, pixelate, 4., 0), 4.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_larger_export_draws_the_preview_scaled() {
+        for redaction in [
+            Redaction::NoisyPixelate,
+            Redaction::SecureBlur,
+            Redaction::Legacy,
+        ] {
+            for (level, height) in [(4., 60), (20., 60), (46., 8), (17.4, 31)] {
+                for scale in [2u32, 3] {
+                    let preview = redact_level(redaction, false, level, height);
+                    let export =
+                        redact_level(redaction, false, level * f64::from(scale), height * scale);
+                    assert!(
+                        (export - preview * f64::from(scale)).abs() < 1e-9,
+                        "{redaction:?} {level} {height}"
+                    );
+                }
             }
         }
     }
