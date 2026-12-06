@@ -35,6 +35,41 @@ pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool 
         == Some(hotkey())
 }
 
+/// Takes Print Screen off every Cap shortcut. Returns whether any had it.
+pub fn release_binding(bindings: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    let before = bindings.len();
+    bindings.retain(|_, value| crate::store::hotkey_from_value(value) != Some(hotkey()));
+    bindings.len() != before
+}
+
+/// "Give Print Screen back": after a confirmation, Cap lets go of the key
+/// and Windows' own switch goes back to its default.
+pub fn give_back(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        // The dialog runs its own modal loop: keep it out of any gpui borrow.
+        if !crate::platform::confirm_dialog(
+            tr::print_screen::give_back_title(),
+            tr::print_screen::give_back_message(),
+            tr::print_screen::give_back_confirm(),
+            tr::print_screen::cancel(),
+            false,
+        ) {
+            return;
+        }
+        cx.update(|cx| {
+            let mut bindings = crate::store::hotkeys_raw();
+            if release_binding(&mut bindings) {
+                crate::screenshot_shortcuts::save(&bindings, cx);
+            }
+        });
+        imp::restore_switch(None);
+        tracing::info!(
+            owned_after = imp::system_owns_key_now(),
+            "print screen given back to windows"
+        );
+    })
+}
+
 pub fn system_owns_key(value: Option<u32>, build: Option<u32>) -> bool {
     match value {
         Some(value) => value != 0,
@@ -305,6 +340,30 @@ mod tests {
         assert!(!holds_key(&bindings));
         bindings.insert(ShotAction::Area.store_key().into(), key);
         assert!(holds_key(&bindings));
+    }
+
+    #[test]
+    fn giving_print_screen_back_unbinds_only_it() {
+        let mut bindings = serde_json::Map::new();
+        bindings.insert(
+            ShotAction::Area.store_key().into(),
+            serde_json::to_value(hotkey()).unwrap(),
+        );
+        let other = Hotkey {
+            code: "KeyW".into(),
+            meta: false,
+            ctrl: true,
+            alt: false,
+            shift: true,
+        };
+        bindings.insert(
+            ShotAction::Window.store_key().into(),
+            serde_json::to_value(&other).unwrap(),
+        );
+        assert!(release_binding(&mut bindings));
+        assert!(!holds_key(&bindings));
+        assert_eq!(bindings.len(), 1);
+        assert!(!release_binding(&mut bindings));
     }
 
     #[test]

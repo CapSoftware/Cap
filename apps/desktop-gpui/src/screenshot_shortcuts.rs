@@ -262,6 +262,61 @@ pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
     })
 }
 
+/// ⇧⌘3, ⇧⌘4 and ⇧⌘5: the keys the system default flow can give Cap.
+fn system_keys() -> [Hotkey; 3] {
+    [
+        shift_cmd("Digit3"),
+        shift_cmd("Digit4"),
+        shift_cmd("Digit5"),
+    ]
+}
+
+/// Whether any of Cap's shortcuts sits on ⇧⌘3, ⇧⌘4 or ⇧⌘5.
+pub fn holds_any_system_key(bindings: &Map<String, Value>) -> bool {
+    let keys = system_keys();
+    bindings
+        .values()
+        .filter_map(store::hotkey_from_value)
+        .any(|hotkey| keys.contains(&hotkey))
+}
+
+/// Takes ⇧⌘3, ⇧⌘4 and ⇧⌘5 off every Cap shortcut. Returns whether any was
+/// bound.
+pub fn release_system_keys(bindings: &mut Map<String, Value>) -> bool {
+    let keys = system_keys();
+    let before = bindings.len();
+    bindings.retain(|_, value| {
+        store::hotkey_from_value(value).is_none_or(|hotkey| !keys.contains(&hotkey))
+    });
+    bindings.len() != before
+}
+
+/// "Give the keys back": after a confirmation, Cap lets go of ⇧⌘3, ⇧⌘4 and
+/// ⇧⌘5 and opens the keyboard shortcuts pane, where the macOS ones can be
+/// turned on again. Cap never changes the macOS setting itself.
+pub fn give_back(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        // The dialog runs its own modal loop: keep it out of any gpui borrow.
+        if !crate::platform::confirm_dialog(
+            tr::shot_entry::shortcuts::give_back_title(),
+            tr::shot_entry::shortcuts::give_back_message(),
+            tr::shot_entry::shortcuts::give_back_confirm(),
+            tr::shot_entry::shortcuts::restore_cancel(),
+            false,
+        ) {
+            return;
+        }
+        cx.update(|cx| {
+            let mut bindings = store::hotkeys_raw();
+            if release_system_keys(&mut bindings) {
+                save(&bindings, cx);
+            }
+            tracing::info!("screenshot shortcuts given back to macOS");
+            cx.open_url(KEYBOARD_SETTINGS_URL);
+        });
+    })
+}
+
 pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
     let owned = macos_owned();
     bindings
@@ -674,6 +729,24 @@ mod tests {
         assert!(holds_system_defaults(&bindings));
         assign(&mut bindings, ShotAction::Window, &shift_cmd("Digit3"));
         assert!(!holds_system_defaults(&bindings));
+    }
+
+    #[test]
+    fn giving_the_keys_back_clears_only_the_system_combos() {
+        let mut bindings = Map::new();
+        for (action, hotkey) in system_defaults() {
+            assign(&mut bindings, action, &hotkey);
+        }
+        let (all_in_one, keys) = all_in_one_default();
+        assign(&mut bindings, all_in_one, &keys);
+        let other = combo("KeyW", true, true, true, false);
+        assign(&mut bindings, ShotAction::Window, &other);
+        assert!(holds_any_system_key(&bindings));
+        assert!(release_system_keys(&mut bindings));
+        assert!(!holds_any_system_key(&bindings));
+        assert_eq!(bound(&bindings, "screenshotWindow"), Some(other));
+        assert_eq!(bindings.len(), 1);
+        assert!(!release_system_keys(&mut bindings));
     }
 
     #[test]

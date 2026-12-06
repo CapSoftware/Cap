@@ -2364,20 +2364,31 @@ impl SettingsWindow {
             .gap(px(8.))
             .p(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED, |row| {
-                row.child(self.button(
-                    "shortcuts-use-system-defaults",
-                    (ui::ButtonVariant::Gray, None),
-                    if crate::print_screen::SUPPORTED {
-                        tr::print_screen::use_print_screen()
+            .when(
+                crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED,
+                |row| {
+                    // Once Cap holds the system keys, the same place offers them back.
+                    let holds = if crate::print_screen::SUPPORTED {
+                        crate::print_screen::holds_key(&self.pages.hotkeys)
                     } else {
-                        tr::shot_entry::shortcuts::use_system_defaults()
-                    },
-                    self.pages.system_defaults_running,
-                    cx,
-                    |this, _window, cx| this.use_system_default_shortcuts(cx),
-                ))
-            })
+                        crate::screenshot_shortcuts::holds_any_system_key(&self.pages.hotkeys)
+                    };
+                    let label = match (crate::print_screen::SUPPORTED, holds) {
+                        (true, true) => tr::print_screen::give_back(),
+                        (true, false) => tr::print_screen::use_print_screen(),
+                        (false, true) => tr::shot_entry::shortcuts::give_back(),
+                        (false, false) => tr::shot_entry::shortcuts::use_system_defaults(),
+                    };
+                    row.child(self.button(
+                        "shortcuts-use-system-defaults",
+                        (ui::ButtonVariant::Gray, None),
+                        label,
+                        self.pages.system_defaults_running,
+                        cx,
+                        move |this, _window, cx| this.use_system_default_shortcuts(holds, cx),
+                    ))
+                },
+            )
             .child(self.button(
                 "shortcuts-restore-defaults",
                 (ui::ButtonVariant::Gray, None),
@@ -2452,17 +2463,19 @@ impl SettingsWindow {
             .update(cx, |input, cx| input.set_text(text, cx));
     }
 
-    pub(crate) fn use_system_default_shortcuts(&mut self, cx: &mut Context<Self>) {
+    /// The system keys button: take them, or with `give_back`, return them.
+    pub(crate) fn use_system_default_shortcuts(&mut self, give_back: bool, cx: &mut Context<Self>) {
         if self.pages.system_defaults_running {
             return;
         }
         self.shortcuts_cancel(cx);
         self.pages.system_defaults_running = true;
         self.pages.shortcut_saved = None;
-        let flow = if crate::print_screen::SUPPORTED {
-            crate::print_screen::run(cx)
-        } else {
-            crate::screenshot_shortcuts::run(true, cx)
+        let flow = match (crate::print_screen::SUPPORTED, give_back) {
+            (true, true) => crate::print_screen::give_back(cx),
+            (true, false) => crate::print_screen::run(cx),
+            (false, true) => crate::screenshot_shortcuts::give_back(cx),
+            (false, false) => crate::screenshot_shortcuts::run(true, cx),
         };
         self.pages.hotkeys = store::hotkeys_raw();
         cx.notify();
