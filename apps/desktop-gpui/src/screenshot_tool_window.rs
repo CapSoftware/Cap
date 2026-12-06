@@ -200,6 +200,7 @@ impl ScreenshotToolWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         window.on_window_should_close(cx, |_, cx| {
+            crate::login_item::take_choice();
             cx.defer(|cx| {
                 if cx.has_global::<ToolWindow>() {
                     cx.global_mut::<ToolWindow>().0 = None;
@@ -256,14 +257,12 @@ impl ScreenshotToolWindow {
         if cx.has_global::<ToolWindow>() {
             cx.global_mut::<ToolWindow>().0 = None;
         }
-        // Not Now or Later: the box's answer goes with the card.
         crate::login_item::take_choice();
         self.closed.clear();
         window.remove_window();
     }
 
-    /// The keys are free: take them (and offer ⇧⌘5), close, then open Cap at
-    /// login if the box was ticked.
+    /// The keys are free: take them (and offer ⇧⌘5), then close.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = false;
         let closed = std::mem::take(&mut self.closed);

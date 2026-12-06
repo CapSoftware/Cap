@@ -60,7 +60,6 @@ pub fn take_choice() -> Option<bool> {
     CHOICE.lock().ok().and_then(|mut choice| choice.take())
 }
 
-/// A flow with no setup card (Print Screen from Settings) asks once instead.
 pub fn after_keys(choice: Option<bool>, cx: &mut App) {
     match choice {
         Some(true) => turn_on(cx),
@@ -425,16 +424,15 @@ fn run_command(program: &str) -> String {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn desktop_exec_quote(argument: &str) -> String {
     let mut quoted = String::with_capacity(argument.len() + 2);
-    quoted.push('"');
     for character in argument.chars() {
         if matches!(character, '"' | '`' | '$' | '\\') {
             quoted.push('\\');
         }
         quoted.push(character);
     }
-    quoted.push('"');
-    // `%` starts a field code anywhere in `Exec`, quoted or not.
-    quoted.replace('%', "%%")
+    // The `.desktop` string escape then doubles every backslash, and `%`
+    // starts a field code anywhere in `Exec`, quoted or not.
+    format!("\"{}\"", quoted.replace('\\', "\\\\").replace('%', "%%"))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -493,7 +491,7 @@ mod tests {
         assert_eq!(desktop_exec_quote("/opt/Cap/cap"), r#""/opt/Cap/cap""#);
         assert_eq!(
             desktop_exec_quote(r#"/home/a b/$x"y`z\w%u"#),
-            r#""/home/a b/\$x\"y\`z\\w%%u""#
+            r#""/home/a b/\\$x\\"y\\`z\\\\w%%u""#
         );
     }
 
