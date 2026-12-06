@@ -56,7 +56,9 @@ class UploadActionReceiver : BroadcastReceiver() {
                     try {
                         services.pendingUploads.remove(capId)
                     } catch (_: IOException) {}
-                    CapDeletionWorker.enqueue(services.workManager, capId)
+                    CapDeletionWorker.enqueue(services.workManager, capId, record.userId)
+                        .result
+                        .get()
                 }
                 val manager = context.getSystemService(NotificationManager::class.java)
                 manager.cancel(capId, 1)

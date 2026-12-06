@@ -132,11 +132,12 @@ fun MainShell(
 
     LaunchedEffect(uploads, session) { uploads.attach(session) }
 
-    LaunchedEffect(capModels, capsStack) {
-        snapshotFlow { capsStack.filterIsInstance<Route.Cap>() }.collect(capModels::keep)
+    LaunchedEffect(capModels, capsStack, settingsStack) {
+        snapshotFlow { (capsStack + settingsStack).filterIsInstance<Route.Cap>() }
+            .collect(capModels::keep)
     }
-    LaunchedEffect(capModels, capsStack) {
-        snapshotFlow { capsStack.filterIsInstance<Route.Edit>().map { it.id } }
+    LaunchedEffect(capModels, capsStack, settingsStack) {
+        snapshotFlow { (capsStack + settingsStack).filterIsInstance<Route.Edit>().map { it.id } }
             .collect(capModels::keepEditors)
     }
 
@@ -428,11 +429,7 @@ fun MainShell(
                                         model = session.analytics,
                                         session = session,
                                         onBack = back,
-                                        onOpenCap = { id ->
-                                            capsStack.removeAll { it != Route.Caps }
-                                            capsStack.add(Route.Cap(id))
-                                            tab = AppTab.Caps
-                                        },
+                                        onOpenCap = { id -> settingsStack.add(Route.Cap(id)) },
                                     )
                                 SettingsDestination.DeleteAccount ->
                                     DeleteAccountScreen(session, onSignOut) { back() }
