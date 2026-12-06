@@ -412,7 +412,7 @@ pub fn pixel_meta(bundle: Option<&Path>, info: &CaptureInfo) -> ImageMeta {
     }
 }
 
-/// [`pixel_meta`] after [`finish_pixels`]: 72 dpi once scaled to 1x, and sRGB
+/// [`pixel_meta`] after [`finish_pixels`]: scale 1 once scaled to 1x, and sRGB
 /// when the sRGB option is on.
 pub fn output_meta(
     settings: &OutputSettings,
@@ -854,7 +854,7 @@ mod tests {
             *pixel = image::Rgb([(x * 7 % 251) as u8, (y * 13 % 241) as u8, ((x ^ y) % 239) as u8]);
         }
         let captured = ImageMeta {
-            dpi: Some(144.),
+            dpi: ImageMeta::dpi_for_scale(2.),
             colour: image_meta::Colour::Profile(vec![5u8; 300].into()),
         };
         cap_gpui_kernels::codec::write_png(
@@ -999,10 +999,9 @@ mod tests {
         assert_eq!(written, dir.path().join("Shot.jpg"));
         let bytes = std::fs::read(&written).unwrap();
         assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Jpeg);
-        // Scaled to 1x, so 72 dpi.
         assert_eq!(
             (bytes[13], u16::from_be_bytes([bytes[14], bytes[15]])),
-            (1, 72)
+            (1, image_meta::POINT_DPI as u16)
         );
         let decoded = image::load_from_memory(&bytes).unwrap();
         // 40 x 20 at 2x is 20 x 10 points, plus a 1 px border each side.
@@ -1018,7 +1017,7 @@ mod tests {
         .unwrap();
         assert_eq!(plain, dir.path().join("Plain.png"));
         let meta = image_meta::read_png(&std::fs::read(&plain).unwrap());
-        assert!((meta.dpi.unwrap() - 144.).abs() < 0.01);
+        assert!((meta.dpi.unwrap() - 2. * image_meta::POINT_DPI).abs() < 0.01);
 
         let srgb = OutputSettings {
             convert_to_srgb: true,

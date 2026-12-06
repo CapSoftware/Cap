@@ -5,8 +5,9 @@
 use std::io::{Read as _, Write};
 use std::sync::{Arc, OnceLock};
 
-/// Points per inch: one point is one pixel at 1x.
-pub const POINT_DPI: f64 = 72.;
+/// Pixels per inch at a scale of 1: macOS lays out in 72 dpi points, Windows
+/// and Linux in 96 dpi units, so a capture there reads at its true size.
+pub const POINT_DPI: f64 = if cfg!(target_os = "macos") { 72. } else { 96. };
 /// Largest colour profile read back from a file.
 const MAX_PROFILE: usize = 4 << 20;
 
