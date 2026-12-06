@@ -282,6 +282,7 @@ impl H264EncoderBuilder {
 
         for (codec, mut encoder_options) in candidates {
             let codec_name = codec.name().to_string();
+            self.apply_recording_rate_control(&mut encoder_options, output_width, output_height);
             if let Some(tuning) = &self.software_tuning {
                 tuning.apply(
                     &codec,
@@ -514,6 +515,7 @@ impl H264EncoderBuilder {
         .into_iter()
         .next()
         .ok_or(H264EncoderError::CodecNotFound)?;
+        self.apply_recording_rate_control(&mut encoder_options, output_width, output_height);
         if let Some(tuning) = &self.software_tuning {
             tuning.apply(
                 &codec,
@@ -615,7 +617,9 @@ impl H264EncoderBuilder {
                 self.bpp,
             );
             encoder.set_bit_rate(bitrate);
-            if session == VideoToolboxHwInputSession::Realtime {
+            if !self.is_export {
+                apply_streaming_rate_control(&mut encoder, bitrate);
+            } else if session == VideoToolboxHwInputSession::Realtime {
                 encoder.set_max_bit_rate(bitrate * 3 / 2);
             }
 
@@ -716,9 +720,35 @@ impl H264EncoderBuilder {
                 {
                     return Err(H264EncoderError::CodecNotFound);
                 }
-                Ok(videotoolbox_recording_options(false))
+                Ok(videotoolbox_recording_options(
+                    false,
+                    &keyframe_interval_string(&self.input_config),
+                ))
             }
         }
+    }
+
+    /// Recordings get a VBV peak cap so share links can stream them.
+    /// Exports keep their previous rate control: libx264's VBV with frame
+    /// threads is not bit-exact between runs, and exports must be.
+    fn apply_recording_rate_control(
+        &self,
+        options: &mut Dictionary<'static>,
+        output_width: u32,
+        output_height: u32,
+    ) {
+        if self.is_export || self.crf.is_some() {
+            return;
+        }
+        let bitrate = get_bitrate(
+            output_width,
+            output_height,
+            self.input_config.frame_rate.0 as f32 / self.input_config.frame_rate.1.max(1) as f32,
+            self.bpp,
+        );
+        let (maxrate, bufsize) = streaming_rate_control(bitrate);
+        options.set("maxrate", &maxrate.to_string());
+        options.set("bufsize", &bufsize.to_string());
     }
 
     pub fn build_standalone(self) -> Result<H264PacketEncoder, H264EncoderError> {
@@ -753,8 +783,9 @@ impl H264EncoderBuilder {
 
         let mut last_error = None;
 
-        for (codec, encoder_options) in candidates {
+        for (codec, mut encoder_options) in candidates {
             let codec_name = codec.name().to_string();
+            self.apply_recording_rate_control(&mut encoder_options, output_width, output_height);
 
             if let Some(reason) = unsupported_frame_size(&codec_name, output_width, output_height) {
                 info!(
@@ -1960,6 +1991,31 @@ fn export_encoder_priority_override(
 
 pub const DEFAULT_KEYFRAME_INTERVAL_SECS: u32 = 2;
 
+fn keyframe_interval_string(config: &VideoInfo) -> String {
+    let denominator = config.frame_rate.denominator();
+    let frames_per_sec = config.frame_rate.numerator() as f64
+        / if denominator == 0 { 1 } else { denominator } as f64;
+    (DEFAULT_KEYFRAME_INTERVAL_SECS as f64 * frames_per_sec)
+        .round()
+        .max(1.0)
+        .to_string()
+}
+
+fn streaming_rate_control(bitrate: usize) -> (usize, usize) {
+    let maxrate = bitrate.saturating_mul(5).saturating_add(3) / 4;
+    let bufsize = maxrate.saturating_mul(2).min(i32::MAX as usize);
+    (maxrate, bufsize)
+}
+
+#[cfg(target_os = "macos")]
+fn apply_streaming_rate_control(encoder: &mut encoder::video::Video, bitrate: usize) {
+    let (maxrate, bufsize) = streaming_rate_control(bitrate);
+    encoder.set_max_bit_rate(maxrate);
+    unsafe {
+        (*encoder.as_mut_ptr()).rc_buffer_size = bufsize as i32;
+    }
+}
+
 fn get_codec_and_options(
     config: &VideoInfo,
     preset: H264Preset,
@@ -1967,14 +2023,7 @@ fn get_codec_and_options(
     is_export: bool,
     crf: Option<u8>,
 ) -> Vec<(Codec, Dictionary<'static>)> {
-    let keyframe_interval_secs = DEFAULT_KEYFRAME_INTERVAL_SECS;
-    let denominator = config.frame_rate.denominator();
-    let frames_per_sec = config.frame_rate.numerator() as f64
-        / if denominator == 0 { 1 } else { denominator } as f64;
-    let keyframe_interval = (keyframe_interval_secs as f64 * frames_per_sec)
-        .round()
-        .max(1.0) as i32;
-    let keyframe_interval_str = keyframe_interval.to_string();
+    let keyframe_interval_str = keyframe_interval_string(config);
 
     let encoder_priority = if crf.is_some() {
         &["libx264"] as &[&str]
@@ -2003,7 +2052,7 @@ fn get_codec_and_options(
                     options.set("allow_sw", "0");
                     options.set("g", &keyframe_interval_str);
                 } else {
-                    options = videotoolbox_recording_options(true);
+                    options = videotoolbox_recording_options(true, &keyframe_interval_str);
                 }
             }
             "h264_nvenc" => {
@@ -2106,11 +2155,12 @@ fn get_codec_and_options(
     encoders
 }
 
-fn videotoolbox_recording_options(realtime: bool) -> Dictionary<'static> {
+fn videotoolbox_recording_options(realtime: bool, keyframe_interval: &str) -> Dictionary<'static> {
     let mut options = Dictionary::new();
     options.set("realtime", if realtime { "true" } else { "false" });
     options.set("prio_speed", "true");
     options.set("profile", "main");
+    options.set("g", keyframe_interval);
     options
 }
 
@@ -2530,7 +2580,7 @@ mod self_test_tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn videotoolbox_export_uses_the_default_keyframe_interval() {
+    fn videotoolbox_encoding_uses_the_default_keyframe_interval() {
         if force_software_encoder() {
             return;
         }
@@ -2555,7 +2605,10 @@ mod self_test_tests {
         assert_eq!(export.get("g"), Some(expected.as_str()));
 
         let realtime = videotoolbox_options(false);
-        assert_eq!(realtime.get("g"), None);
+        assert_eq!(realtime.get("g"), Some(expected.as_str()));
+
+        let non_realtime = videotoolbox_recording_options(false, &expected);
+        assert_eq!(non_realtime.get("g"), Some(expected.as_str()));
     }
 
     /// The order a Windows machine with an NVIDIA primary GPU uses, after
@@ -2910,21 +2963,16 @@ mod video_encoder_choice_tests {
             return;
         }
         ffmpeg::init().unwrap();
-        let realtime = literal(&[
-            ("realtime", "true"),
-            ("prio_speed", "true"),
-            ("profile", "main"),
-        ]);
-        for (width, height, fps, expected) in [
-            (1920, 1080, 60, Some(&realtime)),
-            (1920, 1080, 165, Some(&realtime)),
-            (1920, 1080, 180, None),
-            (2560, 1440, 120, Some(&realtime)),
-            (2560, 1440, 144, None),
-            (3024, 1964, 90, Some(&realtime)),
-            (3024, 1964, 120, None),
-            (3840, 2160, 30, Some(&realtime)),
-            (3840, 2160, 60, None),
+        for (width, height, fps, expect_realtime) in [
+            (1920, 1080, 60, true),
+            (1920, 1080, 165, true),
+            (1920, 1080, 180, false),
+            (2560, 1440, 120, true),
+            (2560, 1440, 144, false),
+            (3024, 1964, 90, true),
+            (3024, 1964, 120, false),
+            (3840, 2160, 30, true),
+            (3840, 2160, 60, false),
         ] {
             let automatic = builder(
                 width,
@@ -2934,11 +2982,19 @@ mod video_encoder_choice_tests {
                 false,
                 VideoEncoderChoice::Automatic,
             );
-            assert_eq!(
-                plan(&automatic),
-                expected.map(|options| (VideoToolboxHwInputSession::Realtime, options.clone())),
-                "{width}x{height}@{fps}"
-            );
+            let expected = expect_realtime.then(|| {
+                let keyframe_interval = keyframe_interval_string(&automatic.input_config);
+                (
+                    VideoToolboxHwInputSession::Realtime,
+                    literal(&[
+                        ("realtime", "true"),
+                        ("prio_speed", "true"),
+                        ("profile", "main"),
+                        ("g", &keyframe_interval),
+                    ]),
+                )
+            });
+            assert_eq!(plan(&automatic), expected, "{width}x{height}@{fps}");
         }
 
         for &(width, height) in SIZES {
@@ -2974,11 +3030,6 @@ mod video_encoder_choice_tests {
             return;
         }
         ffmpeg::init().unwrap();
-        let non_realtime = literal(&[
-            ("realtime", "false"),
-            ("prio_speed", "true"),
-            ("profile", "main"),
-        ]);
         let mut past_ceiling = 0;
         for &(width, height) in SIZES {
             for &fps in RATES {
@@ -3007,9 +3058,16 @@ mod video_encoder_choice_tests {
                             None => {
                                 past_ceiling += 1;
                                 assert!(!is_export, "{case}");
+                                let keyframe_interval =
+                                    keyframe_interval_string(&hardware.input_config);
                                 Some((
                                     VideoToolboxHwInputSession::NonRealtime,
-                                    non_realtime.clone(),
+                                    literal(&[
+                                        ("realtime", "false"),
+                                        ("prio_speed", "true"),
+                                        ("profile", "main"),
+                                        ("g", &keyframe_interval),
+                                    ]),
                                 ))
                             }
                         };
@@ -3051,7 +3109,7 @@ mod video_encoder_choice_tests {
         }
     }
 
-    fn session_settings(encoder: &H264Encoder) -> (i64, i64, i64) {
+    fn session_settings(encoder: &H264Encoder) -> (i64, i64, i32, i64) {
         let mut realtime = -1;
         unsafe {
             let context = encoder.encoder.as_ptr();
@@ -3063,12 +3121,17 @@ mod video_encoder_choice_tests {
                     &mut realtime
                 ) >= 0
             );
-            ((*context).bit_rate, (*context).rc_max_rate, realtime)
+            (
+                (*context).bit_rate,
+                (*context).rc_max_rate,
+                (*context).rc_buffer_size,
+                realtime,
+            )
         }
     }
 
     #[test]
-    fn hardware_opens_videotoolbox_past_the_ceiling_without_a_peak_bitrate() {
+    fn hardware_opens_videotoolbox_past_the_ceiling_with_a_peak_bitrate() {
         if force_software_encoder() {
             return;
         }
@@ -3094,7 +3157,8 @@ mod video_encoder_choice_tests {
                 return;
             }
         };
-        let limited = (bitrate(60), bitrate(60) * 3 / 2, 1);
+        let (maxrate, bufsize) = streaming_rate_control(bitrate(60) as usize);
+        let limited = (bitrate(60), maxrate as i64, bufsize as i32, 1);
         assert_eq!(session_settings(&within), limited);
         drop(within);
         let hardware_within = open(60, VideoEncoderChoice::Hardware).unwrap();
@@ -3108,7 +3172,11 @@ mod video_encoder_choice_tests {
         let mut past = open(180, VideoEncoderChoice::Hardware).unwrap();
         assert_eq!(past.codec_name(), "h264_videotoolbox");
         assert!(past.is_videotoolbox_hw_input());
-        assert_eq!(session_settings(&past), (bitrate(180), 0, 0));
+        let (past_maxrate, past_bufsize) = streaming_rate_control(bitrate(180) as usize);
+        assert_eq!(
+            session_settings(&past),
+            (bitrate(180), past_maxrate as i64, past_bufsize as i32, 0)
+        );
 
         let mut gray = frame::Video::new(format::Pixel::NV12, 1920, 1080);
         gray.data_mut(0).fill(128);
@@ -3579,6 +3647,13 @@ mod video_bitrate_tests {
     }
 
     #[test]
+    fn streaming_rate_control_caps_peaks_without_lowering_the_target() {
+        assert_eq!(streaming_rate_control(8_000_000), (10_000_000, 20_000_000));
+        assert_eq!(streaming_rate_control(9_331_200), (11_664_000, 23_328_000));
+        assert_eq!(streaming_rate_control(usize::MAX / 4).1, i32::MAX as usize);
+    }
+
+    #[test]
     fn software_encoder_is_configured_with_the_video_bitrate() {
         ffmpeg::init().ok();
         for (fps, target) in [(60, 12_000_000u32), (240, 45_000_000)] {
@@ -3598,6 +3673,49 @@ mod video_bitrate_tests {
                 "{fps} fps: {}",
                 encoder.bit_rate()
             );
+        }
+    }
+
+    #[test]
+    fn only_recordings_get_the_streaming_vbv_cap() {
+        ffmpeg::init().ok();
+        let config = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Nv12, 1280, 720, 30);
+        let rate_control = |encoder: &H264Encoder| unsafe {
+            let context = encoder.encoder.as_ptr();
+            ((*context).rc_max_rate as usize, (*context).rc_buffer_size)
+        };
+
+        let recording = H264EncoderBuilder::new(config)
+            .build_software_detached()
+            .expect("libx264 opens");
+        let bitrate = get_bitrate(1280, 720, 30.0, H264EncoderBuilder::QUALITY_BPP);
+        let (maxrate, bufsize) = rate_control(&recording);
+        let (expected_maxrate, expected_bufsize) = streaming_rate_control(bitrate);
+        assert_eq!(maxrate, expected_maxrate);
+        assert_eq!(bufsize, expected_bufsize as i32);
+
+        let export = H264EncoderBuilder::new(config)
+            .with_export_settings()
+            .build_software_detached()
+            .expect("libx264 opens");
+        let (maxrate, bufsize) = rate_control(&export);
+        assert_eq!(maxrate, bitrate * 3 / 2);
+        assert_eq!(bufsize, 0);
+    }
+
+    #[test]
+    fn crf_encoding_stays_outside_the_streaming_vbv_cap() {
+        ffmpeg::init().ok();
+        let config = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Nv12, 1280, 720, 30);
+        let encoder = H264EncoderBuilder::new(config)
+            .with_crf(18)
+            .build_software_detached()
+            .expect("libx264 opens");
+        unsafe {
+            let context = encoder.encoder.as_ptr();
+            assert_eq!((*context).bit_rate, 0);
+            assert_eq!((*context).rc_max_rate, 0);
+            assert_eq!((*context).rc_buffer_size, 0);
         }
     }
 }
