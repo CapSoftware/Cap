@@ -352,13 +352,11 @@ impl Command {
             ),
         };
         let mut url = format!("cap-desktop://{path}");
-        if !pairs.is_empty() {
-            let mut encoded = Url::parse("cap-desktop://query").expect("a fixed URL");
-            encoded
-                .query_pairs_mut()
-                .extend_pairs(pairs.iter().map(|(key, value)| (*key, value.as_str())));
-            url.push('?');
-            url.push_str(encoded.query().unwrap_or_default());
+        for (index, (key, value)) in pairs.iter().enumerate() {
+            url.push(if index == 0 { '?' } else { '&' });
+            url.push_str(key);
+            url.push('=');
+            url.push_str(&readable_query_value(value));
         }
         url
     }
@@ -454,6 +452,42 @@ impl Command {
             }
         }
     }
+}
+
+/// Paths stay readable in the consent prompt: only what would change how
+/// the query parses, or would not show, is escaped.
+fn readable_query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            'A'..='Z'
+            | 'a'..='z'
+            | '0'..='9'
+            | '-'
+            | '.'
+            | '_'
+            | '~'
+            | '/'
+            | ':'
+            | '('
+            | ')'
+            | ','
+            | '@'
+            | '!'
+            | '\''
+            | '*'
+            | '$'
+            | ';' => out.push(character),
+            character if !character.is_ascii() && !character.is_control() => out.push(character),
+            character => {
+                let mut bytes = [0; 4];
+                for byte in character.encode_utf8(&mut bytes).bytes() {
+                    out.push_str(&format!("%{byte:02X}"));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn rect_pairs(rect: Rect) -> Vec<(&'static str, String)> {
@@ -684,6 +718,31 @@ mod tests {
             assert_eq!(parse(&parsed.url()), Ok(expected), "{}", parsed.url());
             let cap = raw.replacen("cap-desktop://", "cap://", 1);
             assert!(parse(&cap).is_ok(), "{cap}");
+        }
+    }
+
+    #[test]
+    fn the_prompt_shows_paths_as_paths() {
+        let raw = format!(
+            "cap-desktop://screenshot/edit?file={}/My%20Shot%20%231%26.png",
+            root()
+        );
+        let command = parse(&raw).unwrap();
+        let shown = command.url();
+        assert_eq!(
+            shown,
+            format!(
+                "cap-desktop://screenshot/edit?file={}/My%20Shot%20%231%26.png",
+                root()
+            )
+        );
+        assert_eq!(parse(&shown), Ok(command));
+        let accented = parse("cap-desktop://screenshot/pin?file=/Bilder/%C3%9Cbersicht.png");
+        if !cfg!(windows) {
+            assert_eq!(
+                accented.unwrap().url(),
+                "cap-desktop://screenshot/pin?file=/Bilder/Übersicht.png"
+            );
         }
     }
 

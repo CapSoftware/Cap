@@ -846,3 +846,7 @@ pub fn show_link_notice(notice: LinkNotice, cx: &mut App) {
 pub fn show_image_open_failed(reason: String, cx: &mut App) {
     toast::show(toast::Kind::ImageOpenFailed(reason), None, cx);
 }
+
+pub fn show_link_opening(name: String, cx: &mut App) {
+    toast::show(toast::Kind::LinkOpening(name), None, cx);
+}
