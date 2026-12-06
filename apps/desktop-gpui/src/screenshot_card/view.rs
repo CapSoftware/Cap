@@ -92,46 +92,51 @@ struct MenuState {
 /// The right-click menu: Cap's own actions first, then turning and size,
 /// then handing the capture to the system, then where it lives.
 fn menu(state: &MenuState) -> Vec<MenuEntry> {
-    use tr::screenshot_card::menu as label;
     let offered = super::actions::OFFERED;
     let mut rows = vec![MenuEntry::Row(
         MenuAction::Annotate,
-        label::open_editor(),
+        tr::screenshot_card::menu::open_editor(),
         Some(Key::Annotate),
     )];
     if settings::pin_available() {
-        rows.push(MenuEntry::Row(MenuAction::Pin, label::pin(), None));
+        rows.push(MenuEntry::Row(MenuAction::Pin, tr::screenshot_card::menu::pin(), None));
     }
     if state.extract_text {
         rows.push(MenuEntry::Row(
             MenuAction::ExtractText,
-            label::extract_text(),
+            tr::screenshot_card::menu::extract_text(),
             None,
         ));
     }
     rows.extend([
         MenuEntry::Separator,
-        MenuEntry::Row(MenuAction::Upload, label::upload(), Some(Key::Upload)),
-        MenuEntry::Row(MenuAction::Preview, label::quick_look(), Some(Key::QuickLook)),
-        MenuEntry::Row(MenuAction::SaveAs, label::save_as(), None),
+        MenuEntry::Row(MenuAction::Upload, tr::screenshot_card::menu::upload(), Some(Key::Upload)),
+        MenuEntry::Row(MenuAction::Preview, tr::screenshot_card::menu::quick_look(), Some(Key::QuickLook)),
+        MenuEntry::Row(MenuAction::SaveAs, tr::screenshot_card::menu::save_as(), None),
     ]);
     if !state.editing {
         rows.extend([
             MenuEntry::Separator,
             MenuEntry::Sub(
-                label::turn(),
+                tr::screenshot_card::menu::turn(),
                 [
-                    (Change::TurnLeft, label::turn_left()),
-                    (Change::TurnRight, label::turn_right()),
-                    (Change::FlipHorizontal, label::flip_horizontal()),
-                    (Change::FlipVertical, label::flip_vertical()),
+                    (Change::TurnLeft, tr::screenshot_card::menu::turn_left()),
+                    (Change::TurnRight, tr::screenshot_card::menu::turn_right()),
+                    (
+                        Change::FlipHorizontal,
+                        tr::screenshot_card::menu::flip_horizontal(),
+                    ),
+                    (
+                        Change::FlipVertical,
+                        tr::screenshot_card::menu::flip_vertical(),
+                    ),
                 ]
                 .into_iter()
                 .map(|(change, text)| (MenuAction::Change(change), text.to_string()))
                 .collect(),
             ),
             MenuEntry::Sub(
-                label::resize(),
+                tr::screenshot_card::menu::resize(),
                 [75, 50, 25]
                     .into_iter()
                     .map(|percent| {
@@ -140,7 +145,10 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
                             format!("{percent}%"),
                         )
                     })
-                    .chain([(MenuAction::Annotate, label::resize_other().to_string())])
+                    .chain([(
+                        MenuAction::Annotate,
+                        tr::screenshot_card::menu::resize_other().to_string(),
+                    )])
                     .collect(),
             ),
         ]);
@@ -150,12 +158,12 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
         if cfg!(windows) {
             hand_off.push(MenuEntry::Row(
                 MenuAction::ChooseApp,
-                label::open_with_choose(),
+                tr::screenshot_card::menu::open_with_choose(),
                 None,
             ));
         } else if !state.apps.is_empty() {
             hand_off.push(MenuEntry::Sub(
-                label::open_with(),
+                tr::screenshot_card::menu::open_with(),
                 state
                     .apps
                     .iter()
@@ -165,13 +173,25 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
         }
     }
     if offered.share {
-        hand_off.push(MenuEntry::Row(MenuAction::Share, label::share(), None));
+        hand_off.push(MenuEntry::Row(
+            MenuAction::Share,
+            tr::screenshot_card::menu::share(),
+            None,
+        ));
     }
     if offered.email {
-        hand_off.push(MenuEntry::Row(MenuAction::Email, label::email(), None));
+        hand_off.push(MenuEntry::Row(
+            MenuAction::Email,
+            tr::screenshot_card::menu::email(),
+            None,
+        ));
     }
     if offered.print {
-        hand_off.push(MenuEntry::Row(MenuAction::Print, label::print(), None));
+        hand_off.push(MenuEntry::Row(
+            MenuAction::Print,
+            tr::screenshot_card::menu::print(),
+            None,
+        ));
     }
     if !hand_off.is_empty() {
         rows.push(MenuEntry::Separator);
@@ -186,8 +206,12 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     }
     rows.extend([
         MenuEntry::Separator,
-        MenuEntry::Row(MenuAction::Hide, label::hide(), None),
-        MenuEntry::Row(MenuAction::Close, label::close(), Some(Key::Close)),
+        MenuEntry::Row(MenuAction::Hide, tr::screenshot_card::menu::hide(), None),
+        MenuEntry::Row(
+            MenuAction::Close,
+            tr::screenshot_card::menu::close(),
+            Some(Key::Close),
+        ),
     ]);
     rows
 }
