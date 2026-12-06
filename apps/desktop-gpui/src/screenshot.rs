@@ -209,7 +209,8 @@ fn capture_without_overlays(
     picker_held: bool,
     cx: &mut App,
 ) {
-    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx);
+    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx)
+        | crate::controls_window::hide_for_capture(cx);
     #[cfg(target_os = "linux")]
     let (settle, held_picker) = if picker_held {
         // It has drawn its empty frame already; the pause stays for what

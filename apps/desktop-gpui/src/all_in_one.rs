@@ -859,7 +859,8 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         return;
     }
     let settle = crate::app_windows::prepare_for_screenshot_capture(cx)
-        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx)
+        | crate::controls_window::hide_for_capture(cx);
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path =
@@ -893,6 +894,7 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         std::fs::remove_file(&path).ok();
         cx.update(|cx| {
             crate::pinned_screenshots::release_chrome_after_capture(cx);
+            crate::controls_window::show_after_capture(cx);
             let windows = cx.global_mut::<crate::app_windows::AppWindows>();
             let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
             let was_visible = std::mem::take(&mut windows.main_visible_before_picker);

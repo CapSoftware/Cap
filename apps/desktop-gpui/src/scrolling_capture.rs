@@ -252,6 +252,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             open(region, target, phase, first, cx);
             if cx.has_global::<SessionWindows>() {
                 hold_desktop_icons(cx);
+                crate::controls_window::hold_for_scrolling(true, cx);
             }
             if !cx.has_global::<SessionWindows>() {
                 HANDING_OFF.store(false, Ordering::Release);
@@ -2395,6 +2396,7 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
         .try_global::<SessionWindows>()
         .map(|current| (current.session.clone(), current.windows.clone()))?;
     cx.remove_global::<SessionWindows>();
+    crate::controls_window::hold_for_scrolling(false, cx);
     platform::unregister_return_hotkey();
     for handle in windows {
         handle
