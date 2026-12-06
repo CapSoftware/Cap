@@ -329,6 +329,20 @@ pub fn keys_free(owned: &[Hotkey]) -> bool {
         .all(|(_, hotkey)| !owned.contains(hotkey))
 }
 
+/// ⇧⌘5 is last in the macOS list, so people who untick top to bottom free
+/// ⇧⌘3 and ⇧⌘4 first. While Quick Capture could still take ⇧⌘5 and macOS
+/// holds it, the card gives them a moment to reach it before finishing.
+pub fn waits_for_all_in_one_key(owned: &[Hotkey], cx: &App) -> bool {
+    let (all_in_one, keys) = all_in_one_default();
+    owned.contains(&keys)
+        && screenshot_entry::available(all_in_one, cx)
+        && store::hotkeys_raw()
+            .get(all_in_one.store_key())
+            .and_then(store::hotkey_from_value)
+            .as_ref()
+            != Some(&keys)
+}
+
 /// Read what macOS owns off the main thread, and remember it for Settings.
 pub fn read_owned_task(cx: &App) -> Task<Vec<Hotkey>> {
     cx.background_executor().spawn(async {
