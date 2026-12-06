@@ -697,3 +697,13 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         cap_notes::Origin::Generated
     );
 }
+
+#[test]
+fn url_paste_replaces_selected_code_literally() {
+    for paste in [Editor::paste_plain, Editor::paste_markdown] {
+        let mut editor = editor("```\nuse old here\n```");
+        select(&mut editor, (0, 4), (0, 7));
+        paste(&mut editor, "https://cap.so");
+        assert_eq!(texts(&editor), ["use https://cap.so here"]);
+    }
+}
