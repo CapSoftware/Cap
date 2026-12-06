@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -96,6 +97,21 @@ class AfterScreenTest {
 
         RecordingUploads.markActive(job.id, false)
         compose.onNode(hasTestTag("afterOpenCap")).assertIsNotEnabled()
+    }
+
+    @Test
+    fun theLinkIsNotOfferedOrClaimedBeforeItExists() {
+        scenario.onActivity {
+            app.services.recordingCoordinator.cameraRecordingStopped(UUID.randomUUID().toString())
+        }
+        compose.waitUntil(UI_TIMEOUT) {
+            compose.onAllNodes(hasTestTag("afterShare")).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNode(hasText("already copied", substring = true)).assertDoesNotExist()
+        compose.onNode(hasText("as soon as it is ready", substring = true)).assertExists()
+        compose.onNode(hasTestTag("afterShare")).assertIsNotEnabled()
+        compose.onNode(hasTestTag("afterCopy")).assertIsNotEnabled()
     }
 
     @Test
