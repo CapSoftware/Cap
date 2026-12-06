@@ -253,11 +253,8 @@ fn drag_out_name(
         .unwrap_or(&named);
     // Windows cannot create a file with these characters in its name, even
     // when the setting keeps them for Save.
-    let stem: String = if cfg!(windows) {
-        stem.chars()
-            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-            .filter(|c| !c.is_control())
-            .collect()
+    let stem = if cfg!(windows) {
+        windows_safe(stem)
     } else {
         stem.to_string()
     };
@@ -267,6 +264,34 @@ fn drag_out_name(
         &stem
     };
     format!("{stem}.{extension}")
+}
+
+/// What Windows will create: no characters it rejects, no trailing dot or
+/// space, and no device name such as `CON` before the first dot. Unlike
+/// [`naming::file_stem`], nothing is cut, so a Retina suffix stays.
+fn windows_safe(stem: &str) -> String {
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let cleaned: String = stem
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| !c.is_control())
+        .collect();
+    let cleaned = cleaned.trim_end_matches([' ', '.']).to_string();
+    let base = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    let device = RESERVED.contains(&base.as_str())
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && base[3..].chars().all(|c| c.is_ascii_digit() && c != '0'));
+    if device {
+        format!("Cap {cleaned}")
+    } else {
+        cleaned
+    }
 }
 
 pub fn preview_stem(settings: &OutputSettings) -> String {
@@ -1164,6 +1189,17 @@ mod tests {
             drag_out_name(&settings, &typed, "png", "a1B2c3"),
             "Invoice@2x.png"
         );
+    }
+
+    #[test]
+    fn windows_drag_names_are_ones_windows_can_create() {
+        assert_eq!(windows_safe("Shot 10:42"), "Shot 1042");
+        assert_eq!(windows_safe("CON?"), "Cap CON");
+        assert_eq!(windows_safe("com1@2x"), "com1@2x");
+        assert_eq!(windows_safe("lpt3"), "Cap lpt3");
+        assert_eq!(windows_safe("name ?"), "name");
+        let long = format!("{}@2x", "a".repeat(220));
+        assert_eq!(windows_safe(&long), long);
     }
 
     #[test]
