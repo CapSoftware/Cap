@@ -526,6 +526,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Camera disconnected. Recording continues without camera overlay.",
         ),
         (
+            tr::controls::disconnected::phone(),
+            "Phone disconnected. Recording continues without its screen.",
+        ),
+        (
             tr::camera::issue::not_found(),
             "This camera is no longer available. Check that it is connected and allowed by system permissions.",
         ),

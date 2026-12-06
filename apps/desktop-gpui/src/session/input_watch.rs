@@ -35,6 +35,9 @@ const FIRST_POLL: Duration = if cfg!(target_os = "linux") {
 pub struct DisconnectedInputs {
     pub microphone: bool,
     pub camera: bool,
+    /// The phone or tablet a device recording captures. Once gone it stays
+    /// reported: its picture ends there for this take.
+    pub phone: bool,
 }
 
 #[derive(Default)]
@@ -52,12 +55,14 @@ pub(crate) struct InputWatchState {
 struct WatchedInputs {
     microphone: Option<String>,
     camera: Option<String>,
+    phone: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Presence {
     microphone: Option<bool>,
     camera: Option<bool>,
+    phone: Option<bool>,
 }
 
 /// Whether a missing `watched` microphone is a disconnect. On Linux "default"
@@ -84,6 +89,9 @@ fn presence_update(
         Some(false) => next.camera = true,
         Some(true) => reopen.camera = current.camera,
         None => next.camera = false,
+    }
+    if presence.phone == Some(false) {
+        next.phone = true;
     }
     (next, reopen)
 }
@@ -156,6 +164,10 @@ impl RecordingSession {
                 .as_ref()
                 .map(|camera| camera.device_id.clone())
                 .filter(|_| active.started_with_camera() && switching != Some(InputKind::Camera)),
+            phone: self
+                .capture_target()
+                .and_then(|target| target.device_id())
+                .map(str::to_string),
         }
     }
 
@@ -201,6 +213,9 @@ impl RecordingSession {
             }
             if next.camera && !current.camera {
                 tracing::warn!("recording camera disconnected; recording continues without it");
+            }
+            if next.phone && !current.phone {
+                tracing::warn!("recording device disconnected; recording continues without it");
             }
             self.input_watch.disconnected = next;
             cx.notify();
@@ -355,6 +370,7 @@ fn presence_for_current(
             .microphone
             .filter(|_| polled.microphone == current.microphone),
         camera: presence.camera.filter(|_| polled.camera == current.camera),
+        phone: presence.phone.filter(|_| polled.phone == current.phone),
     }
 }
 
@@ -367,6 +383,11 @@ fn list_presence(watched: &WatchedInputs) -> Presence {
         camera: watched.camera.as_ref().map(|device_id| {
             cap_camera::list_cameras().any(|camera| camera.device_id() == device_id)
         }),
+        phone: watched.phone.as_ref().map(|id| {
+            crate::devices::list_phones()
+                .iter()
+                .any(|phone| &phone.id == id && phone.status.is_ready())
+        }),
     }
 }
 
@@ -375,7 +396,29 @@ mod tests {
     use super::*;
 
     fn presence(microphone: Option<bool>, camera: Option<bool>) -> Presence {
-        Presence { microphone, camera }
+        Presence {
+            microphone,
+            camera,
+            phone: None,
+        }
+    }
+
+    #[test]
+    fn a_lost_phone_stays_reported_for_the_take() {
+        let none = DisconnectedInputs::default();
+        let gone = Presence {
+            phone: Some(false),
+            ..presence(None, None)
+        };
+        let (next, reopen) = presence_update(none, gone);
+        assert!(next.phone);
+        assert_eq!(reopen, none);
+        let back = Presence {
+            phone: Some(true),
+            ..presence(None, None)
+        };
+        let (still, _) = presence_update(next, back);
+        assert!(still.phone);
     }
 
     #[test]
@@ -386,7 +429,8 @@ mod tests {
             gone,
             DisconnectedInputs {
                 microphone: true,
-                camera: false
+                camera: false,
+                phone: false,
             }
         );
         assert_eq!(reopen, none);
@@ -404,10 +448,12 @@ mod tests {
         let polled = WatchedInputs {
             microphone: Some("USB Mic".into()),
             camera: Some("camera-a".into()),
+            phone: None,
         };
         let current = WatchedInputs {
             microphone: Some("USB Mic".into()),
             camera: Some("camera-b".into()),
+            phone: None,
         };
         assert_eq!(
             presence_for_current(&polled, &current, presence(Some(false), Some(false))),
@@ -430,6 +476,7 @@ mod tests {
         let both = DisconnectedInputs {
             microphone: true,
             camera: true,
+            phone: false,
         };
         let (next, reopen) = presence_update(both, presence(None, None));
         assert_eq!(next, DisconnectedInputs::default());

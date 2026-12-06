@@ -1301,6 +1301,7 @@ starting = "正在开始"
 [controls.disconnected]
 camera = "摄像头已断开。录制将在没有摄像头画面的情况下继续。"
 microphone = "麦克风已断开。重新连接前将录制静音。"
+phone = "手机已断开连接。录制将在没有它的屏幕的情况下继续。"
 
 [controls.marker]
 add = "添加标记"

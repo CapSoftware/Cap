@@ -1303,6 +1303,7 @@ starting = { text = "Starting", max_px = 73, size = 14 }
 [controls.disconnected]
 camera = "Camera disconnected. Recording continues without camera overlay."
 microphone = "Microphone disconnected. Silence will be used until it reconnects."
+phone = "Phone disconnected. Recording continues without its screen."
 
 [controls.marker]
 add = "Add marker"

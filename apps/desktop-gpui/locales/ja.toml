@@ -1301,6 +1301,7 @@ starting = "開始中"
 [controls.disconnected]
 camera = "カメラが切断されました。カメラのオーバーレイなしで録画を続けます。"
 microphone = "マイクが切断されました。再接続されるまで無音で録音します。"
+phone = "スマートフォンが切断されました。画面なしで録画を続けます。"
 
 [controls.marker]
 add = "マーカーを追加"

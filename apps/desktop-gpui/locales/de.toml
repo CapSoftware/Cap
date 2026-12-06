@@ -1301,6 +1301,7 @@ starting = "Startet"
 [controls.disconnected]
 camera = "Kamera getrennt. Die Aufnahme läuft ohne Kamera-Overlay weiter."
 microphone = "Mikrofon getrennt. Bis zur Wiederverbindung wird Stille aufgenommen."
+phone = "Telefon getrennt. Die Aufnahme läuft ohne seinen Bildschirm weiter."
 
 [controls.marker]
 add = "Marker hinzufügen"

@@ -1301,6 +1301,7 @@ starting = "Début"
 [controls.disconnected]
 camera = "Caméra déconnectée. L'enregistrement continue sans l'incrustation de la caméra."
 microphone = "Micro déconnecté. Du silence sera enregistré jusqu'à sa reconnexion."
+phone = "Téléphone déconnecté. L'enregistrement continue sans son écran."
 
 [controls.marker]
 add = "Ajouter un repère"
