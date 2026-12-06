@@ -161,6 +161,12 @@ title = "App"
 description = "Keep Cap in the dock even when no windows are open."
 label = "Always show dock icon"
 
+[settings.general.app.menu_bar_icon]
+description = "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+description_windows = "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+label = "Show menu bar icon"
+label_windows = "Show icon in the taskbar"
+
 [settings.general.app.notifications]
 description = "Show notifications for clipboard copies, saved files, and more. You may need to allow Cap in your system's notification settings."
 label = "System notifications"

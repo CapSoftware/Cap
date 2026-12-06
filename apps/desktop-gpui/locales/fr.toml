@@ -159,6 +159,12 @@ title = "App"
 description = "Garder Cap dans le Dock même lorsqu'aucune fenêtre n'est ouverte."
 label = "Toujours afficher l'icône dans le Dock"
 
+[settings.general.app.menu_bar_icon]
+description = "Masquez-la pour alléger la barre des menus. Rouvrez Cap pour retrouver la fenêtre principale."
+description_windows = "Masquez-la pour alléger la barre des tâches. Rouvrez Cap pour retrouver la fenêtre principale."
+label = "Afficher l'icône dans la barre des menus"
+label_windows = "Afficher l'icône dans la barre des tâches"
+
 [settings.general.app.notifications]
 description = "Afficher des notifications pour les copies dans le presse-papiers, les fichiers enregistrés, etc. Vous devrez peut-être autoriser Cap dans les réglages de notifications de votre système."
 label = "Notifications système"

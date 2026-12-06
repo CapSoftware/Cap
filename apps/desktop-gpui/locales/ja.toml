@@ -159,6 +159,12 @@ title = "アプリ"
 description = "ウィンドウが開いていないときもCapをDockに表示します。"
 label = "Dockアイコンを常に表示"
 
+[settings.general.app.menu_bar_icon]
+description = "非表示にするとメニューバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+description_windows = "非表示にするとタスクバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+label = "メニューバーにアイコンを表示"
+label_windows = "タスクバーにアイコンを表示"
+
 [settings.general.app.notifications]
 description = "クリップボードへのコピーやファイルの保存などを通知します。システムの通知設定でCapを許可する必要がある場合があります。"
 label = "システム通知"

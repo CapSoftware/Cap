@@ -1471,6 +1471,10 @@ mod mac {
             return;
         };
         cx.set_global(tray);
+        set_visible(
+            !crate::store::GeneralSettings::load().hide_menu_bar_icon,
+            cx,
+        );
         install_key_hook();
 
         let (tx, rx) = flume::unbounded::<isize>();
@@ -2264,6 +2268,16 @@ mod mac {
         tracing::info!(recording, "tray recording state");
     }
 
+    /// Settings › General › Show menu bar icon. Reopening Cap still brings
+    /// up the main window while it is hidden.
+    pub fn set_visible(visible: bool, cx: &mut App) {
+        if !cx.has_global::<Tray>() {
+            return;
+        }
+        cx.global::<Tray>().status_item.setVisible(visible);
+        tracing::info!(visible, "status item visibility");
+    }
+
     /// A running recording paused or resumed: the badge follows.
     pub fn set_paused(paused: bool, cx: &mut App) {
         if !cx.has_global::<Tray>() || cx.global::<Tray>().paused == paused {
@@ -2408,6 +2422,7 @@ mod stub {
     pub fn init(_cx: &mut App) {}
     pub fn set_recording(_recording: bool, _cx: &mut App) {}
     pub fn set_paused(_paused: bool, _cx: &mut App) {}
+    pub fn set_visible(_visible: bool, _cx: &mut App) {}
     pub fn set_notes_recording(_on: bool, _cx: &mut App) {}
     pub fn mode_changed(_mode: crate::main_window::Mode, _cx: &mut App) {}
     pub fn refresh_previous(_cx: &mut App) {}

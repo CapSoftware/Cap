@@ -159,6 +159,12 @@ title = "App"
 description = "Cap auch dann im Dock behalten, wenn keine Fenster geöffnet sind."
 label = "Dock-Symbol immer anzeigen"
 
+[settings.general.app.menu_bar_icon]
+description = "Ausblenden hält die Menüleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+description_windows = "Ausblenden hält die Taskleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+label = "Menüleistensymbol anzeigen"
+label_windows = "Symbol in der Taskleiste anzeigen"
+
 [settings.general.app.notifications]
 description = "Mitteilungen für Kopien in die Zwischenablage, gespeicherte Dateien und mehr anzeigen. Eventuell müssen Sie Cap in den Mitteilungseinstellungen Ihres Systems erlauben."
 label = "Systemmitteilungen"

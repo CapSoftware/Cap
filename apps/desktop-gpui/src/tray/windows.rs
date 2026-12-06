@@ -72,6 +72,10 @@ pub fn init(cx: &mut App) {
     }));
     cx.set_global(tray);
     apply_tooltip(cx.global::<Tray>());
+    set_visible(
+        !crate::store::GeneralSettings::load().hide_menu_bar_icon,
+        cx,
+    );
 
     cx.spawn(async move |cx| {
         while let Ok(id) = rx.recv_async().await {
@@ -247,6 +251,17 @@ pub fn set_recording(recording: bool, cx: &mut App) {
     apply_icon(tray);
     apply_tooltip(tray);
     refresh_menu(cx);
+}
+
+/// Settings › General › Show icon in the taskbar. Launching Cap again still
+/// brings up the main window while it is hidden.
+pub fn set_visible(visible: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    if let Err(error) = cx.global::<Tray>().icon.set_visible(visible) {
+        tracing::warn!("failed to change the Windows tray icon visibility: {error}");
+    }
 }
 
 pub fn set_paused(paused: bool, cx: &mut App) {

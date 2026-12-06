@@ -159,6 +159,12 @@ title = "App"
 description = "Mantén Cap en el Dock aunque no haya ventanas abiertas."
 label = "Mostrar siempre el icono en el Dock"
 
+[settings.general.app.menu_bar_icon]
+description = "Ocúltalo para despejar la barra de menús. Abre Cap de nuevo para volver a la ventana principal."
+description_windows = "Ocúltalo para despejar la barra de tareas. Abre Cap de nuevo para volver a la ventana principal."
+label = "Mostrar icono en la barra de menús"
+label_windows = "Mostrar icono en la barra de tareas"
+
 [settings.general.app.notifications]
 description = "Muestra notificaciones al copiar al portapapeles, guardar archivos y más. Puede que tengas que permitir Cap en los ajustes de notificaciones del sistema."
 label = "Notificaciones del sistema"

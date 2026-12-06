@@ -3752,6 +3752,7 @@ impl SettingsWindow {
                 ),
             );
         }
+        rows.extend(self.menu_bar_icon_row(cx));
         rows.extend(self.render_open_at_login(cx));
         rows.push(
             self.setting_row(
@@ -3810,6 +3811,44 @@ impl SettingsWindow {
                             })
                             .detach();
                         }
+                    },
+                )
+                .into_any_element(),
+            ),
+        )
+    }
+
+    /// "Show menu bar icon": the inverse of `hideMenuBarIcon`. Linux has no
+    /// tray, so no row.
+    fn menu_bar_icon_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !cfg!(any(target_os = "macos", target_os = "windows")) {
+            return None;
+        }
+        let (label, description) = if cfg!(target_os = "windows") {
+            (
+                tr::settings::general::app::menu_bar_icon::label_windows(),
+                tr::settings::general::app::menu_bar_icon::description_windows(),
+            )
+        } else {
+            (
+                tr::settings::general::app::menu_bar_icon::label(),
+                tr::settings::general::app::menu_bar_icon::description(),
+            )
+        };
+        Some(
+            self.setting_row(
+                label,
+                Some(description),
+                self.toggle(
+                    "show-menu-bar-icon",
+                    label,
+                    !self.settings.hide_menu_bar_icon,
+                    cx,
+                    |this, cx| {
+                        this.settings.hide_menu_bar_icon = !this.settings.hide_menu_bar_icon;
+                        let hidden = this.settings.hide_menu_bar_icon;
+                        this.write_bool(store::HIDE_MENU_BAR_ICON_KEY, hidden, cx);
+                        cx.defer(move |cx: &mut gpui::App| crate::tray::set_visible(!hidden, cx));
                     },
                 )
                 .into_any_element(),
