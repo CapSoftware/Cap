@@ -4957,6 +4957,15 @@ email = "ईमेल"
 print = "प्रिंट करें…"
 move_to_trash = "ट्रैश में भेजें"
 move_to_recycle_bin = "डिलीट करें"
+upload_with_options = "विकल्पों के साथ लिंक पाएँ…"
+
+[screenshot_card.link_options]
+title = "नया लिंक"
+name = "नाम"
+name_placeholder = "स्क्रीनशॉट का नाम"
+organization = "संगठन"
+default_organization = "आपका डिफ़ॉल्ट"
+cancel = "रद्द करें"
 
 [screenshot_card.after_capture]
 open = "बदलें"

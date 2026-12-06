@@ -4957,6 +4957,15 @@ email = "メール"
 print = "プリント…"
 move_to_trash = "ゴミ箱に入れる"
 move_to_recycle_bin = "削除"
+upload_with_options = "オプションを指定してリンクを取得…"
+
+[screenshot_card.link_options]
+title = "新しいリンク"
+name = "名前"
+name_placeholder = "スクリーンショットの名前"
+organization = "組織"
+default_organization = "デフォルト"
+cancel = "キャンセル"
 
 [screenshot_card.after_capture]
 open = "変更"

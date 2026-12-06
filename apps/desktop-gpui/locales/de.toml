@@ -4957,6 +4957,15 @@ email = "E-Mail"
 print = "Drucken …"
 move_to_trash = "In den Papierkorb legen"
 move_to_recycle_bin = "Löschen"
+upload_with_options = "Link mit Optionen …"
+
+[screenshot_card.link_options]
+title = "Neuer Link"
+name = "Name"
+name_placeholder = "Name des Bildschirmfotos"
+organization = "Organisation"
+default_organization = "Deine Standardorganisation"
+cancel = "Abbrechen"
 
 [screenshot_card.after_capture]
 open = "Ändern"

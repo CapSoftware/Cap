@@ -54,6 +54,7 @@ enum MenuAction {
     Pin,
     ExtractText,
     Upload,
+    LinkOptions,
     Preview,
     Reveal,
     Hide,
@@ -112,6 +113,11 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     rows.extend([
         MenuEntry::Separator,
         MenuEntry::Row(MenuAction::Upload, label::upload(), Some(Key::Upload)),
+        MenuEntry::Row(
+            MenuAction::LinkOptions,
+            label::upload_with_options(),
+            Some(Key::LinkOptions),
+        ),
         MenuEntry::Row(MenuAction::Preview, label::quick_look(), Some(Key::QuickLook)),
         MenuEntry::Row(MenuAction::SaveAs, label::save_as(), None),
     ]);
@@ -354,6 +360,58 @@ impl CardView {
         .detach();
     }
 
+    /// Get link; with ⌥ held, its options first.
+    fn get_link(&mut self, id: u64, options: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if options {
+            self.link_options(id, window, cx);
+        } else {
+            self.update_stack(cx, |stack, cx| stack.upload(id, cx));
+        }
+    }
+
+    /// Opens the options for a new link beside the card. A capture that
+    /// already has a link keeps it, and Get link copies it as usual.
+    pub fn link_options(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let (has_link, name) = {
+            let stack = self.model.read(cx);
+            (stack.has_link(id), stack.link_name(id))
+        };
+        if has_link {
+            self.update_stack(cx, |stack, cx| stack.upload(id, cx));
+            return;
+        }
+        let organizations = crate::store::auth_snapshot()
+            .organizations
+            .into_iter()
+            .map(|organization| (organization.id, organization.name))
+            .collect();
+        let near = window.bounds();
+        let work_area = window
+            .display(cx)
+            .map(|display| display.visible_bounds())
+            .unwrap_or(near);
+        // The card stays while its options are open.
+        self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
+        let model = self.model.clone();
+        super::link_options::open(
+            super::link_options::Request {
+                name: name.unwrap_or_default(),
+                organizations,
+                near,
+            },
+            work_area,
+            move |choice, cx| {
+                model.update(cx, |stack, cx| {
+                    stack.set_choosing(id, false, cx);
+                    if let Some(options) = choice {
+                        stack.upload_with(id, options, cx);
+                    }
+                });
+            },
+            cx,
+        );
+    }
+
     fn context_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let state = {
             let stack = self.model.read(cx);
@@ -484,6 +542,7 @@ impl CardView {
                 }
             }
             MenuAction::Upload => self.update_stack(cx, |stack, cx| stack.upload(id, cx)),
+            MenuAction::LinkOptions => self.link_options(id, window, cx),
             MenuAction::Preview => self.update_stack(cx, |stack, cx| stack.toggle_preview(id, cx)),
             MenuAction::Reveal => self.update_stack(cx, |stack, cx| stack.reveal(id, cx)),
             MenuAction::Hide => self.update_stack(cx, |stack, cx| stack.set_folded(true, cx)),
@@ -894,8 +953,8 @@ impl CardView {
                                 tr::screenshot_card::upload_tooltip(),
                                 Key::Upload,
                                 true,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.update_stack(cx, |stack, cx| stack.upload(id, cx));
+                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.get_link(id, event.modifiers().alt, window, cx);
                                 }),
                             ))
                         } else {
@@ -965,8 +1024,8 @@ impl CardView {
                                 "icons/cloud-upload.svg",
                                 tr::screenshot_card::upload_tooltip(),
                                 Some(Key::Upload),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.update_stack(cx, |stack, cx| stack.upload(id, cx));
+                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.get_link(id, event.modifiers().alt, window, cx);
                                 }),
                             ))
                         }

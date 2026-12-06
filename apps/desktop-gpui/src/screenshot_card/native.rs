@@ -375,11 +375,13 @@ mod mac {
     fn key_equivalent(key: Option<crate::screenshot_card::Key>) -> (&'static str, usize) {
         use crate::screenshot_card::Key;
         const COMMAND: usize = 1 << 20;
+        const OPTION: usize = 1 << 19;
         match key {
             Some(Key::Copy) => ("c", COMMAND),
             Some(Key::Save) => ("s", COMMAND),
             Some(Key::Annotate) => ("e", COMMAND),
             Some(Key::Upload) => ("u", COMMAND),
+            Some(Key::LinkOptions) => ("u", COMMAND | OPTION),
             Some(Key::Close) => ("w", COMMAND),
             Some(Key::QuickLook) => (" ", 0),
             None => ("", 0),
