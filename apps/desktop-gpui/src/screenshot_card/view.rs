@@ -728,7 +728,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Undo under "Moved to Trash": puts the file back and keeps the card.
     fn undo_pill(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id(("screenshot-card-undo", id))

@@ -4,13 +4,10 @@
 
 use std::path::Path;
 
-/// One row of the right-click menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuRow {
-    /// A row with the card key it shows as its shortcut.
     Item(String, Option<super::Key>),
     Separator,
-    /// A row that opens a menu of its own.
     Sub(String, Vec<String>),
 }
 
