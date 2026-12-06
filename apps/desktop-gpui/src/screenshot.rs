@@ -601,7 +601,6 @@ async fn write_image_and_sidecar(
 /// The Tauri encode settings (`recording.rs:2987-3016`): RGB stays RGB, a
 /// capture past 8MP trades compression for speed, adaptive filtering either
 /// way. Blocking work, so off the runtime workers.
-/// The file carries the capture's resolution and colour profile.
 async fn write_png(
     path: PathBuf,
     image: image::DynamicImage,

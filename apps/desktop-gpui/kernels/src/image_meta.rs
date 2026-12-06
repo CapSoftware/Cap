@@ -528,16 +528,90 @@ mod tests {
             },
         );
         assert_eq!(&tagged[12..16], b"VP8X");
-        assert!(tagged.windows(4).any(|w| w == b"EXIF"));
         assert_eq!(decoded(&tagged), decoded(&plain));
         let mut decoder =
             image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&tagged)).unwrap();
         use image::ImageDecoder as _;
+        let exif = decoder.exif_metadata().unwrap().unwrap();
+        assert_eq!(tiff_rational(&exif, 0x011A), Some(144.));
+        assert_eq!(tiff_rational(&exif, 0x011B), Some(144.));
+        assert_eq!(tiff_short(&exif, 0x0128), Some(2));
         assert_eq!(
             decoder.icc_profile().unwrap().as_deref(),
             srgb_profile().as_deref()
         );
         assert_eq!(tag_webp(plain.clone(), &ImageMeta::default()), plain);
+    }
+
+    /// A TIFF directory entry by tag: (type, count, value field), walking IFD0
+    /// from the header in whichever byte order it declares.
+    fn tiff_entry(tiff: &[u8], tag: u16) -> Option<(u16, u32, [u8; 4], bool)> {
+        let big = match &tiff[..2] {
+            b"MM" => true,
+            b"II" => false,
+            _ => return None,
+        };
+        let u16_at = |at: usize| {
+            let bytes = [tiff[at], tiff[at + 1]];
+            if big {
+                u16::from_be_bytes(bytes)
+            } else {
+                u16::from_le_bytes(bytes)
+            }
+        };
+        let u32_at = |at: usize| {
+            let bytes: [u8; 4] = tiff[at..at + 4].try_into().unwrap();
+            if big {
+                u32::from_be_bytes(bytes)
+            } else {
+                u32::from_le_bytes(bytes)
+            }
+        };
+        let ifd = u32_at(4) as usize;
+        (0..u16_at(ifd) as usize)
+            .map(|index| ifd + 2 + index * 12)
+            .find(|at| u16_at(*at) == tag)
+            .map(|at| {
+                (
+                    u16_at(at + 2),
+                    u32_at(at + 4),
+                    tiff[at + 8..at + 12].try_into().unwrap(),
+                    big,
+                )
+            })
+    }
+
+    fn tiff_rational(tiff: &[u8], tag: u16) -> Option<f64> {
+        let (kind, count, value, big) = tiff_entry(tiff, tag)?;
+        if kind != 5 || count != 1 {
+            return None;
+        }
+        let read = |at: usize| {
+            let bytes: [u8; 4] = tiff[at..at + 4].try_into().unwrap();
+            f64::from(if big {
+                u32::from_be_bytes(bytes)
+            } else {
+                u32::from_le_bytes(bytes)
+            })
+        };
+        let at = if big {
+            u32::from_be_bytes(value)
+        } else {
+            u32::from_le_bytes(value)
+        } as usize;
+        Some(read(at) / read(at + 4))
+    }
+
+    fn tiff_short(tiff: &[u8], tag: u16) -> Option<u16> {
+        let (kind, count, value, big) = tiff_entry(tiff, tag)?;
+        (kind == 3 && count == 1).then(|| {
+            let bytes = [value[0], value[1]];
+            if big {
+                u16::from_be_bytes(bytes)
+            } else {
+                u16::from_le_bytes(bytes)
+            }
+        })
     }
 
     #[test]

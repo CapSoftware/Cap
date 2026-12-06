@@ -265,7 +265,6 @@ pub fn file_meta(bundle: &Path) -> ImageMeta {
     crate::screenshot_output::pixel_meta(Some(bundle), &info)
 }
 
-/// Writes `image` as `format`, carrying `meta`'s resolution and profile.
 pub fn write_image(
     image: &RgbaImage,
     format: SaveFormat,

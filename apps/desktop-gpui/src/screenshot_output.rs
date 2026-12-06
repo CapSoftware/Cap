@@ -97,7 +97,6 @@ fn display_scale(display: &scap_targets::Display) -> Option<f64> {
     (logical > 0.).then(|| physical / logical)
 }
 
-/// [`capture_meta`] for a capture of `target`, from its display alone.
 pub fn target_meta(target: &ScreenCaptureTarget) -> ImageMeta {
     let display = target.display();
     capture_meta(&CaptureInfo {
