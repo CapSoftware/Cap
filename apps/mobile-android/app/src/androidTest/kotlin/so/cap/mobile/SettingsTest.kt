@@ -26,6 +26,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -346,6 +347,27 @@ class SettingsTest {
         row("Analytics").scrollToAndClick()
 
         compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+    }
+
+    @Test
+    fun backFromATopCapReturnsToOrganisationAnalytics() {
+        launch()
+        tab("Settings").performClick()
+        row("Analytics").scrollToAndClick()
+        val first = hasContentDescription("1. ", substring = true) and hasClickAction()
+        compose.waitUntil(10_000) { compose.onAllNodes(first).fetchSemanticsNodes().isNotEmpty() }
+
+        compose.onNode(first).performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(hasContentDescription("Playback speed 1×"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        Espresso.pressBack()
+
+        compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+        tab("Settings").assertIsSelected()
     }
 
     @Test
