@@ -213,10 +213,7 @@ fun RecorderHome(
             DialRings(dialRotation, dialLabelStep, centerX, centerY)
             Crown(microphoneOn, centerX, centerY)
             Box(
-                Modifier.offset(
-                        x = centerX,
-                        y = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale,
-                    )
+                Modifier.offset(x = centerX, y = centerY - (CrownRadius + 30.dp))
                     .size(1.dp)
                     .testTag("recorder-dial-clearance")
             )

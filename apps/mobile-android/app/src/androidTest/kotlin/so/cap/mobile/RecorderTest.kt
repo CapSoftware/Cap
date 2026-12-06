@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,6 +35,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.app.SessionHolder
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -228,6 +231,22 @@ class RecorderTest {
 
         awaitCamera()
         compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertDoesNotExist()
+    }
+
+    @Test
+    fun theLatestCapKeepsUpdatingWhenCapReturnsFromTheBackground() {
+        lateinit var library: LibraryModel
+        scenario.onActivity {
+            val session = checkNotNull(ViewModelProvider(it)[SessionHolder::class.java].session)
+            library = session.library(checkNotNull(session.currentLibraryKey))
+        }
+        compose.waitUntil(5_000) { library.isPolling }
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.waitUntil(5_000) { !library.isPolling }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        compose.waitUntil(5_000) { library.isPolling }
     }
 
     @Test

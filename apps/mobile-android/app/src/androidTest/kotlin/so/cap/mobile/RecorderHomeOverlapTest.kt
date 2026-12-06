@@ -113,6 +113,7 @@ class RecorderHomeOverlapTest {
             assertEveryTextNodeIsFullyDrawn()
         }
         assertClearOfDial("recorder-timer-caption")
+        assertTheClearanceMarkerSitsAboveTheCrown()
         assertCameraBubbleKeepsItsDesignPosition()
         assertCameraFlipControlIsAccessible(darkTheme)
 
@@ -271,6 +272,17 @@ class RecorderHomeOverlapTest {
         return 0.2126 * channel((argb shr 16) and 0xff) +
             0.7152 * channel((argb shr 8) and 0xff) +
             0.0722 * channel(argb and 0xff)
+    }
+
+    private fun assertTheClearanceMarkerSitsAboveTheCrown() {
+        val marker = bounds("recorder-dial-clearance")
+        repeat(5) { index ->
+            val probe = bounds("recorder-crown-probe-$index")
+            assertTrue(
+                "recorder-dial-clearance $marker sits below recorder-crown-probe-$index $probe",
+                marker.top <= probe.top,
+            )
+        }
     }
 
     private fun assertCameraBubbleKeepsItsDesignPosition() {

@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,8 +24,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import so.cap.kit.CapSummary
 import so.cap.kit.SafeUrl
 import so.cap.mobile.R
@@ -44,8 +42,10 @@ private val TileShape = RoundedCornerShape(12.dp)
 fun rememberLatestCap(session: SessionModel): CapSummary? {
     val key = session.currentLibraryKey ?: return null
     val library = session.library(key)
-    LaunchedEffect(library) { library.loadIfNeeded() }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { library.pausePolling() }
+    LifecycleStartEffect(library) {
+        library.loadIfNeeded()
+        onStopOrDispose { library.pausePolling() }
+    }
     return library.caps.maxByOrNull { it.createdAt }
 }
 

@@ -58,6 +58,8 @@ class SessionModel(
     var planError: CapApiError? by mutableStateOf(null)
         private set
 
+    private var planRequest = 0
+
     var libraryScope: LibraryScope by mutableStateOf(LibraryScope.Personal)
         private set
 
@@ -166,15 +168,21 @@ class SessionModel(
         return refreshBootstrap()
     }
 
-    fun refreshPlan(): Job = scope.launch {
-        if (plan == null) plan = cache.read(PlanStatus.serializer(), credentials.userId, PLAN_KEY)
-        try {
-            val fresh = api.plan()
-            plan = fresh
-            planError = null
-            cache.write(PlanStatus.serializer(), fresh, credentials.userId, PLAN_KEY)
-        } catch (failure: CapApiException) {
-            planError = failure.error
+    fun refreshPlan(): Job {
+        val request = ++planRequest
+        return scope.launch {
+            if (plan == null) {
+                plan = cache.read(PlanStatus.serializer(), credentials.userId, PLAN_KEY)
+            }
+            try {
+                val fresh = api.plan()
+                if (request != planRequest) return@launch
+                plan = fresh
+                planError = null
+                cache.write(PlanStatus.serializer(), fresh, credentials.userId, PLAN_KEY)
+            } catch (failure: CapApiException) {
+                if (request == planRequest) planError = failure.error
+            }
         }
     }
 

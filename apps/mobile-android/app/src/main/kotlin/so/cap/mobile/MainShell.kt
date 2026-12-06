@@ -226,12 +226,14 @@ fun MainShell(
                             firstRun = firstRun,
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == Route.Main) {
+                                    recorderFolderId = null
                                     backStack.add(Route.Settings)
                                 }
                             },
                             onOpenLibrary = {
                                 leaveHome()
                                 if (backStack.lastOrNull() == Route.Main) {
+                                    recorderFolderId = null
                                     backStack.add(Route.Caps)
                                 }
                             },
@@ -410,6 +412,13 @@ fun MainShell(
                                 NotificationSettingsScreen(session.notificationSettings) {
                                     back()
                                 }
+                            SettingsDestination.Analytics ->
+                                AnalyticsScreen(
+                                    model = session.analytics,
+                                    session = session,
+                                    onBack = back,
+                                    onOpenCap = { id -> backStack.add(Route.Cap(id)) },
+                                )
                             SettingsDestination.DeleteAccount ->
                                 DeleteAccountScreen(session, onSignOut) { back() }
                         }
