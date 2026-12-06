@@ -31,7 +31,7 @@
         <item quantity="one">This device will record at %1$d frame a second at this quality.</item>
         <item quantity="other">This device will record at %1$d frames a second at this quality.</item>
     </plurals>
-    <string name="recording_defaults_camera">Start studio recordings with the camera on</string>
+    <string name="recording_defaults_camera">Start screen and studio recordings with the camera on</string>
     <string name="recording_defaults_microphone">Start with the microphone on</string>
 
     <string name="organisation_title">Organisation</string>

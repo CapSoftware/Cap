@@ -287,7 +287,7 @@ class SettingsTest {
         compose.onNode(hasText("30") and isSelectable()).performClick()
         compose.onNode(hasText("10") and isSelectable()).performClick()
         compose
-            .onNode(hasContentDescription("Start studio recordings with the camera on"))
+            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
             .performScrollTo()
             .performClick()
         compose.onNode(hasContentDescription("Start with the microphone on")).performClick()
@@ -313,20 +313,20 @@ class SettingsTest {
         compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("10") and isSelectable()).assertIsSelected()
         compose
-            .onNode(hasContentDescription("Start studio recordings with the camera on"))
+            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
             .assertIsOff()
         compose.onNode(hasContentDescription("Start with the microphone on")).assertIsOff()
     }
 
     @Test
-    fun theCameraDefaultIsScopedToStudioRecordings() {
+    fun theCameraDefaultIsScopedToScreenAndStudioRecordings() {
         launch()
         compose.onNode(hasContentDescription("Account and settings")).performClick()
         compose.onNode(hasText("Camera on")).performScrollTo().assertIsDisplayed()
         row("Quality").scrollToAndClick()
 
         compose
-            .onNode(hasContentDescription("Start studio recordings with the camera on"))
+            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
             .performScrollTo()
             .assertIsDisplayed()
     }
