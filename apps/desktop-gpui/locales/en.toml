@@ -5247,11 +5247,11 @@ yellow = "Yellow"
 
 [screenshot_tools.control]
 arrow_style = "Arrow style"
-color = "Color"
 counter_style = "Counter style"
 dim = "Dim"
 intensity = "Intensity"
 lock_canvas = "Lock canvas"
+more_colors = { text = "More colors", context = "Tooltip on the + after the color swatches in the screenshot editor: opens custom and saved colors." }
 none = "Pick a tool or select a shape to change how it looks."
 points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
 redact_style = "Redaction style"
@@ -5368,6 +5368,7 @@ show_more = "Show more"
 copy = "Copy"
 drag_me = "Drag"
 pin = "Pin"
+save = "Save"
 share = "Share"
 upload = "Get Link"
 
@@ -5478,3 +5479,11 @@ declined = "Screenshot shortcuts were not approved, so they may not work in ever
 pending = "Approve Cap's screenshot shortcuts when your desktop asks."
 ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
 unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."
+
+[pro_link]
+badge = { text = "Pro", context = "Small marker beside Get Link in the screenshot editor on a plan without links." }
+message = { text = "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.", context = "Body of the dialog shown when Get link is clicked on a plan without links. No prices." }
+not_now = "Not Now"
+title = { text = "Get link is part of Cap Pro", context = "Title of the dialog shown when Get link is clicked on a plan without links. No prices." }
+tooltip = "Get link · Pro"
+upgrade = { text = "Upgrade", context = "Dialog button that opens the plans page." }

@@ -5245,11 +5245,11 @@ yellow = "Gelb"
 
 [screenshot_tools.control]
 arrow_style = "Pfeilstil"
-color = "Farbe"
 counter_style = "Zählerstil"
 dim = "Abdunkeln"
 intensity = "Stärke"
 lock_canvas = "Leinwand sperren"
+more_colors = "Weitere Farben"
 none = "Wählen Sie ein Werkzeug oder eine Form, um ihr Aussehen zu ändern."
 points = "{size} pt"
 redact_style = "Schwärzungsstil"
@@ -5366,6 +5366,7 @@ show_more = "Mehr anzeigen"
 copy = "Kopieren"
 drag_me = "Ziehen"
 pin = "Anheften"
+save = "Sichern"
 share = "Teilen"
 upload = "Link holen"
 
@@ -5476,3 +5477,11 @@ declined = "Die Bildschirmfoto-Kürzel wurden nicht bestätigt und funktionieren
 pending = "Bestätigen Sie die Bildschirmfoto-Kürzel von Cap, wenn Ihr Desktop danach fragt."
 ready = "Bildschirmfoto-Kürzel funktionieren in jeder App. Ändern Sie sie in den Tastatureinstellungen Ihres Desktops."
 unavailable = "Dieser Desktop erlaubt Apps keine globalen Kürzel, daher funktionieren Bildschirmfoto-Kürzel eventuell nicht in jeder App."
+
+[pro_link]
+badge = "Pro"
+message = "Link abrufen lädt das Bildschirmfoto hoch und kopiert einen Link, den jeder öffnen kann. Kopieren, Sichern, Bearbeiten und Anheften bleiben kostenlos."
+not_now = "Nicht jetzt"
+title = "Link abrufen gehört zu Cap Pro"
+tooltip = "Link abrufen · Pro"
+upgrade = "Upgraden"

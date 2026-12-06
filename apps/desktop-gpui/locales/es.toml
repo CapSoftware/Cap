@@ -5245,11 +5245,11 @@ yellow = "Amarillo"
 
 [screenshot_tools.control]
 arrow_style = "Estilo de flecha"
-color = "Color"
 counter_style = "Estilo del contador"
 dim = "Oscurecer"
 intensity = "Intensidad"
 lock_canvas = "Bloquear lienzo"
+more_colors = "Más colores"
 none = "Elige una herramienta o selecciona una forma para cambiar su aspecto."
 points = "{size} pt"
 redact_style = "Estilo de ocultación"
@@ -5366,6 +5366,7 @@ show_more = "Mostrar más"
 copy = "Copiar"
 drag_me = "Arrastrar"
 pin = "Fijar"
+save = "Guardar"
 share = "Compartir"
 upload = "Obtener enlace"
 
@@ -5476,3 +5477,11 @@ declined = "Los atajos de captura no se aprobaron, así que puede que no funcion
 pending = "Aprueba los atajos de captura de Cap cuando tu escritorio lo pida."
 ready = "Los atajos de captura funcionan en todas las apps. Cámbialos en los ajustes de teclado de tu escritorio."
 unavailable = "Este escritorio no permite que las apps añadan atajos globales, así que puede que los atajos de captura no funcionen en todas las apps."
+
+[pro_link]
+badge = "Pro"
+message = "Obtener enlace sube la captura y copia un enlace que cualquiera puede abrir. Copiar, Guardar, Editar y Fijar siguen siendo gratis."
+not_now = "Ahora no"
+title = "Obtener enlace es parte de Cap Pro"
+tooltip = "Obtener enlace · Pro"
+upgrade = "Mejorar plan"
