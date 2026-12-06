@@ -50,6 +50,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlin.time.Duration
 import kotlinx.coroutines.delay
 import so.cap.media.CameraCapture.Facing
 import so.cap.media.VideoEncoderCapabilities
@@ -370,8 +371,7 @@ private fun Controls(
     }
     val clock = recordingClock(liveSeconds)
     val limitSeconds =
-        if (cameraRecording != null || screenRecording != null) model.limit?.inWholeSeconds
-        else null
+        appliedLimit(cameraRecording != null, screenRecording, model.limit)?.inWholeSeconds
     val remainingSeconds = limitSeconds?.let { (it - liveSeconds).coerceAtLeast(0) }
     val readout =
         when (visualPhase) {
@@ -618,6 +618,17 @@ private fun ModePicker(
 private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
     CameraBubbleSurface(onSurface = recorder::setViewfinder, modifier = modifier)
 }
+
+internal fun appliedLimit(
+    cameraRecording: Boolean,
+    screenRecording: ScreenRecordingState.Recording?,
+    cameraLimit: Duration?,
+): Duration? =
+    when {
+        screenRecording != null -> screenRecording.limit
+        cameraRecording -> cameraLimit
+        else -> null
+    }
 
 @Composable
 private fun serviceCountdownSeconds(recordingAt: Long?): Int? {
