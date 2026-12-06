@@ -328,6 +328,10 @@ private fun LoadedContent(
                         height,
                         showsTimeline,
                         reservesDetailHeight = layout != CapPageLayout.SideBySide,
+                        pinsTranscriptSearch =
+                            layout != CapPageLayout.SideBySide &&
+                                current == Section.Transcript &&
+                                model.transcript is CapDetailModel.Transcript.Loaded,
                         minimumHeight =
                             if (layout == CapPageLayout.SideBySide) {
                                 MINIMUM_SCROLLING_STAGE_HEIGHT
@@ -634,18 +638,22 @@ internal fun capPlayerStageHeight(
     availableHeight: Dp,
     showsPlaybackChrome: Boolean,
     reservesDetailHeight: Boolean = true,
+    pinsTranscriptSearch: Boolean = false,
     minimumHeight: Dp = 0.dp,
 ): Dp {
     val designed = (width * STAGE_HEIGHT_RATIO).coerceAtMost(360.dp)
     val reserved =
         (if (reservesDetailHeight) MINIMUM_DETAIL_HEIGHT else 0.dp) +
-            if (showsPlaybackChrome) PLAYBACK_CHROME_HEIGHT else 0.dp
+            (if (pinsTranscriptSearch) TRANSCRIPT_SEARCH_HEIGHT else 0.dp) +
+            if (showsPlaybackChrome) MARKER_LAYER_HEIGHT + PLAYBACK_CHROME_HEIGHT else 0.dp
     return minOf(designed, (availableHeight - reserved).coerceAtLeast(minimumHeight))
 }
 
 private val MINIMUM_DETAIL_HEIGHT = 96.dp
 private val MINIMUM_SCROLLING_STAGE_HEIGHT = 120.dp
 private val PLAYBACK_CHROME_HEIGHT = 92.dp
+private val MARKER_LAYER_HEIGHT = 36.dp
+private val TRANSCRIPT_SEARCH_HEIGHT = 56.dp
 
 @Composable
 internal fun StageNotice(@DrawableRes icon: Int, text: String) {
