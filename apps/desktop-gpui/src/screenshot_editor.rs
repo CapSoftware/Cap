@@ -4601,7 +4601,10 @@ fn latest_frame<T>(frame: T, frames: &flume::Receiver<T>) -> T {
 /// Starts reading and decoding the bundle's image straight away, so it runs
 /// while the editor window is still being built.
 pub fn start_source_load(bundle: PathBuf, cx: &App) -> gpui::Task<Result<LoadedSource, String>> {
-    cx.background_executor().spawn(async move { load_source(&bundle) })
+    cx.background_executor().spawn(async move {
+        let _held = crate::screenshot_canvas::turn::hold(&bundle);
+        load_source(&bundle)
+    })
 }
 
 /// The decoded source to show as a new editor's first frame, when the

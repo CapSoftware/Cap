@@ -51,6 +51,71 @@ pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
     }
 }
 
+/// A canvas edit puts an off-centre image back in the middle of its frame,
+/// and its annotations move with it.
+pub fn drop_display_position(project: &mut ProjectConfiguration, frame_size: (f32, f32)) {
+    if let Some(position) = project.background.display_position.take() {
+        let delta = (
+            (position.x.clamp(0., 1.) - 0.5) * f64::from(frame_size.0),
+            (position.y.clamp(0., 1.) - 0.5) * f64::from(frame_size.1),
+        );
+        for annotation in &mut project.annotations {
+            annotation.x -= delta.0;
+            annotation.y -= delta.1;
+        }
+    }
+}
+
+/// From the frame `project`'s annotations are drawn in (an `old_size` source
+/// laid out at `frame_size`) back to the pixels of the capture, through the
+/// canvas edit `old` made that source with.
+pub fn frame_to_original(
+    project: &ProjectConfiguration,
+    old_size: (u32, u32),
+    frame_size: (f32, f32),
+    old: &super::CanvasInfo,
+) -> Option<Affine> {
+    let old_size = (f64::from(old_size.0), f64::from(old_size.1));
+    let crop = project.background.crop.clone();
+    let crop_origin = crop.as_ref().map_or((0., 0.), |crop| {
+        (f64::from(crop.position.x), f64::from(crop.position.y))
+    });
+    let crop_size = crop.as_ref().map_or(old_size, |crop| {
+        (f64::from(crop.size.x), f64::from(crop.size.y))
+    });
+    let frame_transform = annotations::calculate_image_transform(
+        (f64::from(frame_size.0), f64::from(frame_size.1)),
+        old_size,
+        annotations::Padding::of(&project.background),
+        crop.as_ref(),
+        project.aspect_ratio.as_ref(),
+    );
+    let to_old_source = Affine::translate(crop_origin.0, crop_origin.1)
+        .after(&frame_to_source(&frame_transform, crop_size));
+    old.transform
+        .inverse()
+        .map(|from_old| from_old.after(&to_old_source))
+}
+
+/// Moves `project`'s annotations from the capture's pixels (see
+/// [`frame_to_original`]) into the frame `transform` lays out for the
+/// `image_size` source the canvas edit `new` made.
+pub fn remap_onto(
+    project: &mut ProjectConfiguration,
+    image_size: (u32, u32),
+    transform: &annotations::ImageTransform,
+    new: &super::CanvasInfo,
+    to_original: &Affine,
+) {
+    let source_to_frame =
+        Affine::translate(transform.offset.0, transform.offset.1).after(&Affine::scale(
+            transform.size.0 / f64::from(image_size.0.max(1)),
+            transform.size.1 / f64::from(image_size.1.max(1)),
+        ));
+    let map = source_to_frame.after(&new.transform).after(to_original);
+    remap_annotations(&mut project.annotations, &map);
+}
+
 fn frame_to_source(transform: &annotations::ImageTransform, source: (f64, f64)) -> Affine {
     let sx = source.0 / transform.size.0.max(f64::EPSILON);
     let sy = source.1 / transform.size.1.max(f64::EPSILON);
@@ -359,36 +424,10 @@ impl ScreenshotEditorWindow {
         let image_size = (source.width, source.height);
         if let Reload::Edit { clear_project_crop, before } = mode {
             self.canvas.edit_states.push((before, old.edit.clone()));
-            if let Some(position) = self.project.background.display_position.take() {
-                let delta = (
-                    (position.x.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.0),
-                    (position.y.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.1),
-                );
-                for annotation in &mut self.project.annotations {
-                    annotation.x -= delta.0;
-                    annotation.y -= delta.1;
-                }
-            }
-            let old_frame_to_original = self.image_size.and_then(|old_size| {
-                let old_size = (f64::from(old_size.0), f64::from(old_size.1));
-                let crop = self.project.background.crop.clone();
-                let crop_origin = crop
-                    .as_ref()
-                    .map_or((0., 0.), |crop| (f64::from(crop.position.x), f64::from(crop.position.y)));
-                let crop_size = crop
-                    .as_ref()
-                    .map_or(old_size, |crop| (f64::from(crop.size.x), f64::from(crop.size.y)));
-                let frame_transform = annotations::calculate_image_transform(
-                    (f64::from(self.frame_size.0), f64::from(self.frame_size.1)),
-                    old_size,
-                    annotations::Padding::of(&self.project.background),
-                    crop.as_ref(),
-                    self.project.aspect_ratio.as_ref(),
-                );
-                let to_old_source = Affine::translate(crop_origin.0, crop_origin.1)
-                    .after(&frame_to_source(&frame_transform, crop_size));
-                old.transform.inverse().map(|from_old| from_old.after(&to_old_source))
-            });
+            drop_display_position(&mut self.project, self.frame_size);
+            let old_frame_to_original = self
+                .image_size
+                .and_then(|old_size| frame_to_original(&self.project, old_size, self.frame_size, &old));
             if clear_project_crop {
                 self.project.background.crop = None;
             }
@@ -401,14 +440,7 @@ impl ScreenshotEditorWindow {
             self.project.background.inset = new.inset;
             let (frame, transform) = frame_layout(image_size, &self.project);
             if let Some(to_original) = old_frame_to_original {
-                let source_to_frame = Affine::translate(transform.offset.0, transform.offset.1).after(
-                    &Affine::scale(
-                        transform.size.0 / f64::from(image_size.0.max(1)),
-                        transform.size.1 / f64::from(image_size.1.max(1)),
-                    ),
-                );
-                let map = source_to_frame.after(&new.transform).after(&to_original);
-                remap_annotations(&mut self.project.annotations, &map);
+                remap_onto(&mut self.project, image_size, &transform, &new, &to_original);
             }
             self.previous_transform = Some((frame, transform));
             self.history.record(&self.project);

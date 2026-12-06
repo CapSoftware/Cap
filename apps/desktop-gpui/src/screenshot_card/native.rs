@@ -4,20 +4,41 @@
 
 use std::path::Path;
 
-/// One row of the right-click menu, with the card key it shows as its
-/// shortcut. `None` is a separator.
-pub type MenuRow = Option<(String, Option<super::Key>)>;
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuRow {
+    Item(String, Option<super::Key>),
+    Separator,
+    Sub(String, Vec<String>),
+}
 
-/// Shows `rows` at the pointer and returns the picked row's index. Blocks
-/// in the menu's own event loop, so call it with no app state borrowed.
+/// The picked row, and the row inside its own menu for a [`MenuRow::Sub`].
+pub type Picked = (usize, Option<usize>);
+
+/// Menus tell their rows apart by one number: the row times this, plus one
+/// more than the row inside its own menu (0 for a row with none).
+const SUB_STRIDE: usize = 1000;
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn menu_tag(row: usize, sub: Option<usize>) -> usize {
+    row * SUB_STRIDE + sub.map_or(0, |sub| sub + 1)
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn picked_from_tag(tag: usize) -> Picked {
+    let sub = tag % SUB_STRIDE;
+    (tag / SUB_STRIDE, sub.checked_sub(1))
+}
+
+/// Shows `rows` at the pointer and returns the picked row. Blocks in the
+/// menu's own event loop, so call it with no app state borrowed.
 #[cfg(target_os = "macos")]
-pub fn context_menu(rows: &[MenuRow]) -> Option<usize> {
-    mac::context_menu(rows)
+pub fn context_menu(rows: &[MenuRow]) -> Option<Picked> {
+    mac::context_menu(rows).map(picked_from_tag)
 }
 
 #[cfg(windows)]
-pub fn context_menu_for(hwnd: isize, rows: &[MenuRow]) -> Option<usize> {
-    win::context_menu(hwnd, rows)
+pub fn context_menu_for(hwnd: isize, rows: &[MenuRow]) -> Option<Picked> {
+    win::context_menu(hwnd, rows).map(picked_from_tag)
 }
 
 #[cfg(windows)]
@@ -351,14 +372,43 @@ mod mac {
     fn key_equivalent(key: Option<crate::screenshot_card::Key>) -> (&'static str, usize) {
         use crate::screenshot_card::Key;
         const COMMAND: usize = 1 << 20;
+        const OPTION: usize = 1 << 19;
         match key {
             Some(Key::Copy) => ("c", COMMAND),
             Some(Key::Save) => ("s", COMMAND),
             Some(Key::Annotate) => ("e", COMMAND),
             Some(Key::Upload) => ("u", COMMAND),
+            Some(Key::LinkOptions) => ("u", COMMAND | OPTION),
             Some(Key::Close) => ("w", COMMAND),
             Some(Key::QuickLook) => (" ", 0),
             None => ("", 0),
+        }
+    }
+
+    /// A menu row that reports `tag` when picked.
+    unsafe fn picking_item(
+        target: *mut AnyObject,
+        title: &str,
+        key: Option<crate::screenshot_card::Key>,
+        tag: usize,
+    ) -> *mut AnyObject {
+        let title = NSString::from_str(title);
+        let (equivalent, mask) = key_equivalent(key);
+        let equivalent = NSString::from_str(equivalent);
+        unsafe {
+            let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
+            let item: *mut AnyObject = msg_send![
+                item,
+                initWithTitle: &*title,
+                action: sel!(capCardMenuPicked:),
+                keyEquivalent: &*equivalent
+            ];
+            let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
+            let _: () = msg_send![item, setTarget: target];
+            let _: () = msg_send![item, setTag: tag as isize];
+            let _: () = msg_send![item, setEnabled: true];
+            let _: *mut AnyObject = msg_send![item, autorelease];
+            item
         }
     }
 
@@ -376,22 +426,34 @@ mod mac {
             let _: () = msg_send![menu, setAutoenablesItems: false];
             for (index, row) in rows.iter().enumerate() {
                 let item: *mut AnyObject = match row {
-                    None => msg_send![class!(NSMenuItem), separatorItem],
-                    Some((title, key)) => {
+                    MenuRow::Separator => msg_send![class!(NSMenuItem), separatorItem],
+                    MenuRow::Item(title, key) => {
+                        picking_item(target, title, *key, super::menu_tag(index, None))
+                    }
+                    MenuRow::Sub(title, rows) => {
+                        let sub: *mut AnyObject = msg_send![class!(NSMenu), new];
+                        if sub.is_null() {
+                            continue;
+                        }
+                        let _: () = msg_send![sub, setAutoenablesItems: false];
+                        for (inner, label) in rows.iter().enumerate() {
+                            let tag = super::menu_tag(index, Some(inner));
+                            let row = picking_item(target, label, None, tag);
+                            if !row.is_null() {
+                                let _: () = msg_send![sub, addItem: row];
+                            }
+                        }
                         let title = NSString::from_str(title);
-                        let (equivalent, mask) = key_equivalent(*key);
-                        let equivalent = NSString::from_str(equivalent);
+                        let empty = NSString::from_str("");
                         let item: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
                         let item: *mut AnyObject = msg_send![
                             item,
                             initWithTitle: &*title,
                             action: sel!(capCardMenuPicked:),
-                            keyEquivalent: &*equivalent
+                            keyEquivalent: &*empty
                         ];
-                        let _: () = msg_send![item, setKeyEquivalentModifierMask: mask];
-                        let _: () = msg_send![item, setTarget: target];
-                        let _: () = msg_send![item, setTag: index as isize];
-                        let _: () = msg_send![item, setEnabled: true];
+                        let _: () = msg_send![item, setSubmenu: sub];
+                        let _: () = msg_send![sub, release];
                         let _: *mut AnyObject = msg_send![item, autorelease];
                         item
                     }
@@ -551,8 +613,9 @@ mod win {
     use windows_sys::Win32::{
         Foundation::{HWND, POINT},
         UI::WindowsAndMessaging::{
-            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
-            SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+            AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_POPUP, MF_SEPARATOR,
+            MF_STRING, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+            TrackPopupMenuEx,
         },
     };
 
@@ -565,18 +628,31 @@ mod win {
             if menu.is_null() {
                 return None;
             }
+            let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
             for (index, row) in rows.iter().enumerate() {
                 match row {
-                    None => {
+                    MenuRow::Separator => {
                         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
                     }
-                    Some((title, key)) => {
+                    MenuRow::Item(title, key) => {
                         let label = match key {
                             Some(key) => format!("{title}\t{}", key.chips().join("+").replace("ctrl", "Ctrl")),
                             None => title.clone(),
                         };
-                        let wide: Vec<u16> = label.encode_utf16().chain(Some(0)).collect();
-                        AppendMenuW(menu, MF_STRING, index + 1, wide.as_ptr());
+                        let id = super::menu_tag(index, None) + 1;
+                        AppendMenuW(menu, MF_STRING, id, wide(&label).as_ptr());
+                    }
+                    MenuRow::Sub(title, rows) => {
+                        let sub = CreatePopupMenu();
+                        if sub.is_null() {
+                            continue;
+                        }
+                        for (inner, label) in rows.iter().enumerate() {
+                            let id = super::menu_tag(index, Some(inner)) + 1;
+                            AppendMenuW(sub, MF_STRING, id, wide(label).as_ptr());
+                        }
+                        // The parent menu owns `sub` from here and destroys it.
+                        AppendMenuW(menu, MF_POPUP, sub as usize, wide(title).as_ptr());
                     }
                 }
             }

@@ -27,6 +27,63 @@ pub fn hotkey() -> Hotkey {
     }
 }
 
+pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    bindings
+        .get(ShotAction::Area.store_key())
+        .and_then(crate::store::hotkey_from_value)
+        == Some(hotkey())
+}
+
+pub fn release_binding(bindings: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    let before = bindings.len();
+    bindings.retain(|_, value| crate::store::hotkey_from_value(value) != Some(hotkey()));
+    bindings.len() != before
+}
+
+pub fn give_back(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        // The dialog runs its own modal loop: keep it out of any gpui borrow.
+        if !crate::platform::confirm_dialog(
+            tr::print_screen::give_back_title(),
+            tr::print_screen::give_back_message(),
+            tr::print_screen::give_back_confirm(),
+            tr::print_screen::cancel(),
+            false,
+        ) {
+            return;
+        }
+        let released = cx.update(|cx| {
+            let mut bindings = crate::store::hotkeys_raw();
+            !release_binding(&mut bindings) || crate::screenshot_shortcuts::save(&bindings, cx)
+        });
+        if !released {
+            crate::platform::alert_dialog(
+                tr::shot_entry::shortcuts::give_back_failed_title(),
+                tr::shot_entry::shortcuts::give_back_failed_message(),
+            );
+            return;
+        }
+        if let Err(error) = imp::restore_default() {
+            tracing::warn!(%error, "print screen given back, but the Windows setting did not change");
+            let open = crate::platform::confirm_dialog(
+                tr::print_screen::give_back_settings_title(),
+                tr::print_screen::give_back_settings_message(),
+                tr::print_screen::open_settings(),
+                tr::print_screen::cancel(),
+                true,
+            );
+            if open {
+                cx.update(|cx| cx.open_url(KEYBOARD_SETTINGS_URL));
+            }
+            return;
+        }
+        tracing::info!(
+            owned_after = imp::system_owns_key_now(),
+            "print screen given back to windows"
+        );
+    })
+}
+
 pub fn system_owns_key(value: Option<u32>, build: Option<u32>) -> bool {
     match value {
         Some(value) => value != 0,
@@ -49,6 +106,8 @@ pub fn run(cx: &mut App) -> Task<()> {
                         owned_after = imp::system_owns_key_now(),
                         "print screen takeover done"
                     );
+                    let choice = crate::login_item::take_choice();
+                    cx.update(|cx| crate::login_item::after_keys(choice, cx));
                     return;
                 }
                 // Another app holds Print Screen: leave Windows and Cap's
@@ -219,6 +278,10 @@ mod imp {
         }
     }
 
+    pub fn restore_default() -> Result<(), String> {
+        write_value(None)
+    }
+
     /// `None` removes the value, which puts the switch back on its default.
     fn write_value(value: Option<u32>) -> Result<(), String> {
         let (key, name) = (wide(KEYBOARD), wide(VALUE));
@@ -279,6 +342,10 @@ mod imp {
 
     pub fn restore_switch(_previous: Option<u32>) {}
 
+    pub fn restore_default() -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn release_key() -> Result<(), String> {
         Err("Print Screen belongs to the system here".into())
     }
@@ -287,6 +354,41 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_screen_counts_only_on_screenshot_area() {
+        let key = serde_json::to_value(hotkey()).unwrap();
+        let mut bindings = serde_json::Map::new();
+        assert!(!holds_key(&bindings));
+        bindings.insert(ShotAction::Window.store_key().into(), key.clone());
+        assert!(!holds_key(&bindings));
+        bindings.insert(ShotAction::Area.store_key().into(), key);
+        assert!(holds_key(&bindings));
+    }
+
+    #[test]
+    fn giving_print_screen_back_unbinds_only_it() {
+        let mut bindings = serde_json::Map::new();
+        bindings.insert(
+            ShotAction::Area.store_key().into(),
+            serde_json::to_value(hotkey()).unwrap(),
+        );
+        let other = Hotkey {
+            code: "KeyW".into(),
+            meta: false,
+            ctrl: true,
+            alt: false,
+            shift: true,
+        };
+        bindings.insert(
+            ShotAction::Window.store_key().into(),
+            serde_json::to_value(&other).unwrap(),
+        );
+        assert!(release_binding(&mut bindings));
+        assert!(!holds_key(&bindings));
+        assert_eq!(bindings.len(), 1);
+        assert!(!release_binding(&mut bindings));
+    }
 
     #[test]
     fn a_set_value_decides() {

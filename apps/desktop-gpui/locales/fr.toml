@@ -159,6 +159,10 @@ label = "Toujours afficher l'icône dans le Dock"
 description = "Afficher des notifications pour les copies dans le presse-papiers, les fichiers enregistrés, etc. Vous devrez peut-être autoriser Cap dans les réglages de notifications de votre système."
 label = "Notifications système"
 
+[settings.general.app.open_at_login]
+description = "Lancer Cap en arrière-plan à l’ouverture de session pour que vos raccourcis marchent tout de suite."
+label = "Ouvrir à la connexion"
+
 [settings.general.recording]
 description = "Comportement pendant l'enregistrement et après l'arrêt."
 title = "Enregistrement"
@@ -4741,6 +4745,12 @@ pin = "Captures épinglées"
 scrolling = "Capture défilante"
 
 [shot_entry.shortcuts]
+give_back = "Rendre ⇧⌘3 et ⇧⌘4 à macOS…"
+give_back_confirm = "Rendre"
+give_back_failed_message = "Cap n’a pas pu enregistrer ses raccourcis, rien n’a changé. Réessayez."
+give_back_failed_title = "Cap utilise encore ces touches"
+give_back_message = "Cap n’utilise plus ⇧⌘3, ⇧⌘4 et ⇧⌘5. Dans la fenêtre qui s’ouvre, réactivez les raccourcis de capture de macOS."
+give_back_title = "Rendre les touches de capture à macOS ?"
 no_results = "Aucun raccourci ne correspond."
 not_disabled = "macOS utilise encore ⇧⌘3 et ⇧⌘4. Désactivez ses raccourcis de capture pour les utiliser dans Cap."
 options_title = "Options"
@@ -4777,6 +4787,9 @@ shortcuts = "Désactiver les raccourcis de capture de macOS"
 
 [shot_entry.onboarding]
 description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de celles de macOS."
+done = "⇧⌘4 sélectionne maintenant une zone et ⇧⌘3 capture tout l’écran."
+print_screen_description = "Impr. écran ouvre la sélection de zone de Cap au lieu de l’Outil Capture."
+print_screen_done = "Impr. écran sélectionne maintenant une zone avec Cap."
 set_up = "Configurer"
 title = "Utiliser Cap pour les captures d’écran ?"
 
@@ -4924,6 +4937,12 @@ nothing_to_restore_body = "Cap n’a trouvé aucune capture récemment fermée �
 sign_in_to_upload = "Connectez-vous pour envoyer des captures d’écran"
 editor_busy = "Attendez que l’éditeur ait terminé, puis réessayez."
 link_update_failed = "Impossible de mettre à jour le lien partagé. Cap réessaiera."
+change_failed = "Impossible de modifier l'image"
+moved_to_trash = "Placé dans la corbeille"
+moved_to_recycle_bin = "Placé dans la Corbeille"
+trash_failed = "Impossible de le placer dans la corbeille"
+no_recycle_bin = "Ce lecteur n'a pas de Corbeille, rien n'a donc été supprimé."
+undo = "Annuler"
 
 [screenshot_card.menu]
 close = "Fermer"
@@ -4937,12 +4956,34 @@ show_in_finder = "Afficher dans le Finder"
 show_in_folder = "Afficher dans le dossier"
 upload = "Obtenir le lien"
 extract_text = "Copier le texte"
+turn = "Faire pivoter et retourner"
+turn_left = "Faire pivoter à gauche"
+turn_right = "Faire pivoter à droite"
+flip_horizontal = "Retourner horizontalement"
+flip_vertical = "Retourner verticalement"
+resize = "Redimensionner"
+resize_other = "Autre taille…"
+open_with = "Ouvrir avec"
+open_with_choose = "Ouvrir avec…"
+share = "Partager…"
+email = "E-mail"
+print = "Imprimer…"
+move_to_trash = "Placer dans la corbeille"
+move_to_recycle_bin = "Supprimer"
+upload_with_options = "Obtenir un lien avec options…"
+
+[screenshot_card.link_options]
+title = "Nouveau lien"
+name = "Nom"
+name_placeholder = "Nom de la capture"
+organization = "Organisation"
+default_organization = "Votre organisation par défaut"
+cancel = "Annuler"
 
 [screenshot_card.after_capture]
 open = "Modifier"
 at_least_one = "Choisissez-en au moins une."
 copy = "Copier dans le presse-papiers"
-description = "Choisissez ce qui doit se passer après une capture d’écran."
 open_editor = "Ouvrir l’éditeur"
 pin = "L’épingler"
 save = "Enregistrer"
@@ -5165,6 +5206,7 @@ keep_one_week = "1 semaine"
 keep_one_month = "1 mois"
 other_title = "Autres"
 reset_warnings = "Réafficher les questions « Ne plus demander »"
+reset_warnings_done = "C’est fait"
 
 [scrolling_capture]
 menu = "Capture d'écran défilante"
@@ -5185,6 +5227,7 @@ grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur T
 [all_in_one]
 capture = "Capturer"
 help = "Faites glisser pour une zone · cliquez sur une fenêtre · R enregistre · Échap"
+help_selected = "⏎ capture · faites glisser les bords pour ajuster · Échap"
 
 [all_in_one.mode]
 area = "Zone"
@@ -5198,7 +5241,7 @@ window = "Fenêtre"
 [all_in_one.hint]
 area = "Zone"
 fullscreen = "Écran entier"
-toggle_fullscreen = "Écran entier"
+toggle_fullscreen = "Remplir l'écran"
 with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
 record = "Enregistrer"
@@ -5245,11 +5288,11 @@ yellow = "Jaune"
 
 [screenshot_tools.control]
 arrow_style = "Style de flèche"
-color = "Couleur"
 counter_style = "Style du compteur"
 dim = "Assombrir"
 intensity = "Intensité"
 lock_canvas = "Verrouiller le canevas"
+more_colors = "Plus de couleurs"
 none = "Choisissez un outil ou sélectionnez une forme pour modifier son apparence."
 points = "{size} pt"
 redact_style = "Style de masquage"
@@ -5366,6 +5409,7 @@ show_more = "Afficher plus"
 copy = "Copier"
 drag_me = "Glisser"
 pin = "Épingler"
+save = "Enregistrer"
 share = "Partager"
 upload = "Obtenir le lien"
 
@@ -5431,11 +5475,26 @@ title = "Fenêtre"
 [screenshot_canvas.zoom]
 fit = "Ajuster"
 
+[login_item]
+failed_message = "Votre système ne l’a pas autorisé. Vérifiez Cap dans vos éléments d’ouverture ou de démarrage, puis réessayez dans Réglages, Général."
+failed_title = "Cap ne peut pas s’ouvrir à la connexion"
+offer_accept = "Ouvrir à la connexion"
+offer_cancel = "Pas maintenant"
+offer_message = "Vos touches de capture ne marchent que si Cap est ouvert. Cap peut se lancer en arrière-plan à chaque ouverture de session. Vous pouvez changer cela dans Réglages, Général."
+offer_title = "Ouvrir Cap à la connexion ?"
+with_keys = "Ouvrir aussi Cap à la connexion, pour que les touches marchent après un redémarrage"
+
 [print_screen]
 accept = "Utiliser Impr. écran"
 cancel = "Pas maintenant"
 failed_message = "Cap n’a pas pu modifier le réglage de Windows. Désactivez l’option qui ouvre la capture d’écran avec la touche Impr. écran dans Paramètres, Accessibilité, Clavier, puis réessayez."
 failed_title = "Impr. écran ouvre toujours l’Outil Capture"
+give_back = "Rendre Impr. écran à Windows..."
+give_back_confirm = "Rendre"
+give_back_message = "Cap n’utilise plus Impr. écran et remet le réglage Windows par défaut."
+give_back_settings_message = "Cap n’utilise plus Impr. écran, mais n’a pas pu changer le réglage Windows. Réactivez-le dans les Paramètres Windows."
+give_back_settings_title = "Windows n’a pas repris Impr. écran"
+give_back_title = "Rendre Impr. écran à Windows ?"
 in_use_message = "Une autre app utilise déjà Impr. écran. Cap a laissé vos raccourcis et le réglage de Windows tels quels."
 in_use_title = "Impr. écran est déjà utilisée"
 message = "Windows ouvre l’Outil Capture quand vous appuyez sur Impr. écran. Cap peut désactiver cela et utiliser Impr. écran pour le raccourci « Capture d’une zone ». Vous pouvez le réactiver dans les Paramètres Windows."
@@ -5449,6 +5508,13 @@ idle = "Faites glisser pour une zone · cliquez sur une fenêtre"
 [capture_overlay.hints]
 keys_mac = "Maintenez ⌃ pour copier · ⇧ sans arrière-plan · les flèches décalent de 1 pt"
 keys = "Maintenez Ctrl pour copier · Maj sans arrière-plan · les flèches décalent de 1 pt"
+
+[capture_overlay.mode]
+timer_label = "Minuteur"
+text_label = "Copier le texte"
+timer_help = "Faites glisser pour une zone · cliquez sur une fenêtre · capture après {seconds} s"
+text_help = "Faites glisser sur le texte ou cliquez sur une fenêtre pour copier son texte"
+text_keys = "Les flèches décalent de 1 pt · Échap annule"
 
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C copie"
@@ -5476,3 +5542,15 @@ declined = "Les raccourcis de capture n'ont pas été approuvés et risquent de 
 pending = "Approuvez les raccourcis de capture de Cap lorsque votre bureau le demande."
 ready = "Les raccourcis de capture fonctionnent dans toutes les apps. Modifiez-les dans les réglages clavier de votre bureau."
 unavailable = "Ce bureau ne permet pas aux apps d'ajouter des raccourcis globaux, les raccourcis de capture risquent donc de ne pas fonctionner dans toutes les apps."
+
+[pro_link]
+badge = "Pro"
+message = "Obtenir le lien envoie la capture et copie un lien que tout le monde peut ouvrir. Copier, Enregistrer, Modifier et Épingler restent gratuits."
+not_now = "Pas maintenant"
+title = "Obtenir le lien fait partie de Cap Pro"
+tooltip = "Obtenir le lien · Pro"
+upgrade = "Passer à Pro"
+
+[screenshot_output.notch_crop]
+label = "Retirer la bande de l'encoche"
+description = "Les captures de l'écran laissent de côté la bande noire autour de l'encoche de la caméra quand une app est en plein écran."

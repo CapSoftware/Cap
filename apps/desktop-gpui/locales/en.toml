@@ -161,6 +161,10 @@ label = "Always show dock icon"
 description = "Show notifications for clipboard copies, saved files, and more. You may need to allow Cap in your system's notification settings."
 label = "System notifications"
 
+[settings.general.app.open_at_login]
+description = "Start Cap in the background when you log in, so your shortcuts work right away."
+label = "Open at login"
+
 [settings.general.recording]
 description = "Behavior while you record and after you stop."
 title = "Recording"
@@ -4743,6 +4747,12 @@ pin = "Pins"
 scrolling = "Scrolling screenshot"
 
 [shot_entry.shortcuts]
+give_back = "Give ⇧⌘3 and ⇧⌘4 back to macOS…"
+give_back_confirm = "Give Back"
+give_back_failed_message = "Cap couldn't save its shortcuts, so nothing changed. Try again."
+give_back_failed_title = "Cap still has these keys"
+give_back_message = "Cap stops using ⇧⌘3, ⇧⌘4 and ⇧⌘5. In the window that opens, turn the macOS screenshot shortcuts back on."
+give_back_title = "Give the screenshot keys back to macOS?"
 no_results = "No shortcuts match."
 not_disabled = "macOS still uses ⇧⌘3 and ⇧⌘4. Turn its screenshot shortcuts off to use them in Cap."
 options_title = "Options"
@@ -4779,6 +4789,9 @@ shortcuts = "Turn off the macOS screenshot shortcuts"
 
 [shot_entry.onboarding]
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
+done = "⇧⌘4 now picks an area and ⇧⌘3 takes the whole display."
+print_screen_description = "Print Screen opens Cap's area picker instead of the Snipping Tool."
+print_screen_done = "Print Screen now picks an area with Cap."
 set_up = { text = "Set up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
 title = "Use Cap for screenshots?"
 
@@ -4926,6 +4939,12 @@ nothing_to_restore_body = "Cap couldn't find a recently closed capture to restor
 sign_in_to_upload = "Sign in to upload screenshots"
 editor_busy = "Finish what the editor is doing, then try again."
 link_update_failed = "Couldn't update the shared link. Cap will retry."
+change_failed = "Couldn't change the image"
+moved_to_trash = "Moved to Trash"
+moved_to_recycle_bin = "Moved to the Recycle Bin"
+trash_failed = "Couldn't move it to the Trash"
+no_recycle_bin = "This drive has no Recycle Bin, so nothing was deleted."
+undo = "Undo"
 
 [screenshot_card.menu]
 close = "Close"
@@ -4939,12 +4958,34 @@ show_in_finder = "Show in Finder"
 show_in_folder = "Show in Folder"
 upload = "Get Link"
 extract_text = "Copy Text"
+turn = "Turn and Flip"
+turn_left = "Turn Left"
+turn_right = "Turn Right"
+flip_horizontal = "Flip Horizontally"
+flip_vertical = "Flip Vertically"
+resize = "Resize"
+resize_other = "Other Size…"
+open_with = "Open With"
+open_with_choose = "Open With…"
+share = "Share…"
+email = "Email"
+print = "Print…"
+move_to_trash = "Move to Trash"
+move_to_recycle_bin = "Delete"
+upload_with_options = "Get Link with Options…"
+
+[screenshot_card.link_options]
+title = "New link"
+name = "Name"
+name_placeholder = "Screenshot name"
+organization = "Organization"
+default_organization = "Your default"
+cancel = "Cancel"
 
 [screenshot_card.after_capture]
 open = "Change"
 at_least_one = "Pick at least one."
 copy = "Copy to clipboard"
-description = "Decide what should happen after taking a screenshot."
 open_editor = "Open the editor"
 pin = "Pin it"
 save = "Save"
@@ -5167,6 +5208,7 @@ keep_one_week = "1 week"
 keep_one_month = "1 month"
 other_title = "Other"
 reset_warnings = "Show every “Don't ask again” question again"
+reset_warnings_done = { text = "Done", context = "Shown with a check beside the reset button for two seconds after the questions are back." }
 
 [scrolling_capture]
 menu = "Scrolling Screenshot"
@@ -5187,6 +5229,7 @@ grab_failed = "Cap can't capture this area right now. Click Done to keep what wa
 [all_in_one]
 capture = "Capture"
 help = "Drag for an area · click a window · R records · Esc"
+help_selected = "⏎ capture · drag the edges to adjust · Esc"
 
 [all_in_one.mode]
 area = "Area"
@@ -5200,7 +5243,7 @@ window = "Window"
 [all_in_one.hint]
 area = "Area"
 fullscreen = "Whole display"
-toggle_fullscreen = "Whole display"
+toggle_fullscreen = "Fill the display"
 with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
 not_available = "Not available yet"
 record = "Record"
@@ -5247,11 +5290,11 @@ yellow = "Yellow"
 
 [screenshot_tools.control]
 arrow_style = "Arrow style"
-color = "Color"
 counter_style = "Counter style"
 dim = "Dim"
 intensity = "Intensity"
 lock_canvas = "Lock canvas"
+more_colors = { text = "More colors", context = "Tooltip on the + after the color swatches in the screenshot editor: opens custom and saved colors." }
 none = "Pick a tool or select a shape to change how it looks."
 points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
 redact_style = "Redaction style"
@@ -5368,6 +5411,7 @@ show_more = "Show more"
 copy = "Copy"
 drag_me = "Drag"
 pin = "Pin"
+save = "Save"
 share = "Share"
 upload = "Get Link"
 
@@ -5433,11 +5477,26 @@ title = "Window"
 [screenshot_canvas.zoom]
 fit = "Fit"
 
+[login_item]
+failed_message = "Your system didn't allow it. Check Cap in your login or startup items, then try again in Settings, General."
+failed_title = "Cap can't open at login"
+offer_accept = "Open at Login"
+offer_cancel = "Not Now"
+offer_message = "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General."
+offer_title = "Open Cap at login?"
+with_keys = "Also open Cap at login, so the keys work after a restart"
+
 [print_screen]
 accept = "Use Print Screen"
 cancel = "Not now"
 failed_message = "Cap could not change the Windows setting. Turn off \"Use the Print screen key to open screen capture\" in Settings, Accessibility, Keyboard, then try again."
 failed_title = "Print Screen still opens the Snipping Tool"
+give_back = "Give Print Screen back to Windows..."
+give_back_confirm = "Give Back"
+give_back_message = "Cap stops using Print Screen and puts the Windows setting back to its default."
+give_back_settings_message = "Cap let go of Print Screen, but couldn't change the Windows setting. Turn it back on in Windows Settings."
+give_back_settings_title = "Windows didn't take Print Screen back"
+give_back_title = "Give Print Screen back to Windows?"
 in_use_message = "Another app already uses Print Screen. Cap left your shortcuts and the Windows setting as they were."
 in_use_title = "Print Screen is in use"
 message = "Windows opens the Snipping Tool when you press Print Screen. Cap can turn that off and use Print Screen for the Screenshot area shortcut. You can turn it back on in Windows Settings."
@@ -5451,6 +5510,13 @@ idle = "Drag for an area · click a window"
 [capture_overlay.hints]
 keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
 keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+
+[capture_overlay.mode]
+timer_label = { text = "Timer", context = "Small badge on the screenshot picker's bar while a timer screenshot is being picked." }
+text_label = { text = "Copy text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
+timer_help = { text = "Drag for an area · click a window · captured after {seconds} s", context = "{seconds} is the timer length, a whole number from 1 to 99. The countdown starts once an area or window is picked." }
+text_help = "Drag over text or click a window to copy its text"
+text_keys = "Arrows nudge 1 pt · Esc cancels"
 
 [capture_overlay.magnifier]
 hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
@@ -5478,3 +5544,15 @@ declined = "Screenshot shortcuts were not approved, so they may not work in ever
 pending = "Approve Cap's screenshot shortcuts when your desktop asks."
 ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
 unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."
+
+[pro_link]
+badge = { text = "Pro", context = "Small marker beside Get Link in the screenshot editor on a plan without links." }
+message = { text = "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.", context = "Body of the dialog shown when Get link is clicked on a plan without links. No prices." }
+not_now = "Not Now"
+title = { text = "Get link is part of Cap Pro", context = "Title of the dialog shown when Get link is clicked on a plan without links. No prices." }
+tooltip = "Get link · Pro"
+upgrade = { text = "Upgrade", context = "Dialog button that opens the plans page." }
+
+[screenshot_output.notch_crop]
+label = "Leave out the notch strip"
+description = "Display screenshots of an app in full screen skip the black strip beside the camera notch."
