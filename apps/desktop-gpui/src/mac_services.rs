@@ -1,0 +1,128 @@
+use std::ffi::CStr;
+use std::sync::OnceLock;
+
+use objc2::runtime::{AnyObject, ClassBuilder, NSObject, Sel};
+use objc2::{ClassType, class, msg_send, sel};
+use objc2_foundation::NSString;
+
+use crate::deeplink::ServiceItem;
+use crate::image_open::Then;
+
+const MAX_ITEMS: usize = 16;
+
+type Handler =
+    unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut *mut AnyObject);
+
+unsafe extern "C" fn edit(
+    _this: *mut AnyObject,
+    _selector: Sel,
+    pasteboard: *mut AnyObject,
+    _user_data: *mut AnyObject,
+    _error: *mut *mut AnyObject,
+) {
+    unsafe { take(pasteboard, Then::Edit) }
+}
+
+unsafe extern "C" fn pin(
+    _this: *mut AnyObject,
+    _selector: Sel,
+    pasteboard: *mut AnyObject,
+    _user_data: *mut AnyObject,
+    _error: *mut *mut AnyObject,
+) {
+    unsafe { take(pasteboard, Then::Pin) }
+}
+
+pub fn install() {
+    static PROVIDER: OnceLock<usize> = OnceLock::new();
+    let provider = *PROVIDER.get_or_init(|| {
+        let Some(mut builder) = ClassBuilder::new(c"CapImageServices", NSObject::class()) else {
+            return 0;
+        };
+        unsafe {
+            builder.add_method(sel!(editImageInCap:userData:error:), edit as Handler);
+            builder.add_method(sel!(pinImageWithCap:userData:error:), pin as Handler);
+        }
+        let class = builder.register();
+        let instance: *mut AnyObject = unsafe { msg_send![class, new] };
+        instance as usize
+    });
+    if provider == 0 {
+        tracing::warn!("the Services menu entries are not available");
+        return;
+    }
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, setServicesProvider: provider as *mut AnyObject];
+    }
+}
+
+unsafe fn string(object: *mut AnyObject) -> Option<String> {
+    if object.is_null() {
+        return None;
+    }
+    let utf8: *const std::ffi::c_char = unsafe { msg_send![object, UTF8String] };
+    (!utf8.is_null()).then(|| {
+        unsafe { CStr::from_ptr(utf8) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+unsafe fn data(object: *mut AnyObject) -> Option<Vec<u8>> {
+    if object.is_null() {
+        return None;
+    }
+    let length: usize = unsafe { msg_send![object, length] };
+    if length == 0 || length as u64 > crate::image_open::MAX_FILE_BYTES {
+        return None;
+    }
+    let bytes: *const u8 = unsafe { msg_send![object, bytes] };
+    (!bytes.is_null()).then(|| unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec())
+}
+
+/// Files first (Finder sends each selected file), else the image itself (an
+/// app such as Preview sends its selection as PNG or TIFF data).
+unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
+    if pasteboard.is_null() {
+        return;
+    }
+    let mut files = Vec::new();
+    unsafe {
+        let items: *mut AnyObject = msg_send![pasteboard, pasteboardItems];
+        let count: usize = if items.is_null() {
+            0
+        } else {
+            msg_send![items, count]
+        };
+        let file_url = NSString::from_str("public.file-url");
+        for index in 0..count.min(MAX_ITEMS) {
+            let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
+            let raw: *mut AnyObject = msg_send![item, stringForType: &*file_url];
+            if let Some(path) = string(raw)
+                .and_then(|raw| reqwest::Url::parse(&raw).ok())
+                .and_then(|url| url.to_file_path().ok())
+            {
+                files.push(path);
+            }
+        }
+    }
+    if !files.is_empty() {
+        for path in files {
+            crate::deeplink::submit_service(ServiceItem::File(path), then);
+        }
+        return;
+    }
+    for kind in ["public.png", "public.tiff"] {
+        let bytes = unsafe {
+            let kind = NSString::from_str(kind);
+            let object: *mut AnyObject = msg_send![pasteboard, dataForType: &*kind];
+            data(object)
+        };
+        if let Some(bytes) = bytes {
+            crate::deeplink::submit_service(ServiceItem::Data(bytes), then);
+            return;
+        }
+    }
+    tracing::info!("the Services menu sent no image Cap can open");
+}

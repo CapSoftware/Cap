@@ -88,6 +88,8 @@ mod linux_wallpaper;
 mod live_draw;
 mod local_page;
 mod looks;
+#[cfg(target_os = "macos")]
+mod mac_services;
 mod main_window;
 mod media_access;
 mod meetings;
