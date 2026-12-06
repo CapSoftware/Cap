@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -98,6 +100,19 @@ class RecorderTest {
             .onNode(hasContentDescription("Camera preview. Tap to turn the camera off"))
             .assertDoesNotExist()
         compose.onNode(hasContentDescription("Start recording")).assertIsDisplayed()
+    }
+
+    @Test
+    fun theMicrophoneButtonTurnsTheMicrophoneOffAndOnBeforeACameraRecording() {
+        compose.onNode(hasText("Camera")).assertIsSelected()
+        val microphone = compose.onNode(hasContentDescription("Microphone"))
+        microphone.assertIsOn()
+
+        microphone.performClick()
+        microphone.assertIsOff()
+
+        microphone.performClick()
+        microphone.assertIsOn()
     }
 
     @Test
