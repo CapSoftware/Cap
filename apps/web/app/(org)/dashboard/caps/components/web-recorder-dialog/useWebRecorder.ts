@@ -258,6 +258,7 @@ export const useWebRecorder = ({
 	const [stoppedAtFreeLimit, setStoppedAtFreeLimit] = useState(false);
 	const [upgradedDuringSession, setUpgradedDuringSession] = useState(false);
 	const limitUpgradeOpenedRef = useRef(false);
+	const limitToastIdRef = useRef<string | number | null>(null);
 	const onFreePlanLimitUpgradeRef = useRef(onFreePlanLimitUpgrade);
 	onFreePlanLimitUpgradeRef.current = onFreePlanLimitUpgrade;
 	const shareUrlOpenedRef = useRef(false);
@@ -1466,7 +1467,7 @@ export const useWebRecorder = ({
 			freePlanAutoStopTriggeredRef.current = true;
 			const stopAtLimit = () => {
 				setStoppedAtFreeLimit(true);
-				toast.info(
+				limitToastIdRef.current = toast.info(
 					"Free plan recordings are limited to 5 minutes. Recording stopped automatically.",
 					{
 						duration: 10_000,
@@ -1506,6 +1507,14 @@ export const useWebRecorder = ({
 	useEffect(() => {
 		if (phase === "recording" || phase === "idle") setStoppedAtFreeLimit(false);
 	}, [phase]);
+
+	useEffect(
+		() => () => {
+			if (limitToastIdRef.current !== null)
+				toast.dismiss(limitToastIdRef.current);
+		},
+		[],
+	);
 
 	const noteLimitUpgradeOpened = useCallback(() => {
 		limitUpgradeOpenedRef.current = true;
