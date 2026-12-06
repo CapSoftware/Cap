@@ -3466,6 +3466,17 @@ mod mac {
     /// Cap comes forward so the alert takes the keyboard. Same borrow rule:
     /// call it from a spawned task.
     pub fn ask_above_panels(title: &str, accept: &str, cancel: &str) -> bool {
+        confirm_above_panels(title, None, accept, cancel)
+    }
+
+    /// [`ask_above_panels`] with a message under the title. Esc picks
+    /// `cancel` whatever it is called (AppKit only maps it to "Cancel").
+    pub fn confirm_above_panels(
+        title: &str,
+        message: Option<&str>,
+        accept: &str,
+        cancel: &str,
+    ) -> bool {
         use objc2::{class, msg_send};
         use objc2_foundation::NSString;
 
@@ -3476,11 +3487,18 @@ mod mac {
         unsafe {
             let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
             let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
+            if let Some(message) = message {
+                let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            }
             let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
             let _: *mut AnyObject =
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(accept)];
-            let _: *mut AnyObject =
+            let cancel_button: *mut AnyObject =
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+            if !cancel_button.is_null() {
+                let _: () =
+                    msg_send![cancel_button, setKeyEquivalent: &*NSString::from_str("\u{1b}")];
+            }
             let _: () = msg_send![&*alert, layout];
             let window: *mut AnyObject = msg_send![&*alert, window];
             if !window.is_null() {

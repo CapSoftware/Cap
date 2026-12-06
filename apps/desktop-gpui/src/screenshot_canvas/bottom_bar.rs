@@ -382,8 +382,6 @@ impl ScreenshotEditorWindow {
                 ),
             );
         } else {
-            // Without links on the plan, Save is the main action and Get
-            // link says it is Pro; a click explains it in the app.
             let save_tooltip: gpui::SharedString = if cfg!(target_os = "macos") {
                 format!(
                     "{} (\u{2325}\u{21e7}\u{2318}S)",
@@ -443,9 +441,9 @@ impl ScreenshotEditorWindow {
                                     .text_size(px(10.))
                                     .child(tr::pro_link::badge()),
                             )
-                            .on_click(cx.listener(|_, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                cx.defer(crate::auth::offer_pro_for_links);
+                                this.upload_output(window, cx);
                             })),
                     ),
                     cx,
