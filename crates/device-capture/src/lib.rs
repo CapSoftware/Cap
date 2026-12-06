@@ -3,7 +3,7 @@ mod clock;
 pub mod ios;
 pub mod pcm;
 
-pub use clock::DeviceClock;
+pub use clock::{DeviceClock, StreamOrder};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +44,7 @@ pub struct DeviceDescriptor {
     pub product_type: Option<String>,
     pub screen_size: Option<(u32, u32)>,
     pub screen_corner_radius_px: Option<f32>,
+    pub tablet: bool,
     pub status: DeviceStatus,
 }
 
@@ -66,7 +67,6 @@ impl DeviceDescriptor {
     }
 }
 
-/// Every phone or tablet attached to this computer, iOS first.
 pub fn list_devices() -> Vec<DeviceDescriptor> {
     let mut devices = ios::list_devices();
     devices.extend(android::list_devices());

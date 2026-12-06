@@ -19,6 +19,10 @@ impl MachAbsoluteTimestamp {
         Self(cidre::mach::abs_time())
     }
 
+    pub fn raw(&self) -> u64 {
+        self.0
+    }
+
     pub fn duration_since(&self, other: Self) -> Duration {
         let info = TimeBaseInfo::new();
         let freq = info.numer as f64 / info.denom as f64;

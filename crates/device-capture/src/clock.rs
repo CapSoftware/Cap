@@ -23,7 +23,6 @@ pub struct DeviceClock {
     window: VecDeque<(f64, f64)>,
     offset: Option<f64>,
     last_arrival: f64,
-    last_mapped: Option<f64>,
 }
 
 impl DeviceClock {
@@ -34,7 +33,6 @@ impl DeviceClock {
             window: VecDeque::new(),
             offset: None,
             last_arrival: 0.0,
-            last_mapped: None,
         }
     }
 
@@ -92,19 +90,14 @@ impl DeviceClock {
             .map(|offset| Duration::from_secs_f64(offset.max(0.0)))
     }
 
-    /// The host instant at which the device captured `device_us`. Mapped
-    /// instants never go backwards, so a downward offset correction cannot
-    /// reorder packets that were already handed out.
-    pub fn map(&mut self, device_us: u64) -> Option<Instant> {
+    /// The host instant at which the device captured `device_us`. Each
+    /// stream keeps its own order with a [`StreamOrder`]: a clamp shared by
+    /// audio and video would move one stream's packets whenever the other's
+    /// happened to be read first.
+    pub fn map(&self, device_us: u64) -> Option<Instant> {
         let offset = self.offset?;
         let device_s = device_us as f64 / 1_000_000.0;
-        let mut mapped = device_s + offset - self.latency_floor.as_secs_f64();
-        if let Some(last) = self.last_mapped
-            && mapped < last
-        {
-            mapped = last;
-        }
-        self.last_mapped = Some(mapped);
+        let mapped = device_s + offset - self.latency_floor.as_secs_f64();
         Some(if mapped >= 0.0 {
             self.base + Duration::from_secs_f64(mapped)
         } else {
@@ -117,6 +110,21 @@ impl DeviceClock {
     pub fn observe_and_map(&mut self, device_us: u64, arrival: Instant) -> Instant {
         self.observe(device_us, arrival);
         self.map(device_us).unwrap_or(arrival)
+    }
+}
+
+/// Keeps one stream's mapped instants from going backwards when the clock's
+/// offset is corrected downwards.
+#[derive(Debug, Default)]
+pub struct StreamOrder {
+    last: Option<Instant>,
+}
+
+impl StreamOrder {
+    pub fn next(&mut self, mapped: Instant) -> Instant {
+        let mapped = self.last.map_or(mapped, |last| last.max(mapped));
+        self.last = Some(mapped);
+        mapped
     }
 }
 
@@ -141,11 +149,9 @@ mod tests {
         }
         let mapped = clock.map(device_epoch_us).unwrap();
         let expected = base + ms(1000) + ms(22);
-        let error = if mapped > expected {
-            mapped - expected
-        } else {
-            expected - mapped
-        };
+        let error = mapped
+            .max(expected)
+            .saturating_duration_since(mapped.min(expected));
         assert!(error < Duration::from_micros(10), "error {error:?}");
     }
 
@@ -170,7 +176,7 @@ mod tests {
             let mapped = clock.observe_and_map(device_us, arrival);
             if let Some(prev) = last {
                 assert!(mapped >= prev);
-                let step = mapped - prev;
+                let step = mapped.saturating_duration_since(prev);
                 assert!(step < ms(101), "step {step:?} at {i}");
             }
             last = Some(mapped);
@@ -182,11 +188,28 @@ mod tests {
     }
 
     #[test]
-    fn mapped_time_never_goes_backwards() {
+    fn a_stream_never_goes_backwards() {
         let base = Instant::now();
         let mut clock = DeviceClock::new(base, Duration::ZERO);
-        let a = clock.observe_and_map(1_000_000, base + ms(200));
-        let b = clock.observe_and_map(1_010_000, base + ms(120));
+        let mut order = StreamOrder::default();
+        let a = order.next(clock.observe_and_map(1_000_000, base + ms(200)));
+        let b = order.next(clock.observe_and_map(1_010_000, base + ms(120)));
         assert!(b >= a);
+    }
+
+    #[test]
+    fn one_stream_arriving_first_does_not_move_the_other() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        let mut video = StreamOrder::default();
+        let mut audio = StreamOrder::default();
+        clock.observe(1_000_000, base + ms(30));
+        let late_video = video.next(clock.observe_and_map(1_200_000, base + ms(232)));
+        let older_audio = audio.next(clock.observe_and_map(1_100_000, base + ms(240)));
+        assert!(older_audio < late_video);
+        assert_eq!(
+            older_audio.saturating_duration_since(base),
+            Duration::from_millis(130)
+        );
     }
 }

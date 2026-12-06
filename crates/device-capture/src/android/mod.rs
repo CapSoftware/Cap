@@ -6,7 +6,7 @@ mod server;
 mod session;
 
 pub use adb_server::find_adb;
-pub use devices::list_devices;
+pub use devices::{list_devices, probes_settled, server_running};
 pub use server::SERVER_VERSION;
 pub use session::{AndroidSession, AudioPacket, SessionOptions, VideoEvent, start_session};
 

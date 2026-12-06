@@ -32,6 +32,7 @@ pub(crate) struct DeviceInfo {
     pub sdk: Option<u32>,
     pub screen_size: Option<(u32, u32)>,
     pub corner_radius: Option<f32>,
+    pub tablet: bool,
 }
 
 enum Probe {
@@ -41,6 +42,19 @@ enum Probe {
 }
 
 static PROBES: LazyLock<Mutex<HashMap<String, Probe>>> = LazyLock::new(Default::default);
+
+/// Whether an adb server answers, so a caller that just asked for one to be
+/// started knows when listing is meaningful.
+pub fn server_running() -> bool {
+    adb::host_query("host:version", Duration::from_millis(300)).is_ok()
+}
+
+/// Whether every ready device has its details, so a one-shot listing can
+/// wait for them instead of printing the bare serial.
+pub fn probes_settled() -> bool {
+    let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+    !probes.values().any(|probe| matches!(probe, Probe::Pending))
+}
 
 pub fn list_devices() -> Vec<DeviceDescriptor> {
     let listing = match adb::host_query("host:devices-l", LIST_TIMEOUT) {
@@ -147,6 +161,7 @@ fn descriptor(listed: &ListedDevice, info: Option<&DeviceInfo>) -> DeviceDescrip
         product_type,
         screen_size: info.and_then(|i| i.screen_size),
         screen_corner_radius_px: info.and_then(|i| i.corner_radius),
+        tablet: info.is_some_and(|i| i.tablet),
         status: listed.status,
     }
 }
@@ -239,6 +254,29 @@ pub(crate) fn parse_probe_output(output: &str) -> DeviceInfo {
         sdk: prop("ro.build.version.sdk").and_then(|v| v.parse().ok()),
         screen_size: parse_wm_size(wm),
         corner_radius: parse_corner_radius(display),
+        tablet: is_tablet(
+            prop("ro.build.characteristics").as_deref(),
+            parse_wm_size(wm),
+            prop("ro.sf.lcd_density").and_then(|v| v.parse().ok()),
+        ),
+    }
+}
+
+/// Android's own line between phones and tablets: devices that say so, or a
+/// shorter side of at least 600 density-independent pixels.
+pub(crate) fn is_tablet(
+    characteristics: Option<&str>,
+    screen: Option<(u32, u32)>,
+    density: Option<f64>,
+) -> bool {
+    if characteristics.is_some_and(|c| c.split(',').any(|part| part.trim() == "tablet")) {
+        return true;
+    }
+    match (screen, density) {
+        (Some((w, h)), Some(density)) if density > 0.0 => {
+            f64::from(w.min(h)) * 160.0 / density >= 600.0
+        }
+        _ => false,
     }
 }
 
@@ -289,6 +327,15 @@ pub(crate) fn parse_corner_radius(output: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tablets_are_told_apart_from_phones() {
+        assert!(is_tablet(Some("tablet"), None, None));
+        assert!(is_tablet(Some("nosdcard,tablet"), None, None));
+        assert!(is_tablet(None, Some((1600, 2560)), Some(320.0)));
+        assert!(!is_tablet(Some("default"), Some((1080, 2400)), Some(420.0)));
+        assert!(!is_tablet(None, None, None));
+    }
 
     const DEVICES_L: &str = "emulator-5554          device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64xa transport_id:1
 37281FDJH00ABC         device usb:1-1 product:komodo model:Pixel_9_Pro device:komodo transport_id:4
@@ -362,6 +409,7 @@ __cap_display__
                 sdk: Some(35),
                 screen_size: Some((1280, 2856)),
                 corner_radius: Some(140.0),
+                tablet: false,
             }
         );
         let listed = parse_devices_l(DEVICES_L).remove(1);

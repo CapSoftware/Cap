@@ -99,6 +99,12 @@ pub fn list_devices() -> Vec<DeviceDescriptor> {
             product_type: cached.info.product_type.clone(),
             screen_size: None,
             screen_corner_radius_px: None,
+            tablet: cached
+                .info
+                .product_type
+                .as_deref()
+                .is_some_and(|t| t.starts_with("iPad"))
+                || cached.info.device_class.as_deref() == Some("iPad"),
             status,
         });
     }
@@ -121,6 +127,7 @@ pub fn list_devices() -> Vec<DeviceDescriptor> {
             product_type: None,
             screen_size: None,
             screen_corner_radius_px: None,
+            tablet: capture.name.contains("iPad"),
             status: DeviceStatus::Ready,
         });
     }
