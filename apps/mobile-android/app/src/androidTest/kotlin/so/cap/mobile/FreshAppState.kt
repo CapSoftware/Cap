@@ -78,6 +78,9 @@ class FreshAppState : ExternalResource() {
             notifications.activeNotifications.none { it.isForeground() }
         }
         work.pruneWork().result.get()
+        // The next launch would finish an upload the cancelled worker left behind and post its
+        // notification into the next test's shade.
+        app.services.pendingUploads.removeAll()
         notifications.cancelAll()
     }
 
