@@ -81,6 +81,7 @@ vi.mock("@/lib/server", () => ({
 vi.mock("next/headers", () => ({
 	headers: async () => new Headers({ "user-agent": mocks.userAgent }),
 }));
+vi.mock("next/server", () => ({ after: () => undefined }));
 vi.mock("next/navigation", () => ({
 	notFound: () => {
 		throw new Error("NOT_FOUND");
@@ -105,6 +106,7 @@ vi.mock("@/lib/share-playback", async (importActual) => ({
 	canStartPlaybackInHtml: (
 		await importActual<typeof import("@/lib/share-playback")>()
 	).canStartPlaybackInHtml,
+	getCustomThumbnailUrl: async () => "https://media.example.com/poster.jpg",
 	getSharePlaybackSource: async (video: unknown) => {
 		const url = (await mocks.playbackUrl(video)) as string | null;
 		return url ? { url, defaultStorage: mocks.defaultStorage } : null;
