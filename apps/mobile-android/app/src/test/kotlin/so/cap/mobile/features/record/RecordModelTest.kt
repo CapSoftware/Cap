@@ -471,7 +471,7 @@ class RecordModelTest {
         assertEquals(300.seconds, world.model.limit)
 
         held.complete(Unit)
-        runBlocking { world.plan.join() }
+        runBlocking { world.session.refreshPlan().join() }
         clock.advance(300.seconds)
 
         assertNull(world.model.limit)
