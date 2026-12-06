@@ -84,6 +84,8 @@ class StudioEditorModel(
     override var outputTime by mutableDoubleStateOf(0.0)
         private set
 
+    private var stopAt: Double? = null
+
     override var isPlaying by mutableStateOf(false)
         private set
 
@@ -269,6 +271,7 @@ class StudioEditorModel(
     override fun played(output: Double) {
         if (isScrubbing || isTrimming) return
         outputTime = output.coerceIn(0.0, timeline.outputDuration)
+        stopAt?.let { if (outputTime >= it) pause() }
     }
 
     override fun ended() {
@@ -281,14 +284,23 @@ class StudioEditorModel(
             pause()
             return
         }
+        stopAt = null
         if (outputTime >= timeline.outputDuration - END_SLACK) seek(0.0)
         playback?.play()
         isPlaying = true
     }
 
     fun pause() {
+        stopAt = null
         playback?.pause()
         isPlaying = false
+    }
+
+    fun playSource(start: Double, end: Double) {
+        seekSource(start)
+        stopAt = timeline.outputTime(end)
+        playback?.play()
+        isPlaying = true
     }
 
     fun seek(output: Double) {

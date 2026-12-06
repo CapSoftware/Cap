@@ -367,6 +367,24 @@ class StudioEditorModelTest {
         assertTrue(!model.isPlaying)
     }
 
+    @Test
+    fun playingACutFromCleanUpPlaysItAndStopsAtItsEnd() {
+        val model = model()
+        model.choose(StudioEditorModel.Tool.CLEANUP)
+
+        model.playSource(6.0, 7.5)
+
+        assertTrue(model.isPlaying)
+        assertEquals(6.0, model.outputTime, 0.0)
+        model.played(7.0)
+        assertTrue(model.isPlaying)
+        model.played(7.5)
+        assertFalse(model.isPlaying)
+        model.togglePlay()
+        model.played(9.0)
+        assertTrue(model.isPlaying)
+    }
+
     private companion object {
         const val DURATION = 20.0
         const val WIDTH = 90

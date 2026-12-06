@@ -451,7 +451,7 @@ fun CleanupPanel(
     onCancel: () -> Unit,
     onDownloadModel: () -> Unit,
     onUseMobileData: () -> Unit,
-    onSeek: (Double) -> Unit,
+    onPlay: (Cut) -> Unit,
     onApply: (List<Cut>) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -500,7 +500,7 @@ fun CleanupPanel(
                         cut = cut,
                         chosen = selection.isChosen(index),
                         onChoose = { selection.choose(index, it) },
-                        onPlay = { onSeek(cut.start) },
+                        onPlay = { onPlay(cut) },
                         bottomBorder = index == cuts.lastIndex,
                         modifier = Modifier.testTag("cleanup-cut-$index"),
                     )

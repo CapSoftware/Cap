@@ -70,6 +70,7 @@ class StudioCaptionsPanelTest {
         val silence = Cut(11.0, 17.0, CutKind.SILENCE, "", remove = true)
         val kept = Cut(19.0, 20.0, CutKind.FILLER, "uh", remove = false)
         var applied = emptyList<Cut>()
+        var played: Cut? = null
         var closed = false
         compose.setContent {
             CapTheme(darkTheme = true) {
@@ -83,7 +84,7 @@ class StudioCaptionsPanelTest {
                     onCancel = {},
                     onDownloadModel = {},
                     onUseMobileData = {},
-                    onSeek = {},
+                    onPlay = { played = it },
                     onApply = { applied = it },
                     onClose = { closed = true },
                 )
@@ -94,6 +95,8 @@ class StudioCaptionsPanelTest {
         compose.onNode(hasText("0:07")).assertExists()
         compose.onNode(hasContentDescription("Remove the silence at 0:11")).performClick()
         compose.onNode(hasText("0:01")).assertExists()
+        compose.onNode(hasContentDescription("Play the cut at 0:11")).performClick()
+        compose.runOnIdle { assertEquals(silence, played) }
 
         compose.onNode(hasText("Done")).performClick()
         compose.runOnIdle {
@@ -126,7 +129,7 @@ class StudioCaptionsPanelTest {
                     onCancel = {},
                     onDownloadModel = {},
                     onUseMobileData = {},
-                    onSeek = {},
+                    onPlay = {},
                     onApply = {},
                     onClose = {},
                 )

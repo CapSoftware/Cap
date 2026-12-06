@@ -402,7 +402,7 @@ fun StudioCleanupSample(fillersUnavailable: Boolean) {
                 onCancel = {},
                 onDownloadModel = {},
                 onUseMobileData = {},
-                onSeek = {},
+                onPlay = {},
                 onApply = {},
                 onClose = {},
                 modifier = modifier,

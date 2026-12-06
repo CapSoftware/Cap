@@ -315,7 +315,7 @@ private fun StudioSession(
                 onCancel = speech::cancel,
                 onDownloadModel = { scope.launch { speechModels.download() } },
                 onUseMobileData = { speechModels.allowMobileData(true) },
-                onSeek = { model.seekSource(it) },
+                onPlay = { model.playSource(it.start, it.end) },
                 onApply = model::applyCuts,
                 onClose = model::closePanel,
                 modifier = modifier,
