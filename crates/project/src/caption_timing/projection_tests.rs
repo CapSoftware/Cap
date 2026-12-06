@@ -311,11 +311,13 @@ fn baseline_projection(
                 }
 
                 let start = mapped_words
-                    .first()
-                    .map_or(f64::from(caption.start), |word| f64::from(word.start));
+                    .iter()
+                    .map(|word| f64::from(word.start))
+                    .fold(f64::INFINITY, f64::min);
                 let end = mapped_words
-                    .last()
-                    .map_or(f64::from(caption.end), |word| f64::from(word.end));
+                    .iter()
+                    .map(|word| f64::from(word.end))
+                    .fold(f64::NEG_INFINITY, f64::max);
                 mapped_caption_segments.push(MappedCaption {
                     id: caption.id.clone(),
                     start,
