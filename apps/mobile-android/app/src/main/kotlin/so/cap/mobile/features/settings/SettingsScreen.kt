@@ -91,6 +91,7 @@ enum class SettingsDestination {
     OrganizationSettings,
     Notifications,
     RecordingDefaults,
+    Analytics,
     DeleteAccount,
 }
 
@@ -477,6 +478,10 @@ private fun KeptSettingsRows(
     QuietRow(
         label = stringResource(R.string.settings_notifications),
         onClick = { onOpen(SettingsDestination.Notifications) },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_analytics),
+        onClick = { onOpen(SettingsDestination.Analytics) },
     )
     QuietRow(
         label = stringResource(R.string.settings_dashboard),

@@ -324,6 +324,16 @@ class SettingsTest {
     }
 
     @Test
+    fun organisationAnalyticsOpensFromSettings() {
+        launch()
+        tab("Settings").performClick()
+
+        row("Analytics").scrollToAndClick()
+
+        compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+    }
+
+    @Test
     fun theDesignOmittedFeaturesStayReachableAtTheEnd() {
         launch()
         tab("Settings").performClick()
@@ -332,6 +342,7 @@ class SettingsTest {
                 "Plan",
                 "Folders",
                 "Import from Loom",
+                "Analytics",
                 "View the Cap dashboard",
                 "Help & Support",
                 "Privacy Policy",

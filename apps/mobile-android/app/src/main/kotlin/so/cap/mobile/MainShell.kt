@@ -422,6 +422,17 @@ fun MainShell(
                                     NotificationSettingsScreen(session.notificationSettings) {
                                         back()
                                     }
+                                SettingsDestination.Analytics ->
+                                    AnalyticsScreen(
+                                        model = session.analytics,
+                                        session = session,
+                                        onBack = back,
+                                        onOpenCap = { id ->
+                                            capsStack.removeAll { it != Route.Caps }
+                                            capsStack.add(Route.Cap(id))
+                                            tab = AppTab.Caps
+                                        },
+                                    )
                                 SettingsDestination.DeleteAccount ->
                                     DeleteAccountScreen(session, onSignOut) { back() }
                             }
