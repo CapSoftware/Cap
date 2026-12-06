@@ -85,9 +85,21 @@ class RecorderHomeOverlapTest {
         showRecorderHome(width = 360, height = 640, fontScale = 1f, darkTheme = true)
         compose.waitForIdle()
 
-        assertClearOfDial("recorder-permission")
+        assertClearOfDial("recorder-permission", aboveTheCrown = false)
+        compose.onNode(hasText("Allow camera")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Use screen")).performScrollTo().assertIsDisplayed()
-        assertClearOfDial("recorder-permission")
+        assertClearOfDial("recorder-permission", aboveTheCrown = false)
+    }
+
+    @Test
+    fun aPermissionNoticeInAShortLandscapeWindowKeepsItsButtons() {
+        notice = cameraNotice
+        showRecorderHome(width = 600, height = 480, fontScale = 1f, darkTheme = true)
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("recorder-permission").assertIsDisplayed()
+        compose.onNode(hasText("Allow camera")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText("Use screen")).performScrollTo().assertIsDisplayed()
     }
 
     private var phase by mutableStateOf(RecorderVisualPhase.Idle)
@@ -340,13 +352,15 @@ class RecorderHomeOverlapTest {
         }
     }
 
-    private fun assertClearOfDial(subjectTag: String) {
+    private fun assertClearOfDial(subjectTag: String, aboveTheCrown: Boolean = true) {
         val subject = bounds(subjectTag)
         val dialClearance = bounds("recorder-dial-clearance")
-        assertTrue(
-            "$subjectTag $subject crosses the dial clearance $dialClearance",
-            subject.bottom <= dialClearance.top + 0.5f,
-        )
+        if (aboveTheCrown) {
+            assertTrue(
+                "$subjectTag $subject crosses the dial clearance $dialClearance",
+                subject.bottom <= dialClearance.top + 0.5f,
+            )
+        }
         val obstacles =
             listOf(
                 "recorder-dial-label-INSTANT",

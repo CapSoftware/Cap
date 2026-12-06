@@ -88,6 +88,7 @@ private val DialBottomSpace = 143.dp
 private val DialFaceRadius = 252.dp
 private val DialLabelRadius = 214.dp
 private val CrownRadius = 288.dp
+private val NoticeMinimumHeight = 72.dp
 private val LabelHeight = 46.dp
 private val AccountTop = 34.dp
 
@@ -245,6 +246,8 @@ fun RecorderHome(
         val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
         val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
         val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
+        val labelObstructionTop = centerY - DialLabelRadius * visualDialScale - LabelHeight / 2
+        val noticeMaxBottom = minOf(cameraObstructionTop, labelObstructionTop) - 12.dp
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val topShift = (statusBarTop - AccountTop).coerceAtLeast(0.dp)
         val upperMinTop = topShift + if (accessory != null && accessoryVisible) 146.dp else 92.dp
@@ -252,14 +255,15 @@ fun RecorderHome(
         UpperContent(
             minimumTop = upperMinTop,
             preferredTop = upperPreferredTop,
-            maxBottom = upperMaxBottom,
+            maxBottom = if (notice != null) noticeMaxBottom else upperMaxBottom,
         ) {
             when {
                 notice != null ->
                     RecorderNoticeContent(
                         notice,
                         width = upperContentWidth(width, fontScale, 328.dp),
-                        maxHeight = (upperMaxBottom - upperMinTop).coerceAtLeast(0.dp),
+                        maxHeight =
+                            (noticeMaxBottom - upperMinTop).coerceAtLeast(NoticeMinimumHeight),
                     )
                 preparing -> CircularProgressIndicator(color = colors.text)
                 else ->
