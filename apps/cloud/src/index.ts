@@ -26,8 +26,10 @@ import {
 } from "./shared";
 import {
 	attachVersion,
+	type Caller,
 	checkPublishable,
 	publicSpace,
+	publishLimited,
 	spaceLink,
 	spaces,
 	validSlug,
@@ -35,6 +37,9 @@ import {
 
 type RuntimeEnv = Env & {
 	UPLOAD_TOKEN?: string;
+	PUBLISH_TOKEN?: string;
+	PUBLISH_COMMENTS_WORK_ITEM?: string;
+	PUBLISH_COMMENTS_PROJECT?: string;
 	FEEDBACK_SITES?: string;
 	SHARE_ORIGIN?: string;
 };
@@ -55,8 +60,10 @@ interface Share {
 	comments?: CommentBinding;
 	answerHash?: string;
 	spaceSlug?: string;
+	publishKey?: true;
 }
 
+const SELF_HOSTED_OWNER = "self-hosted-owner";
 const PART_SIZE = 8 * 1024 * 1024;
 const CAPTIONS_LIMIT = 256 * 1024;
 const CARD_LIMIT = 2 * 1024 * 1024;
@@ -151,7 +158,27 @@ async function owner(request: Request, env: RuntimeEnv): Promise<string> {
 	const token = bearer(request);
 	if (!(await equal(token, env.UPLOAD_TOKEN)))
 		throw new HttpError(401, "Invalid upload credential.");
-	return "self-hosted-owner";
+	return SELF_HOSTED_OWNER;
+}
+
+// The publish key is accepted only where a route asks for a Caller; everywhere
+// else it fails inside owner() exactly as a key the server never issued.
+async function caller(request: Request, env: RuntimeEnv): Promise<Caller> {
+	const token = bearer(request);
+	const publish =
+		!!env.UPLOAD_TOKEN &&
+		env.UPLOAD_TOKEN.length >= 32 &&
+		!!env.PUBLISH_TOKEN &&
+		env.PUBLISH_TOKEN.length >= 32 &&
+		!(await equal(token, env.UPLOAD_TOKEN)) &&
+		(await equal(token, env.PUBLISH_TOKEN));
+	if (publish) return { id: SELF_HOSTED_OWNER, publish: true };
+	return { id: await owner(request, env), publish: false };
+}
+
+async function deny(request: Request, env: RuntimeEnv): Promise<never> {
+	await owner(request, env);
+	throw new HttpError(401, "Invalid upload credential.");
 }
 
 async function json(request: Request): Promise<Record<string, unknown>> {
@@ -225,8 +252,21 @@ function parseDescription(
 }
 
 async function create(request: Request, env: RuntimeEnv): Promise<Response> {
-	const ownerId = await owner(request, env);
+	const who = await caller(request, env);
+	const ownerId = who.id;
 	const body = await json(request);
+	const published = who.publish
+		? await checkPublishable(env, body.space, ownerId).catch(() => undefined)
+		: undefined;
+	if (who.publish) {
+		if (!published?.publishKey) return deny(request, env);
+		if (body.questions !== undefined || body.comments !== undefined)
+			throw new HttpError(
+				400,
+				"The publish key cannot bind questions or comments; the space keeps its own.",
+			);
+		await publishLimited(env);
+	}
 	const { title, size, contentType } = body;
 	const days = body.expiresInDays ?? 7;
 	if (
@@ -262,9 +302,10 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 	const description = parseDescription(body.description, contentType);
 	const origin = shareOrigin(request, env);
 	const space =
-		body.space === undefined
+		published ??
+		(body.space === undefined
 			? undefined
-			: await checkPublishable(env, body.space, ownerId);
+			: await checkPublishable(env, body.space, ownerId));
 	if (space && contentType !== PAGE_TYPE)
 		throw new HttpError(400, "A space publishes HTML pages only.");
 	const id = crypto.randomUUID();
@@ -293,6 +334,7 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 			? { answerHash: await hash(await answerToken(token)) }
 			: {}),
 		...(space ? { spaceSlug: space.slug } : {}),
+		...(who.publish ? { publishKey: true as const } : {}),
 	};
 	const sharePath = space ? `/${space.slug}` : `/s/${id}#${token}`;
 	const shareUrl = space
@@ -858,7 +900,14 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 		url.pathname.startsWith("/api/v1/spaces/")
 	)
 		return spaces(request, env, url, {
-			owner: () => owner(request, env),
+			caller: () => caller(request, env),
+			deny: () => deny(request, env),
+			publishComments: env.PUBLISH_COMMENTS_WORK_ITEM?.trim()
+				? {
+						workItem: env.PUBLISH_COMMENTS_WORK_ITEM.trim(),
+						project: env.PUBLISH_COMMENTS_PROJECT?.trim() || undefined,
+					}
+				: undefined,
 			origin: shareOrigin(request, env),
 			loadShare: (id) => load(env, id),
 			servePage: (share, method) => pageResponse(env, share, method),
@@ -894,9 +943,18 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 				(action === "captions" || action === "card")) ||
 			action === "complete" ||
 			part !== undefined;
-		const ownerId = writing ? await owner(request, env) : undefined;
+		const who = writing ? await caller(request, env) : undefined;
+		if (who?.publish) {
+			const publishing =
+				(request.method === "PUT" && part !== undefined) ||
+				(request.method === "POST" && action === "complete");
+			const own = publishing
+				? await load(env, id).catch(() => undefined)
+				: undefined;
+			if (!own?.publishKey || !own.spaceSlug) return deny(request, env);
+		}
 		const share = await load(env, id);
-		if (ownerId && !(await equal(ownerId, share.owner)))
+		if (who && !(await equal(who.id, share.owner)))
 			throw new HttpError(404, "Share unavailable.");
 		if (request.method === "DELETE" && action === "captions") {
 			await env.MEDIA.delete(`captions/${id}`);

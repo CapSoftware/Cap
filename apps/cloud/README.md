@@ -89,7 +89,7 @@ Playback URL for another app's video player: share link `https://HOST/s/ID#TOKEN
 
 The create response's link is not readable until completion. The viewer capability is distinct from the upload credential and stored as a hash. Possessing a viewing link never authorizes uploads or revocation. Revocation has an independent tombstone so a concurrent completion cannot restore access. Expiry is enforced on every read; the bucket lifecycle later removes stored objects. Clients verify the final media's size before reporting success, revoke incomplete/failed attempts, and keep local files.
 
-Supported media: video/mp4, image/png, image/jpeg and text/html. Maximum media size: 20 GB; 8 MiB for an HTML page. Link expiry: 1–30 days. Multipart size: 8 MiB. Raw traces, cookies, local configuration, API keys, notes and reports are not accepted as upload media. The current service has one administrative upload credential, not tenant accounts or a public upload form.
+Supported media: video/mp4, image/png, image/jpeg and text/html. Maximum media size: 20 GB; 8 MiB for an HTML page. Link expiry: 1–30 days. Multipart size: 8 MiB. Raw traces, cookies, local configuration, API keys, notes and reports are not accepted as upload media. The current service has one administrative upload credential and an optional [publish-only key](#publish-only-key), not tenant accounts or a public upload form.
 
 ## HTML pages
 
@@ -189,6 +189,17 @@ zm work comment --project zm -- zm-abc1 "REPLY [space comment gw-schedule/COMMEN
 node scripts/questions.mjs space-show gw-schedule
 node scripts/questions.mjs space-revoke gw-schedule
 ```
+
+### Publish-only key
+
+A second, optional credential for a website that publishes review pages on its own, without holding the owner credential. Set it with `npx wrangler secret put PUBLISH_TOKEN` (at least 32 characters; unset or shorter, or no owner credential, means the feature is off). It is accepted only to:
+
+- create a space (`POST /api/v1/spaces`, rate limited to about 20 creates a minute for the key through `PUBLISH_LIMIT`; the response returns the reader key once, as for the owner);
+- for a space it created: `POST /api/v1/shares` naming that space, that version's part uploads and `complete`, and `PUT /api/v1/spaces/SLUG/card`.
+
+Every other owner route (comments, answers, replies, readers, revoke, versions, recovery, feedback, one-off shares, another space) answers this key exactly as it answers a key the server never issued. Its spaces belong to the owner like any other: the owner credential lists and reads them (`publishKey: true` in the space view), relays their comments, adds readers and revokes them.
+
+Its spaces take comments only on the binding the server holds: the plain vars `PUBLISH_COMMENTS_WORK_ITEM` and optional `PUBLISH_COMMENTS_PROJECT` (in `wrangler.jsonc` `vars`). The caller sends only `comments: {contact}`; a `workItem` or `project` from the caller is refused, and so is any `comments` when the work item var is unset. Its version shares cannot carry `questions` or `comments`, so a leaked key cannot write to any other zm item or ask. Neither credential is stored or logged.
 
 ## Feedback from your web apps
 

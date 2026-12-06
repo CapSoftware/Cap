@@ -69,6 +69,14 @@
 				"limit": 60,
 				"period": 60
 			}
+		},
+		{
+			"name": "PUBLISH_LIMIT",
+			"namespace_id": "4806",
+			"simple": {
+				"limit": 20,
+				"period": 60
+			}
 		}
 	],
 	"observability": {

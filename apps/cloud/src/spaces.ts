@@ -44,6 +44,7 @@ export interface Space {
 	days: number;
 	createdAt: number;
 	expiresAt: number;
+	publishKey?: true;
 }
 
 export interface SpaceShare {
@@ -62,10 +63,20 @@ export interface SpaceDeps {
 	SPACE_LIMIT?: RateLimit;
 	COMMENT_LIMIT?: RateLimit;
 	ANSWER_LIMIT?: RateLimit;
+	PUBLISH_LIMIT?: RateLimit;
 }
 
+export interface Caller {
+	id: string;
+	publish: boolean;
+}
+
+export type PublishComments = Omit<CommentBinding, "contact">;
+
 export interface SpaceRoutes {
-	owner: () => Promise<string>;
+	caller: () => Promise<Caller>;
+	deny: () => Promise<never>;
+	publishComments?: PublishComments;
 	origin: string;
 	loadShare: (id: string) => Promise<SpaceShare>;
 	servePage: (share: SpaceShare, method: string) => Promise<Response>;
@@ -283,12 +294,44 @@ async function limited(env: SpaceDeps, request: Request): Promise<void> {
 		throw new HttpError(429, "Too many requests. Wait a minute.");
 }
 
+export async function publishLimited(env: SpaceDeps): Promise<void> {
+	const outcome = await env.PUBLISH_LIMIT?.limit({ key: "publish-key" });
+	if (outcome?.success === false)
+		throw new HttpError(429, "Too many requests. Wait a minute.");
+}
+
+// A leaked publish key must not write to arbitrary zm items, so its spaces
+// take the one binding the server is configured with; the caller names only
+// the contact.
+function publishBinding(
+	value: unknown,
+	fixed: PublishComments | undefined,
+): CommentBinding | undefined {
+	if (value === undefined) return;
+	if (!fixed)
+		throw new HttpError(400, "Comments are not configured for this key.");
+	if (
+		typeof value !== "object" ||
+		value === null ||
+		Array.isArray(value) ||
+		Object.keys(value).some((field) => field !== "contact")
+	)
+		throw new HttpError(400, "With this key, comments take only a contact.");
+	return parseCommentBinding({
+		...fixed,
+		contact: (value as { contact?: unknown }).contact,
+	});
+}
+
 export async function createSpace(
 	request: Request,
 	env: SpaceDeps,
-	ownerId: string,
+	who: Caller,
 	origin: string,
+	fixed?: PublishComments,
 ): Promise<Response> {
+	if (who.publish) await publishLimited(env);
+	const ownerId = who.id;
 	const body = await readJson(request);
 	const slug = body.slug;
 	if (typeof slug !== "string" || !validSlug(slug))
@@ -309,8 +352,9 @@ export async function createSpace(
 		days > 30
 	)
 		throw new HttpError(400, "A space lasts 1 to 30 days after each publish.");
-	const comments =
-		body.comments === undefined
+	const comments = who.publish
+		? publishBinding(body.comments, fixed)
+		: body.comments === undefined
 			? undefined
 			: parseCommentBinding(body.comments);
 	if (await env.MEDIA.head(tombstone(slug)))
@@ -331,6 +375,7 @@ export async function createSpace(
 		days,
 		createdAt: now,
 		expiresAt: now + days * 86400000,
+		...(who.publish ? { publishKey: true as const } : {}),
 	};
 	const written = await env.MEDIA.put(
 		spaceObject(slug),
@@ -382,6 +427,7 @@ function ownerView(space: Space, origin: string) {
 		path: `/${space.slug}`,
 		link: spaceLink(origin, space.slug),
 		comments: space.comments ?? null,
+		publishKey: space.publishKey ?? false,
 		days: space.days,
 		createdAt: space.createdAt,
 		expiresAt: space.expiresAt,
@@ -609,7 +655,13 @@ export async function spaces(
 	if (url.pathname === "/api/v1/spaces") {
 		if (request.method !== "POST")
 			throw new HttpError(405, "Method not allowed.");
-		return createSpace(request, env, await routes.owner(), routes.origin);
+		return createSpace(
+			request,
+			env,
+			await routes.caller(),
+			routes.origin,
+			routes.publishComments,
+		);
 	}
 	const found =
 		/^\/api\/v1\/spaces\/([a-z0-9-]{1,40})(?:\/(access|metadata|page|card|comments|answers|readers(?:\/([a-f0-9]{8}))?|versions\/(\d{1,6})))?$/.exec(
@@ -623,7 +675,16 @@ export async function spaces(
 		action.startsWith("readers") ||
 		versionNumber
 	) {
-		const ownerId = await routes.owner();
+		const who = await routes.caller();
+		if (who.publish) {
+			const own =
+				action === "card" && request.method === "PUT"
+					? await ownedSpace(env, slug, who.id).catch(() => undefined)
+					: undefined;
+			if (!own?.space.publishKey) return routes.deny();
+			return routes.putCard(own.space.id, tombstone(slug));
+		}
+		const ownerId = who.id;
 		if (!action && request.method === "GET")
 			return response(
 				ownerView((await ownedSpace(env, slug, ownerId)).space, routes.origin),
