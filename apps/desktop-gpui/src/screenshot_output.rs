@@ -217,6 +217,83 @@ pub fn template_stem(settings: &OutputSettings, info: &CaptureInfo) -> String {
         .to_string()
 }
 
+/// Blocking: reads the settings and the capture's info.
+pub fn drag_out_file_name(bundle: &Path, extension: &str) -> String {
+    let settings = OutputSettings::load();
+    let info = CaptureInfo::load(bundle);
+    drag_out_name(&settings, &info, extension, &stable_random(bundle))
+}
+
+/// A template's random characters stay the same for one capture, so every
+/// drag of it reuses one copy.
+fn stable_random(bundle: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    let mut value = hasher.finish();
+    (0..naming::RANDOM_LEN)
+        .map(|_| {
+            let picked = CHARS[(value % CHARS.len() as u64) as usize] as char;
+            value /= CHARS.len() as u64;
+            picked
+        })
+        .collect()
+}
+
+fn drag_out_name(
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    extension: &str,
+    random: &str,
+) -> String {
+    let named = file_name(settings, info, settings.increment_next, random);
+    let stem = named
+        .strip_suffix(&format!(".{}", settings.file_format.extension()))
+        .unwrap_or(&named);
+    // Windows cannot create a file with these characters in its name, even
+    // when the setting keeps them for Save.
+    let stem = if cfg!(windows) {
+        windows_safe(stem)
+    } else {
+        stem.to_string()
+    };
+    let stem = if stem.trim().is_empty() {
+        "Screenshot"
+    } else {
+        &stem
+    };
+    format!("{stem}.{extension}")
+}
+
+/// What Windows will create: no characters it rejects, no trailing dot or
+/// space, and no device name such as `CON` before the first dot. Unlike
+/// [`naming::file_stem`], nothing is cut, so a Retina suffix stays.
+fn windows_safe(stem: &str) -> String {
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let cleaned: String = stem
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| !c.is_control())
+        .collect();
+    let cleaned = cleaned.trim_end_matches([' ', '.']).to_string();
+    let base = cleaned
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    let device = RESERVED.contains(&base.as_str())
+        || ((base.starts_with("COM") || base.starts_with("LPT"))
+            && base.len() == 4
+            && base[3..].chars().all(|c| c.is_ascii_digit() && c != '0'));
+    if device {
+        format!("Cap {cleaned}")
+    } else {
+        cleaned
+    }
+}
+
 pub fn preview_stem(settings: &OutputSettings) -> String {
     let info = CaptureInfo {
         captured_at: Some(Local::now().fixed_offset().to_rfc3339()),
@@ -273,6 +350,12 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
         .await
         .map_err(|error| error.to_string())?;
     }
+    render_bundle_unedited(bundle).await
+}
+
+/// The capture as its project and canvas edit draw it, ignoring the image
+/// Done last wrote: what a change made outside the editor renders from.
+pub async fn render_bundle_unedited(bundle: PathBuf) -> Result<RgbaImage, String> {
     let config = ProjectConfiguration::load(&bundle).ok();
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)
@@ -414,6 +497,35 @@ pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Resu
             .await?;
         tracing::info!(path = %dest.display(), "screenshot saved to a chosen path");
         Ok(dest)
+    })
+}
+
+/// Writes the capture over the file it was saved as, in that file's own
+/// format, so a change made after saving keeps the file's name and type.
+pub fn rewrite_saved_file(
+    bundle: PathBuf,
+    path: PathBuf,
+    cx: &mut App,
+) -> Task<Result<PathBuf, String>> {
+    let mut settings = OutputSettings::load();
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    if let Some(format) = FileFormat::ALL.into_iter().find(|format| {
+        extension.as_deref() == Some(format.extension())
+            || (*format == FileFormat::Jpeg && extension.as_deref() == Some("jpeg"))
+    }) {
+        settings.file_format = format;
+    }
+    let info = CaptureInfo::load(&bundle);
+    let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
+        bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
+    });
+    cx.spawn(async move |cx| {
+        let image = pixels.await.map_err(|error| format!("{error:#}"))?;
+        cx.background_executor()
+            .spawn(async move { write_to(path, image, &settings, &info) })
+            .await
     })
 }
 
@@ -1085,6 +1197,44 @@ mod tests {
             ..OutputSettings::default()
         };
         assert!(leaves_pixels_alone(&scale_only, &at_1x));
+    }
+
+    /// A drag out carries the name Save writes, never the window title or
+    /// display unless the template asks for them, with the dragged image's
+    /// own extension.
+    #[test]
+    fn a_drag_out_is_named_like_a_save() {
+        let settings = OutputSettings {
+            file_name_template: "Cap %y-%m-%d at %H.%M.%S".into(),
+            file_format: FileFormat::Jpeg,
+            retina_suffix: true,
+            ..OutputSettings::default()
+        };
+        let saved = file_name(&settings, &info(), settings.increment_next, "a1B2c3");
+        let dragged = drag_out_name(&settings, &info(), "png", "a1B2c3");
+        assert_eq!(saved.strip_suffix(".jpg"), dragged.strip_suffix(".png"));
+        assert!(dragged.ends_with("@2x.png"), "{dragged}");
+        assert!(!dragged.contains("Inbox"), "{dragged}");
+
+        let typed = CaptureInfo {
+            name: Some("Invoice".into()),
+            ..info()
+        };
+        assert_eq!(
+            drag_out_name(&settings, &typed, "png", "a1B2c3"),
+            "Invoice@2x.png"
+        );
+    }
+
+    #[test]
+    fn windows_drag_names_are_ones_windows_can_create() {
+        assert_eq!(windows_safe("Shot 10:42"), "Shot 1042");
+        assert_eq!(windows_safe("CON?"), "Cap CON");
+        assert_eq!(windows_safe("com1@2x"), "com1@2x");
+        assert_eq!(windows_safe("lpt3"), "Cap lpt3");
+        assert_eq!(windows_safe("name ?"), "name");
+        let long = format!("{}@2x", "a".repeat(220));
+        assert_eq!(windows_safe(&long), long);
     }
 
     #[test]

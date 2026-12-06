@@ -159,6 +159,10 @@ label = "Dock-Symbol immer anzeigen"
 description = "Mitteilungen für Kopien in die Zwischenablage, gespeicherte Dateien und mehr anzeigen. Eventuell müssen Sie Cap in den Mitteilungseinstellungen Ihres Systems erlauben."
 label = "Systemmitteilungen"
 
+[settings.general.app.open_at_login]
+description = "Cap beim Anmelden im Hintergrund starten, damit Ihre Kurzbefehle sofort funktionieren."
+label = "Beim Anmelden öffnen"
+
 [settings.general.recording]
 description = "Verhalten während und nach der Aufnahme."
 title = "Aufnahme"
@@ -4741,6 +4745,12 @@ pin = "Angeheftete Bildschirmfotos"
 scrolling = "Scroll-Bildschirmfoto"
 
 [shot_entry.shortcuts]
+give_back = "⇧⌘3 und ⇧⌘4 an macOS zurückgeben …"
+give_back_confirm = "Zurückgeben"
+give_back_failed_message = "Cap konnte seine Kurzbefehle nicht speichern, daher hat sich nichts geändert. Versuchen Sie es erneut."
+give_back_failed_title = "Cap verwendet diese Tasten noch"
+give_back_message = "Cap verwendet ⇧⌘3, ⇧⌘4 und ⇧⌘5 nicht mehr. Schalten Sie im Fenster, das sich öffnet, die Bildschirmfoto-Kurzbefehle von macOS wieder ein."
+give_back_title = "Bildschirmfoto-Tasten an macOS zurückgeben?"
 no_results = "Keine passenden Kurzbefehle."
 not_disabled = "macOS verwendet ⇧⌘3 und ⇧⌘4 noch. Schalten Sie die Bildschirmfoto-Kurzbefehle von macOS aus, um sie in Cap zu nutzen."
 options_title = "Optionen"
@@ -4777,6 +4787,9 @@ shortcuts = "Bildschirmfoto-Kurzbefehle von macOS ausschalten"
 
 [shot_entry.onboarding]
 description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
+done = "⇧⌘4 wählt jetzt einen Bereich, ⇧⌘3 nimmt den ganzen Bildschirm auf."
+print_screen_description = "Die Druck-Taste öffnet die Bereichsauswahl von Cap statt des Snipping Tools."
+print_screen_done = "Die Druck-Taste wählt jetzt einen Bereich mit Cap."
 set_up = "Einrichten"
 title = "Cap für Bildschirmfotos verwenden?"
 
@@ -4931,6 +4944,12 @@ nothing_to_restore_body = "Cap hat keine kürzlich geschlossene Aufnahme zum Wie
 sign_in_to_upload = "Melden Sie sich an, um Bildschirmfotos hochzuladen"
 editor_busy = "Warten Sie, bis der Editor fertig ist, und versuchen Sie es dann erneut."
 link_update_failed = "Der geteilte Link konnte nicht aktualisiert werden. Cap versucht es erneut."
+change_failed = "Das Bild konnte nicht geändert werden"
+moved_to_trash = "In den Papierkorb gelegt"
+moved_to_recycle_bin = "In den Papierkorb verschoben"
+trash_failed = "Konnte nicht in den Papierkorb gelegt werden"
+no_recycle_bin = "Dieses Laufwerk hat keinen Papierkorb, daher wurde nichts gelöscht."
+undo = "Widerrufen"
 
 [screenshot_card.menu]
 close = "Schließen"
@@ -4944,12 +4963,34 @@ show_in_finder = "Im Finder anzeigen"
 show_in_folder = "Im Ordner anzeigen"
 upload = "Link abrufen"
 extract_text = "Text kopieren"
+turn = "Drehen und Spiegeln"
+turn_left = "Nach links drehen"
+turn_right = "Nach rechts drehen"
+flip_horizontal = "Horizontal spiegeln"
+flip_vertical = "Vertikal spiegeln"
+resize = "Größe ändern"
+resize_other = "Andere Größe …"
+open_with = "Öffnen mit"
+open_with_choose = "Öffnen mit …"
+share = "Teilen …"
+email = "E-Mail"
+print = "Drucken …"
+move_to_trash = "In den Papierkorb legen"
+move_to_recycle_bin = "Löschen"
+upload_with_options = "Link mit Optionen …"
+
+[screenshot_card.link_options]
+title = "Neuer Link"
+name = "Name"
+name_placeholder = "Name des Bildschirmfotos"
+organization = "Organisation"
+default_organization = "Deine Standardorganisation"
+cancel = "Abbrechen"
 
 [screenshot_card.after_capture]
 open = "Ändern"
 at_least_one = "Wählen Sie mindestens eine Option."
 copy = "In die Zwischenablage kopieren"
-description = "Legen Sie fest, was nach einem Bildschirmfoto passieren soll."
 open_editor = "Editor öffnen"
 pin = "Anheften"
 save = "Sichern"
@@ -5172,6 +5213,7 @@ keep_one_week = "1 Woche"
 keep_one_month = "1 Monat"
 other_title = "Sonstiges"
 reset_warnings = "Alle „Nicht mehr fragen“-Fragen wieder zeigen"
+reset_warnings_done = "Erledigt"
 
 [scrolling_capture]
 menu = "Scroll-Bildschirmfoto"
@@ -5192,6 +5234,7 @@ grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicken Sie auf F
 [all_in_one]
 capture = "Erfassen"
 help = "Ziehen für einen Bereich · Fenster anklicken · R nimmt auf · Esc"
+help_selected = "⏎ erfasst · zum Anpassen die Ränder ziehen · Esc"
 
 [all_in_one.mode]
 area = "Bereich"
@@ -5205,7 +5248,7 @@ window = "Fenster"
 [all_in_one.hint]
 area = "Bereich"
 fullscreen = "Ganzer Bildschirm"
-toggle_fullscreen = "Ganzer Bildschirm"
+toggle_fullscreen = "Bildschirm ausfüllen"
 with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
 record = "Aufnahme"
@@ -5252,11 +5295,11 @@ yellow = "Gelb"
 
 [screenshot_tools.control]
 arrow_style = "Pfeilstil"
-color = "Farbe"
 counter_style = "Zählerstil"
 dim = "Abdunkeln"
 intensity = "Stärke"
 lock_canvas = "Leinwand sperren"
+more_colors = "Weitere Farben"
 none = "Wählen Sie ein Werkzeug oder eine Form, um ihr Aussehen zu ändern."
 points = "{size} pt"
 redact_style = "Schwärzungsstil"
@@ -5373,6 +5416,7 @@ show_more = "Mehr anzeigen"
 copy = "Kopieren"
 drag_me = "Ziehen"
 pin = "Anheften"
+save = "Sichern"
 share = "Teilen"
 upload = "Link holen"
 
@@ -5438,11 +5482,26 @@ title = "Fenster"
 [screenshot_canvas.zoom]
 fit = "Einpassen"
 
+[login_item]
+failed_message = "Ihr System hat es nicht erlaubt. Prüfen Sie Cap in Ihren Anmelde- oder Autostart-Objekten und versuchen Sie es dann in den Einstellungen unter Allgemein erneut."
+failed_title = "Cap kann nicht beim Anmelden öffnen"
+offer_accept = "Beim Anmelden öffnen"
+offer_cancel = "Nicht jetzt"
+offer_message = "Ihre Bildschirmfoto-Tasten funktionieren nur, solange Cap läuft. Cap kann bei jeder Anmeldung im Hintergrund starten. Sie können das in den Einstellungen unter Allgemein ändern."
+offer_title = "Cap beim Anmelden öffnen?"
+with_keys = "Cap auch beim Anmelden öffnen, damit die Tasten nach einem Neustart funktionieren"
+
 [print_screen]
 accept = "Druck-Taste verwenden"
 cancel = "Nicht jetzt"
 failed_message = "Cap konnte die Windows-Einstellung nicht ändern. Deaktivieren Sie unter Einstellungen, Barrierefreiheit, Tastatur die Option zum Öffnen der Bildschirmaufnahme mit der Druck-Taste und versuchen Sie es erneut."
 failed_title = "Die Druck-Taste öffnet weiterhin das Snipping Tool"
+give_back = "Druck-Taste an Windows zurückgeben …"
+give_back_confirm = "Zurückgeben"
+give_back_message = "Cap verwendet die Druck-Taste nicht mehr und setzt die Windows-Einstellung auf den Standard zurück."
+give_back_settings_message = "Cap verwendet die Druck-Taste nicht mehr, konnte die Windows-Einstellung aber nicht ändern. Schalten Sie sie in den Windows-Einstellungen wieder ein."
+give_back_settings_title = "Windows hat die Druck-Taste nicht zurückgenommen"
+give_back_title = "Druck-Taste an Windows zurückgeben?"
 in_use_message = "Eine andere App verwendet bereits die Druck-Taste. Cap hat Ihre Kurzbefehle und die Windows-Einstellung unverändert gelassen."
 in_use_title = "Die Druck-Taste wird bereits verwendet"
 message = "Windows öffnet das Snipping Tool, wenn Sie die Druck-Taste drücken. Cap kann das ausschalten und die Druck-Taste für den Kurzbefehl „Bildschirmfoto eines Bereichs“ verwenden. In den Windows-Einstellungen können Sie es wieder einschalten."
@@ -5456,6 +5515,13 @@ idle = "Ziehen für einen Bereich · Fenster anklicken"
 [capture_overlay.hints]
 keys_mac = "⌃ halten zum Kopieren · ⇧ ohne Hintergrund · Pfeiltasten verschieben um 1 pt"
 keys = "Strg halten zum Kopieren · Umschalt ohne Hintergrund · Pfeiltasten verschieben um 1 pt"
+
+[capture_overlay.mode]
+timer_label = "Timer"
+text_label = "Text kopieren"
+timer_help = "Ziehen für einen Bereich · Fenster anklicken · Aufnahme nach {seconds} s"
+text_help = "Über Text ziehen oder ein Fenster anklicken, um den Text zu kopieren"
+text_keys = "Pfeiltasten verschieben um 1 pt · Esc bricht ab"
 
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C kopiert"
@@ -5483,3 +5549,15 @@ declined = "Die Bildschirmfoto-Kürzel wurden nicht bestätigt und funktionieren
 pending = "Bestätigen Sie die Bildschirmfoto-Kürzel von Cap, wenn Ihr Desktop danach fragt."
 ready = "Bildschirmfoto-Kürzel funktionieren in jeder App. Ändern Sie sie in den Tastatureinstellungen Ihres Desktops."
 unavailable = "Dieser Desktop erlaubt Apps keine globalen Kürzel, daher funktionieren Bildschirmfoto-Kürzel eventuell nicht in jeder App."
+
+[pro_link]
+badge = "Pro"
+message = "Link abrufen lädt das Bildschirmfoto hoch und kopiert einen Link, den jeder öffnen kann. Kopieren, Sichern, Bearbeiten und Anheften bleiben kostenlos."
+not_now = "Nicht jetzt"
+title = "Link abrufen gehört zu Cap Pro"
+tooltip = "Link abrufen · Pro"
+upgrade = "Upgraden"
+
+[screenshot_output.notch_crop]
+label = "Notch-Streifen weglassen"
+description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den schwarzen Streifen neben der Kamera-Notch weg."

@@ -179,8 +179,8 @@ pub const MENU_ALL: [ShotAction; 12] = [
     ShotAction::CaptureHistory,
 ];
 
-/// What a "Capture Area & …" shortcut does with its one capture, whatever
-/// the after-capture setting says.
+/// What a "Screenshot an area and …" shortcut does with its one capture,
+/// whatever the after-capture setting says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterCapture {
     Copy,
@@ -211,28 +211,35 @@ impl LinkStep {
 }
 
 impl AfterCapture {
-    /// This capture's after-capture actions: the person's After Capture
-    /// settings plus the one the shortcut names, as the reference does since
-    /// its 4.3. Pin runs through the pin hook in [`after_capture_extras`], so
-    /// the card does not pin it a second time.
+    /// The plain Screenshot area shortcut follows the After capture settings;
+    /// these slots do only their own action. Pin runs through the pin hook in
+    /// [`after_capture_extras`]. A plain link capture follows the settings
+    /// without their upload.
     pub fn card_actions(
         self,
         settings: crate::screenshot_card::settings::AfterCapture,
     ) -> crate::screenshot_card::settings::AfterCapture {
-        let mut after = settings;
+        use crate::screenshot_card::settings::AfterCapture as Card;
         match self {
-            Self::Copy => after.copy = true,
-            Self::Save => after.save = true,
-            Self::Annotate => after.open_editor = true,
-            Self::Pin => after.pin = false,
-            Self::Link(step) => {
-                if let Some(step) = step {
-                    after = step.shortcut().card_actions(after);
-                }
-                after.upload = false;
-            }
+            Self::Copy => Card {
+                copy: true,
+                ..Card::NONE
+            },
+            Self::Save => Card {
+                save: true,
+                ..Card::NONE
+            },
+            Self::Annotate => Card {
+                open_editor: true,
+                ..Card::NONE
+            },
+            Self::Pin => Card::NONE,
+            Self::Link(Some(step)) => step.shortcut().card_actions(settings),
+            Self::Link(None) => Card {
+                upload: false,
+                ..settings
+            },
         }
-        after
     }
 
     fn pins(self) -> bool {
@@ -546,18 +553,20 @@ pub fn active(action: ShotAction, cx: &App) -> bool {
 }
 
 pub fn run(action: ShotAction, cx: &mut App) {
-    run_armed(action, None, cx);
+    set_armed(None);
+    run_unarmed(action, cx);
 }
 
 /// A bare link that captures with no picker (Display, Previous Area) follows
-/// the link rules: no upload by itself, and the notice.
+/// the link rules: no upload by itself, and the notice. Previous Area with no
+/// area yet opens the area picker instead, which keeps the choice.
 pub fn run_from_link(action: ShotAction, cx: &mut App) {
-    run_armed(action, Some(AfterCapture::Link(None)), cx);
+    let opens_picker = action == ShotAction::PreviousArea && !visible(action, cx);
+    run_for_link(None, opens_picker, |cx| run_unarmed(action, cx), cx);
 }
 
-fn run_armed(action: ShotAction, armed: Option<AfterCapture>, cx: &mut App) {
+fn run_unarmed(action: ShotAction, cx: &mut App) {
     tracing::info!(?action, "screenshot entry");
-    set_armed(armed);
     if let Some(hook) = hook(action, cx) {
         (hook.run)(cx);
         return;
@@ -715,22 +724,39 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_area_shortcut_adds_its_action_to_after_capture() {
+    fn a_capture_area_shortcut_does_only_its_own_action() {
         use crate::screenshot_card::settings::AfterCapture as Card;
         let settings = Card {
             show_card: true,
             copy: false,
-            save: false,
-            upload: false,
+            save: true,
+            upload: true,
             open_editor: false,
             pin: true,
         };
-        let copy = AfterCapture::Copy.card_actions(settings);
-        assert!(copy.copy && copy.show_card, "the settings still run");
-        assert!(AfterCapture::Save.card_actions(settings).save);
-        assert!(AfterCapture::Annotate.card_actions(settings).open_editor);
-        let pin = AfterCapture::Pin.card_actions(settings);
-        assert!(!pin.pin && pin.show_card, "pinned once, by the pin hook");
+        let only = |copy, save, open_editor| Card {
+            copy,
+            save,
+            open_editor,
+            ..Card::NONE
+        };
+        assert_eq!(
+            AfterCapture::Copy.card_actions(settings),
+            only(true, false, false)
+        );
+        assert_eq!(
+            AfterCapture::Save.card_actions(settings),
+            only(false, true, false)
+        );
+        assert_eq!(
+            AfterCapture::Annotate.card_actions(settings),
+            only(false, false, true)
+        );
+        assert_eq!(
+            AfterCapture::Pin.card_actions(settings),
+            Card::NONE,
+            "pinned once, by the pin hook, with nothing else"
+        );
     }
 
     #[test]
@@ -752,26 +778,19 @@ mod tests {
                 ..settings
             }
         );
-        for (step, check) in [
-            (
-                LinkStep::Copy,
-                (|after: Card| after.copy) as fn(Card) -> bool,
-            ),
-            (LinkStep::Save, |after| after.save),
-            (LinkStep::Annotate, |after| after.open_editor),
-            (LinkStep::Pin, |after| !after.pin),
+        for step in [
+            LinkStep::Copy,
+            LinkStep::Save,
+            LinkStep::Annotate,
+            LinkStep::Pin,
         ] {
             let after = AfterCapture::Link(Some(step)).card_actions(settings);
-            assert!(check(after) && after.show_card, "{step:?}");
+            assert_eq!(after, step.shortcut().card_actions(settings), "{step:?}");
             assert!(!after.upload, "{step:?}");
         }
         assert!(AfterCapture::Link(Some(LinkStep::Pin)).pins());
         assert!(AfterCapture::Pin.pins());
         assert!(!AfterCapture::Link(None).pins());
-        assert!(
-            AfterCapture::Copy.card_actions(settings).upload,
-            "shortcuts unchanged"
-        );
     }
 
     #[test]
@@ -1003,7 +1022,23 @@ mod tests {
         assert_eq!(
             take_armed().0,
             Some(AfterCapture::Link(None)),
-            "a bare link capture is a link capture"
+            "with no area yet, the picker it opens keeps the link's choice"
+        );
+        cx.update(|cx| {
+            register(
+                ShotAction::PreviousArea,
+                Hook {
+                    visible: |_| true,
+                    ..Hook::new(|_| {})
+                },
+                cx,
+            )
+        });
+        cx.update(|cx| run_from_link(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            None,
+            "a capture that never took the choice leaves nothing for a later one"
         );
         set_armed(Some(AfterCapture::Copy));
         cx.update(|cx| run(ShotAction::PreviousArea, cx));

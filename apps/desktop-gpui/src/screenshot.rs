@@ -256,6 +256,10 @@ fn capture_without_overlays(
         .zip(crate::capture_overlay::cursor::target_frame(&target));
     let frozen = options.frozen.clone();
     let finish = options.clone();
+    let notch = window_shot
+        .is_none()
+        .then(|| crate::notch_crop::band_for(&target))
+        .flatten();
     let icons_hiding = crate::desktop_icons::begin_capture(cx);
     // The settle is for a live grab only: pixels cut from the frozen frame
     // were taken before anything here was on screen.
@@ -275,7 +279,7 @@ fn capture_without_overlays(
             // the compositor needs a beat to actually drop them from screen.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let png = capture_and_write(target, frozen, cursor, window_shot).await?;
+        let png = capture_and_write(target, frozen, cursor, window_shot, notch).await?;
         if shutter_on_capture {
             crate::screenshot_output::play_screenshot_sound(
                 crate::screenshot_output::ScreenshotSound::Shutter,
@@ -436,6 +440,7 @@ async fn capture_and_write(
     frozen: Option<FrozenCrop>,
     cursor: Option<(crate::capture_overlay::cursor::CursorShot, ((f64, f64), f64))>,
     window_shot: Option<WindowShotPlan>,
+    notch: Option<crate::notch_crop::Band>,
 ) -> anyhow::Result<PathBuf> {
     let (image, bare_window) = match (window_shot, frozen) {
         // The desktop clicked in the window picker: the wallpaper and icons,
@@ -488,6 +493,9 @@ async fn capture_and_write(
             None,
         ),
     };
+    // Read before the pointer is drawn in, so a pointer over the strip
+    // does not keep it.
+    let notch_rows = crate::notch_crop::rows_to_crop(&image, notch);
     let image = match cursor {
         Some((shot, (origin, points_wide))) if points_wide > 0. => {
             let scale = image.width() as f64 / points_wide;
@@ -495,6 +503,7 @@ async fn capture_and_write(
         }
         _ => image,
     };
+    let image = crate::notch_crop::crop(image, notch_rows);
 
     let capture_info = crate::screenshot_output::capture_info(&target);
     write_bundle(&target, image, capture_info, bare_window).await

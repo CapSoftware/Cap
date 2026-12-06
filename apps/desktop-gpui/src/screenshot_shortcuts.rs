@@ -57,14 +57,18 @@ pub fn assign(bindings: &mut Map<String, Value>, action: ShotAction, hotkey: &Ho
     }
 }
 
-pub(crate) fn save(bindings: &Map<String, Value>, cx: &mut App) {
-    if !store::set_hotkeys_raw(bindings) {
+/// Returns whether the store took the bindings; the registrations reload
+/// from the store either way.
+pub(crate) fn save(bindings: &Map<String, Value>, cx: &mut App) -> bool {
+    let saved = store::set_hotkeys_raw(bindings);
+    if !saved {
         tracing::warn!("saving the hotkeys store failed");
     }
     hotkeys::reload(cx);
     crate::app_windows::reload_main_screenshot_prefs(cx);
     crate::tray::refresh_menu(cx);
     cx.refresh_windows();
+    saved
 }
 
 /// The macOS screenshot shortcuts, by their `com.apple.symbolichotkeys` id,
@@ -249,6 +253,73 @@ pub fn refresh_macos_owned(cx: &mut App) -> Task<()> {
     })
 }
 
+/// Cap binds these only once macOS has let go of them, so holding both means
+/// the setup is done.
+pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
+    system_defaults().iter().all(|(action, hotkey)| {
+        bindings
+            .get(action.store_key())
+            .and_then(store::hotkey_from_value)
+            .as_ref()
+            == Some(hotkey)
+    })
+}
+
+fn system_keys() -> [Hotkey; 3] {
+    [
+        shift_cmd("Digit3"),
+        shift_cmd("Digit4"),
+        shift_cmd("Digit5"),
+    ]
+}
+
+pub fn holds_any_system_key(bindings: &Map<String, Value>) -> bool {
+    let keys = system_keys();
+    bindings
+        .values()
+        .filter_map(store::hotkey_from_value)
+        .any(|hotkey| keys.contains(&hotkey))
+}
+
+pub fn release_system_keys(bindings: &mut Map<String, Value>) -> bool {
+    let keys = system_keys();
+    let before = bindings.len();
+    bindings.retain(|_, value| {
+        store::hotkey_from_value(value).is_none_or(|hotkey| !keys.contains(&hotkey))
+    });
+    bindings.len() != before
+}
+
+/// Cap never changes the macOS setting itself: it opens the keyboard
+/// shortcuts pane so the person can turn the macOS ones back on.
+pub fn give_back(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        // The dialog runs its own modal loop: keep it out of any gpui borrow.
+        if !crate::platform::confirm_dialog(
+            tr::shot_entry::shortcuts::give_back_title(),
+            tr::shot_entry::shortcuts::give_back_message(),
+            tr::shot_entry::shortcuts::give_back_confirm(),
+            tr::shot_entry::shortcuts::restore_cancel(),
+            false,
+        ) {
+            return;
+        }
+        let released = cx.update(|cx| {
+            let mut bindings = store::hotkeys_raw();
+            !release_system_keys(&mut bindings) || save(&bindings, cx)
+        });
+        if !released {
+            crate::platform::alert_dialog(
+                tr::shot_entry::shortcuts::give_back_failed_title(),
+                tr::shot_entry::shortcuts::give_back_failed_message(),
+            );
+            return;
+        }
+        tracing::info!("screenshot shortcuts given back to macOS");
+        cx.update(|cx| cx.open_url(KEYBOARD_SETTINGS_URL));
+    })
+}
+
 pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
     let owned = macos_owned();
     bindings
@@ -315,6 +386,20 @@ pub fn keys_free(owned: &[Hotkey]) -> bool {
     system_defaults()
         .iter()
         .all(|(_, hotkey)| !owned.contains(hotkey))
+}
+
+/// ⇧⌘5 is last in the macOS list, so people who untick top to bottom free
+/// ⇧⌘3 and ⇧⌘4 first. While Quick Capture could still take ⇧⌘5 and macOS
+/// holds it, the card gives them a moment to reach it before finishing.
+pub fn waits_for_all_in_one_key(owned: &[Hotkey], cx: &App) -> bool {
+    let (all_in_one, keys) = all_in_one_default();
+    owned.contains(&keys)
+        && screenshot_entry::available(all_in_one, cx)
+        && store::hotkeys_raw()
+            .get(all_in_one.store_key())
+            .and_then(store::hotkey_from_value)
+            .as_ref()
+            != Some(&keys)
 }
 
 /// Read what macOS owns off the main thread, and remember it for Settings.
@@ -402,11 +487,24 @@ pub fn assign_all_in_one(cx: &mut App) {
     save(&bindings, cx);
 }
 
+/// The login box's answer applies only once both keys were saved and
+/// registered; Open at login is offered for keys that work.
+pub fn after_keys_taken(choice: Option<bool>, cx: &mut App) {
+    let unavailable = hotkeys::unavailable_actions(cx);
+    let live = holds_system_defaults(&store::hotkeys_raw())
+        && system_defaults()
+            .iter()
+            .all(|(action, _)| !unavailable.contains(&action.store_key()));
+    if live {
+        crate::login_item::after_keys(choice, cx);
+    }
+}
+
 /// The ⇧⌘5 question as a sheet on the key window (the steps window), or an
 /// app-modal alert when no window is key. The answer arrives on the
 /// receiver; a closed channel means no.
 #[cfg(target_os = "macos")]
-pub fn ask_all_in_one() -> flume::Receiver<bool> {
+pub fn ask_all_in_one(parent: Option<&gpui::Window>) -> flume::Receiver<bool> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -429,8 +527,14 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
             let _: *mut AnyObject =
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
         }
+        // A sheet on the card that asks, so it shows wherever the card is,
+        // even while another app is in front.
+        let parent = parent.and_then(crate::platform::ns_window);
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let key: *mut AnyObject = msg_send![app, keyWindow];
+        let key: *mut AnyObject = match &parent {
+            Some(window) => Retained::as_ptr(window).cast::<AnyObject>().cast_mut(),
+            None => msg_send![app, keyWindow],
+        };
         if key.is_null() {
             let response: isize = msg_send![&*alert, runModal];
             let _ = answer.send(response == FIRST);
@@ -449,22 +553,26 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn ask_all_in_one() -> flume::Receiver<bool> {
+pub fn ask_all_in_one(_parent: Option<&gpui::Window>) -> flume::Receiver<bool> {
     flume::bounded(1).1
 }
 
 /// The keys were already free (onboarding): take them and ask about ⇧⌘5,
 /// dropping `closed` once the flow is over.
 fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
+    let choice = crate::login_item::take_choice();
     let offer = assign_system_defaults(cx);
-    let answered = offer.then(ask_all_in_one);
+    let answered = offer.then(|| ask_all_in_one(None));
     cx.spawn(async move |cx| {
         if let Some(answered) = answered
             && answered.recv_async().await.unwrap_or(false)
         {
             cx.update(assign_all_in_one);
         }
-        cx.update(|cx| cx.refresh_windows());
+        cx.update(|cx| {
+            cx.refresh_windows();
+            after_keys_taken(choice, cx);
+        });
         drop(closed);
     })
     .detach();
@@ -649,6 +757,36 @@ mod tests {
         assert_eq!(bound(&bindings, "stopRecording"), Some(shift_cmd("Digit9")));
         assert!(bindings.contains_key("someFutureAction"));
         assert_eq!(bound(&bindings, "screenshotArea"), Some(shift_cmd("Digit4")));
+    }
+
+    #[test]
+    fn holding_the_system_keys_needs_both_of_them() {
+        let mut bindings = Map::new();
+        assert!(!holds_system_defaults(&bindings));
+        assign(&mut bindings, ShotAction::Area, &shift_cmd("Digit4"));
+        assert!(!holds_system_defaults(&bindings));
+        assign(&mut bindings, ShotAction::Fullscreen, &shift_cmd("Digit3"));
+        assert!(holds_system_defaults(&bindings));
+        assign(&mut bindings, ShotAction::Window, &shift_cmd("Digit3"));
+        assert!(!holds_system_defaults(&bindings));
+    }
+
+    #[test]
+    fn giving_the_keys_back_clears_only_the_system_combos() {
+        let mut bindings = Map::new();
+        for (action, hotkey) in system_defaults() {
+            assign(&mut bindings, action, &hotkey);
+        }
+        let (all_in_one, keys) = all_in_one_default();
+        assign(&mut bindings, all_in_one, &keys);
+        let other = combo("KeyW", true, true, true, false);
+        assign(&mut bindings, ShotAction::Window, &other);
+        assert!(holds_any_system_key(&bindings));
+        assert!(release_system_keys(&mut bindings));
+        assert!(!holds_any_system_key(&bindings));
+        assert_eq!(bound(&bindings, "screenshotWindow"), Some(other));
+        assert_eq!(bindings.len(), 1);
+        assert!(!release_system_keys(&mut bindings));
     }
 
     #[test]

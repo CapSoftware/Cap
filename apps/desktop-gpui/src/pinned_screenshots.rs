@@ -3200,11 +3200,19 @@ impl PinView {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn drag_out_file(&self) -> PathBuf {
+        owning_bundle(&self.png)
+            .and_then(|bundle| crate::capture_history::named_drag_copy(&bundle, &self.png))
+            .unwrap_or_else(|| self.png.clone())
+    }
+
     fn begin_drag_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         #[cfg(target_os = "macos")]
         {
-            let Some(ended) = mac::begin_image_drag(_window, &self.png) else {
+            let file = self.drag_out_file();
+            let Some(ended) = mac::begin_image_drag(_window, &file) else {
                 return;
             };
             cx.spawn_in(_window, async move |this, cx| {
@@ -3226,7 +3234,8 @@ impl PinView {
                 return;
             };
             let (ended_tx, ended) = flume::bounded(1);
-            let started = crate::platform::file_drag::begin(hwnd, &self.png, None, true, move |end| {
+            let file = self.drag_out_file();
+            let started = crate::platform::file_drag::begin(hwnd, &file, None, true, move |end| {
                 let _ = ended_tx.send(end);
             });
             if !started {
