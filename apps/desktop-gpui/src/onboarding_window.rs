@@ -311,6 +311,9 @@ pub struct OnboardingWindow {
     focus: FocusHandle,
     stage: stage::StageState,
     step_at: std::time::Instant,
+    /// The keys card's "Also open Cap at login" box. Handed over only when
+    /// Set up is clicked.
+    open_at_login: bool,
 }
 
 impl OnboardingWindow {
@@ -366,6 +369,7 @@ impl OnboardingWindow {
             focus: cx.focus_handle(),
             stage: stage::StageState::new(granted),
             step_at: std::time::Instant::now(),
+            open_at_login: false,
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
@@ -835,6 +839,72 @@ fn surface_visible(window: &Window) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         window.is_window_active()
+    }
+}
+
+/// The system screenshot keys Cap can take over on this OS, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotKeys {
+    /// ⇧⌘3 and ⇧⌘4, once the macOS shortcuts are off.
+    Mac,
+    /// Print Screen, once Windows stops opening the Snipping Tool with it.
+    PrintScreen,
+}
+
+impl ScreenshotKeys {
+    fn here() -> Option<Self> {
+        if crate::screenshot_shortcuts::SUPPORTED {
+            Some(Self::Mac)
+        } else if crate::print_screen::SUPPORTED {
+            Some(Self::PrintScreen)
+        } else {
+            None
+        }
+    }
+
+    fn taken(self, bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
+        match self {
+            Self::Mac => crate::screenshot_shortcuts::holds_system_defaults(bindings),
+            Self::PrintScreen => crate::print_screen::holds_key(bindings),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::title(),
+            Self::PrintScreen => tr::print_screen::title(),
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::description(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_description(),
+        }
+    }
+
+    fn done(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::done(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_done(),
+        }
+    }
+
+    /// Set up, with the card's "Also open Cap at login" answer, which is
+    /// dropped once the flow is over whether or not it took the keys.
+    fn run(self, open_at_login: bool, cx: &mut gpui::App) {
+        if crate::login_item::offer_box() {
+            crate::login_item::set_choice(open_at_login);
+        }
+        let flow = match self {
+            Self::Mac => crate::screenshot_shortcuts::run(false, cx),
+            Self::PrintScreen => crate::print_screen::run(cx),
+        };
+        cx.spawn(async move |_| {
+            flow.await;
+            crate::login_item::take_choice();
+        })
+        .detach();
     }
 }
 
@@ -1425,15 +1495,18 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_detail(&self, index: usize) -> AnyElement {
+    /// A mode's page. Screenshot mode also asks the one setup question that
+    /// matters most for screenshots: whether Cap takes the system keys.
+    fn render_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let paper = stage::Paper::new(&self.theme);
         let mode = &MODES[index];
-        div()
+        let keys = (mode.mode == Mode::Screenshot)
+            .then(ScreenshotKeys::here)
+            .flatten();
+        let row = div()
             .flex()
             .items_center()
-            .min_h_full()
-            .px(px(40.))
-            .py(px(24.))
+            .w_full()
             .gap(px(32.))
             .child(
                 div()
@@ -1503,8 +1576,22 @@ impl OnboardingWindow {
                     .rounded(px(16.))
                     .p(px(16.))
                     .child(self.render_demo(index)),
-            )
-            .into_any_element()
+            );
+        let page = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_h_full()
+            .px(px(40.))
+            .py(px(24.))
+            .gap(px(20.))
+            .child(row);
+        match keys {
+            Some(keys) => page
+                .child(self.render_screenshot_tool_card(keys, cx))
+                .into_any_element(),
+            None => page.into_any_element(),
+        }
     }
 
     fn choose_mode(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1607,7 +1694,7 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_shortcuts(&self) -> AnyElement {
         let theme = self.theme;
         div()
             .flex()
@@ -1663,22 +1750,30 @@ impl OnboardingWindow {
                         }),
                     ),
             )
-            .when(crate::screenshot_shortcuts::SUPPORTED, |el| {
-                el.child(self.render_screenshot_tool_card(cx))
-            })
             .child(copy(tr::onboarding::customize::footer(), 12., theme.gray_9))
             .into_any_element()
     }
 
-    /// "Set Cap as your screenshot tool?": the same flow as Settings ›
-    /// Shortcuts › Use System Default Shortcuts...
-    fn render_screenshot_tool_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// "Use Cap for screenshots?": the same flow as the Shortcuts page's
+    /// system keys button (⇧⌘3 and ⇧⌘4 on macOS, Print Screen on Windows).
+    /// Nothing is bound until Set up is clicked; once the keys are Cap's the
+    /// button gives way to a check.
+    fn render_screenshot_tool_card(
+        &self,
+        keys: ScreenshotKeys,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let (ink, track) = (paper.ink, paper.track);
+        let taken = keys.taken(&store::hotkeys_raw());
+        let description = if taken {
+            keys.done()
+        } else {
+            keys.description()
+        };
         self.paper_card()
             .w_full()
-            .max_w(px(420.))
             .rounded(px(16.))
             .px(px(18.))
             .py(px(13.))
@@ -1693,16 +1788,23 @@ impl OnboardingWindow {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.))
-                    .child(
-                        copy(tr::shot_entry::onboarding::title(), 13., theme.gray_12)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        copy(tr::shot_entry::onboarding::description(), 11., theme.gray_10)
-                            .line_height(px(15.)),
-                    ),
+                    .child(copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM))
+                    .child(copy(description, 11., theme.gray_10).line_height(px(15.)))
+                    .when(!taken && crate::login_item::offer_box(), |el| {
+                        el.child(self.render_open_at_login_box(ink, cx))
+                    }),
             )
-            .child(
+            .child(if taken {
+                div()
+                    .id("onboarding-screenshot-tool-done")
+                    .flex_shrink_0()
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph("icons/circle-check.svg", 18., ink))
+                    .into_any_element()
+            } else {
                 div()
                     .id("onboarding-screenshot-tool")
                     .flex_shrink_0()
@@ -1716,10 +1818,42 @@ impl OnboardingWindow {
                     .cursor_pointer()
                     .hover(move |el| el.bg(track))
                     .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        crate::screenshot_shortcuts::run(false, cx).detach();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| keys.run(this.open_at_login, cx)))
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// "Also open Cap at login": unticked until the person ticks it.
+    fn render_open_at_login_box(&self, ink: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.open_at_login;
+        div()
+            .id("onboarding-open-at-login")
+            .mt(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(14.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border(px(1.5))
+                    .border_color(ink)
+                    .when(on, |el| el.bg(ink))
+                    .when(on, |el| {
+                        el.child(glyph("icons/check.svg", 10., self.theme.gray_1))
+                    }),
             )
+            .child(copy(tr::login_item::with_keys(), 11., self.theme.gray_11))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_at_login = !this.open_at_login;
+                cx.notify();
+            }))
             .into_any_element()
     }
 
@@ -2847,11 +2981,11 @@ impl Render for OnboardingWindow {
         let content = match self.step {
             Step::Permissions => self.render_permissions(cx),
             Step::Overview => self.render_overview(),
-            Step::Instant => self.render_detail(0),
-            Step::Studio => self.render_detail(1),
-            Step::Screenshot => self.render_detail(2),
+            Step::Instant => self.render_detail(0, cx),
+            Step::Studio => self.render_detail(1, cx),
+            Step::Screenshot => self.render_detail(2, cx),
             Step::Toggle => self.render_toggle(cx),
-            Step::Shortcuts => self.render_shortcuts(cx),
+            Step::Shortcuts => self.render_shortcuts(),
             Step::Faq => self.render_faq(cx),
         };
         let content = div().relative().min_h_full().w_full().child(content);

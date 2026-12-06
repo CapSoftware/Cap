@@ -4781,6 +4781,9 @@ shortcuts = "macOS के स्क्रीनशॉट शॉर्टकट �
 
 [shot_entry.onboarding]
 description = "macOS के बजाय Cap स्क्रीनशॉट के लिए ⇧⌘3 और ⇧⌘4 इस्तेमाल करें।"
+done = "⇧⌘4 अब एक क्षेत्र चुनता है और ⇧⌘3 पूरी डिस्प्ले कैप्चर करता है।"
+print_screen_description = "Print Screen अब Snipping Tool के बजाय Cap का क्षेत्र चुनने वाला टूल खोलता है।"
+print_screen_done = "Print Screen अब Cap से एक क्षेत्र चुनता है।"
 set_up = "सेट अप करें"
 title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
 
@@ -5442,6 +5445,7 @@ offer_accept = "लॉग इन पर खोलें"
 offer_cancel = "अभी नहीं"
 offer_message = "आपकी स्क्रीनशॉट कुंजियाँ तभी काम करती हैं जब Cap चल रहा हो। Cap हर बार लॉग इन करने पर बैकग्राउंड में शुरू हो सकता है। आप इसे Settings, General में बदल सकते हैं।"
 offer_title = "लॉग इन पर Cap खोलें?"
+with_keys = "लॉग इन पर Cap भी खोलें, ताकि रीस्टार्ट के बाद भी कुंजियाँ काम करें"
 
 [print_screen]
 accept = "Print Screen इस्तेमाल करें"

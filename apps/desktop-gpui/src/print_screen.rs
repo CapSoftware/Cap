@@ -27,6 +27,14 @@ pub fn hotkey() -> Hotkey {
     }
 }
 
+/// Whether Screenshot area is on Print Screen.
+pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    bindings
+        .get(ShotAction::Area.store_key())
+        .and_then(crate::store::hotkey_from_value)
+        == Some(hotkey())
+}
+
 pub fn system_owns_key(value: Option<u32>, build: Option<u32>) -> bool {
     match value {
         Some(value) => value != 0,
@@ -49,7 +57,8 @@ pub fn run(cx: &mut App) -> Task<()> {
                         owned_after = imp::system_owns_key_now(),
                         "print screen takeover done"
                     );
-                    cx.update(crate::login_item::offer_after_keys);
+                    let choice = crate::login_item::take_choice();
+                    cx.update(|cx| crate::login_item::after_keys(choice, cx));
                     return;
                 }
                 // Another app holds Print Screen: leave Windows and Cap's
@@ -288,6 +297,17 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_screen_counts_only_on_screenshot_area() {
+        let key = serde_json::to_value(hotkey()).unwrap();
+        let mut bindings = serde_json::Map::new();
+        assert!(!holds_key(&bindings));
+        bindings.insert(ShotAction::Window.store_key().into(), key.clone());
+        assert!(!holds_key(&bindings));
+        bindings.insert(ShotAction::Area.store_key().into(), key);
+        assert!(holds_key(&bindings));
+    }
 
     #[test]
     fn a_set_value_decides() {

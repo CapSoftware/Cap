@@ -249,6 +249,19 @@ pub fn refresh_macos_owned(cx: &mut App) -> Task<()> {
     })
 }
 
+/// Whether Cap's screenshot shortcuts sit on ⇧⌘3 and ⇧⌘4. Cap only binds
+/// them once macOS has let go of them, so this is what shows the setup as
+/// done.
+pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
+    system_defaults().iter().all(|(action, hotkey)| {
+        bindings
+            .get(action.store_key())
+            .and_then(store::hotkey_from_value)
+            .as_ref()
+            == Some(hotkey)
+    })
+}
+
 pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
     let owned = macos_owned();
     bindings
@@ -454,8 +467,10 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
 }
 
 /// The keys were already free (onboarding): take them, ask about ⇧⌘5 and
-/// offer to open Cap at login, dropping `closed` once the flow is over.
+/// open Cap at login if the card's box says so, dropping `closed` once the
+/// flow is over.
 fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
+    let choice = crate::login_item::take_choice();
     let offer = assign_system_defaults(cx);
     let answered = offer.then(ask_all_in_one);
     cx.spawn(async move |cx| {
@@ -466,7 +481,7 @@ fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
         }
         cx.update(|cx| {
             cx.refresh_windows();
-            crate::login_item::offer_after_keys(cx);
+            crate::login_item::after_keys(choice, cx);
         });
         drop(closed);
     })
@@ -652,6 +667,18 @@ mod tests {
         assert_eq!(bound(&bindings, "stopRecording"), Some(shift_cmd("Digit9")));
         assert!(bindings.contains_key("someFutureAction"));
         assert_eq!(bound(&bindings, "screenshotArea"), Some(shift_cmd("Digit4")));
+    }
+
+    #[test]
+    fn holding_the_system_keys_needs_both_of_them() {
+        let mut bindings = Map::new();
+        assert!(!holds_system_defaults(&bindings));
+        assign(&mut bindings, ShotAction::Area, &shift_cmd("Digit4"));
+        assert!(!holds_system_defaults(&bindings));
+        assign(&mut bindings, ShotAction::Fullscreen, &shift_cmd("Digit3"));
+        assert!(holds_system_defaults(&bindings));
+        assign(&mut bindings, ShotAction::Window, &shift_cmd("Digit3"));
+        assert!(!holds_system_defaults(&bindings));
     }
 
     #[test]

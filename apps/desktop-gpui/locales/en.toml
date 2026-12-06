@@ -4783,6 +4783,9 @@ shortcuts = "Turn off the macOS screenshot shortcuts"
 
 [shot_entry.onboarding]
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
+done = "⇧⌘4 now picks an area and ⇧⌘3 takes the whole display."
+print_screen_description = "Print Screen opens Cap's area picker instead of the Snipping Tool."
+print_screen_done = "Print Screen now picks an area with Cap."
 set_up = { text = "Set up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
 title = "Use Cap for screenshots?"
 
@@ -5444,6 +5447,7 @@ offer_accept = "Open at Login"
 offer_cancel = "Not Now"
 offer_message = "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General."
 offer_title = "Open Cap at login?"
+with_keys = "Also open Cap at login, so the keys work after a restart"
 
 [print_screen]
 accept = "Use Print Screen"

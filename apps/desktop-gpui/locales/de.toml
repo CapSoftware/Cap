@@ -4781,6 +4781,9 @@ shortcuts = "Bildschirmfoto-Kurzbefehle von macOS ausschalten"
 
 [shot_entry.onboarding]
 description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
+done = "⇧⌘4 wählt jetzt einen Bereich, ⇧⌘3 nimmt den ganzen Bildschirm auf."
+print_screen_description = "Die Druck-Taste öffnet die Bereichsauswahl von Cap statt des Snipping Tools."
+print_screen_done = "Die Druck-Taste wählt jetzt einen Bereich mit Cap."
 set_up = "Einrichten"
 title = "Cap für Bildschirmfotos verwenden?"
 
@@ -5442,6 +5445,7 @@ offer_accept = "Beim Anmelden öffnen"
 offer_cancel = "Nicht jetzt"
 offer_message = "Ihre Bildschirmfoto-Tasten funktionieren nur, solange Cap läuft. Cap kann bei jeder Anmeldung im Hintergrund starten. Sie können das in den Einstellungen unter Allgemein ändern."
 offer_title = "Cap beim Anmelden öffnen?"
+with_keys = "Cap auch beim Anmelden öffnen, damit die Tasten nach einem Neustart funktionieren"
 
 [print_screen]
 accept = "Druck-Taste verwenden"

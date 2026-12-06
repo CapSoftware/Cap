@@ -5,6 +5,8 @@
 //! so a change made in System Settings or Task Manager shows up here as is.
 //! Nothing turns it on without the person choosing it.
 
+use std::sync::Mutex;
+
 use gpui::App;
 
 use crate::i18n::tr;
@@ -38,11 +40,53 @@ pub fn launched_at_login() -> bool {
     imp::launched_at_login()
 }
 
-/// After Cap takes the system screenshot keys: they only work while Cap is
-/// running, so offer to open Cap at login. Asked only when it is off, and
-/// nothing changes unless the person accepts.
-pub fn offer_after_keys(cx: &mut App) {
-    if !supported() || enabled() {
+/// The "Also open Cap at login" box on a setup card, while the card is up:
+/// `None` when no card showed it. Read once when the keys are taken.
+static CHOICE: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Whether a setup card should show the box: the system has a login item and
+/// Cap is not on it yet.
+pub fn offer_box() -> bool {
+    supported() && !enabled()
+}
+
+/// A setup card showed the box: unticked unless the person ticked it.
+pub fn show_choice() {
+    if let Ok(mut choice) = CHOICE.lock() {
+        choice.get_or_insert(false);
+    }
+}
+
+/// The box's current state, unticked by default.
+pub fn choice() -> bool {
+    CHOICE.lock().is_ok_and(|choice| *choice == Some(true))
+}
+
+pub fn set_choice(on: bool) {
+    if let Ok(mut choice) = CHOICE.lock() {
+        *choice = Some(on);
+    }
+}
+
+/// The box's answer, cleared for the next flow.
+pub fn take_choice() -> Option<bool> {
+    CHOICE.lock().ok().and_then(|mut choice| choice.take())
+}
+
+/// Cap just took the system screenshot keys, which only work while Cap is
+/// running. With the box shown, its answer decides; a flow with no card
+/// (Print Screen from Settings) asks once instead. Nothing turns on without
+/// the person choosing it.
+pub fn after_keys(choice: Option<bool>, cx: &mut App) {
+    match choice {
+        Some(true) => turn_on(cx),
+        Some(false) => {}
+        None => offer_after_keys(cx),
+    }
+}
+
+fn offer_after_keys(cx: &mut App) {
+    if !offer_box() {
         return;
     }
     cx.spawn(async move |cx| {
@@ -54,28 +98,36 @@ pub fn offer_after_keys(cx: &mut App) {
             tr::login_item::offer_cancel(),
             false,
         );
-        if !accepted {
-            return;
+        if accepted {
+            cx.update(turn_on);
         }
-        if set(true).is_err() {
+    })
+    .detach();
+}
+
+fn turn_on(cx: &mut App) {
+    if !offer_box() {
+        return;
+    }
+    let failed = set(true).is_err();
+    if let Some(settings) = cx.global::<crate::app_windows::AppWindows>().settings {
+        settings
+            .update(cx, |view, _, cx| {
+                view.open_at_login = enabled();
+                cx.notify();
+            })
+            .ok();
+    }
+    cx.refresh_windows();
+    if failed {
+        cx.spawn(async move |_| {
             crate::platform::alert_dialog(
                 tr::login_item::failed_title(),
                 tr::login_item::failed_message(),
             );
-        }
-        cx.update(|cx| {
-            if let Some(settings) = cx.global::<crate::app_windows::AppWindows>().settings {
-                settings
-                    .update(cx, |view, _, cx| {
-                        view.open_at_login = enabled();
-                        cx.notify();
-                    })
-                    .ok();
-            }
-            cx.refresh_windows();
-        });
-    })
-    .detach();
+        })
+        .detach();
+    }
 }
 
 /// `--login` on the command line, for the Windows and Linux login items.
@@ -425,6 +477,19 @@ fn autostart_entry_is_on(entry: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_box_starts_unticked_and_is_read_once() {
+        assert_eq!(take_choice(), None);
+        show_choice();
+        assert!(!choice());
+        set_choice(true);
+        show_choice();
+        assert!(choice(), "showing the box again keeps a tick");
+        assert_eq!(take_choice(), Some(true));
+        assert_eq!(take_choice(), None);
+        assert!(!choice());
+    }
 
     #[test]
     fn only_the_exact_login_flag_counts() {

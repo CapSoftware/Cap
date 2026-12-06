@@ -65,6 +65,9 @@ pub struct ScreenshotToolWindow {
 /// Open the card, or bring an open one forward. The task ends when the flow
 /// is over, so a caller can re-read the shortcuts.
 pub fn open(page: Page, assigns: bool, cx: &mut App) -> Task<()> {
+    if assigns && crate::login_item::offer_box() {
+        crate::login_item::show_choice();
+    }
     let (closed, on_close) = flume::bounded::<()>(1);
     // An open card takes on the stronger request: the setup flow assigns even
     // if the card was opened only to turn the macOS keys off.
@@ -237,14 +240,18 @@ impl ScreenshotToolWindow {
         if cx.has_global::<ToolWindow>() {
             cx.global_mut::<ToolWindow>().0 = None;
         }
+        // Not Now or Later: the box's answer goes with the card.
+        crate::login_item::take_choice();
         self.closed.clear();
         window.remove_window();
     }
 
-    /// The keys are free: take them (and offer ⇧⌘5), then close.
+    /// The keys are free: take them (and offer ⇧⌘5), close, then open Cap at
+    /// login if the box was ticked.
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = false;
         let closed = std::mem::take(&mut self.closed);
+        let open_at_login = crate::login_item::take_choice();
         if !self.assigns {
             self.close(window, cx);
             drop(closed);
@@ -252,7 +259,7 @@ impl ScreenshotToolWindow {
         }
         if !screenshot_shortcuts::assign_system_defaults(cx) {
             self.close(window, cx);
-            crate::login_item::offer_after_keys(cx);
+            crate::login_item::after_keys(open_at_login, cx);
             drop(closed);
             return;
         }
@@ -265,7 +272,7 @@ impl ScreenshotToolWindow {
                     screenshot_shortcuts::assign_all_in_one(cx);
                 }
                 this.close(window, cx);
-                crate::login_item::offer_after_keys(cx);
+                crate::login_item::after_keys(open_at_login, cx);
             })
             .ok();
             drop(closed);
@@ -454,6 +461,60 @@ impl ScreenshotToolWindow {
             .into_any_element()
     }
 
+    /// "Also open Cap at login": unticked until the person ticks it, and read
+    /// only once the keys are Cap's.
+    fn open_at_login_box(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let on = crate::login_item::choice();
+        let accent = Hsla::from(theme.blue_9);
+        div()
+            .id("screenshot-tool-open-at-login")
+            .w_full()
+            .min_h(px(40.))
+            .px(px(14.))
+            .py(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(18.))
+                    .mx(px(2.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(on, |el| el.bg(accent))
+                    .when(!on, |el| {
+                        el.border(px(1.5)).border_color(Hsla::from(theme.gray_7))
+                    })
+                    .when(on, |el| {
+                        el.child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(12.))
+                                .text_color(gpui::white()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .line_height(px(17.))
+                    .text_color(Hsla::from(theme.gray_12))
+                    .child(tr::login_item::with_keys()),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                crate::login_item::set_choice(!on);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn open_shortcuts_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         open_shortcuts_pane(window, cx);
     }
@@ -537,6 +598,10 @@ impl Render for ScreenshotToolWindow {
             )
             .child(shortcuts)
             .child(screen)
+            .children(
+                (self.assigns && crate::login_item::offer_box())
+                    .then(|| self.open_at_login_box(cx)),
+            )
             .child(
                 div()
                     .mt(px(SECTION_GAP - 8.))

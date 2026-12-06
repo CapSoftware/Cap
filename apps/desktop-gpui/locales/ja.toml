@@ -4781,6 +4781,9 @@ shortcuts = "macOSのスクリーンショットのショートカットをオ�
 
 [shot_entry.onboarding]
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
+done = "⇧⌘4で範囲を選択し、⇧⌘3でディスプレイ全体を撮影できるようになりました。"
+print_screen_description = "Print Screen で Snipping Tool の代わりに Cap の範囲選択が開きます。"
+print_screen_done = "Print Screen で Cap の範囲選択が開くようになりました。"
 set_up = "設定する"
 title = "スクリーンショットにCapを使いますか？"
 
@@ -5442,6 +5445,7 @@ offer_accept = "ログイン時に開く"
 offer_cancel = "今はしない"
 offer_message = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびにバックグラウンドで起動できます。設定の「一般」でいつでも変更できます。"
 offer_title = "ログイン時にCapを開きますか？"
+with_keys = "ログイン時にもCapを開き、再起動後もキーが使えるようにする"
 
 [print_screen]
 accept = "Print Screen を使用"
