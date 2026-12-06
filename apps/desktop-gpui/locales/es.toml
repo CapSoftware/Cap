@@ -5485,3 +5485,7 @@ not_now = "Ahora no"
 title = "Obtener enlace es parte de Cap Pro"
 tooltip = "Obtener enlace · Pro"
 upgrade = "Mejorar plan"
+
+[screenshot_output.notch_crop]
+label = "Quitar la franja del notch"
+description = "Las capturas de la pantalla omiten la franja negra junto al notch de la cámara cuando una app está a pantalla completa."

@@ -5485,3 +5485,7 @@ not_now = "Nicht jetzt"
 title = "Link abrufen gehört zu Cap Pro"
 tooltip = "Link abrufen · Pro"
 upgrade = "Upgraden"
+
+[screenshot_output.notch_crop]
+label = "Notch-Streifen weglassen"
+description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den schwarzen Streifen neben der Kamera-Notch weg."

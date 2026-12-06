@@ -5485,3 +5485,7 @@ not_now = "今はしない"
 title = "リンクの取得は Cap Pro の機能です"
 tooltip = "リンクを取得 · Pro"
 upgrade = "アップグレード"
+
+[screenshot_output.notch_crop]
+label = "ノッチ横の帯を除く"
+description = "フルスクリーン表示のアプリをディスプレイごと撮るとき、カメラのノッチ横の黒い帯を除きます。"

@@ -5485,3 +5485,7 @@ not_now = "以后再说"
 title = "获取链接是 Cap Pro 功能"
 tooltip = "获取链接 · Pro"
 upgrade = "升级"
+
+[screenshot_output.notch_crop]
+label = "去掉刘海旁的黑条"
+description = "截取全屏 App 所在的显示器时，去掉摄像头刘海旁的黑色条带。"

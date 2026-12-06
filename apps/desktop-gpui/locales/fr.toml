@@ -5485,3 +5485,7 @@ not_now = "Pas maintenant"
 title = "Obtenir le lien fait partie de Cap Pro"
 tooltip = "Obtenir le lien · Pro"
 upgrade = "Passer à Pro"
+
+[screenshot_output.notch_crop]
+label = "Retirer la bande de l'encoche"
+description = "Les captures de l'écran laissent de côté la bande noire autour de l'encoche de la caméra quand une app est en plein écran."

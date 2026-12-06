@@ -5487,3 +5487,7 @@ not_now = "Not Now"
 title = { text = "Get link is part of Cap Pro", context = "Title of the dialog shown when Get link is clicked on a plan without links. No prices." }
 tooltip = "Get link · Pro"
 upgrade = { text = "Upgrade", context = "Dialog button that opens the plans page." }
+
+[screenshot_output.notch_crop]
+label = "Leave out the notch strip"
+description = "Display screenshots of an app in full screen skip the black strip beside the camera notch."
