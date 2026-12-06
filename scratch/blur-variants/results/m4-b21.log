@@ -1,0 +1,62 @@
+BUILD rmini3-M4 reference ok
+DUMP rmini3-M4 reference exit=0
+COMPARE rmini3-M4 b12h-vs-reference blurred: draws=624 differ=144 pixels=38043 pixels_over_2=780 max=6
+COMPARE rmini3-M4 b12h-vs-reference still: draws=240 differ=0 pixels=0 pixels_over_2=0 max=0
+COMPARE rmini3-M4 b13h-vs-reference blurred: draws=624 differ=145 pixels=37205 pixels_over_2=781 max=6
+COMPARE rmini3-M4 b13h-vs-reference still: draws=240 differ=0 pixels=0 pixels_over_2=0 max=0
+REFCAM rmini3-M4 0009 graded r0.45 pa=false blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=2 over2=0 max=1
+REFCAM rmini3-M4 0009 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0010 vignette r0.45 pa=false blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=1 over2=0 max=1
+REFCAM rmini3-M4 0010 changed pixels: b13h closer to reference 0, further 1, equal distance 0
+REFCAM rmini3-M4 0027 graded r0.45 pa=true blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=2 over2=0 max=1
+REFCAM rmini3-M4 0027 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0028 vignette r0.45 pa=true blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=1 over2=0 max=1
+REFCAM rmini3-M4 0028 changed pixels: b13h closer to reference 0, further 1, equal distance 0
+REFCAM rmini3-M4 0045 graded r0.45 pa=false blur 0.004,0: b12h-vs-ref over0=1 over2=0 max=1; b13h-vs-ref over0=3 over2=0 max=1
+REFCAM rmini3-M4 0045 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0046 vignette r0.45 pa=false blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=2 over2=0 max=1
+REFCAM rmini3-M4 0046 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0051 graded r0.45 pa=false blur 0.03,0.01: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=1 over2=0 max=1
+REFCAM rmini3-M4 0051 changed pixels: b13h closer to reference 0, further 1, equal distance 0
+REFCAM rmini3-M4 0083 camera r0.8 pa=false blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=9 over2=0 max=1
+REFCAM rmini3-M4 0083 px (211,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (221,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (231,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (321,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (331,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (341,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (431,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (441,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 px (451,69) reference [136, 136, 136, 204] b12h [136, 136, 136, 204] b13h [137, 137, 137, 204]
+REFCAM rmini3-M4 0083 changed pixels: b13h closer to reference 0, further 9, equal distance 0
+REFCAM rmini3-M4 0227 camera r1.03 pa=false blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=2 over2=0 max=2
+REFCAM rmini3-M4 0227 px (404,54) reference [25, 25, 25, 213] b12h [25, 25, 25, 213] b13h [25, 25, 25, 215]
+REFCAM rmini3-M4 0227 px (404,55) reference [26, 26, 26, 214] b12h [26, 26, 26, 214] b13h [26, 26, 26, 215]
+REFCAM rmini3-M4 0227 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0245 camera r1.03 pa=true blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=2 over2=0 max=2
+REFCAM rmini3-M4 0245 px (404,54) reference [25, 25, 25, 213] b12h [25, 25, 25, 213] b13h [25, 25, 25, 215]
+REFCAM rmini3-M4 0245 px (404,55) reference [26, 26, 26, 214] b12h [26, 26, 26, 214] b13h [26, 26, 26, 215]
+REFCAM rmini3-M4 0245 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0263 camera r1.03 pa=false blur 0.004,0: b12h-vs-ref over0=0 over2=0 max=0; b13h-vs-ref over0=2 over2=1 max=3
+REFCAM rmini3-M4 0263 px (404,54) reference [201, 0, 125, 213] b12h [201, 0, 125, 213] b13h [204, 0, 127, 215]
+REFCAM rmini3-M4 0263 px (404,55) reference [203, 0, 126, 214] b12h [203, 0, 126, 214] b13h [204, 0, 127, 215]
+REFCAM rmini3-M4 0263 changed pixels: b13h closer to reference 0, further 2, equal distance 0
+REFCAM rmini3-M4 0660 plain r2.21 pa=false blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0660 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0663 graded r2.21 pa=false blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0663 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0664 vignette r2.21 pa=false blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0664 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0678 plain r2.21 pa=true blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0678 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0681 graded r2.21 pa=true blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0681 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0682 vignette r2.21 pa=true blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0682 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0696 plain r2.21 pa=false blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0696 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0699 graded r2.21 pa=false blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0699 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REFCAM rmini3-M4 0700 vignette r2.21 pa=false blur 0.03,0.01: b12h-vs-ref over0=96 over2=0 max=1; b13h-vs-ref over0=0 over2=0 max=0
+REFCAM rmini3-M4 0700 changed pixels: b13h closer to reference 96, further 0, equal distance 0
+REF_DONE rmini3-M4

@@ -1,0 +1,280 @@
+SETUP exit=0
+BUILD rmini3-M4 base ok
+BUILD rmini3-M4 b12h ok
+BUILD rmini3-M4 b13h ok
+rmini3-M4 b13h run 1 PROBE TOTAL checked=558 mismatches=0 selfdiff=0 dumped=0
+rmini3-M4 b13h run 2 PROBE TOTAL checked=558 mismatches=0 selfdiff=0 dumped=0
+rmini3-M4 b13h run 3 PROBE TOTAL checked=558 mismatches=0 selfdiff=0 dumped=0
+rmini3-M4 b13h run 4 PROBE TOTAL checked=558 mismatches=0 selfdiff=0 dumped=0
+rmini3-M4 b13h run 5 PROBE TOTAL checked=558 mismatches=0 selfdiff=0 dumped=0
+EQLOOP rmini3-M4 b13h runs=5 failed_runs=0 mismatch_lines=0
+rmini3-M4 b12h run 1 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS vignette ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS graded ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS vignette ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=2 share=0.00042% max=1 edge4=2 rest=0 d=[-3.28,-2.28] at (974,273) d -3.28 m 1 (975,371) d -2.28 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS styled ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-3.39,-3.39] at (37,480) d -3.39 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS graded ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=0 rest=1 d=[-22.28,-22.28] at (955,184) d -22.28 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS plain ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS graded ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 1 PROBE PIXELS vignette ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 1 PROBE TOTAL checked=558 mismatches=10 selfdiff=0 dumped=0
+rmini3-M4 b12h run 2 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS vignette ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS graded ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS vignette ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=2 share=0.00042% max=1 edge4=2 rest=0 d=[-3.28,-2.28] at (974,273) d -3.28 m 1 (975,371) d -2.28 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS styled ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-3.39,-3.39] at (37,480) d -3.39 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS graded ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=0 rest=1 d=[-22.28,-22.28] at (955,184) d -22.28 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS plain ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS graded ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 2 PROBE PIXELS vignette ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 2 PROBE TOTAL checked=558 mismatches=10 selfdiff=0 dumped=0
+rmini3-M4 b12h run 3 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS vignette ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS graded ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS vignette ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=2 share=0.00042% max=1 edge4=2 rest=0 d=[-3.28,-2.28] at (974,273) d -3.28 m 1 (975,371) d -2.28 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS styled ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-3.39,-3.39] at (37,480) d -3.39 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS graded ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=0 rest=1 d=[-22.28,-22.28] at (955,184) d -22.28 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS plain ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS graded ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 3 PROBE PIXELS vignette ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 3 PROBE TOTAL checked=558 mismatches=10 selfdiff=0 dumped=0
+rmini3-M4 b12h run 4 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS vignette ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS graded ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS vignette ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=2 share=0.00042% max=1 edge4=2 rest=0 d=[-3.28,-2.28] at (974,273) d -3.28 m 1 (975,371) d -2.28 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS styled ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-3.39,-3.39] at (37,480) d -3.39 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS graded ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=0 rest=1 d=[-22.28,-22.28] at (955,184) d -22.28 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS plain ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS graded ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 4 PROBE PIXELS vignette ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 4 PROBE TOTAL checked=558 mismatches=10 selfdiff=0 dumped=0
+rmini3-M4 b12h run 5 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS vignette ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS graded ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,125) d -2.28 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS vignette ratio 0.45 pa true blur [0.004, 0.0] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-2.28,-2.28] at (975,314) d -2.28 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS graded ratio 0.45 pa false blur [0.004, 0.0] output 978x489 pixels=2 share=0.00042% max=1 edge4=2 rest=0 d=[-3.28,-2.28] at (974,273) d -3.28 m 1 (975,371) d -2.28 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS styled ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=1 rest=0 d=[-3.39,-3.39] at (37,480) d -3.39 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS graded ratio 0.45 pa false blur [0.03, 0.01] output 978x489 pixels=1 share=0.00021% max=1 edge4=0 rest=1 d=[-22.28,-22.28] at (955,184) d -22.28 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS plain ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS graded ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 5 PROBE PIXELS vignette ratio 2.21 pa true blur [0.03, 0.01] output 200x100 pixels=96 share=0.48000% max=1 edge4=4 rest=92 d=[-4.60,-2.05] at (194,2) d -2.50 m 1 (194,3) d -3.50 m 1 (194,4) d -4.50 m 1 (194,5) d -4.60 m 1 (194,6) d -4.60 m 1 (194,7) d -4.60 m 1
+rmini3-M4 b12h run 5 PROBE TOTAL checked=558 mismatches=10 selfdiff=0 dumped=0
+EQLOOP rmini3-M4 b12h runs=5 failed_runs=5 mismatch_lines=50
+rmini3-M4 b13h CASE ratio 0.45 output [978, 489] target [0.0, 0.0, 977.77783, 488.88892] size [977.77783, 488.88892] rounding 0 radii [0.0, 0.0, 0.0, 0.0] blur [0.004, 0.0] params [1.0, 1.0, 0.0, 0.0] plain_chosen true plain_enabled true
+rmini3-M4 b13h CASE RESULT draws=200 plain_self_diff=0 full_self_diff=0 plain_vs_full_mismatch_draws=0 pixels=0 max=0 reach=3.911 skip_threshold=7.911
+DUMP rmini3-M4 b12h exit=0 Downscale filter adapter: AdapterInfo { name: "Apple M4"
+DUMP rmini3-M4 b13h exit=0 Downscale filter adapter: AdapterInfo { name: "Apple M4"
+COMPARE rmini3-M4 b13h-vs-b12h blurred: draws=624 differ=20 pixels=890 pixels_over_2=1 max=3
+COMPARE rmini3-M4 b13h-vs-b12h still: draws=240 differ=0 pixels=0 pixels_over_2=0 max=0
+COMPARE rmini3-M4 padded4 b13h-vs-b12h blurred: draws=15 differ=0 pixels=0 pixels_over_2=0 max=0
+COMPARE rmini3-M4 padded4 b13h-vs-b12h still: draws=2 differ=0 pixels=0 pixels_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0000 pill_square_top blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0001 pill_half_top_squircle blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0002 pill_mixed_path blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0003 zoom blur blur 0,0: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0004 still_padded blur 0,0: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0005 still_padded_border blur 0,0: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0006 move_padded blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0007 move_padded_border blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0008 path_move_padded blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0009 path_move_padded_border blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0010 zoom blur blur 0,0: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0011 zoom blur blur 0,0: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0012 framed_r0 blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0013 framed_r0_path blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0014 square_top_40 blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0015 square_top_full blur 0.03,0.01: px_over_2=0 max=0
+PERDRAW rmini3-M4 b13h-vs-b12h 0016 square_top_past_half blur 0.03,0.01: px_over_2=0 max=0
+rmini3-M4 b13h REPEAT opaque blur [0.004, 0.0] draws=300 differ_from_first=0 values_at_13_81={[207, 207, 207, 255]}
+rmini3-M4 b13h REPEAT opaque blur [0.03, 0.01] draws=300 differ_from_first=0 values_at_13_81={[157, 157, 157, 252]}
+rmini3-M4 b13h REPEAT cutout blur [0.004, 0.0] draws=300 differ_from_first=0 values_at_13_81={[0, 0, 0, 35]}
+rmini3-M4 b13h REPEAT cutout blur [0.03, 0.01] draws=300 differ_from_first=0 values_at_13_81={[0, 0, 0, 35]}
+rmini3-M4 base COMPILE editor=20.5,export=13.7,first_blur=15.8,second_blur=11.3 editor=17.9,export=13.2,first_blur=12.6,second_blur=9.6 editor=17.7,export=13.3,first_blur=12.5,second_blur=9.5 editor=17.6,export=13.2,first_blur=12.6,second_blur=9.5 editor=17.7,export=13.2,first_blur=12.6,second_blur=9.5
+rmini3-M4 b12h COMPILE editor=20.2,export=15.2,first_blur=15.6,second_blur=9.5 editor=19.9,export=15.1,first_blur=11.0,second_blur=9.5 editor=19.8,export=15.1,first_blur=12.6,second_blur=9.5 editor=19.7,export=15.1,first_blur=12.5,second_blur=9.3 editor=19.8,export=15.1,first_blur=12.5,second_blur=9.4
+rmini3-M4 b13h COMPILE editor=20.3,export=15.3,first_blur=13.8,second_blur=9.5 editor=19.9,export=15.2,first_blur=12.6,second_blur=9.4 editor=19.9,export=15.2,first_blur=12.6,second_blur=9.4 editor=19.8,export=15.1,first_blur=12.5,second_blur=9.5 editor=19.8,export=15.2,first_blur=12.5,second_blur=9.4
+rmini3-M4 round=1 base TIMING still_padded_4k samples=0.940,0.574,0.573,0.570
+rmini3-M4 round=1 base TIMING move_padded_4k samples=1.636,1.589,1.637,1.584
+rmini3-M4 round=1 base TIMING path_move_padded_4k samples=3.347,3.349,3.348,3.348
+rmini3-M4 round=1 base TIMING zoom_padded_4k samples=1.732,1.731,1.729,1.730
+rmini3-M4 round=1 base TIMING move_full_card_4k samples=11.611,11.634,11.626,11.625
+rmini3-M4 round=1 base TIMING still_full_card_4k samples=0.975,0.975,0.974,0.972
+rmini3-M4 round=1 base TIMING move_full_card_square_top_4k samples=11.622,11.625,11.625,11.618
+rmini3-M4 round=1 base TIMING move_padded_square_top_4k samples=1.630,1.635,1.635,1.632
+rmini3-M4 round=1 base TIMING move_full_card_framed_r0_4k samples=11.624,11.619,11.624,11.624
+rmini3-M4 round=1 base TIMING move_padded_framed_r0_4k samples=1.637,1.635,1.634,1.631
+rmini3-M4 round=1 b12h TIMING still_padded_4k samples=0.885,0.523,0.522,0.521
+rmini3-M4 round=1 b12h TIMING move_padded_4k samples=1.427,1.427,1.429,1.428
+rmini3-M4 round=1 b12h TIMING path_move_padded_4k samples=3.149,3.158,3.153,3.150
+rmini3-M4 round=1 b12h TIMING zoom_padded_4k samples=1.586,1.633,1.577,1.575
+rmini3-M4 round=1 b12h TIMING move_full_card_4k samples=9.601,9.624,9.610,9.611
+rmini3-M4 round=1 b12h TIMING still_full_card_4k samples=0.925,0.923,0.922,0.922
+rmini3-M4 round=1 b12h TIMING move_full_card_square_top_4k samples=9.607,9.604,9.605,9.611
+rmini3-M4 round=1 b12h TIMING move_padded_square_top_4k samples=1.427,1.426,1.427,1.428
+rmini3-M4 round=1 b12h TIMING move_full_card_framed_r0_4k samples=9.560,9.605,9.610,9.604
+rmini3-M4 round=1 b12h TIMING move_padded_framed_r0_4k samples=1.426,1.429,1.425,1.423
+rmini3-M4 round=1 b13h TIMING still_padded_4k samples=0.786,0.521,0.522,0.526
+rmini3-M4 round=1 b13h TIMING move_padded_4k samples=1.429,1.427,1.429,1.428
+rmini3-M4 round=1 b13h TIMING path_move_padded_4k samples=3.148,3.149,3.152,3.150
+rmini3-M4 round=1 b13h TIMING zoom_padded_4k samples=1.579,1.577,1.577,1.574
+rmini3-M4 round=1 b13h TIMING move_full_card_4k samples=9.608,9.612,9.604,9.601
+rmini3-M4 round=1 b13h TIMING still_full_card_4k samples=0.924,0.924,0.923,0.922
+rmini3-M4 round=1 b13h TIMING move_full_card_square_top_4k samples=9.607,9.611,9.600,9.606
+rmini3-M4 round=1 b13h TIMING move_padded_square_top_4k samples=1.427,1.428,1.426,1.427
+rmini3-M4 round=1 b13h TIMING move_full_card_framed_r0_4k samples=9.606,9.601,9.606,9.612
+rmini3-M4 round=1 b13h TIMING move_padded_framed_r0_4k samples=1.425,1.427,1.426,1.428
+rmini3-M4 round=2 base TIMING still_padded_4k samples=0.884,0.573,0.573,0.572
+rmini3-M4 round=2 base TIMING move_padded_4k samples=1.631,1.637,1.632,1.631
+rmini3-M4 round=2 base TIMING path_move_padded_4k samples=3.347,3.348,3.346,3.347
+rmini3-M4 round=2 base TIMING zoom_padded_4k samples=1.733,1.730,1.729,1.733
+rmini3-M4 round=2 base TIMING move_full_card_4k samples=11.628,11.626,11.624,11.620
+rmini3-M4 round=2 base TIMING still_full_card_4k samples=0.975,0.973,0.972,0.975
+rmini3-M4 round=2 base TIMING move_full_card_square_top_4k samples=11.626,11.626,11.625,11.626
+rmini3-M4 round=2 base TIMING move_padded_square_top_4k samples=1.631,1.581,1.631,1.635
+rmini3-M4 round=2 base TIMING move_full_card_framed_r0_4k samples=11.625,11.624,11.626,11.670
+rmini3-M4 round=2 base TIMING move_padded_framed_r0_4k samples=1.585,1.634,1.633,1.633
+rmini3-M4 round=2 b12h TIMING still_padded_4k samples=0.785,0.526,0.523,0.521
+rmini3-M4 round=2 b12h TIMING move_padded_4k samples=1.426,1.426,1.428,1.427
+rmini3-M4 round=2 b12h TIMING path_move_padded_4k samples=3.148,3.148,3.148,3.151
+rmini3-M4 round=2 b12h TIMING zoom_padded_4k samples=1.576,1.576,1.578,1.578
+rmini3-M4 round=2 b12h TIMING move_full_card_4k samples=9.607,9.609,9.605,9.609
+rmini3-M4 round=2 b12h TIMING still_full_card_4k samples=0.924,0.923,0.923,0.923
+rmini3-M4 round=2 b12h TIMING move_full_card_square_top_4k samples=9.609,9.614,9.615,9.611
+rmini3-M4 round=2 b12h TIMING move_padded_square_top_4k samples=1.429,1.427,1.428,1.428
+rmini3-M4 round=2 b12h TIMING move_full_card_framed_r0_4k samples=9.609,9.611,9.613,9.609
+rmini3-M4 round=2 b12h TIMING move_padded_framed_r0_4k samples=1.425,1.427,1.425,1.427
+rmini3-M4 round=2 b13h TIMING still_padded_4k samples=0.784,0.525,0.522,0.521
+rmini3-M4 round=2 b13h TIMING move_padded_4k samples=1.429,1.426,1.429,1.427
+rmini3-M4 round=2 b13h TIMING path_move_padded_4k samples=3.147,3.147,3.148,3.148
+rmini3-M4 round=2 b13h TIMING zoom_padded_4k samples=1.574,1.574,1.577,1.574
+rmini3-M4 round=2 b13h TIMING move_full_card_4k samples=9.608,9.607,9.599,9.607
+rmini3-M4 round=2 b13h TIMING still_full_card_4k samples=0.926,0.922,0.921,0.923
+rmini3-M4 round=2 b13h TIMING move_full_card_square_top_4k samples=9.609,9.611,9.608,9.603
+rmini3-M4 round=2 b13h TIMING move_padded_square_top_4k samples=1.426,1.425,1.429,1.425
+rmini3-M4 round=2 b13h TIMING move_full_card_framed_r0_4k samples=9.611,9.611,9.604,9.611
+rmini3-M4 round=2 b13h TIMING move_padded_framed_r0_4k samples=1.427,1.420,1.427,1.427
+rmini3-M4 round=3 base TIMING still_padded_4k samples=0.835,0.577,0.572,0.570
+rmini3-M4 round=3 base TIMING move_padded_4k samples=1.633,1.634,1.637,1.636
+rmini3-M4 round=3 base TIMING path_move_padded_4k samples=3.348,3.347,3.347,3.349
+rmini3-M4 round=3 base TIMING zoom_padded_4k samples=1.731,1.733,1.732,1.731
+rmini3-M4 round=3 base TIMING move_full_card_4k samples=11.626,11.627,11.625,11.628
+rmini3-M4 round=3 base TIMING still_full_card_4k samples=0.975,0.972,0.974,0.971
+rmini3-M4 round=3 base TIMING move_full_card_square_top_4k samples=11.625,11.622,11.668,11.647
+rmini3-M4 round=3 base TIMING move_padded_square_top_4k samples=1.587,1.633,1.633,1.633
+rmini3-M4 round=3 base TIMING move_full_card_framed_r0_4k samples=11.627,11.631,11.635,11.628
+rmini3-M4 round=3 base TIMING move_padded_framed_r0_4k samples=1.633,1.633,1.633,1.634
+rmini3-M4 round=3 b12h TIMING still_padded_4k samples=0.835,0.523,0.522,0.522
+rmini3-M4 round=3 b12h TIMING move_padded_4k samples=1.428,1.427,1.430,1.430
+rmini3-M4 round=3 b12h TIMING path_move_padded_4k samples=3.150,3.148,3.146,3.149
+rmini3-M4 round=3 b12h TIMING zoom_padded_4k samples=1.579,1.575,1.577,1.576
+rmini3-M4 round=3 b12h TIMING move_full_card_4k samples=9.607,9.612,9.609,9.602
+rmini3-M4 round=3 b12h TIMING still_full_card_4k samples=0.925,0.923,0.922,0.923
+rmini3-M4 round=3 b12h TIMING move_full_card_square_top_4k samples=9.605,9.604,9.609,9.608
+rmini3-M4 round=3 b12h TIMING move_padded_square_top_4k samples=1.428,1.427,1.425,1.427
+rmini3-M4 round=3 b12h TIMING move_full_card_framed_r0_4k samples=9.608,9.606,9.612,9.609
+rmini3-M4 round=3 b12h TIMING move_padded_framed_r0_4k samples=1.428,1.427,1.426,1.427
+rmini3-M4 round=3 b13h TIMING still_padded_4k samples=0.682,0.523,0.522,0.521
+rmini3-M4 round=3 b13h TIMING move_padded_4k samples=1.427,1.431,1.430,1.427
+rmini3-M4 round=3 b13h TIMING path_move_padded_4k samples=3.150,3.151,3.151,3.149
+rmini3-M4 round=3 b13h TIMING zoom_padded_4k samples=1.580,1.578,1.578,1.575
+rmini3-M4 round=3 b13h TIMING move_full_card_4k samples=9.609,9.609,9.606,9.608
+rmini3-M4 round=3 b13h TIMING still_full_card_4k samples=0.927,0.923,0.924,0.923
+rmini3-M4 round=3 b13h TIMING move_full_card_square_top_4k samples=9.611,9.605,9.606,9.614
+rmini3-M4 round=3 b13h TIMING move_padded_square_top_4k samples=1.428,1.429,1.427,1.427
+rmini3-M4 round=3 b13h TIMING move_full_card_framed_r0_4k samples=9.609,9.604,9.610,9.609
+rmini3-M4 round=3 b13h TIMING move_padded_framed_r0_4k samples=1.428,1.428,1.425,1.427
+rmini3-M4 round=4 base TIMING still_padded_4k samples=0.836,0.573,0.570,0.574
+rmini3-M4 round=4 base TIMING move_padded_4k samples=1.634,1.635,1.588,1.621
+rmini3-M4 round=4 base TIMING path_move_padded_4k samples=3.345,3.349,3.347,3.349
+rmini3-M4 round=4 base TIMING zoom_padded_4k samples=1.733,1.731,1.730,1.730
+rmini3-M4 round=4 base TIMING move_full_card_4k samples=11.625,11.620,11.622,11.622
+rmini3-M4 round=4 base TIMING still_full_card_4k samples=0.977,0.976,0.972,0.975
+rmini3-M4 round=4 base TIMING move_full_card_square_top_4k samples=11.628,11.630,11.627,11.659
+rmini3-M4 round=4 base TIMING move_padded_square_top_4k samples=1.637,1.634,1.632,1.635
+rmini3-M4 round=4 base TIMING move_full_card_framed_r0_4k samples=11.626,11.626,11.619,11.623
+rmini3-M4 round=4 base TIMING move_padded_framed_r0_4k samples=1.583,1.583,1.634,1.584
+rmini3-M4 round=4 b12h TIMING still_padded_4k samples=0.837,0.526,0.522,0.522
+rmini3-M4 round=4 b12h TIMING move_padded_4k samples=1.427,1.429,1.428,1.429
+rmini3-M4 round=4 b12h TIMING path_move_padded_4k samples=3.149,3.151,3.149,3.151
+rmini3-M4 round=4 b12h TIMING zoom_padded_4k samples=1.577,1.579,1.579,1.578
+rmini3-M4 round=4 b12h TIMING move_full_card_4k samples=9.607,9.608,9.611,9.609
+rmini3-M4 round=4 b12h TIMING still_full_card_4k samples=0.927,0.923,0.923,0.922
+rmini3-M4 round=4 b12h TIMING move_full_card_square_top_4k samples=9.611,9.612,9.613,9.609
+rmini3-M4 round=4 b12h TIMING move_padded_square_top_4k samples=1.428,1.428,1.427,1.428
+rmini3-M4 round=4 b12h TIMING move_full_card_framed_r0_4k samples=9.610,9.613,9.608,9.609
+rmini3-M4 round=4 b12h TIMING move_padded_framed_r0_4k samples=1.428,1.426,1.426,1.424
+rmini3-M4 round=4 b13h TIMING still_padded_4k samples=0.734,0.523,0.522,0.520
+rmini3-M4 round=4 b13h TIMING move_padded_4k samples=1.426,1.429,1.430,1.426
+rmini3-M4 round=4 b13h TIMING path_move_padded_4k samples=3.148,3.148,3.152,3.149
+rmini3-M4 round=4 b13h TIMING zoom_padded_4k samples=1.574,1.577,1.575,1.576
+rmini3-M4 round=4 b13h TIMING move_full_card_4k samples=9.610,9.614,9.607,9.609
+rmini3-M4 round=4 b13h TIMING still_full_card_4k samples=0.925,0.922,0.922,0.921
+rmini3-M4 round=4 b13h TIMING move_full_card_square_top_4k samples=9.609,9.614,9.611,9.607
+rmini3-M4 round=4 b13h TIMING move_padded_square_top_4k samples=1.427,1.426,1.427,1.429
+rmini3-M4 round=4 b13h TIMING move_full_card_framed_r0_4k samples=9.612,9.605,9.609,9.608
+rmini3-M4 round=4 b13h TIMING move_padded_framed_r0_4k samples=1.428,1.426,1.427,1.428
+rmini3-M4 round=5 base TIMING still_padded_4k samples=0.837,0.573,0.573,0.571
+rmini3-M4 round=5 base TIMING move_padded_4k samples=1.632,1.633,1.631,1.632
+rmini3-M4 round=5 base TIMING path_move_padded_4k samples=3.347,3.351,3.348,3.346
+rmini3-M4 round=5 base TIMING zoom_padded_4k samples=1.733,1.731,1.732,1.734
+rmini3-M4 round=5 base TIMING move_full_card_4k samples=11.626,11.630,11.621,11.628
+rmini3-M4 round=5 base TIMING still_full_card_4k samples=0.978,0.979,0.979,0.977
+rmini3-M4 round=5 base TIMING move_full_card_square_top_4k samples=11.623,11.635,11.627,11.618
+rmini3-M4 round=5 base TIMING move_padded_square_top_4k samples=1.632,1.633,1.637,1.629
+rmini3-M4 round=5 base TIMING move_full_card_framed_r0_4k samples=11.628,11.627,11.629,11.626
+rmini3-M4 round=5 base TIMING move_padded_framed_r0_4k samples=1.632,1.632,1.634,1.632
+rmini3-M4 round=5 b12h TIMING still_padded_4k samples=0.788,0.526,0.523,0.521
+rmini3-M4 round=5 b12h TIMING move_padded_4k samples=1.427,1.428,1.427,1.428
+rmini3-M4 round=5 b12h TIMING path_move_padded_4k samples=3.148,3.150,3.148,3.144
+rmini3-M4 round=5 b12h TIMING zoom_padded_4k samples=1.584,1.578,1.581,1.576
+rmini3-M4 round=5 b12h TIMING move_full_card_4k samples=9.607,9.608,9.606,9.611
+rmini3-M4 round=5 b12h TIMING still_full_card_4k samples=0.924,0.921,0.923,0.923
+rmini3-M4 round=5 b12h TIMING move_full_card_square_top_4k samples=9.609,9.612,9.604,9.609
+rmini3-M4 round=5 b12h TIMING move_padded_square_top_4k samples=1.428,1.431,1.428,1.426
+rmini3-M4 round=5 b12h TIMING move_full_card_framed_r0_4k samples=9.609,9.613,9.610,9.612
+rmini3-M4 round=5 b12h TIMING move_padded_framed_r0_4k samples=1.426,1.427,1.428,1.426
+rmini3-M4 round=5 b13h TIMING still_padded_4k samples=0.836,0.522,0.521,0.521
+rmini3-M4 round=5 b13h TIMING move_padded_4k samples=1.427,1.430,1.428,1.428
+rmini3-M4 round=5 b13h TIMING path_move_padded_4k samples=3.136,3.145,3.149,3.148
+rmini3-M4 round=5 b13h TIMING zoom_padded_4k samples=1.574,1.575,1.575,1.574
+rmini3-M4 round=5 b13h TIMING move_full_card_4k samples=9.609,9.610,9.608,9.604
+rmini3-M4 round=5 b13h TIMING still_full_card_4k samples=0.926,0.921,0.920,0.922
+rmini3-M4 round=5 b13h TIMING move_full_card_square_top_4k samples=9.612,9.605,9.611,9.612
+rmini3-M4 round=5 b13h TIMING move_padded_square_top_4k samples=1.428,1.425,1.428,1.428
+rmini3-M4 round=5 b13h TIMING move_full_card_framed_r0_4k samples=9.611,9.612,9.605,9.604
+rmini3-M4 round=5 b13h TIMING move_padded_framed_r0_4k samples=1.426,1.430,1.425,1.424
+rmini3-M4 round=6 base TIMING still_padded_4k samples=0.940,0.573,0.573,0.571
+rmini3-M4 round=6 base TIMING move_padded_4k samples=1.632,1.635,1.633,1.634
+rmini3-M4 round=6 base TIMING path_move_padded_4k samples=3.348,3.346,3.344,3.345
+rmini3-M4 round=6 base TIMING zoom_padded_4k samples=1.733,1.738,1.714,1.721
+rmini3-M4 round=6 base TIMING move_full_card_4k samples=11.627,11.628,11.624,11.616
+rmini3-M4 round=6 base TIMING still_full_card_4k samples=0.975,0.973,0.974,0.972
+rmini3-M4 round=6 base TIMING move_full_card_square_top_4k samples=11.623,11.627,11.624,11.619
+rmini3-M4 round=6 base TIMING move_padded_square_top_4k samples=1.628,1.584,1.634,1.634
+rmini3-M4 round=6 base TIMING move_full_card_framed_r0_4k samples=11.625,11.621,11.626,11.628
+rmini3-M4 round=6 base TIMING move_padded_framed_r0_4k samples=1.631,1.632,1.634,1.633
+rmini3-M4 round=6 b12h TIMING still_padded_4k samples=0.786,0.523,0.520,0.521
+rmini3-M4 round=6 b12h TIMING move_padded_4k samples=1.425,1.427,1.427,1.426
+rmini3-M4 round=6 b12h TIMING path_move_padded_4k samples=3.147,3.149,3.148,3.149
+rmini3-M4 round=6 b12h TIMING zoom_padded_4k samples=1.578,1.579,1.580,1.577
+rmini3-M4 round=6 b12h TIMING move_full_card_4k samples=9.608,9.611,9.613,9.605
+rmini3-M4 round=6 b12h TIMING still_full_card_4k samples=0.927,0.921,0.921,0.925
+rmini3-M4 round=6 b12h TIMING move_full_card_square_top_4k samples=9.609,9.609,9.610,9.603
+rmini3-M4 round=6 b12h TIMING move_padded_square_top_4k samples=1.424,1.430,1.428,1.425
+rmini3-M4 round=6 b12h TIMING move_full_card_framed_r0_4k samples=9.609,9.605,9.604,9.610
+rmini3-M4 round=6 b12h TIMING move_padded_framed_r0_4k samples=1.428,1.426,1.428,1.427
+rmini3-M4 round=6 b13h TIMING still_padded_4k samples=0.843,0.524,0.522,0.519
+rmini3-M4 round=6 b13h TIMING move_padded_4k samples=1.429,1.431,1.426,1.429
+rmini3-M4 round=6 b13h TIMING path_move_padded_4k samples=3.148,3.150,3.147,3.153
+rmini3-M4 round=6 b13h TIMING zoom_padded_4k samples=1.576,1.578,1.575,1.577
+rmini3-M4 round=6 b13h TIMING move_full_card_4k samples=9.608,9.606,9.608,9.613
+rmini3-M4 round=6 b13h TIMING still_full_card_4k samples=0.926,0.923,0.923,0.923
+rmini3-M4 round=6 b13h TIMING move_full_card_square_top_4k samples=9.611,9.606,9.605,9.607
+rmini3-M4 round=6 b13h TIMING move_padded_square_top_4k samples=1.428,1.426,1.428,1.429
+rmini3-M4 round=6 b13h TIMING move_full_card_framed_r0_4k samples=9.608,9.611,9.609,9.611
+rmini3-M4 round=6 b13h TIMING move_padded_framed_r0_4k samples=1.427,1.427,1.425,1.428
+MEASURE_DONE rmini3-M4
+MINI_DONE
