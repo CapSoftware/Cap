@@ -470,7 +470,8 @@ pub fn capture_meta(info: &CaptureInfo) -> ImageMeta {
 
 /// What a file of the capture's own pixels says about itself: the resolution
 /// it was taken at and the colour profile its pixels are in (the capture
-/// file's own, or sRGB for pixels rendered as sRGB).
+/// file's own, or sRGB for pixels rendered as sRGB). The capture file's own
+/// resolution wins, so a capture keeps its size when another system saves it.
 pub fn pixel_meta(bundle: Option<&Path>, info: &CaptureInfo) -> ImageMeta {
     let source = bundle
         .and_then(crate::screenshot_editor::bundle_image_path)
@@ -486,7 +487,7 @@ pub fn pixel_meta(bundle: Option<&Path>, info: &CaptureInfo) -> ImageMeta {
         })
         .unwrap_or_default();
     ImageMeta {
-        dpi: info.scale.and_then(ImageMeta::dpi_for_scale).or(source.dpi),
+        dpi: source.dpi.or_else(|| info.scale.and_then(ImageMeta::dpi_for_scale)),
         colour: if info.srgb {
             image_meta::Colour::Srgb
         } else {
@@ -504,7 +505,7 @@ pub fn output_meta(
 ) -> ImageMeta {
     let mut meta = pixel_meta(bundle, info);
     if settings.scale_retina_to_1x && info.scale() > 1.0 {
-        meta.dpi = Some(image_meta::POINT_DPI);
+        meta.dpi = Some(meta.dpi.map_or(image_meta::POINT_DPI, |dpi| dpi / info.scale()));
     }
     if settings.convert_to_srgb {
         meta.colour = image_meta::Colour::Srgb;
@@ -988,9 +989,34 @@ mod tests {
         let decoded = image::load_from_memory(&original).unwrap().to_rgba8();
         let settings = OutputSettings::default();
         let meta = output_meta(&settings, &info(), Some(dir.path()));
-        assert_eq!(meta, captured);
+        assert_eq!(meta.colour, captured.colour);
         let file = encode_file(&decoded, &settings, &meta).unwrap();
         assert_eq!(file, original);
+    }
+
+    #[test]
+    fn a_capture_keeps_its_saved_resolution_on_any_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let rgb: Vec<u8> = vec![90; 8 * 4 * 3];
+        let png = cap_gpui_kernels::png::encode(&rgb, 8, 4, image::ExtendedColorType::Rgb8).unwrap();
+        let from_a_mac = ImageMeta {
+            dpi: Some(144.),
+            colour: image_meta::Colour::Untagged,
+        };
+        std::fs::write(
+            dir.path().join("original.png"),
+            image_meta::tag_png(png, &from_a_mac),
+        )
+        .unwrap();
+        let settings = OutputSettings::default();
+        let dpi = output_meta(&settings, &info(), Some(dir.path())).dpi.unwrap();
+        assert!((dpi - 144.).abs() < 0.01, "{dpi}");
+        let at_1x = OutputSettings {
+            scale_retina_to_1x: true,
+            ..OutputSettings::default()
+        };
+        let dpi = output_meta(&at_1x, &info(), Some(dir.path())).dpi.unwrap();
+        assert!((dpi - 72.).abs() < 0.01, "{dpi}");
     }
 
     /// Fullscreen once every 0.7 s puts ~85 captures in one minute-named
