@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -17,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.StudioEditorModel
@@ -75,6 +77,19 @@ class StudioExportSheetTest {
             compose.onNodeWithTag("export-progress").assertExists()
             compose.onNodeWithText("Cancel").performClick()
             compose.runOnIdle { assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage) }
+        }
+    }
+
+    @Test
+    fun exportingAllThreeShowsWhereEachFileIs() {
+        exports.open()
+        exports.choose(ExportFormat.ALL)
+        exports.start { StudioBatch(emptyList()) }
+        exports.progressed(1, 0.4f)
+        showing {
+            compose.onNodeWithTag("export-file-0").assertTextEquals("9:16", "Done")
+            compose.onNodeWithTag("export-file-1").assertTextEquals("1:1", "40%")
+            compose.onNodeWithTag("export-file-2").assertTextEquals("16:9", "Waiting")
         }
     }
 

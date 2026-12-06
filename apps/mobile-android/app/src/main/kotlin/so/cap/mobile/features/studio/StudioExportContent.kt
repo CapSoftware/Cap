@@ -39,6 +39,7 @@ import so.cap.mobile.designsystem.CapSwitchTrack
 import so.cap.mobile.designsystem.CapTextAction
 import so.cap.mobile.designsystem.CapTheme
 import so.cap.mobile.designsystem.CapType
+import so.cap.mobile.designsystem.monospacedDigit
 
 data class ExportProgress(
     val files: List<so.cap.kit.SocialAspect?>,
@@ -215,6 +216,27 @@ private fun ExportingProgress(
             fraction = shown,
             modifier = Modifier.fillMaxWidth().testTag("export-progress"),
         )
+        if (progress.files.size > 1) {
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                progress.files.forEachIndexed { index, aspect ->
+                    ExportFileRow(
+                        label = stringResource(ExportFormat.of(aspect).label),
+                        status =
+                            when {
+                                index < progress.index -> stringResource(R.string.export_file_done)
+                                index == progress.index ->
+                                    stringResource(
+                                        R.string.export_percent,
+                                        (progress.fraction.coerceIn(0f, 1f) * 100).toInt(),
+                                    )
+                                else -> stringResource(R.string.export_file_waiting)
+                            },
+                        current = index == progress.index,
+                        modifier = Modifier.testTag("export-file-$index"),
+                    )
+                }
+            }
+        }
         Box(
             modifier =
                 Modifier.fillMaxWidth()
@@ -230,6 +252,34 @@ private fun ExportingProgress(
                 style = CapType.bodyStrong,
             )
         }
+    }
+}
+
+@Composable
+private fun ExportFileRow(
+    label: String,
+    status: String,
+    current: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier =
+            modifier.fillMaxWidth().defaultMinSize(minHeight = 36.dp).semantics(
+                mergeDescendants = true
+            ) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSurface,
+            style = CapType.body,
+        )
+        Text(
+            text = status,
+            color = if (current) CapTheme.colors.blue else CapTheme.colors.textSecondary,
+            style = CapType.bodyStrong.monospacedDigit(),
+        )
     }
 }
 
