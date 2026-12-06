@@ -822,6 +822,7 @@ class StudioTest {
                     projects.camera(project.id),
                     quality = ExportQuality.HD,
                     motionBlur = false,
+                    captions = null,
                     out = projects.export(project),
                     scope = scope,
                     onProgress = {},
