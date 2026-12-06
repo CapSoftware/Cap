@@ -26,6 +26,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.Pcm
@@ -39,6 +40,8 @@ import so.cap.speech.AudioDecoder
 
 @RunWith(AndroidJUnit4::class)
 class TranscriptionTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private val projects = app.services.studioProjects
     private val workManager = WorkManager.getInstance(app)
@@ -91,9 +94,8 @@ class TranscriptionTest {
                 }
         }
         assertEquals(WorkInfo.State.RUNNING, transcribing.state)
-        val shown = awaitNotification(id)
+        val shown = awaitNotification(id) { it.flags and Notification.FLAG_FOREGROUND_SERVICE != 0 }
         assertEquals("transcription", shown.channelId)
-        assertTrue(shown.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
 
         workManager.cancelUniqueWork(TranscriptionWorker.name(id))
         val finished = finished(id)
@@ -170,7 +172,7 @@ class TranscriptionTest {
 
         assertEquals(
             app.getString(R.string.captions_time_unknown),
-            awaitNotification(id).extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            awaitNotification(id) { it.text() != null }.text(),
         )
     }
 
@@ -255,17 +257,24 @@ class TranscriptionTest {
             }
     }
 
-    private fun awaitNotification(id: String): Notification = runBlocking {
-        withTimeout(10_000) {
-            while (true) {
-                notification(id)?.let {
-                    return@withTimeout it
+    // The worker first posts a placeholder and WorkManager applies each update and the move into
+    // the foreground service on its own threads, so the first notification seen can be an
+    // earlier one than the state being checked.
+    private fun awaitNotification(id: String, shows: (Notification) -> Boolean): Notification =
+        runBlocking {
+            withTimeout(10_000) {
+                while (true) {
+                    notification(id)?.takeIf(shows)?.let {
+                        return@withTimeout it
+                    }
+                    delay(50)
                 }
-                delay(50)
+                error("unreachable")
             }
-            error("unreachable")
         }
-    }
+
+    private fun Notification.text(): String? =
+        extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
 
     private fun notification(id: String): Notification? =
         app.getSystemService(NotificationManager::class.java)

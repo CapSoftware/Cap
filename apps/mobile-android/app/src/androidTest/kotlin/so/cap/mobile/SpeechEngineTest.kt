@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.Pcm
@@ -23,6 +24,8 @@ import so.cap.speech.WhisperEngine
 
 @RunWith(AndroidJUnit4::class)
 class SpeechEngineTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
 
     @Test

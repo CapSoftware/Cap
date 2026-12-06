@@ -29,6 +29,7 @@ import so.cap.mobile.features.studio.StudioEditorModel
 import so.cap.mobile.features.studio.StudioSpeech
 
 class StudioCaptionsPanelTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     @Test
