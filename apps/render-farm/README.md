@@ -75,6 +75,7 @@ expiry there is only a backstop.
 | --- | --- | --- |
 | `RF_ROLE` | `worker` | `coordinator` or `worker` |
 | `RF_TOKEN` | required | Bearer token between clients, coordinator and workers |
+| `RF_ALLOW_NO_TOKEN` | off | Set to `1` for local development. A coordinator without a token listens on `127.0.0.1` only. |
 | `RF_S3_ENDPOINT`, `RF_S3_BUCKET`, `RF_S3_REGION` | required | Bucket holding recordings, outputs, HLS and the journal |
 | `RF_S3_IMDS` | off | Use the instance role instead of `RF_S3_ACCESS_KEY_ID`/`RF_S3_SECRET_ACCESS_KEY` |
 | `RF_MEDIA_S3_BUCKET` (`_REGION`, `_ENDPOINT`) | the `RF_S3_*` bucket | Bucket holding recordings and receiving exports; may belong to another account whose policy grants the farm's role. Objects are written `bucket-owner-full-control`; the journal stays in `RF_S3_BUCKET` |
