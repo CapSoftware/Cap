@@ -4782,6 +4782,7 @@ title = "Utiliser Cap pour les captures d’écran ?"
 
 [url_api.notice]
 image = "Une autre app a ouvert une image dans Cap"
+open_failed = "Impossible d’ouvrir cette image : {error}"
 screenshot = "Une autre app a pris une capture d’écran avec Cap"
 settings = "Réglages"
 

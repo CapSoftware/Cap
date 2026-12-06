@@ -4782,6 +4782,7 @@ title = "使用 Cap 截图吗？"
 
 [url_api.notice]
 image = "另一个应用在 Cap 中打开了图片"
+open_failed = "无法打开该图片：{error}"
 screenshot = "另一个应用用 Cap 截取了屏幕"
 settings = "设置"
 

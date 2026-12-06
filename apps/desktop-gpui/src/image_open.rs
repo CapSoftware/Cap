@@ -500,9 +500,9 @@ pub fn open(path: PathBuf, then: Then, from_link: bool, cx: &mut App) {
             }),
             Err(error) => {
                 tracing::warn!(%error, "could not open the image");
-                crate::import::show_error_dialog(crate::i18n::tr::import::image_failed(
-                    &error.to_string(),
-                ));
+                // Not the import's modal dialog: another app's bad link must
+                // not hold Cap until someone answers it.
+                cx.update(|cx| crate::text_capture::show_image_open_failed(error.to_string(), cx));
             }
         }
     })

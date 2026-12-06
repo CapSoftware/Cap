@@ -4782,6 +4782,7 @@ title = "स्क्रीनशॉट के लिए Cap इस्तेम�
 
 [url_api.notice]
 image = "किसी दूसरे ऐप ने Cap में एक इमेज खोली"
+open_failed = "यह इमेज नहीं खुल सकी: {error}"
 screenshot = "किसी दूसरे ऐप ने Cap से स्क्रीनशॉट लिया"
 settings = "सेटिंग्स"
 
