@@ -1481,15 +1481,18 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_detail(&self, index: usize) -> AnyElement {
+    /// A mode's page. Screenshot mode also asks the one setup question that
+    /// matters most for screenshots: whether Cap takes the system keys.
+    fn render_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let paper = stage::Paper::new(&self.theme);
         let mode = &MODES[index];
-        div()
+        let keys = (mode.mode == Mode::Screenshot)
+            .then(ScreenshotKeys::here)
+            .flatten();
+        let row = div()
             .flex()
             .items_center()
-            .min_h_full()
-            .px(px(40.))
-            .py(px(24.))
+            .w_full()
             .gap(px(32.))
             .child(
                 div()
@@ -1559,8 +1562,22 @@ impl OnboardingWindow {
                     .rounded(px(16.))
                     .p(px(16.))
                     .child(self.render_demo(index)),
-            )
-            .into_any_element()
+            );
+        let page = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_h_full()
+            .px(px(40.))
+            .py(px(24.))
+            .gap(px(20.))
+            .child(row);
+        match keys {
+            Some(keys) => page
+                .child(self.render_screenshot_tool_card(keys, cx))
+                .into_any_element(),
+            None => page.into_any_element(),
+        }
     }
 
     fn choose_mode(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1663,7 +1680,7 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_shortcuts(&self) -> AnyElement {
         let theme = self.theme;
         div()
             .flex()
@@ -1719,9 +1736,6 @@ impl OnboardingWindow {
                         }),
                     ),
             )
-            .when_some(ScreenshotKeys::here(), |el, keys| {
-                el.child(self.render_screenshot_tool_card(keys, cx))
-            })
             .child(copy(tr::onboarding::customize::footer(), 12., theme.gray_9))
             .into_any_element()
     }
@@ -1746,7 +1760,6 @@ impl OnboardingWindow {
         };
         self.paper_card()
             .w_full()
-            .max_w(px(420.))
             .rounded(px(16.))
             .px(px(18.))
             .py(px(13.))
@@ -2918,11 +2931,11 @@ impl Render for OnboardingWindow {
         let content = match self.step {
             Step::Permissions => self.render_permissions(cx),
             Step::Overview => self.render_overview(),
-            Step::Instant => self.render_detail(0),
-            Step::Studio => self.render_detail(1),
-            Step::Screenshot => self.render_detail(2),
+            Step::Instant => self.render_detail(0, cx),
+            Step::Studio => self.render_detail(1, cx),
+            Step::Screenshot => self.render_detail(2, cx),
             Step::Toggle => self.render_toggle(cx),
-            Step::Shortcuts => self.render_shortcuts(cx),
+            Step::Shortcuts => self.render_shortcuts(),
             Step::Faq => self.render_faq(cx),
         };
         let content = div().relative().min_h_full().w_full().child(content);
