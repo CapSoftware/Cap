@@ -146,6 +146,13 @@ impl Drop for SessionGuard {
             self.server.kill(&self.serial);
         }
         self.server.close();
+        let serial = self.serial.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("cap-android-cleanup".into())
+            .spawn(move || server::remove_pushed(&serial))
+        {
+            tracing::debug!(%err, "could not start the device cleanup");
+        }
         tracing::debug!(serial = %self.serial, elapsed = ?started.elapsed(), "android session stopped");
     }
 }

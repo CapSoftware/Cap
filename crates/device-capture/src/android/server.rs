@@ -71,6 +71,18 @@ pub(crate) fn server_command(scid: u32, args: &[String]) -> String {
     )
 }
 
+/// Removes the server from the phone once a session is over, so nothing Cap
+/// put there stays behind.
+pub(crate) fn remove_pushed(serial: &str) {
+    if let Err(err) = adb::shell(
+        serial,
+        &format!("rm -f {REMOTE_PATH} {REMOTE_MARKER}"),
+        SHELL_TIMEOUT,
+    ) {
+        tracing::debug!(%err, "could not remove the capture server from the device");
+    }
+}
+
 pub(crate) fn ensure_pushed(serial: &str) -> Result<(), AndroidError> {
     let check = adb::shell(
         serial,
