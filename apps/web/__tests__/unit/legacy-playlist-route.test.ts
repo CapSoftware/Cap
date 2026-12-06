@@ -4,7 +4,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	objects: {} as Record<string, string>,
-	source: { type: "MediaConvert" } as { type: string },
+	source: { type: "MediaConvert" } as { type: string; hlsMasterKey?: string },
+	decodeVideo: false,
 	sign: vi.fn(),
 	viewerId: null as string | null,
 	overShareLimit: vi.fn(async () => false),
@@ -22,7 +23,7 @@ vi.mock("@cap/env", () => ({
 vi.mock("@cap/web-backend", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@cap/web-backend")>();
 	const { Context, Effect, Option } = await import("effect");
-	const { CurrentUser } = await import("@cap/web-domain");
+	const { CurrentUser, Video } = await import("@cap/web-domain");
 	const bucket = {
 		provider: "s3",
 		getObject: (key: string) =>
@@ -55,7 +56,31 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 				getByIdForViewing: () =>
 					Effect.succeed(
 						Option.some([
-							{ id: "recording", ownerId: "owner", source: mocks.source },
+							mocks.decodeVideo
+								? Video.Video.decodeSync({
+										id: "recording",
+										ownerId: "owner",
+										orgId: "org",
+										name: "Recording",
+										public: true,
+										source: mocks.source,
+										metadata: null,
+										bucketId: null,
+										storageIntegrationId: null,
+										folderId: null,
+										transcriptionStatus: null,
+										width: null,
+										height: null,
+										duration: null,
+										createdAt: "2026-12-01T00:00:00.000Z",
+										updatedAt: "2026-12-01T00:00:00.000Z",
+									} as Parameters<typeof Video.Video.decodeSync>[0])
+								: {
+										id: "recording",
+										ownerId: "owner",
+										public: true,
+										source: mocks.source,
+									},
 						]),
 					),
 			},
@@ -117,12 +142,13 @@ describe("HLS playlists on default storage", () => {
 	beforeEach(() => {
 		mocks.objects = {};
 		mocks.source = { type: "MediaConvert" };
+		mocks.decodeVideo = false;
 		mocks.viewerId = null;
 		mocks.overShareLimit.mockReset().mockResolvedValue(false);
 	});
 	afterAll(() => mocks.dispose());
 
-	it("serves the rendition of a multivariant playlist with signed segments", async () => {
+	it("preserves a multivariant playlist and routes its rendition through the API", async () => {
 		mocks.objects = {
 			"owner/recording/output/video_recording_000.m3u8":
 				'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5508776,CODECS="avc1.640033"\nvideo_recording_000_output.m3u8\n',
@@ -135,17 +161,63 @@ describe("HLS playlists on default storage", () => {
 			expect(response.headers.get("content-type")).toBe(
 				"application/vnd.apple.mpegurl",
 			);
-			const lines = (await response.text()).split("\n");
-			expect(lines).toContain(
-				signed("owner/recording/output/video_recording_000_output_00001.ts"),
+			const master = await response.text();
+			expect(master).toContain("#EXT-X-STREAM-INF:BANDWIDTH=5508776");
+			expect(master).toContain(
+				"videoType=rendition&file=video_recording_000_output.m3u8",
 			);
-			expect(lines).toContain(
-				signed("owner/recording/output/video_recording_000_output_00002.ts"),
+			expect(response.headers.get("cache-control")).toBe(
+				"public, max-age=60, s-maxage=60, stale-while-revalidate=300",
 			);
-			expect(lines).toContain("#EXTINF:4,\r");
-			expect(lines).toContain("#EXT-X-ENDLIST");
-			expect(lines.some((line) => line.endsWith(".ts"))).toBe(false);
 		}
+
+		const rendition = await GET(
+			new Request(
+				"https://cap.so/api/playlist?videoId=recording&videoType=rendition&file=video_recording_000_output.m3u8",
+			),
+		);
+		expect(rendition.status).toBe(200);
+		const lines = (await rendition.text()).split("\n");
+		expect(lines).toContain(
+			signed("owner/recording/output/video_recording_000_output_00001.ts"),
+		);
+		expect(lines).toContain(
+			signed("owner/recording/output/video_recording_000_output_00002.ts"),
+		);
+		expect(lines).toContain("#EXTINF:4,\r");
+		expect(lines).toContain("#EXT-X-ENDLIST");
+	});
+
+	it("plays a stored HLS ladder through the decoded video source", async () => {
+		mocks.decodeVideo = true;
+		mocks.source = {
+			type: "desktopMP4",
+			hlsMasterKey: "owner/recording/hls/master.m3u8",
+		};
+		mocks.objects = {
+			"owner/recording/hls/master.m3u8":
+				"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360p.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n720p.m3u8\n",
+			"owner/recording/hls/720p.m3u8":
+				'#EXTM3U\n#EXT-X-MAP:URI="720p_init.m4s"\n#EXTINF:4,\n720p_000.m4s\n#EXT-X-ENDLIST\n',
+		};
+
+		const master = await request("ladder-master");
+		expect(master.status).toBe(200);
+		const masterText = await master.text();
+		expect(masterText).toContain("videoType=ladder-rendition&file=720p.m3u8");
+		expect(masterText).toContain("videoType=ladder-rendition&file=360p.m3u8");
+
+		const rendition = await GET(
+			new Request(
+				"https://cap.so/api/playlist?videoId=recording&videoType=ladder-rendition&file=720p.m3u8",
+			),
+		);
+		expect(rendition.status).toBe(200);
+		const lines = (await rendition.text()).split("\n");
+		expect(lines).toContain(
+			`#EXT-X-MAP:URI="${signed("owner/recording/hls/720p_init.m4s")}"`,
+		);
+		expect(lines).toContain(signed("owner/recording/hls/720p_000.m4s"));
 	});
 
 	it("signs every segment of a combined-source playlist", async () => {

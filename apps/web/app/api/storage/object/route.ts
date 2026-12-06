@@ -24,7 +24,11 @@ import { runPromise } from "@/lib/server";
 import { isVideoLockedByShareableLinkLimit } from "@/lib/shareable-link-quota";
 import { playbackUrlValidity } from "@/lib/signed-url-validity";
 import { isEditSourceObjectKey } from "@/lib/video-edit-processing";
-import { CACHE_CONTROL_HEADERS } from "@/utils/helpers";
+import {
+	CACHE_CONTROL_HEADERS,
+	cacheControlHeaders,
+	PRIVATE_MEDIA_CACHE_CONTROL,
+} from "@/utils/helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -173,6 +177,42 @@ const getPolicyVideo = (videoId: Video.VideoId) =>
 		);
 		return maybeVideo[0];
 	});
+
+const isCacheableObjectKey = (key: string) =>
+	/\.(mp4|m4v|mov|webm|mkv|m4s|jpe?g|gif|png|webp)$/i.test(key);
+
+const objectCacheHeaders = (key: string) =>
+	isCacheableObjectKey(key)
+		? cacheControlHeaders(PRIVATE_MEDIA_CACHE_CONTROL)
+		: CACHE_CONTROL_HEADERS;
+
+type StorageObjectIdentityHead = {
+	ETag?: string;
+	RecordingContentETag?: string | null;
+};
+
+const headObjectETag = (head: StorageObjectIdentityHead) =>
+	head.RecordingContentETag ?? head.ETag;
+
+const upstreamETag = (headers: Headers) => {
+	const etag = headers.get("etag");
+	if (etag) return etag;
+	const hashes = headers.get("x-goog-hash");
+	const md5 = hashes?.match(/(?:^|,)\s*md5=([^,\s]+)/)?.[1];
+	return md5 ? `"md5:${md5}"` : null;
+};
+
+const weakETagMatches = (header: string, etag: string) =>
+	header
+		.split(",")
+		.some(
+			(candidate) =>
+				candidate.trim() === "*" ||
+				candidate.trim().replace(/^W\//, "") === etag.replace(/^W\//, ""),
+		);
+
+const strongETagMatches = (header: string, etag: string) =>
+	header.split(",").some((candidate) => candidate.trim() === etag);
 
 const isPlayableMediaKey = (key: string) =>
 	/\.(mp4|m4v|mov|webm|mkv|m4s|ts|m3u8|aac|m4a|mp3|opus|ogg|wav)$/i.test(key);
@@ -354,8 +394,13 @@ export async function GET(request: NextRequest) {
 		const verificationRequested =
 			request.headers.get("x-cap-recording-verification") === "1";
 		const expectedIdentity = request.headers.get("if-match");
+		const conditionalRequest = Boolean(
+			request.headers.get("if-none-match") ?? request.headers.get("if-range"),
+		);
 		const head =
-			verificationRequested || request.method === "HEAD"
+			verificationRequested ||
+			request.method === "HEAD" ||
+			(isCacheableObjectKey(key) && conditionalRequest)
 				? yield* storage.headObject(key)
 				: undefined;
 		const identity =
@@ -373,8 +418,9 @@ export async function GET(request: NextRequest) {
 			return new Response("Object changed", { status: 412 });
 		}
 		if (request.method === "HEAD" && head) {
-			const headers = new Headers(CACHE_CONTROL_HEADERS);
-			if (identity) headers.set("ETag", identity);
+			const headers = new Headers(objectCacheHeaders(key));
+			const etag = identity ?? headObjectETag(head);
+			if (etag) headers.set("ETag", etag);
 			headers.set("Accept-Ranges", "bytes");
 			if (head.ContentLength !== undefined)
 				headers.set("Content-Length", String(head.ContentLength));
@@ -386,16 +432,39 @@ export async function GET(request: NextRequest) {
 				);
 			return new Response(null, { status: 200, headers });
 		}
+		const cacheHeaders = objectCacheHeaders(key);
+		const etagFromHead = head ? headObjectETag(head) : undefined;
+		const responseETag = identity ?? etagFromHead;
+		const ifNoneMatch = request.headers.get("if-none-match");
+		if (
+			responseETag &&
+			ifNoneMatch &&
+			weakETagMatches(ifNoneMatch, responseETag)
+		) {
+			const headers = new Headers(cacheHeaders);
+			headers.set("ETag", responseETag);
+			headers.set("Accept-Ranges", "bytes");
+			return new Response(null, { status: 304, headers });
+		}
+		const ifRange = request.headers.get("if-range");
+		const range = request.headers.get("range");
+		const effectiveRange =
+			responseETag &&
+			ifRange?.startsWith('"') &&
+			!strongETagMatches(ifRange, responseETag)
+				? null
+				: range;
 		const upstream = identity
-			? yield* storage.getObjectResponse(key, request.headers.get("range"), {
+			? yield* storage.getObjectResponse(key, effectiveRange, {
 					objectIdentity: identity,
 					signal: request.signal,
 				})
-			: yield* storage.getObjectResponse(key, request.headers.get("range"), {
+			: yield* storage.getObjectResponse(key, effectiveRange, {
 					signal: request.signal,
 				});
-		const headers = new Headers(CACHE_CONTROL_HEADERS);
-		if (identity) headers.set("ETag", identity);
+		const headers = new Headers(cacheHeaders);
+		const etag = responseETag ?? upstreamETag(upstream.headers);
+		if (etag) headers.set("ETag", etag);
 		setObjectContentHeaders(headers, upstream.headers.get("content-type"));
 		if (downloadName)
 			headers.set(
@@ -405,6 +474,7 @@ export async function GET(request: NextRequest) {
 		copyHeader(upstream.headers, headers, "content-length", "Content-Length");
 		copyHeader(upstream.headers, headers, "content-range", "Content-Range");
 		copyHeader(upstream.headers, headers, "accept-ranges", "Accept-Ranges");
+		copyHeader(upstream.headers, headers, "last-modified", "Last-Modified");
 		if (!headers.has("Accept-Ranges")) headers.set("Accept-Ranges", "bytes");
 
 		return new Response(upstream.body, {

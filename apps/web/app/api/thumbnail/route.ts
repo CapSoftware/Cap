@@ -14,6 +14,7 @@ import { Effect, Exit } from "effect";
 import type { NextRequest } from "next/server";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
+import { windowedUrlValidity } from "@/lib/signed-url-validity";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { getHeaders } from "@/utils/helpers";
 
@@ -96,12 +97,22 @@ export async function GET(request: NextRequest) {
 			);
 
 		const thumbnailUrl = await bucket
-			.getSignedObjectUrl(thumbnailKey)
+			.getSignedObjectUrl(
+				thumbnailKey,
+				windowedUrlValidity(Date.now(), 60 * 60, 60 * 60),
+			)
 			.pipe(runPromise);
 
 		return new Response(JSON.stringify({ screen: thumbnailUrl }), {
 			status: 200,
-			headers: getHeaders(origin),
+			headers: {
+				...getHeaders(origin),
+				Vary: "Origin",
+				"Cache-Control":
+					query.public && !query.password && !request.headers.get("cookie")
+						? "public, max-age=300, s-maxage=300"
+						: "private, max-age=300",
+			},
 		});
 	} catch (error) {
 		return new Response(

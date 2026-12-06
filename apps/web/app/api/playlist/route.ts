@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import * as Db from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import {
@@ -47,7 +48,12 @@ import {
 	streamUrlValidity,
 } from "@/lib/signed-url-validity";
 import { isEditSourceObjectKey } from "@/lib/video-edit-processing";
-import { CACHE_CONTROL_HEADERS } from "@/utils/helpers";
+import {
+	CACHE_CONTROL_HEADERS,
+	cacheControlHeaders,
+	PRIVATE_PLAYLIST_CACHE_CONTROL,
+	PUBLIC_PLAYLIST_CACHE_CONTROL,
+} from "@/utils/helpers";
 import {
 	generateM3U8Playlist,
 	generateMasterPlaylist,
@@ -56,6 +62,225 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_LEGACY_PLAYLIST_URIS = 10_000;
+const PLAYLIST_CONTENT_TYPE = "application/vnd.apple.mpegurl";
+const COMPRESSED_PLAYLIST_MIN_BYTES = 1024;
+const FULLY_SIGNED_SEGMENTS = 15;
+const START_MAX_BANDWIDTH = 2_600_000;
+const START_MAX_SHORT_SIDE = 1080;
+const HLS_PLAYLIST_FILE_PATTERN = /^[A-Za-z0-9_-]+\.m3u8$/;
+const HLS_MEDIA_FILE_PATTERN = /^[A-Za-z0-9_-]+\.m4s$/;
+const SEGMENTS_FILE_PATTERN = /^(video|audio)\/segment_(\d{3,})\.m4s$/;
+const SAFE_OBJECT_KEY_PATTERN = /^[A-Za-z0-9_./-]+$/;
+const RELATIVE_PLAYLIST_URI_PATTERN = /^[A-Za-z0-9_./-]+$/;
+
+type PlaylistCacheScope = "public" | "private";
+type PlaylistCache = PlaylistCacheScope | "live";
+
+const cacheControlForScope = (scope: PlaylistCacheScope) =>
+	scope === "public"
+		? PUBLIC_PLAYLIST_CACHE_CONTROL
+		: PRIVATE_PLAYLIST_CACHE_CONTROL;
+
+const playlistCacheHeaders = (cache: PlaylistCache) =>
+	cache === "live"
+		? CACHE_CONTROL_HEADERS
+		: cacheControlHeaders(cacheControlForScope(cache));
+
+const acceptsGzip = (acceptEncoding: string) => {
+	let gzipQuality: number | null = null;
+	let wildcardQuality: number | null = null;
+	for (const entry of acceptEncoding.toLowerCase().split(",")) {
+		const [name = "", ...params] = entry.split(";").map((part) => part.trim());
+		const qParam = params.find((param) => param.startsWith("q="));
+		const quality = qParam ? Number(qParam.slice(2)) : 1;
+		if (!Number.isFinite(quality)) continue;
+		if (name === "gzip" || name === "x-gzip") {
+			gzipQuality = Math.max(gzipQuality ?? 0, quality);
+		} else if (name === "*") {
+			wildcardQuality = quality;
+		}
+	}
+	return (gzipQuality ?? wildcardQuality ?? 0) > 0;
+};
+
+const playlistResponse = (
+	playlist: string,
+	cache: PlaylistCache,
+	acceptEncoding: string,
+) => {
+	const body = new TextEncoder().encode(playlist);
+	const headers = {
+		...playlistCacheHeaders(cache),
+		"Content-Type": PLAYLIST_CONTENT_TYPE,
+		Vary: "Accept-Encoding",
+	};
+	if (
+		body.byteLength >= COMPRESSED_PLAYLIST_MIN_BYTES &&
+		acceptsGzip(acceptEncoding)
+	) {
+		return HttpServerResponse.uint8Array(gzipSync(body), {
+			headers: { ...headers, "Content-Encoding": "gzip" },
+		});
+	}
+	return HttpServerResponse.uint8Array(body, { headers });
+};
+
+const redirectResponse = (url: string, cache: PlaylistCache) =>
+	HttpServerResponse.redirect(url, {
+		status: 302,
+		headers: playlistCacheHeaders(cache),
+	});
+
+const cachedRedirect = (url: string, scope: PlaylistCacheScope) =>
+	redirectResponse(url, scope);
+
+const isUriLine = (line: string) =>
+	line.length > 0 && !line.startsWith("#") && !/^[a-z]+:/i.test(line);
+
+const isPlaylistReferenceLine = (line: string) =>
+	line.length > 0 && !line.startsWith("#");
+
+const safeRelativePlaylistUri = (uri: string) => {
+	if (
+		!RELATIVE_PLAYLIST_URI_PATTERN.test(uri) ||
+		uri.startsWith("/") ||
+		uri.includes("?") ||
+		uri.includes("#") ||
+		uri
+			.split("/")
+			.some((part) => part.length === 0 || part === "." || part === "..")
+	) {
+		return null;
+	}
+	return uri;
+};
+
+const resolvePlaylistUri = (playlistKey: string, uri: string) => {
+	const safeUri = safeRelativePlaylistUri(uri);
+	if (!safeUri) return null;
+	return `${playlistKey.slice(0, playlistKey.lastIndexOf("/") + 1)}${safeUri}`;
+};
+
+const rewriteMasterPlaylistUris = (
+	master: string,
+	mapUri: (uri: string) => string | null,
+) => {
+	let valid = true;
+	const rewriteUri = (uri: string) => {
+		if (/^[a-z]+:/i.test(uri)) return uri;
+		const mapped = mapUri(uri);
+		if (!mapped) valid = false;
+		return mapped ?? uri;
+	};
+	const lines = master.split("\n").map((line) => {
+		if (line.startsWith("#EXT-X-MEDIA:")) {
+			return line.replace(/URI="([^"]+)"/g, (match: string, uri: string) =>
+				match.replace(`URI="${uri}"`, `URI="${rewriteUri(uri)}"`),
+			);
+		}
+		const uri = line.trim();
+		return isPlaylistReferenceLine(uri) ? rewriteUri(uri) : line;
+	});
+	return valid ? lines.join("\n") : null;
+};
+
+const leadWithStartRendition = (master: string) => {
+	const lines = master.split(/\r?\n/).filter((line) => line.trim().length > 0);
+	const others: string[] = [];
+	const variants: {
+		bandwidth: number;
+		shortSide: number;
+		lines: string[];
+	}[] = [];
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index] ?? "";
+		if (!line.startsWith("#EXT-X-STREAM-INF:")) {
+			others.push(line);
+			continue;
+		}
+		const uri = lines[index + 1];
+		const bandwidth = Number(line.match(/[:,]BANDWIDTH=(\d+)/)?.[1]);
+		const resolution = line.match(/[:,]RESOLUTION=(\d+)x(\d+)/);
+		if (!uri || uri.startsWith("#") || !Number.isFinite(bandwidth)) {
+			return master;
+		}
+		variants.push({
+			bandwidth,
+			shortSide: resolution
+				? Math.min(Number(resolution[1]), Number(resolution[2]))
+				: 0,
+			lines: [line, uri],
+		});
+		index++;
+	}
+	const [listedFirst] = variants;
+	if (!listedFirst) return master;
+
+	const quick = variants.filter(
+		(variant) =>
+			variant.bandwidth <= START_MAX_BANDWIDTH &&
+			variant.shortSide <= START_MAX_SHORT_SIDE,
+	);
+	const start =
+		quick.length > 0
+			? quick.reduce((best, variant) =>
+					variant.bandwidth > best.bandwidth ? variant : best,
+				)
+			: variants.reduce((best, variant) =>
+					variant.bandwidth < best.bandwidth ? variant : best,
+				);
+	if (start === listedFirst) return master;
+
+	return `${[
+		...others,
+		...start.lines,
+		...variants
+			.filter((variant) => variant !== start)
+			.flatMap((variant) => variant.lines),
+	].join("\n")}\n`;
+};
+
+const getHlsMasterKey = (video: Video.Video) => {
+	const key = video.source.hlsMasterKey;
+	if (!key?.endsWith(".m3u8")) return null;
+	const prefix = `${video.ownerId}/${video.id}/`;
+	if (
+		!key.startsWith(prefix) ||
+		!SAFE_OBJECT_KEY_PATTERN.test(key) ||
+		key.split("/").some((part) => part.length === 0 || part === "..")
+	) {
+		return null;
+	}
+	return key;
+};
+
+const segmentsFileName = (track: "video" | "audio", index: number) =>
+	`${track}/segment_${String(index).padStart(3, "0")}.m4s`;
+
+const parseSegmentsFile = (file: string) => {
+	const match = SEGMENTS_FILE_PATTERN.exec(file);
+	if (!match) return null;
+	const track = match[1] as "video" | "audio";
+	const index = Number(match[2]);
+	if (!Number.isSafeInteger(index) || segmentsFileName(track, index) !== file) {
+		return null;
+	}
+	return { track, index };
+};
+
+const estimatedSegmentsBandwidth = (video: Video.Video, hasAudio: boolean) => {
+	const width = video.width ? Option.getOrNull(video.width) : null;
+	const height = video.height ? Option.getOrNull(video.height) : null;
+	const videoBandwidth =
+		width && height && width > 0 && height > 0
+			? Math.max(700_000, Math.round(width * height * 30 * 0.15))
+			: 2_000_000;
+	return videoBandwidth + (hasAudio ? 128_000 : 0);
+};
+
+const wantsShortSegments = (
+	segments: (typeof GetPlaylistParams)["Type"]["segments"],
+) => Option.exists(segments, (value) => value === "short");
 
 const GetPlaylistParams = Schema.Struct({
 	videoId: Video.VideoId,
@@ -65,15 +290,22 @@ const GetPlaylistParams = Schema.Struct({
 		"master",
 		"mp4",
 		"raw-preview",
+		"rendition",
+		"ladder-master",
+		"ladder-rendition",
+		"ladder-media",
 		"segments-master",
 		"segments-video",
 		"segments-audio",
 		"segments-status",
+		"segments-file",
 	),
 	requireComplete: Schema.OptionFromUndefinedOr(Schema.String),
 	earlyPlayback: Schema.OptionFromUndefinedOr(Schema.String),
 	thumbnail: Schema.OptionFromUndefinedOr(Schema.String),
 	fileType: Schema.OptionFromUndefinedOr(Schema.String),
+	file: Schema.OptionFromUndefinedOr(Schema.String),
+	segments: Schema.OptionFromUndefinedOr(Schema.String),
 });
 
 class Api extends HttpApi.make("CapWebApi").add(
@@ -159,6 +391,10 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 								requestHost,
 							),
 							Option.exists(viewer, (user) => user.id === video.ownerId),
+							video.public && Option.isNone(viewer) && !request.headers.cookie
+								? "public"
+								: "private",
+							request.headers["accept-encoding"] ?? "",
 						);
 					}).pipe(
 						provideOptionalAuth,
@@ -308,6 +544,8 @@ const getPlaylistResponse = (
 	urlParams: (typeof GetPlaylistParams)["Type"],
 	publicOrigin: string,
 	viewerIsOwner: boolean,
+	cacheScope: PlaylistCacheScope,
+	acceptEncoding: string,
 ) =>
 	Effect.gen(function* () {
 		const [bucket, customBucket] = yield* Storage.getAccessForVideo(video);
@@ -317,19 +555,203 @@ const getPlaylistResponse = (
 			? source.getFileKey()
 			: `${video.ownerId}/${video.id}/result.mp4`;
 
+		const signKeys = (
+			keys: readonly string[],
+			validity: ReturnType<typeof streamUrlValidity>,
+		) =>
+			Effect.forEach(
+				keys,
+				(key) =>
+					bucket
+						.getSignedObjectUrl(key, validity)
+						.pipe(Effect.map((url) => [key, url] as const)),
+				{ concurrency: 16 },
+			).pipe(Effect.map((entries) => new Map(entries)));
+
+		const signableTagUri = (line: string) => {
+			if (!/^#EXT-X-(MAP|KEY):/.test(line)) return null;
+			return line.match(/URI="([^"]+)"/)?.[1] ?? null;
+		};
+
+		const signLegacyPlaylist = (
+			playlist: { key: string; text: string },
+			validity: ReturnType<typeof streamUrlValidity>,
+		) =>
+			Effect.gen(function* () {
+				const lines = playlist.text.split("\n");
+				if (
+					lines.filter((line) => isPlaylistReferenceLine(line.trim())).length >
+					MAX_LEGACY_PLAYLIST_URIS
+				) {
+					return yield* Effect.fail(new HttpApiError.BadRequest());
+				}
+
+				const keysByUri = new Map<string, string>();
+				const addUri = (uri: string) => {
+					if (!isUriLine(uri) || keysByUri.has(uri)) return;
+					const key = resolvePlaylistUri(playlist.key, uri);
+					if (key) keysByUri.set(uri, key);
+				};
+				for (const line of lines) {
+					addUri(line.trim());
+					const tagUri = signableTagUri(line);
+					if (tagUri) addUri(tagUri);
+				}
+
+				const signedKeys = yield* signKeys([...keysByUri.values()], validity);
+				const signedLines = lines.map((line) => {
+					const uri = line.trim();
+					if (isUriLine(uri)) {
+						const key = keysByUri.get(uri);
+						return (key && signedKeys.get(key)) || line;
+					}
+					const tagUri = signableTagUri(line);
+					if (!tagUri) return line;
+					const key = keysByUri.get(tagUri);
+					const signed = key ? signedKeys.get(key) : undefined;
+					return signed
+						? line.replace(`URI="${tagUri}"`, `URI="${signed}"`)
+						: line;
+				});
+				return signedLines.join("\n");
+			});
+
 		if (urlParams.videoType === "raw-preview") {
 			const rawFileKey = yield* resolveRawPreviewKey(video);
 			yield* measureBeforeServing(video, rawFileKey, viewerIsOwner);
-			return yield* bucket
-				.getSignedObjectUrl(rawFileKey, playbackUrlValidity())
-				.pipe(Effect.map(HttpServerResponse.redirect));
+			const url = yield* bucket.getSignedObjectUrl(
+				rawFileKey,
+				playbackUrlValidity(),
+			);
+			return cachedRedirect(url, cacheScope);
+		}
+
+		if (
+			urlParams.videoType === "ladder-master" ||
+			urlParams.videoType === "ladder-rendition" ||
+			urlParams.videoType === "ladder-media"
+		) {
+			const masterKey = getHlsMasterKey(video);
+			if (!masterKey) return yield* Effect.fail(new HttpApiError.NotFound());
+			const hlsPrefix = masterKey.slice(0, masterKey.lastIndexOf("/") + 1);
+			const readPlaylist = (key: string) =>
+				bucket.getObject(key).pipe(
+					Effect.flatMap(
+						Option.match({
+							onNone: () => Effect.fail(new HttpApiError.NotFound()),
+							onSome: (text) => Effect.succeed({ key, text }),
+						}),
+					),
+				);
+			const file = Option.getOrNull(urlParams.file);
+
+			if (urlParams.videoType === "ladder-media") {
+				if (!file || !HLS_MEDIA_FILE_PATTERN.test(file)) {
+					return yield* Effect.fail(new HttpApiError.NotFound());
+				}
+				const url = yield* bucket.getSignedObjectUrl(
+					`${hlsPrefix}${file}`,
+					streamUrlValidity(),
+				);
+				return cachedRedirect(url, cacheScope);
+			}
+
+			if (urlParams.videoType === "ladder-master") {
+				const master = yield* readPlaylist(masterKey);
+				const short = wantsShortSegments(urlParams.segments)
+					? "&segments=short"
+					: "";
+				const rewritten = rewriteMasterPlaylistUris(master.text, (uri) =>
+					HLS_PLAYLIST_FILE_PATTERN.test(uri)
+						? `/api/playlist?videoId=${encodeURIComponent(video.id)}&videoType=ladder-rendition&file=${encodeURIComponent(uri)}${short}`
+						: null,
+				);
+				if (!rewritten)
+					return yield* Effect.fail(new HttpApiError.BadRequest());
+				return playlistResponse(
+					leadWithStartRendition(rewritten),
+					cacheScope,
+					acceptEncoding,
+				);
+			}
+
+			if (!file || !HLS_PLAYLIST_FILE_PATTERN.test(file)) {
+				return yield* Effect.fail(new HttpApiError.NotFound());
+			}
+			const playlistKey = `${hlsPrefix}${file}`;
+			const playlist = yield* readPlaylist(playlistKey);
+			yield* holdDeclaredOverLength(
+				video,
+				playlistKey,
+				() => declaredPlaylistSeconds(playlist.text),
+				viewerIsOwner,
+			);
+
+			const lines = playlist.text.split("\n");
+			const segmentCount = lines.filter((line) =>
+				isUriLine(line.trim()),
+			).length;
+			if (segmentCount > MAX_LEGACY_PLAYLIST_URIS) {
+				return yield* Effect.fail(new HttpApiError.BadRequest());
+			}
+			for (const line of lines) {
+				const uri = line.trim();
+				const tagUri = signableTagUri(line);
+				if (
+					(isUriLine(uri) && !HLS_MEDIA_FILE_PATTERN.test(uri)) ||
+					(tagUri && isUriLine(tagUri) && !HLS_MEDIA_FILE_PATTERN.test(tagUri))
+				) {
+					return yield* Effect.fail(new HttpApiError.BadRequest());
+				}
+			}
+
+			const short =
+				wantsShortSegments(urlParams.segments) &&
+				segmentCount > FULLY_SIGNED_SEGMENTS;
+			const urisToSign = new Set<string>();
+			let scannedSegments = 0;
+			for (const line of lines) {
+				const tagUri = signableTagUri(line);
+				if (tagUri && isUriLine(tagUri)) urisToSign.add(tagUri);
+				const uri = line.trim();
+				if (isUriLine(uri)) {
+					if (!short || scannedSegments === 0) urisToSign.add(uri);
+					scannedSegments++;
+				}
+			}
+			const signedKeys = yield* signKeys(
+				[...urisToSign].map((uri) => `${hlsPrefix}${uri}`),
+				streamUrlValidity(),
+			);
+			const signedUrl = (uri: string) => signedKeys.get(`${hlsPrefix}${uri}`);
+			let segmentIndex = 0;
+			const signedLines = lines.map((line) => {
+				const tagUri = signableTagUri(line);
+				if (tagUri) {
+					const signed = signedUrl(tagUri);
+					return signed
+						? line.replace(`URI="${tagUri}"`, `URI="${signed}"`)
+						: line;
+				}
+				const uri = line.trim();
+				if (!isUriLine(uri)) return line;
+				const index = segmentIndex++;
+				if (!short || index === 0) return signedUrl(uri) ?? line;
+				return `/api/playlist?videoId=${encodeURIComponent(video.id)}&videoType=ladder-media&file=${encodeURIComponent(uri)}`;
+			});
+			return playlistResponse(
+				signedLines.join("\n"),
+				cacheScope,
+				acceptEncoding,
+			);
 		}
 
 		if (
 			urlParams.videoType === "segments-master" ||
 			urlParams.videoType === "segments-video" ||
 			urlParams.videoType === "segments-audio" ||
-			urlParams.videoType === "segments-status"
+			urlParams.videoType === "segments-status" ||
+			urlParams.videoType === "segments-file"
 		) {
 			const segSource = new Video.SegmentsSource({
 				videoId: video.id,
@@ -365,6 +787,28 @@ const getPlaylistResponse = (
 					),
 				viewerIsOwner,
 			);
+			if (urlParams.videoType === "segments-file") {
+				const file = Option.getOrNull(urlParams.file);
+				const segment = file ? parseSegmentsFile(file) : null;
+				if (!file || !segment) {
+					return yield* Effect.fail(new HttpApiError.NotFound());
+				}
+				const key = `${video.ownerId}/${video.id}/segments/${file}`;
+				const segmentIndex = segment.index;
+				const entries = (
+					segment.track === "video"
+						? manifest.video_segments
+						: manifest.audio_segments
+				).map(Video.normalizeSegmentEntry);
+				if (!entries.some((segment) => segment.index === segmentIndex)) {
+					return yield* Effect.fail(new HttpApiError.NotFound());
+				}
+				const url = yield* bucket.getSignedObjectUrl(key, streamUrlValidity());
+				return redirectResponse(
+					url,
+					manifest.is_complete ? cacheScope : "live",
+				);
+			}
 			if (
 				manifest.version === 1 &&
 				manifest.is_complete &&
@@ -459,35 +903,46 @@ const getPlaylistResponse = (
 					return yield* Effect.fail(new HttpApiError.NotFound());
 				}
 
+				const shortSegmentsSuffix = wantsShortSegments(urlParams.segments)
+					? "&segments=short"
+					: "";
 				const videoPlaylistUrl = `/api/playlist?videoId=${video.id}&videoType=segments-video`;
 				const requireCompleteSuffix = requireComplete
 					? "&requireComplete=1"
 					: earlyPlayback
 						? "&earlyPlayback=1"
 						: "";
+				const playlistSuffix = `${requireCompleteSuffix}${shortSegmentsSuffix}`;
 				const audioPlaylistUrl =
 					earlyTracks !== null ||
 					(manifest.audio_init_uploaded && manifest.audio_segments.length > 0)
-						? `/api/playlist?videoId=${video.id}&videoType=segments-audio${requireCompleteSuffix}`
+						? `/api/playlist?videoId=${video.id}&videoType=segments-audio${playlistSuffix}`
 						: null;
 
 				let playlist =
 					"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n";
 				if (earlyPlayback) playlist += "#EXT-X-START:TIME-OFFSET=0\n";
+				const width = video.width ? Option.getOrNull(video.width) : null;
+				const height = video.height ? Option.getOrNull(video.height) : null;
+				const streamAttributes = [
+					`BANDWIDTH=${estimatedSegmentsBandwidth(video, audioPlaylistUrl !== null)}`,
+					audioPlaylistUrl
+						? 'CODECS="avc1.640028,mp4a.40.2"'
+						: 'CODECS="avc1.640028"',
+					...(width && height ? [`RESOLUTION=${width}x${height}`] : []),
+					...(audioPlaylistUrl ? ['AUDIO="audio"'] : []),
+				].join(",");
 				if (audioPlaylistUrl) {
 					playlist += `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="default",DEFAULT=YES,AUTOSELECT=YES,URI="${audioPlaylistUrl}"\n`;
-					playlist += `#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="audio"\n`;
-				} else {
-					playlist += "#EXT-X-STREAM-INF:BANDWIDTH=2000000\n";
 				}
-				playlist += `${videoPlaylistUrl}${requireCompleteSuffix}\n`;
+				playlist += `#EXT-X-STREAM-INF:${streamAttributes}\n`;
+				playlist += `${videoPlaylistUrl}${playlistSuffix}\n`;
 
-				return HttpServerResponse.text(playlist, {
-					headers: {
-						...CACHE_CONTROL_HEADERS,
-						"Content-Type": "application/vnd.apple.mpegurl",
-					},
-				});
+				return playlistResponse(
+					playlist,
+					manifest.is_complete ? cacheScope : "live",
+					acceptEncoding,
+				);
 			}
 
 			const isVideo = urlParams.videoType === "segments-video";
@@ -519,25 +974,36 @@ const getPlaylistResponse = (
 				serverEnv().WEB_URL,
 				publicOrigin,
 			);
-			const segmentUrls = yield* Effect.all(
-				segments.map((seg) => {
-					const key = isVideo
-						? segSource.getVideoSegmentKey(seg.index)
-						: segSource.getAudioSegmentKey(seg.index);
-					return bucket
-						.getSignedObjectUrl(key, streamValidity)
-						.pipe(
-							Effect.map((url) =>
-								resolveMobileWebResourceUrl(
-									url,
-									serverEnv().WEB_URL,
-									publicOrigin,
-								),
+			const shortSegments =
+				wantsShortSegments(urlParams.segments) &&
+				segments.length > FULLY_SIGNED_SEGMENTS;
+			const signSegment = (seg: { index: number }) => {
+				const key = isVideo
+					? segSource.getVideoSegmentKey(seg.index)
+					: segSource.getAudioSegmentKey(seg.index);
+				return bucket
+					.getSignedObjectUrl(key, streamValidity)
+					.pipe(
+						Effect.map((url) =>
+							resolveMobileWebResourceUrl(
+								url,
+								serverEnv().WEB_URL,
+								publicOrigin,
 							),
-						);
-				}),
-				{ concurrency: "unbounded" },
+						),
+					);
+			};
+			const signedSegmentUrls = yield* Effect.all(
+				(shortSegments ? segments.slice(0, 1) : segments).map(signSegment),
+				{ concurrency: 16 },
 			);
+			const segmentUrls = segments.map((seg, index) => {
+				if (!shortSegments || index === 0)
+					return signedSegmentUrls[index] ?? "";
+				const track = isVideo ? "video" : "audio";
+				const file = segmentsFileName(track, seg.index);
+				return `/api/playlist?videoId=${encodeURIComponent(video.id)}&videoType=segments-file&file=${encodeURIComponent(file)}`;
+			});
 
 			const targetDuration = Math.ceil(
 				segments.reduce((max, seg) => Math.max(max, seg.duration), 0),
@@ -580,12 +1046,11 @@ const getPlaylistResponse = (
 				playlist += "#EXT-X-ENDLIST\n";
 			}
 
-			return HttpServerResponse.text(playlist, {
-				headers: {
-					...CACHE_CONTROL_HEADERS,
-					"Content-Type": "application/vnd.apple.mpegurl",
-				},
-			});
+			return playlistResponse(
+				playlist,
+				manifest.is_complete ? cacheScope : "live",
+				acceptEncoding,
+			);
 		}
 
 		const defaultStorage =
@@ -603,9 +1068,11 @@ const getPlaylistResponse = (
 
 		if (defaultStorage) {
 			if (isMp4Source || urlParams.videoType === "mp4") {
-				return HttpServerResponse.redirect(
-					yield* bucket.getSignedObjectUrl(mp4Key, playbackUrlValidity()),
+				const url = yield* bucket.getSignedObjectUrl(
+					mp4Key,
+					playbackUrlValidity(),
 				);
+				return cachedRedirect(url, cacheScope);
 			}
 
 			const readPlaylist = (key: string) =>
@@ -618,28 +1085,62 @@ const getPlaylistResponse = (
 					),
 				);
 
-			let playlist = yield* readPlaylist(
+			const masterKey =
 				video.source.type === "MediaConvert"
 					? `${video.ownerId}/${video.id}/output/video_recording_000.m3u8`
-					: `${video.ownerId}/${video.id}/combined-source/stream.m3u8`,
-			);
+					: `${video.ownerId}/${video.id}/combined-source/stream.m3u8`;
 
-			// Each URI resolves against the playlist's own folder, and a signed
-			// playlist URL does not carry over to them, so every one is signed here.
-			const resolveUri = (uri: string) =>
-				`${playlist.key.slice(0, playlist.key.lastIndexOf("/") + 1)}${uri}`;
-			const isUriLine = (line: string) =>
-				line.length > 0 && !line.startsWith("#") && !/^[a-z]+:/i.test(line);
+			if (urlParams.videoType === "rendition") {
+				const file = Option.getOrNull(urlParams.file);
+				const key = file?.endsWith(".m3u8")
+					? resolvePlaylistUri(masterKey, file)
+					: null;
+				if (!key) return yield* Effect.fail(new HttpApiError.NotFound());
+				const playlist = yield* readPlaylist(key);
+				yield* holdDeclaredOverLength(
+					video,
+					playlist.key,
+					() => declaredPlaylistSeconds(playlist.text),
+					viewerIsOwner,
+				);
+				const signed = yield* signLegacyPlaylist(playlist, streamUrlValidity());
+				return playlistResponse(signed, cacheScope, acceptEncoding);
+			}
 
-			// A multivariant playlist would hand the player relative child
-			// playlists, so its first rendition is served in its place.
+			const playlist = yield* readPlaylist(masterKey);
 			if (playlist.text.includes("#EXT-X-STREAM-INF")) {
-				const variant = playlist.text
+				const firstVariant = playlist.text
 					.split("\n")
 					.map((line) => line.trim())
-					.find(isUriLine);
-				if (!variant) return yield* Effect.fail(new HttpApiError.NotFound());
-				playlist = yield* readPlaylist(resolveUri(variant));
+					.find(
+						(line) => isPlaylistReferenceLine(line) && !/^[a-z]+:/i.test(line),
+					);
+				const firstVariantKey = firstVariant
+					? resolvePlaylistUri(masterKey, firstVariant)
+					: null;
+				if (!firstVariantKey) {
+					return yield* Effect.fail(new HttpApiError.NotFound());
+				}
+				const firstPlaylist = yield* readPlaylist(firstVariantKey);
+				yield* holdDeclaredOverLength(
+					video,
+					firstVariantKey,
+					() => declaredPlaylistSeconds(firstPlaylist.text),
+					viewerIsOwner,
+				);
+				const rewritten = rewriteMasterPlaylistUris(playlist.text, (uri) =>
+					uri.endsWith(".m3u8") && safeRelativePlaylistUri(uri)
+						? `/api/playlist?videoId=${encodeURIComponent(video.id)}&videoType=rendition&file=${encodeURIComponent(uri)}`
+						: null,
+				);
+				if (!rewritten) {
+					return yield* Effect.fail(new HttpApiError.BadRequest());
+				}
+				return playlistResponse(
+					leadWithStartRendition(rewritten),
+					cacheScope,
+					acceptEncoding,
+				);
 			}
 
 			yield* holdDeclaredOverLength(
@@ -648,35 +1149,8 @@ const getPlaylistResponse = (
 				() => declaredPlaylistSeconds(playlist.text),
 				viewerIsOwner,
 			);
-
-			const playlistLines = playlist.text.split("\n");
-			// Legacy segments run 3-4 s, so this covers recordings of several
-			// hours while bounding the signing work a single request can cause.
-			if (
-				playlistLines.filter((line) => isUriLine(line.trim())).length >
-				MAX_LEGACY_PLAYLIST_URIS
-			) {
-				return yield* Effect.fail(new HttpApiError.BadRequest());
-			}
-
-			const streamValidity = streamUrlValidity();
-			const lines = yield* Effect.forEach(
-				playlistLines,
-				(line) => {
-					const uri = line.trim();
-					return isUriLine(uri)
-						? bucket.getSignedObjectUrl(resolveUri(uri), streamValidity)
-						: Effect.succeed(line);
-				},
-				{ concurrency: 16 },
-			);
-
-			return HttpServerResponse.text(lines.join("\n"), {
-				headers: {
-					...CACHE_CONTROL_HEADERS,
-					"Content-Type": "application/vnd.apple.mpegurl",
-				},
-			});
+			const signed = yield* signLegacyPlaylist(playlist, streamUrlValidity());
+			return playlistResponse(signed, cacheScope, acceptEncoding);
 		}
 
 		if (
@@ -737,30 +1211,30 @@ const getPlaylistResponse = (
 
 				const lines = playlistText.split("\n");
 				const streamValidity = streamUrlValidity();
+				const signedLines = yield* Effect.forEach(
+					lines,
+					(line) =>
+						line.endsWith(".ts")
+							? bucket.getSignedObjectUrl(
+									`${video.ownerId}/${video.id}/combined-source/${line}`,
+									streamValidity,
+								)
+							: Effect.succeed(line),
+					{ concurrency: 16 },
+				);
 
-				for (const [index, line] of lines.entries()) {
-					if (line.endsWith(".ts")) {
-						const url = yield* bucket.getSignedObjectUrl(
-							`${video.ownerId}/${video.id}/combined-source/${line}`,
-							streamValidity,
-						);
-						lines[index] = url;
-					}
-				}
-
-				const playlist = lines.join("\n");
-
-				return HttpServerResponse.text(playlist, {
-					headers: {
-						...CACHE_CONTROL_HEADERS,
-						"Content-Type": "application/vnd.apple.mpegurl",
-					},
-				});
+				return playlistResponse(
+					signedLines.join("\n"),
+					cacheScope,
+					acceptEncoding,
+				);
 			} else if (isMp4Source) {
 				yield* Effect.log(`Returning path ${mp4Key}`);
-				return yield* bucket
-					.getSignedObjectUrl(mp4Key, playbackUrlValidity())
-					.pipe(Effect.map(HttpServerResponse.redirect));
+				const url = yield* bucket.getSignedObjectUrl(
+					mp4Key,
+					playbackUrlValidity(),
+				);
+				return cachedRedirect(url, cacheScope);
 			}
 
 			if (urlParams.videoType === "master") {
@@ -791,12 +1265,7 @@ const getPlaylistResponse = (
 						: null,
 				);
 
-				return HttpServerResponse.text(generatedPlaylist, {
-					headers: {
-						...CACHE_CONTROL_HEADERS,
-						"Content-Type": "application/vnd.apple.mpegurl",
-					},
-				});
+				return playlistResponse(generatedPlaylist, cacheScope, acceptEncoding);
 			}
 
 			const prefix =
@@ -835,7 +1304,7 @@ const getPlaylistResponse = (
 						};
 					}),
 				),
-				{ concurrency: "unbounded" },
+				{ concurrency: 16 },
 			);
 
 			const generatedPlaylist = generateM3U8Playlist(chunksUrls);
@@ -846,12 +1315,7 @@ const getPlaylistResponse = (
 				viewerIsOwner,
 			);
 
-			return HttpServerResponse.text(generatedPlaylist, {
-				headers: {
-					...CACHE_CONTROL_HEADERS,
-					"Content-Type": "application/vnd.apple.mpegurl",
-				},
-			});
+			return playlistResponse(generatedPlaylist, cacheScope, acceptEncoding);
 		}).pipe(Effect.withSpan("generateUrls"));
 	});
 
