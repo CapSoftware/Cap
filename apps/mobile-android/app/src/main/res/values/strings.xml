@@ -143,8 +143,6 @@
     <string name="notification_loom_importing_percent">Importing from Loom · %1$d%%</string>
     <string name="notification_loom_title">Loom import</string>
     <string name="notification_ready">Ready to share</string>
-    <string name="notification_uploading">Uploading · %1$d%%</string>
-    <string name="notification_uploading_photo">Uploading photo · %1$d%%</string>
     <plurals name="library_offline_saved_caps">
         <item quantity="one">Offline. Showing the %1$d Cap saved on this phone. Uploads carry on when you\'re back.</item>
         <item quantity="other">Offline. Showing the %1$d Caps saved on this phone. Uploads carry on when you\'re back.</item>
