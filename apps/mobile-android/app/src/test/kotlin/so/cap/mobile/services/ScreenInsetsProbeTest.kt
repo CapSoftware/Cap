@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import so.cap.kit.InsetRect
+import so.cap.kit.InsetSpan
 import so.cap.kit.ScreenInsets
 import so.cap.kit.StatusBars
 import so.cap.kit.StudioTrack
@@ -30,6 +31,22 @@ class ScreenInsetsProbeTest {
     private val turned = DisplayState(1, 1080, 2424)
     private val portrait = ScreenInsets(1080, 2424, 142, listOf(InsetRect(485, 0, 595, 142)))
     private val landscape = ScreenInsets(2424, 1080, 137, listOf(InsetRect(0, 485, 142, 595)))
+
+    @Test
+    fun aTurnAfterAPauseStartsAtItsPlaceInTheVideo() {
+        val readings =
+            listOf(
+                MeasuredInsets(1_000_000, upright, portrait),
+                MeasuredInsets(9_000_000, turned, landscape),
+                MeasuredInsets(14_000_000, upright, portrait),
+            )
+        val pauses = listOf(CapturePause(3_000_000, 6_000_000), CapturePause(12_000_000))
+
+        assertEquals(
+            listOf(InsetSpan(0.0, portrait), InsetSpan(5.0, landscape), InsetSpan(8.0, portrait)),
+            ScreenInsetsProbe.spans(readings, originUs = 1_000_000, pauses = pauses),
+        )
+    }
 
     @Test
     fun aLaterReadingForTheSameDisplayCorrectsAStaleOneInPlace() {

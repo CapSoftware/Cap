@@ -10,6 +10,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import kotlin.math.roundToInt
 import so.cap.kit.InsetRect
+import so.cap.kit.InsetSpan
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenInsets
 import so.cap.kit.StatusBars
@@ -20,6 +21,8 @@ data class AppStatusBar(val height: Int, val turned: Boolean)
 data class DisplayState(val rotation: Int, val width: Int, val height: Int)
 
 data class MeasuredInsets(val timeUs: Long, val display: DisplayState, val insets: ScreenInsets)
+
+data class CapturePause(val startUs: Long, val endUs: Long? = null)
 
 object ScreenInsetsProbe {
     fun measure(context: Context, appStatusBar: AppStatusBar): ScreenInsets? {
@@ -64,6 +67,24 @@ object ScreenInsetsProbe {
         }
     }
 
+    fun spans(
+        measured: List<MeasuredInsets>,
+        originUs: Long?,
+        pauses: List<CapturePause>,
+    ): List<InsetSpan> = measured.mapIndexed { index, reading ->
+        val start =
+            if (index == 0 || originUs == null) 0.0
+            else {
+                val paused = pauses.sumOf { pause ->
+                    val from = maxOf(pause.startUs, originUs)
+                    val to = minOf(pause.endUs ?: reading.timeUs, reading.timeUs)
+                    maxOf(0L, to - from)
+                }
+                maxOf(0.0, (reading.timeUs - originUs - paused) / MICROS)
+            }
+        InsetSpan(start, reading.insets)
+    }
+
     fun displayState(display: Display): DisplayState =
         DisplayState(display.rotation, display.mode.physicalWidth, display.mode.physicalHeight)
 
@@ -83,4 +104,6 @@ object ScreenInsetsProbe {
         bitmap.getPixels(pixels, 0, width, left, top, width, height)
         return StatusBars.backgroundColor(pixels)
     }
+
+    private const val MICROS = 1_000_000.0
 }
