@@ -261,6 +261,19 @@ pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
     })
 }
 
+/// The login box's answer applies only once both keys were saved and
+/// registered; Open at login is offered for keys that work.
+pub fn after_keys_taken(choice: Option<bool>, cx: &mut App) {
+    let unavailable = hotkeys::unavailable_actions(cx);
+    let live = holds_system_defaults(&store::hotkeys_raw())
+        && system_defaults()
+            .iter()
+            .all(|(action, _)| !unavailable.contains(&action.store_key()));
+    if live {
+        crate::login_item::after_keys(choice, cx);
+    }
+}
+
 pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
     let owned = macos_owned();
     bindings
@@ -479,7 +492,7 @@ fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
         }
         cx.update(|cx| {
             cx.refresh_windows();
-            crate::login_item::after_keys(choice, cx);
+            after_keys_taken(choice, cx);
         });
         drop(closed);
     })

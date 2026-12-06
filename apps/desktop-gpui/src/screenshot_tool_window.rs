@@ -274,7 +274,7 @@ impl ScreenshotToolWindow {
         }
         if !screenshot_shortcuts::assign_system_defaults(cx) {
             self.close(window, cx);
-            crate::login_item::after_keys(open_at_login, cx);
+            screenshot_shortcuts::after_keys_taken(open_at_login, cx);
             drop(closed);
             return;
         }
@@ -287,7 +287,7 @@ impl ScreenshotToolWindow {
                     screenshot_shortcuts::assign_all_in_one(cx);
                 }
                 this.close(window, cx);
-                crate::login_item::after_keys(open_at_login, cx);
+                screenshot_shortcuts::after_keys_taken(open_at_login, cx);
             })
             .ok();
             drop(closed);

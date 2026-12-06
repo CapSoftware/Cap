@@ -351,11 +351,7 @@ mod imp {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| dirs::home_dir().map(|home| home.join(".config")))?;
-        Some(
-            config
-                .join("autostart")
-                .join(format!("{}.desktop", crate::app_windows::app_id())),
-        )
+        Some(config.join("autostart").join(super::AUTOSTART_FILE))
     }
 
     /// The AppImage file when Cap runs from one, else the binary.
@@ -419,6 +415,11 @@ mod imp {
 fn run_command(program: &str) -> String {
     format!("\"{program}\" {LOGIN_ARG}")
 }
+
+/// Fixed rather than the window's app id, which can differ between launches,
+/// so Settings always finds the entry it wrote.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const AUTOSTART_FILE: &str = "cap-open-at-login.desktop";
 
 /// One `Exec` argument, quoted the way the Desktop Entry spec asks.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
