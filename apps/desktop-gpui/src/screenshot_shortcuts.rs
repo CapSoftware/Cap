@@ -414,6 +414,19 @@ pub fn assign_all_in_one(cx: &mut App) {
     save(&bindings, cx);
 }
 
+/// The login box's answer applies only once both keys were saved and
+/// registered; Open at login is offered for keys that work.
+pub fn after_keys_taken(choice: Option<bool>, cx: &mut App) {
+    let unavailable = hotkeys::unavailable_actions(cx);
+    let live = holds_system_defaults(&store::hotkeys_raw())
+        && system_defaults()
+            .iter()
+            .all(|(action, _)| !unavailable.contains(&action.store_key()));
+    if live {
+        crate::login_item::after_keys(choice, cx);
+    }
+}
+
 /// The ⇧⌘5 question as a sheet on the key window (the steps window), or an
 /// app-modal alert when no window is key. The answer arrives on the
 /// receiver; a closed channel means no.
@@ -468,6 +481,7 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
 /// The keys were already free (onboarding): take them and ask about ⇧⌘5,
 /// dropping `closed` once the flow is over.
 fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
+    let choice = crate::login_item::take_choice();
     let offer = assign_system_defaults(cx);
     let answered = offer.then(ask_all_in_one);
     cx.spawn(async move |cx| {
@@ -476,7 +490,10 @@ fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
         {
             cx.update(assign_all_in_one);
         }
-        cx.update(|cx| cx.refresh_windows());
+        cx.update(|cx| {
+            cx.refresh_windows();
+            after_keys_taken(choice, cx);
+        });
         drop(closed);
     })
     .detach();

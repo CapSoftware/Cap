@@ -159,6 +159,10 @@ label = "Toujours afficher l'icône dans le Dock"
 description = "Afficher des notifications pour les copies dans le presse-papiers, les fichiers enregistrés, etc. Vous devrez peut-être autoriser Cap dans les réglages de notifications de votre système."
 label = "Notifications système"
 
+[settings.general.app.open_at_login]
+description = "Lancer Cap en arrière-plan à l’ouverture de session pour que vos raccourcis marchent tout de suite."
+label = "Ouvrir à la connexion"
+
 [settings.general.recording]
 description = "Comportement pendant l'enregistrement et après l'arrêt."
 title = "Enregistrement"
@@ -5463,6 +5467,15 @@ title = "Fenêtre"
 
 [screenshot_canvas.zoom]
 fit = "Ajuster"
+
+[login_item]
+failed_message = "Votre système ne l’a pas autorisé. Vérifiez Cap dans vos éléments d’ouverture ou de démarrage, puis réessayez dans Réglages, Général."
+failed_title = "Cap ne peut pas s’ouvrir à la connexion"
+offer_accept = "Ouvrir à la connexion"
+offer_cancel = "Pas maintenant"
+offer_message = "Vos touches de capture ne marchent que si Cap est ouvert. Cap peut se lancer en arrière-plan à chaque ouverture de session. Vous pouvez changer cela dans Réglages, Général."
+offer_title = "Ouvrir Cap à la connexion ?"
+with_keys = "Ouvrir aussi Cap à la connexion, pour que les touches marchent après un redémarrage"
 
 [print_screen]
 accept = "Utiliser Impr. écran"

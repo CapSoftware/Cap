@@ -311,6 +311,7 @@ pub struct OnboardingWindow {
     focus: FocusHandle,
     stage: stage::StageState,
     step_at: std::time::Instant,
+    open_at_login: bool,
 }
 
 impl OnboardingWindow {
@@ -369,6 +370,7 @@ impl OnboardingWindow {
             focus: cx.focus_handle(),
             stage: stage::StageState::new(granted),
             step_at: std::time::Instant::now(),
+            open_at_login: false,
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
@@ -898,11 +900,19 @@ impl ScreenshotKeys {
         }
     }
 
-    fn run(self, cx: &mut gpui::App) {
-        match self {
-            Self::Mac => crate::screenshot_shortcuts::run(false, cx).detach(),
-            Self::PrintScreen => crate::print_screen::run(cx).detach(),
+    fn run(self, open_at_login: bool, cx: &mut gpui::App) {
+        if crate::login_item::offer_box() {
+            crate::login_item::set_choice(open_at_login);
         }
+        let flow = match self {
+            Self::Mac => crate::screenshot_shortcuts::run(false, cx),
+            Self::PrintScreen => crate::print_screen::run(cx),
+        };
+        cx.spawn(async move |_| {
+            flow.await;
+            crate::login_item::take_choice();
+        })
+        .detach();
     }
 }
 
@@ -1781,7 +1791,10 @@ impl OnboardingWindow {
                     .min_w_0()
                     .gap(px(4.))
                     .child(copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM))
-                    .child(copy(description, 11., theme.gray_10).line_height(px(15.))),
+                    .child(copy(description, 11., theme.gray_10).line_height(px(15.)))
+                    .when(!taken && crate::login_item::offer_box(), |el| {
+                        el.child(self.render_open_at_login_box(ink, cx))
+                    }),
             )
             .child(if taken {
                 div()
@@ -1807,9 +1820,41 @@ impl OnboardingWindow {
                     .cursor_pointer()
                     .hover(move |el| el.bg(track))
                     .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
-                    .on_click(cx.listener(move |_, _, _, cx| keys.run(cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| keys.run(this.open_at_login, cx)))
                     .into_any_element()
             })
+            .into_any_element()
+    }
+
+    fn render_open_at_login_box(&self, ink: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.open_at_login;
+        div()
+            .id("onboarding-open-at-login")
+            .mt(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(14.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border(px(1.5))
+                    .border_color(ink)
+                    .when(on, |el| el.bg(ink))
+                    .when(on, |el| {
+                        el.child(glyph("icons/check.svg", 10., self.theme.gray_1))
+                    }),
+            )
+            .child(copy(tr::login_item::with_keys(), 11., self.theme.gray_11))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_at_login = !this.open_at_login;
+                cx.notify();
+            }))
             .into_any_element()
     }
 

@@ -56,6 +56,8 @@ pub fn run(cx: &mut App) -> Task<()> {
                         owned_after = imp::system_owns_key_now(),
                         "print screen takeover done"
                     );
+                    let choice = crate::login_item::take_choice();
+                    cx.update(|cx| crate::login_item::after_keys(choice, cx));
                     return;
                 }
                 // Another app holds Print Screen: leave Windows and Cap's
