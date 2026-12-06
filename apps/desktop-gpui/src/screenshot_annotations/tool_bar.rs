@@ -1068,7 +1068,6 @@ impl ScreenshotEditorWindow {
         )
     }
 
-    /// The "+" at the end of the swatch strip: custom and saved colors.
     fn more_colors_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let open = self.annotation_state.tool_popover == Some(ToolPopover::Color);
@@ -1099,8 +1098,6 @@ impl ScreenshotEditorWindow {
                     MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        // The swatches are already in the row, so "+" opens
-                        // straight onto custom and saved colors.
                         this.annotation_state.custom_open = true;
                         this.toggle_tool_popover(ToolPopover::Color, window, cx);
                     }),
@@ -1471,7 +1468,6 @@ impl ScreenshotEditorWindow {
                     })),
             );
         }
-        // A color picked from "+" stays visible in the strip, selected.
         if !tools::PALETTE
             .iter()
             .any(|(hex, _)| current.eq_ignore_ascii_case(hex))

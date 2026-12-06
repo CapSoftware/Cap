@@ -14,21 +14,32 @@ use crate::store::{self, DEFAULT_SERVER_URL};
 
 pub const PRICING_URL: &str = "https://cap.so/pricing?ref=desktop";
 
-/// A screenshot's Get link on a plan without links: says what it is in
-/// Cap's own dialog, and opens the plans page only when the person picks
-/// Upgrade.
+/// A screenshot's Get link on a plan without links: Cap's own dialog, and
+/// the plans page only when the person picks Upgrade.
 pub fn offer_pro_for_links(cx: &mut gpui::App) {
+    use crate::i18n::tr::pro_link;
     cx.spawn(async move |cx| {
+        // Pins float above the normal alert level on macOS.
+        #[cfg(target_os = "macos")]
+        let ask = || {
+            crate::platform::confirm_above_panels(
+                pro_link::title(),
+                Some(pro_link::message()),
+                pro_link::upgrade(),
+                pro_link::not_now(),
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
         let ask = || {
             crate::platform::confirm_dialog(
-                crate::i18n::tr::pro_link::title(),
-                crate::i18n::tr::pro_link::message(),
-                crate::i18n::tr::pro_link::upgrade(),
-                crate::i18n::tr::pro_link::not_now(),
+                pro_link::title(),
+                pro_link::message(),
+                pro_link::upgrade(),
+                pro_link::not_now(),
                 false,
             )
         };
-        // zenity blocks, so Linux asks off the main thread.
+        // zenity blocks the thread it runs on.
         #[cfg(target_os = "linux")]
         let upgrade = cx.background_executor().spawn(async move { ask() }).await;
         #[cfg(not(target_os = "linux"))]
