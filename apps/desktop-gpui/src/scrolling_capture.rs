@@ -2455,6 +2455,7 @@ fn cancel(cx: &mut App) {
     let Some(session) = close_windows(cx) else {
         return;
     };
+    FROM_LINK.store(false, Ordering::Release);
     release_desktop_icons(cx);
     session.update(cx, |session, _| {
         session.shared.stop.store(true, Ordering::Release);
