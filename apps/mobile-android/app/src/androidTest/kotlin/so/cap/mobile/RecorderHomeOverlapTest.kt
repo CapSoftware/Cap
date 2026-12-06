@@ -26,6 +26,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -115,11 +116,47 @@ class RecorderHomeOverlapTest {
                 bounds("recorder-permission").intersects(bounds("recorder-dial-accessory")),
             )
         }
+
+        compose.onNode(hasContentDescription("Studio Mode")).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasContentDescription("Studio Mode")).performClick()
+        assertEquals("STUDIO", chosenMode)
+        assertClearOfDial("recorder-permission", aboveTheCrown = false)
+    }
+
+    @Test
+    fun aCameraErrorOnAShortScreenStaysReadable() {
+        assertCameraErrorIsReadable(width = 360, height = 640)
+    }
+
+    @Test
+    fun aCameraErrorInA540DpLandscapeWindowStaysReadable() {
+        assertCameraErrorIsReadable(width = 600, height = 540)
+    }
+
+    private fun assertCameraErrorIsReadable(width: Int, height: Int) {
+        notice = cameraError
+        cameraWithNotice = true
+        showRecorderHome(width = width, height = height, fontScale = 1f, darkTheme = true)
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("recorder-permission").assertIsDisplayed()
+        listOf(cameraError.title, cameraError.message).forEach { text ->
+            compose.onNode(hasText(text)).performScrollTo().assertIsDisplayed()
+            assertClearOfDial("recorder-permission", aboveTheCrown = false)
+        }
     }
 
     private var phase by mutableStateOf(RecorderVisualPhase.Idle)
     private var readout by mutableStateOf("0:00")
     private var notice by mutableStateOf<RecorderNotice?>(null)
+    private var cameraWithNotice by mutableStateOf(false)
+    private var chosenMode: String? = null
+
+    private val cameraError =
+        RecorderNotice(
+            title = "Camera unavailable",
+            message = "Another app is using the camera.",
+        )
 
     private val cameraNotice =
         RecorderNotice(
@@ -185,7 +222,7 @@ class RecorderHomeOverlapTest {
                                     ),
                                 ),
                             mode = "SCREENSHOT",
-                            onMode = {},
+                            onMode = { chosenMode = it },
                             phase = phase,
                             readout = if (phase == RecorderVisualPhase.Countdown) "3" else readout,
                             caption =
@@ -196,7 +233,7 @@ class RecorderHomeOverlapTest {
                                 },
                             clock = "0:10",
                             microphoneOn = true,
-                            cameraOn = notice == null,
+                            cameraOn = notice == null || cameraWithNotice,
                             cameraVisible = true,
                             cameraInteractive = false,
                             readoutWarning = false,
