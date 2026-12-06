@@ -9,6 +9,8 @@ pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "heic", "heif", "webp", 
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "tif", "tiff"];
 
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// How long Cap's own line shows before macOS may ask about the folder.
+const FOLDER_NOTICE_LEAD: std::time::Duration = std::time::Duration::from_millis(1200);
 pub const MAX_SIDE: u32 = 16_384;
 pub const MAX_PIXELS: u64 = 100_000_000;
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
@@ -171,6 +173,28 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>, OpenError> {
         return Err(OpenError::TooLarge);
     }
     Ok(bytes)
+}
+
+/// Folders macOS guards with its own "would like to access files" prompt the
+/// first time an app reads from them on its own.
+fn macos_asks_for_folder(path: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    if path.starts_with("/Volumes") {
+        return true;
+    }
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return false;
+    };
+    [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Library/Mobile Documents",
+    ]
+    .iter()
+    .any(|folder| path.starts_with(home.join(folder)))
 }
 
 fn fits(width: u32, height: u32) -> bool {
@@ -483,7 +507,15 @@ pub fn open(path: PathBuf, then: Then, from_link: bool, cx: &mut App) {
         from_link,
         "opening an image from outside Cap"
     );
-    run(move || import(&path), then, from_link, cx);
+    let asks_first = from_link && macos_asks_for_folder(&path);
+    if asks_first {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::text_capture::show_link_opening(name, cx);
+    }
+    run(move || import(&path), then, from_link, asks_first, cx);
 }
 
 /// Image data handed over without a file (a selection sent from another
@@ -494,7 +526,7 @@ pub fn open_data(bytes: Vec<u8>, then: Then, cx: &mut App) {
         bytes = bytes.len(),
         "opening image data from outside Cap"
     );
-    run(move || import_data(&bytes), then, false, cx);
+    run(move || import_data(&bytes), then, false, false, cx);
 }
 
 fn import_data(bytes: &[u8]) -> Result<PathBuf, OpenError> {
@@ -509,9 +541,13 @@ fn run(
     job: impl FnOnce() -> Result<PathBuf, OpenError> + Send + 'static,
     then: Then,
     from_link: bool,
+    lead: bool,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
+        if lead {
+            cx.background_executor().timer(FOLDER_NOTICE_LEAD).await;
+        }
         let imported = cx.background_executor().spawn(async move { job() }).await;
         match imported {
             Ok(bundle) => cx.update(|cx| {
@@ -698,6 +734,31 @@ mod tests {
             import_data(&png_header(20_000, 20_000)),
             Err(OpenError::TooManyPixels)
         );
+    }
+
+    #[test]
+    fn guarded_folders_are_known_on_macos() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        for (path, guarded) in [
+            (home.join("Desktop/shot.png"), true),
+            (home.join("Documents/a/b.png"), true),
+            (home.join("Downloads/c.jpg"), true),
+            (
+                home.join("Library/Mobile Documents/com~apple~CloudDocs/d.png"),
+                true,
+            ),
+            (PathBuf::from("/Volumes/Card/e.png"), true),
+            (home.join("Pictures/f.png"), false),
+            (home.join("DesktopPictures/g.png"), false),
+            (PathBuf::from("/tmp/h.png"), false),
+        ] {
+            assert_eq!(
+                macos_asks_for_folder(&path),
+                guarded && cfg!(target_os = "macos"),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     #[test]

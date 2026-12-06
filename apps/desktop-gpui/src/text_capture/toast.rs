@@ -71,6 +71,7 @@ pub enum Kind {
     DisplayDisconnected,
     Link(LinkNotice),
     ImageOpenFailed(String),
+    LinkOpening(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +120,9 @@ impl Kind {
             Self::Copied(_) => Duration::from_secs(4),
             Self::CopiedLink { .. } => Duration::from_secs(3),
             Self::FoundLink { .. } => Duration::from_secs(6),
-            Self::Link(_) | Self::ImageOpenFailed(_) => Duration::from_secs(4),
+            Self::Link(_) | Self::ImageOpenFailed(_) | Self::LinkOpening(_) => {
+                Duration::from_secs(4)
+            }
         }
     }
 
@@ -138,6 +141,7 @@ impl Kind {
             Self::Link(LinkNotice::Screenshot) => tr::url_api::notice::screenshot().to_string(),
             Self::Link(LinkNotice::Image) => tr::url_api::notice::image().to_string(),
             Self::ImageOpenFailed(reason) => tr::url_api::notice::open_failed(reason),
+            Self::LinkOpening(name) => tr::url_api::notice::opening(name),
         }
     }
 
@@ -154,6 +158,7 @@ impl Kind {
             Self::DisplayDisconnected => ("icons/unplug.svg", theme.gray_11.into()),
             Self::Link(_) => ("icons/link.svg", theme.gray_11.into()),
             Self::ImageOpenFailed(_) => ("icons/x.svg", theme.red_11.into()),
+            Self::LinkOpening(_) => ("icons/link.svg", theme.gray_11.into()),
         }
     }
 
@@ -703,6 +708,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Link(LinkNotice::Screenshot) => "link screenshot",
         Kind::Link(LinkNotice::Image) => "link image",
         Kind::ImageOpenFailed(_) => "image open failed",
+        Kind::LinkOpening(_) => "link opening",
     }
 }
 
