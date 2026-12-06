@@ -17,6 +17,7 @@ import {
 	pickMobileSafeH264Level,
 	probeVideoSourceTraits,
 	processVideo,
+	processVideoVbvCap,
 	requireVideoSourceTraits,
 	sourceHasAudio,
 } from "../../lib/media-video";
@@ -68,8 +69,11 @@ const nvencVideoArgs = [
 	"-profile:v",
 	"high",
 	"-g",
-	"250",
+	"60",
 ];
+const vbv1080Args = ["-maxrate", "4500k", "-bufsize", "9000k"];
+const vbv720Args = ["-maxrate", "2500k", "-bufsize", "5000k"];
+const keyframeArgs = ["-g", "60"];
 const gpuScale = "scale_cuda=format=nv12";
 const cpuScale =
 	"scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2";
@@ -112,6 +116,7 @@ function processArgs(
 		decodeThreads: "2",
 		sourceWidth: source.width,
 		sourceHeight: source.height,
+		sourceFps: source.fps,
 		...overrides,
 	};
 }
@@ -228,7 +233,7 @@ describe("nvenc encoder selection", () => {
 			"-profile:v",
 			"high",
 			"-g",
-			"250",
+			"60",
 		]);
 	});
 
@@ -421,6 +426,8 @@ describe("process video args", () => {
 			"medium",
 			"-crf",
 			"23",
+			...vbv1080Args,
+			...keyframeArgs,
 			"-vf",
 			cpuScale,
 			"-pix_fmt",
@@ -454,6 +461,7 @@ describe("process video args", () => {
 			"-i",
 			"in.mp4",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			gpuScale,
 			"-bsf:v",
@@ -494,6 +502,7 @@ describe("process video args", () => {
 			"-i",
 			"in.mov",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			`${toSdr},${cpuScale}`,
 			"-pix_fmt",
@@ -519,6 +528,8 @@ describe("process video args", () => {
 			"medium",
 			"-crf",
 			"23",
+			...vbv1080Args,
+			...keyframeArgs,
 			"-vf",
 			`${toSdr.replace("smpte2084", "arib-std-b67")},${cpuScale}`,
 			"-pix_fmt",
@@ -609,6 +620,7 @@ describe("process video args", () => {
 			"-i",
 			"in.mov",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			gpuScale,
 			"-bsf:v",
@@ -649,6 +661,7 @@ describe("process video args", () => {
 			"-i",
 			"in.webm",
 			...nvencVideoArgs,
+			...vbv1080Args,
 			"-vf",
 			gpuScale,
 			"-bsf:v",
@@ -689,6 +702,7 @@ describe("process video args", () => {
 			"-i",
 			"in.webm",
 			...nvencVideoArgs,
+			...vbv720Args,
 			"-vf",
 			cpuScale,
 			"-pix_fmt",
@@ -744,6 +758,30 @@ describe("process video args", () => {
 			"-an",
 			...outputTail.slice(2),
 		]);
+	});
+});
+
+describe("process video bitrate caps", () => {
+	test("caps each output at the tier its short side is nearest to", () => {
+		expect(processVideoVbvCap(2160)).toEqual({
+			maxrate: "14000k",
+			bufsize: "28000k",
+		});
+		expect(processVideoVbvCap(1080).maxrate).toBe("4500k");
+		expect(processVideoVbvCap(1050).maxrate).toBe("4500k");
+		expect(processVideoVbvCap(720).maxrate).toBe("2500k");
+		expect(processVideoVbvCap(480).maxrate).toBe("1200k");
+		expect(processVideoVbvCap(240).maxrate).toBe("700k");
+	});
+
+	test("caps a portrait output by its short side", () => {
+		const args = buildProcessVideoArgs(
+			processArgs(metadata(1080, 1920, "h264"), {
+				opts: { ...opts, maxWidth: 1920, maxHeight: 1920 },
+			}),
+		);
+		expect(args[args.indexOf("-maxrate") + 1]).toBe("4500k");
+		expect(args[args.indexOf("-g") + 1]).toBe("60");
 	});
 });
 
@@ -879,7 +917,7 @@ describe("edit re-encode args", () => {
 			"-profile:v",
 			"high",
 			"-g",
-			"250",
+			"60",
 			"-pix_fmt",
 			"yuv420p",
 			"-enc_time_base:v",
