@@ -7,6 +7,7 @@ pub mod caption_words;
 mod config_write_tests;
 mod configuration;
 pub mod cursor;
+mod device_frames;
 pub mod disfluency;
 pub mod input_sounds;
 pub mod keyboard;
@@ -27,6 +28,7 @@ pub use caption_words::{
 };
 pub use configuration::*;
 pub use cursor::*;
+pub use device_frames::*;
 pub use keyboard::*;
 pub use late_audio::{late_audio_trim_limits, migrate_late_audio_alignment};
 pub use meta::*;

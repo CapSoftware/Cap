@@ -313,6 +313,9 @@ pub enum FrameStyle {
     Browser,
     /// A MacBook mockup: black bezel, aluminum body and deck.
     Macbook,
+    /// A phone or tablet drawn around a device recording; the model and
+    /// finish come from [`FrameConfiguration::device`].
+    Device,
 }
 
 #[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -332,6 +335,8 @@ pub struct FrameConfiguration {
     pub url: String,
     /// Text shown in the macOS window style's title bar.
     pub title: String,
+    /// Model and finish for the device style.
+    pub device: crate::DeviceFrameConfiguration,
 }
 
 impl Default for FrameConfiguration {
@@ -341,6 +346,7 @@ impl Default for FrameConfiguration {
             theme: FrameTheme::default(),
             url: "Cap.so".to_string(),
             title: String::new(),
+            device: Default::default(),
         }
     }
 }
