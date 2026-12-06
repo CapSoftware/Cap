@@ -44,7 +44,7 @@
     <string name="cuts_find_pauses">Find pauses</string>
     <string name="cuts_ums_and_silences">ums and silences</string>
     <string name="cuts_shorter">shorter</string>
-    <string name="cuts_footer">Switch one off to keep it. Nothing is cut until you export.</string>
+    <string name="cuts_footer">Switch one off to keep it. Nothing is cut until you tap Done.</string>
     <string name="cuts_play">Play the cut at %1$s</string>
     <string name="cuts_remove_silence">Remove the silence at %1$s</string>
     <string name="cuts_remove_filler">Remove the %2$s at %1$s</string>
