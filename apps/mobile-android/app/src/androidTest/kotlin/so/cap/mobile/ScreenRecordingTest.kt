@@ -59,6 +59,7 @@ import so.cap.mobile.services.ScreenRecordingStops
 
 @RunWith(AndroidJUnit4::class)
 class ScreenRecordingTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()

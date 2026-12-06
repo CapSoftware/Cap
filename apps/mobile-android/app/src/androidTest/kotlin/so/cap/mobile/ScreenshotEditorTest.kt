@@ -51,6 +51,7 @@ import so.cap.mobile.features.screenshot.ScreenshotImages
 
 @RunWith(AndroidJUnit4::class)
 class ScreenshotEditorTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     @Test

@@ -12,12 +12,15 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.features.studio.findZooms
 
 @RunWith(AndroidJUnit4::class)
 class ZoomAnalyzerTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private val video =
         File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "typing.mp4")
 
