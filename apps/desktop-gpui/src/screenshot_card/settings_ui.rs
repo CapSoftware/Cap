@@ -264,7 +264,7 @@ impl SettingsWindow {
         }
         let section = self.section(
             tr::screenshot_card::after_capture::title(),
-            Some(tr::screenshot_card::after_capture::description()),
+            None,
             None,
             vec![self.rows(rows).into_any_element()],
         );
