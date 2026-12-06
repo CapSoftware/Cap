@@ -764,10 +764,6 @@ fn run_image_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
     tracing::info!(path = %project_path.display(), "image import complete");
 }
 
-/// An image's screenshot bundle under `<app data>/screenshots`, named after
-/// `source_path` the way an import names it. Used for images opened from
-/// outside Cap, which are decoded before they get here; a bundle that could
-/// not be written whole is removed.
 pub(crate) fn write_image_bundle(
     source_path: &Path,
     image: image::RgbaImage,
@@ -777,10 +773,30 @@ pub(crate) fn write_image_bundle(
     let bundle_name = format!("{}.cap", sanitize_filename(&project_name.replace(':', ".")));
     std::fs::create_dir_all(&screenshots_dir)
         .map_err(|error| format!("Failed to create screenshots directory: {error}"))?;
-    let project_path = screenshots_dir.join(cap_utils::ensure_unique_filename(
-        &bundle_name,
-        &screenshots_dir,
-    )?);
+    // Two opens of same-named files can pick the same free name at once; the
+    // folder is claimed with an exclusive create so each writes, and on
+    // failure removes, only its own.
+    let mut claimed = None;
+    for _ in 0..16 {
+        let candidate = screenshots_dir.join(cap_utils::ensure_unique_filename(
+            &bundle_name,
+            &screenshots_dir,
+        )?);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                claimed = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Failed to create screenshot project directory: {error}"
+                ));
+            }
+        }
+    }
+    let project_path =
+        claimed.ok_or_else(|| "Failed to find a free name for the screenshot".to_string())?;
     let (width, height) = image.dimensions();
     let written =
         write_screenshot_files(&project_path, &project_name, width, height, image.as_raw());
@@ -792,8 +808,6 @@ pub(crate) fn write_image_bundle(
     Ok(project_path)
 }
 
-/// The bundle's files: the PNG, the meta `list_screenshots` scans for, and
-/// the project config.
 fn write_screenshot_files(
     project_path: &Path,
     project_name: &str,

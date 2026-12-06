@@ -304,7 +304,6 @@ enum QueuedAction {
     /// A file Cap was asked to open (Finder, Open Recent, the Dock icon,
     /// `open -a`): the user's own choice, never a command from another app.
     FileOpen(DeepLinkAction),
-    /// An image Cap was asked to open the same way: it opens in the editor.
     ImageOpen(PathBuf),
     Screenshot(ScreenshotUrlAction),
     Command(crate::url_commands::Command),
@@ -329,7 +328,6 @@ impl QueuedAction {
         }
     }
 
-    /// Screenshot actions wait until the screenshot entries are registered.
     fn needs_screenshot_entries(&self) -> bool {
         matches!(
             self,
@@ -1131,9 +1129,6 @@ mod tests {
         }
     }
 
-    /// A bare name keeps its own parser; the same name with parameters, a
-    /// newer name and `settings` are commands, gated with the command as
-    /// the prompt shows it. Bad parameters drop the link.
     #[test]
     fn commands_with_parameters_are_gated_and_bare_names_unchanged() {
         let bare = Url::parse("cap-desktop://screenshot/area").unwrap();
@@ -1171,8 +1166,6 @@ mod tests {
         }
     }
 
-    /// An image opened with Cap goes to the editor through the safe image
-    /// path, never the `.cap` project path, and is the person's own choice.
     #[test]
     fn image_files_open_as_images() {
         let root = if cfg!(windows) {

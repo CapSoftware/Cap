@@ -69,16 +69,12 @@ pub enum Kind {
     },
     /// The display a screenshot was waiting on was unplugged.
     DisplayDisconnected,
-    /// Another app used Cap through a `cap-desktop://` link.
     Link(LinkNotice),
 }
 
-/// What another app did through a link, said once it is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkNotice {
-    /// A screenshot a link started was taken.
     Screenshot,
-    /// A link opened an image file into Cap.
     Image,
 }
 
@@ -484,7 +480,6 @@ impl Toast {
             .child(label)
     }
 
-    /// Settings › General, where "Allow other apps to control Cap" is.
     fn link_settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.button("link-notice-settings", tr::url_api::notice::settings())
             .on_click(cx.listener(|this, _, _, cx| {
