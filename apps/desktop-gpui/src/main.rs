@@ -95,6 +95,7 @@ mod menus;
 mod mode_select_window;
 #[allow(dead_code, reason = "shared by the screenshot features as they adopt it")]
 mod motion;
+mod notch_crop;
 mod notifications;
 mod onboarding_audio;
 mod onboarding_doodles;
@@ -383,6 +384,7 @@ fn capture_startup(cx: &mut gpui::App) {
     crate::capture_overlay::seed_defaults();
     screenshot_output::migrate_settings();
     window_shot::seed_existing_users();
+    notch_crop::seed_existing_users();
     screenshot_entry::migrate_stored_shortcuts();
     desktop_icons::init(cx);
     screenshot_wiring::init(cx);

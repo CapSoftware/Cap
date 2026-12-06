@@ -9,6 +9,7 @@ use crate::{
     capture_wallpaper::{self, Kind, Source},
     desktop_icons,
     i18n::tr,
+    notch_crop,
     settings_window::{Page, SettingsWindow},
     store, ui,
     window_shot::{self, Background},
@@ -18,6 +19,7 @@ pub struct CaptureOutputState {
     window: window_shot::Settings,
     wallpaper: capture_wallpaper::Settings,
     hide_while_capturing: bool,
+    crop_notch: bool,
     padding_track: ui::SliderTrack,
     padding_draft: Option<u32>,
     wallpaper_anchor: Option<ScrollAnchor>,
@@ -30,6 +32,7 @@ impl Default for CaptureOutputState {
             window: window_shot::Settings::default(),
             wallpaper: capture_wallpaper::Settings::default(),
             hide_while_capturing: false,
+            crop_notch: false,
             padding_track: Default::default(),
             padding_draft: None,
             wallpaper_anchor: None,
@@ -44,6 +47,7 @@ impl CaptureOutputState {
             window: window_shot::Settings::load(),
             wallpaper: capture_wallpaper::Settings::load(),
             hide_while_capturing: desktop_icons::hide_while_capturing(),
+            crop_notch: notch_crop::enabled(),
             wallpaper_anchor: Some(ScrollAnchor::for_handle(page_scroll.clone())),
             ..Self::default()
         }
@@ -172,6 +176,29 @@ impl SettingsWindow {
         ))
     }
 
+    /// Display screenshots leave out the strip beside a camera notch.
+    fn notch_crop_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !notch_crop::SUPPORTED {
+            return None;
+        }
+        let toggle = self.toggle(
+            "crop-notch-band",
+            tr::screenshot_output::notch_crop::label(),
+            self.capture_output.crop_notch,
+            cx,
+            |this, cx| {
+                let crop = !this.capture_output.crop_notch;
+                this.capture_output.crop_notch = crop;
+                this.write(notch_crop::KEY, Value::from(crop), cx);
+            },
+        );
+        Some(self.setting_row(
+            tr::screenshot_output::notch_crop::label(),
+            Some(tr::screenshot_output::notch_crop::description()),
+            toggle.into_any_element(),
+        ))
+    }
+
     fn wallpaper_kind_label(kind: Kind) -> &'static str {
         match kind {
             Kind::Desktop => tr::capture_output::desktop(),
@@ -276,6 +303,7 @@ impl SettingsWindow {
             background.into_any_element(),
         );
         let desktop_icons = self.desktop_icons_row(cx);
+        let notch_crop = self.notch_crop_row(cx);
         self.section(
             tr::capture_output::window_title(),
             None,
@@ -299,6 +327,7 @@ impl SettingsWindow {
             ]
             .into_iter()
             .chain(desktop_icons.map(|row| self.rows(vec![row]).into_any_element()))
+            .chain(notch_crop.map(|row| self.rows(vec![row]).into_any_element()))
             .collect(),
         )
     }

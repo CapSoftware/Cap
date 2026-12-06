@@ -217,6 +217,34 @@ pub fn template_stem(settings: &OutputSettings, info: &CaptureInfo) -> String {
         .to_string()
 }
 
+/// The name a capture's image carries when it is dragged out of Cap (the
+/// card, Recent Captures, a pin): the name Save would write, from the File
+/// name template or the name typed for it, with `extension` for the image
+/// the drag hands over. Blocking: reads the settings and the capture's info.
+pub fn drag_out_file_name(bundle: &Path, extension: &str) -> String {
+    let settings = OutputSettings::load();
+    let info = CaptureInfo::load(bundle);
+    drag_out_name(&settings, &info, extension, &naming::random_characters())
+}
+
+fn drag_out_name(
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    extension: &str,
+    random: &str,
+) -> String {
+    let named = file_name(settings, info, settings.increment_next, random);
+    let stem = named
+        .strip_suffix(&format!(".{}", settings.file_format.extension()))
+        .unwrap_or(&named);
+    let stem = if stem.trim().is_empty() {
+        "Screenshot"
+    } else {
+        stem
+    };
+    format!("{stem}.{extension}")
+}
+
 pub fn preview_stem(settings: &OutputSettings) -> String {
     let info = CaptureInfo {
         captured_at: Some(Local::now().fixed_offset().to_rfc3339()),
@@ -1085,6 +1113,33 @@ mod tests {
             ..OutputSettings::default()
         };
         assert!(leaves_pixels_alone(&scale_only, &at_1x));
+    }
+
+    /// A drag out carries the name Save writes, never the window title or
+    /// display unless the template asks for them, with the dragged image's
+    /// own extension.
+    #[test]
+    fn a_drag_out_is_named_like_a_save() {
+        let settings = OutputSettings {
+            file_name_template: "Cap %y-%m-%d at %H.%M.%S".into(),
+            file_format: FileFormat::Jpeg,
+            retina_suffix: true,
+            ..OutputSettings::default()
+        };
+        let saved = file_name(&settings, &info(), settings.increment_next, "a1B2c3");
+        let dragged = drag_out_name(&settings, &info(), "png", "a1B2c3");
+        assert_eq!(saved.strip_suffix(".jpg"), dragged.strip_suffix(".png"));
+        assert!(dragged.ends_with("@2x.png"), "{dragged}");
+        assert!(!dragged.contains("Inbox"), "{dragged}");
+
+        let typed = CaptureInfo {
+            name: Some("Invoice".into()),
+            ..info()
+        };
+        assert_eq!(
+            drag_out_name(&settings, &typed, "png", "a1B2c3"),
+            "Invoice@2x.png"
+        );
     }
 
     #[test]

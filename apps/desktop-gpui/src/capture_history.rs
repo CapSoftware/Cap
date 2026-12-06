@@ -863,18 +863,6 @@ pub fn band_frame(display: Frame) -> Frame {
     }
 }
 
-/// What a drag out of the band is named: the name Save gives the capture.
-fn drag_name(pretty_name: &str) -> String {
-    crate::editor_export::export_file_name(
-        if pretty_name.trim().is_empty() {
-            "Screenshot"
-        } else {
-            pretty_name
-        },
-        "png",
-    )
-}
-
 /// Where named drag copies live; each is kept long enough for a drop.
 fn drag_dir() -> PathBuf {
     std::env::temp_dir().join("cap-recent-drag")
@@ -915,14 +903,24 @@ fn drag_key(file: &Path) -> DragKey {
 /// under the capture's own name, like a card's, not the library's
 /// `original.png` or `edited.png`. Blocking: copies the image.
 fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
-    let file = item.file()?;
-    let bundle_key = item
-        .bundle
+    named_drag_copy(&item.bundle, &item.file()?)
+}
+
+/// `file` of the capture at `bundle`, copied under the name Save would give
+/// it, for a drag out of Recent Captures or a pin. Blocking: copies the image.
+pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
+    let bundle_key = bundle
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let dir = drag_dir().join(bundle_key);
-    let named = dir.join(drag_name(&item.name));
+    let extension = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("png");
+    let named = dir.join(crate::screenshot_output::drag_out_file_name(
+        bundle, extension,
+    ));
     // Each writer copies to its own file and renames it into place, so the
     // named path only ever holds a whole image, even when a drag and the
     // background copy race.
@@ -930,7 +928,7 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
     let writer = WRITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
     let copied = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::copy(&file, &part))
+        .and_then(|_| std::fs::copy(file, &part))
         .and_then(|_| std::fs::rename(&part, &named));
     if copied.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -3613,7 +3611,14 @@ mod tests {
         let file = make_drag_copy(&shot).unwrap();
         assert_eq!(
             file.file_name().unwrap().to_string_lossy(),
-            drag_name("Mi TV (Area) 2026-12-04 11.28 PM")
+            crate::screenshot_output::drag_out_file_name(&shot.bundle, "png")
+        );
+        assert!(
+            !file
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("Mi TV")
         );
         assert_ne!(file.file_name().unwrap(), "edited.png");
         assert_eq!(std::fs::read(&file).unwrap(), b"edited");
