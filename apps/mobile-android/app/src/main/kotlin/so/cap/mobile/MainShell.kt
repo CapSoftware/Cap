@@ -371,6 +371,7 @@ fun MainShell(
                                 onSignOut = onSignOut,
                                 onClose = { tab = AppTab.Caps },
                                 onOpenFolders = {
+                                    capsStack.removeAll { it != Route.Caps }
                                     session.beginFolder()
                                     tab = AppTab.Caps
                                 },
