@@ -57,6 +57,7 @@ pub mod linux_gpu;
 mod managed_segment;
 mod mask;
 pub mod notch_shape;
+mod nv12_preview;
 mod overlay_layers;
 mod project_recordings;
 mod readiness;
@@ -5463,7 +5464,8 @@ impl ProjectUniforms {
                         border_enabled: if decorated && border_on { 1.0 } else { 0.0 },
                         border_width: project.background.border.as_ref().map_or(5.0, |b| b.width),
                         preserve_source_alpha: 1.0,
-                        _padding1: [0.0; 3],
+                        _padding1: 0.0,
+                        source_size: [0.0; 2],
                         border_color,
                         corner_radii: [1.0; 4],
                         // Chrome is decoration, not video: never graded.
@@ -5533,7 +5535,8 @@ impl ProjectUniforms {
                                 * takeover_accessory_fade,
                             border_enabled: 0.0,
                             border_width: 0.0,
-                            _padding1: [0.0; 3],
+                            _padding1: 0.0,
+                            source_size: [0.0; 2],
                             border_color: [0.0; 4],
                             frame_size: [1.0, 1.0],
                             crop_bounds: [0.0, 0.0, 1.0, 1.0],
@@ -5597,7 +5600,8 @@ impl ProjectUniforms {
                     } else {
                         0.0
                     },
-                    _padding1: [0.0; 3],
+                    _padding1: 0.0,
+                    source_size: [0.0; 2],
                     border_color,
                     corner_radii: display_corner_radii,
                     color_adjust_a: screen_color_grade.color_adjust_a,
@@ -5839,7 +5843,8 @@ impl ProjectUniforms {
                     border_enabled: 0.0,
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
-                    _padding1: [0.0; 3],
+                    _padding1: 0.0,
+                    source_size: [0.0; 2],
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,
@@ -5967,7 +5972,8 @@ impl ProjectUniforms {
                     border_enabled: 0.0,
                     border_width: 0.0,
                     preserve_source_alpha: 0.0,
-                    _padding1: [0.0; 3],
+                    _padding1: 0.0,
+                    source_size: [0.0; 2],
                     border_color: [0.0, 0.0, 0.0, 0.0],
                     corner_radii: [1.0; 4],
                     color_adjust_a: camera_color_grade.color_adjust_a,
@@ -9477,6 +9483,11 @@ impl RendererLayers {
                         shared_yuv_pipelines.clone(),
                         shared_composite_pipeline.clone(),
                         prefer_cpu_conversion,
+                        matches!(
+                            composite_pipelines,
+                            CompositePipelines::Editor(adapter)
+                                if !composite_frame::editor_plain_pipeline_enabled(adapter)
+                        ),
                     )
                 }),
                 click_ripple: join_layer(click_ripple),

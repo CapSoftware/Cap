@@ -19,8 +19,7 @@ struct Uniforms {
     border_width: f32,
     preserve_source_alpha: f32,
     _padding1a: f32,
-    _padding1b: f32,
-    _padding1c: f32,
+    source_size: vec2<f32>,
     border_color: vec4<f32>,
     // Per-corner multipliers on rounding_px: (tl, tr, bl, br). All 1s keeps
     // the uniform rounding; the display squares its top corners against
@@ -489,7 +488,7 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let crop_size = crop_bounds_uv.zw - crop_bounds_uv.xy;
         var cropped_uv = sample_uv * crop_size + crop_bounds_uv.xy;
 
-        let texel_offset = 1.0 / uniforms.frame_size;
+        let texel_offset = 1.0 / max(uniforms.frame_size, uniforms.source_size);
         let safe_min = crop_bounds_uv.xy + texel_offset;
         let safe_max = crop_bounds_uv.zw - texel_offset;
         cropped_uv = clamp(cropped_uv, safe_min, safe_max);
