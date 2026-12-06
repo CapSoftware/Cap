@@ -1,0 +1,49 @@
+name: Probe CI case
+on:
+  push:
+    branches: [ci/probe-ci-case]
+jobs:
+  measure:
+    name: measure (${{ matrix.runner }}, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: blacksmith-6vcpu-macos-15, shard: 1, triple: aarch64-apple-darwin, loop: 10, rounds: 0, batch: "0" }
+          - { runner: blacksmith-6vcpu-macos-15, shard: 2, triple: aarch64-apple-darwin, loop: 10, rounds: 0, batch: "0" }
+          - { runner: blacksmith-6vcpu-macos-15, shard: 3, triple: aarch64-apple-darwin, loop: 10, rounds: 0, batch: "0" }
+          - { runner: blacksmith-6vcpu-macos-15, shard: 4, triple: aarch64-apple-darwin, loop: 10, rounds: 0, batch: "0" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.triple }}
+          prefix-key: v1-rust-sync
+          save-cache: false
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.triple }}
+        run: node scripts/setup.js
+      - name: Add FFmpeg DLLs to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
+      - name: Measure
+        shell: bash
+        run: bash probe/dmeasure19.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/probe" "$RUNNER_TEMP/out" "${{ matrix.runner }}-${{ matrix.shard }}" ${{ matrix.loop }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tapwidths-${{ matrix.runner }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out/*.log
+          retention-days: 3
