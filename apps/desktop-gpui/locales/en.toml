@@ -5479,6 +5479,6 @@ pending = "Approve Cap's screenshot shortcuts when your desktop asks."
 ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
 unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."
 
-[notch_crop]
+[screenshot_output.notch_crop]
 label = "Leave out the notch strip"
 description = "Display screenshots of an app in full screen skip the black strip beside the camera notch."

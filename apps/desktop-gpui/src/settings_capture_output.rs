@@ -183,7 +183,7 @@ impl SettingsWindow {
         }
         let toggle = self.toggle(
             "crop-notch-band",
-            tr::notch_crop::label(),
+            tr::screenshot_output::notch_crop::label(),
             self.capture_output.crop_notch,
             cx,
             |this, cx| {
@@ -193,8 +193,8 @@ impl SettingsWindow {
             },
         );
         Some(self.setting_row(
-            tr::notch_crop::label(),
-            Some(tr::notch_crop::description()),
+            tr::screenshot_output::notch_crop::label(),
+            Some(tr::screenshot_output::notch_crop::description()),
             toggle.into_any_element(),
         ))
     }

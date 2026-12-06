@@ -5477,6 +5477,6 @@ pending = "Bestätigen Sie die Bildschirmfoto-Kürzel von Cap, wenn Ihr Desktop 
 ready = "Bildschirmfoto-Kürzel funktionieren in jeder App. Ändern Sie sie in den Tastatureinstellungen Ihres Desktops."
 unavailable = "Dieser Desktop erlaubt Apps keine globalen Kürzel, daher funktionieren Bildschirmfoto-Kürzel eventuell nicht in jeder App."
 
-[notch_crop]
+[screenshot_output.notch_crop]
 label = "Notch-Streifen weglassen"
 description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den schwarzen Streifen neben der Kamera-Notch weg."
