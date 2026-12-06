@@ -1065,9 +1065,8 @@ private fun Controls(
         }
         when {
             captureMode == CaptureMode.STUDIO -> studio.onToggleMicrophone()
-            screenMode ->
+            screenMode || cameraMode ->
                 if (model.hasMicrophone) model.toggleScreenMicrophone() else askForMicrophone()
-            cameraMode && !model.hasMicrophone -> askForMicrophone()
         }
     }
     val camera: () -> Unit = {
