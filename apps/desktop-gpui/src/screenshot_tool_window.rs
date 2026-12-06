@@ -278,7 +278,9 @@ impl ScreenshotToolWindow {
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = false;
         let closed = std::mem::take(&mut self.closed);
-        let open_at_login = crate::login_item::take_choice();
+        // Read, not taken: the box stays as ticked while the ⇧⌘5 question is
+        // up, and closing the card clears it.
+        let open_at_login = crate::login_item::peek_choice();
         if !self.assigns {
             self.close(window, cx);
             drop(closed);

@@ -56,6 +56,10 @@ pub fn set_choice(on: bool) {
     }
 }
 
+pub fn peek_choice() -> Option<bool> {
+    CHOICE.lock().ok().and_then(|choice| *choice)
+}
+
 pub fn take_choice() -> Option<bool> {
     CHOICE.lock().ok().and_then(|mut choice| choice.take())
 }
@@ -466,6 +470,8 @@ mod tests {
         set_choice(true);
         show_choice();
         assert!(choice(), "showing the box again keeps a tick");
+        assert_eq!(peek_choice(), Some(true));
+        assert!(choice(), "peeking leaves the tick on the card");
         assert_eq!(take_choice(), Some(true));
         assert_eq!(take_choice(), None);
         assert!(!choice());
