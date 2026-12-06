@@ -14,8 +14,10 @@ import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 
 import { retireDesktopRecordingJobForOutputReplacement } from "@/lib/desktop-recording-jobs";
+import { createDesktopReuploadKey } from "@/lib/desktop-reupload-token";
 import { MESSENGER_ADMIN_EMAIL } from "@/lib/messenger/constants";
 import { runPromise } from "@/lib/server";
+import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/lib/upload-cache-control";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
 async function requireAdmin() {
@@ -42,29 +44,40 @@ export async function getVideoReplaceUploadUrl(videoId: string) {
 	await requireAdmin();
 	const video = await getVideoOrThrow(videoId);
 
-	const fileKey = `${video.ownerId}/${video.id}/result.mp4`;
+	const fileKey = createDesktopReuploadKey(video);
 
 	const [bucket] = await Storage.getAccessForVideo(decodeStorageVideo(video), {
 		resolvePublishedOutput: false,
 	}).pipe(runPromise);
 	const presignedPostData = await bucket
 		.getPresignedPostUrl(fileKey, {
-			Fields: { "Content-Type": "video/mp4" },
+			Fields: {
+				"Content-Type": "video/mp4",
+				"Cache-Control": FINISHED_UPLOAD_CACHE_CONTROL,
+			},
 			Expires: 1800,
 		})
 		.pipe(runPromise);
 
-	return { presignedPostData };
+	return { fileKey, presignedPostData };
 }
 
-export async function invalidateVideoCache(videoId: string) {
+export async function invalidateVideoCache(videoId: string, outputKey: string) {
 	await requireAdmin();
 	const video = await getVideoOrThrow(videoId);
-	const fileKey = `${video.ownerId}/${video.id}/result.mp4`;
+	const outputPrefix = `${video.ownerId}/${video.id}/.recording/outputs/reupload-`;
+	if (
+		!outputKey.startsWith(outputPrefix) ||
+		!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/result\.mp4$/.test(
+			outputKey.slice(outputPrefix.length),
+		)
+	) {
+		throw new Error("Invalid replacement recording key");
+	}
 	const [bucket] = await Storage.getAccessForVideo(decodeStorageVideo(video), {
 		resolvePublishedOutput: false,
 	}).pipe(runPromise);
-	const head = await bucket.headObject(fileKey).pipe(runPromise);
+	const head = await bucket.headObject(outputKey).pipe(runPromise);
 	if (!head.ETag || !head.ContentLength || head.ContentLength <= 0) {
 		throw new Error("Replacement recording has not finished uploading");
 	}
@@ -94,8 +107,8 @@ export async function invalidateVideoCache(videoId: string) {
 				metadata,
 				source:
 					lockedVideo.source.type === "webMP4"
-						? { type: "webMP4" }
-						: { type: "desktopMP4" },
+						? { type: "webMP4", outputKey }
+						: { type: "desktopMP4", outputKey },
 			})
 			.where(eq(videos.id, video.id));
 		await tx.delete(videoUploads).where(eq(videoUploads.videoId, video.id));
@@ -124,7 +137,7 @@ export async function invalidateVideoCache(videoId: string) {
 				CallerReference: `${Date.now()}`,
 				Paths: {
 					Quantity: 1,
-					Items: [`/${fileKey}`],
+					Items: [`/${video.ownerId}/${video.id}/*`],
 				},
 			},
 		}),

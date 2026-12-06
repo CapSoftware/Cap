@@ -43,6 +43,7 @@ import type { GoogleDriveIntegrationConfig } from "./StorageRepo.ts";
 import { StorageRepo } from "./StorageRepo.ts";
 
 type UploadTargetInput = {
+	cacheControl?: string;
 	contentType: string;
 	contentLength?: number;
 	fields?: Record<string, string>;
@@ -52,6 +53,7 @@ type UploadTargetInput = {
 };
 
 type StorageObjectHead = RecordingObjectHead & {
+	CacheControl?: string;
 	ContentLength?: number;
 	ContentType?: string;
 	Metadata?: Record<string, string | undefined>;
@@ -124,11 +126,13 @@ const toS3UploadTarget = (data: {
 const toPutUploadTarget = (
 	url: string,
 	contentType: string,
+	cacheControl?: string,
 ): StorageDomain.UploadTarget => ({
 	type: "put",
 	url,
 	headers: {
 		"Content-Type": contentType,
+		...(cacheControl ? { "Cache-Control": cacheControl } : {}),
 	},
 });
 
@@ -486,6 +490,7 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 		mapStorageError(s3.headObject(key)).pipe(
 			Effect.map(
 				(result): StorageObjectHead => ({
+					CacheControl: result.CacheControl,
 					ContentLength: result.ContentLength,
 					ContentType: result.ContentType,
 					Metadata: result.Metadata,
@@ -542,25 +547,37 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 	createUploadTarget: (key: string, input: UploadTargetInput) =>
 		Effect.gen(function* () {
 			if (input.method === "put") {
+				const signableHeaders = input.unsignedContentType
+					? undefined
+					: new Set([
+							"content-type",
+							...(input.cacheControl ? ["cache-control"] : []),
+						]);
 				const url = yield* s3
 					.getPresignedPutUrl(
 						key,
-						{ ContentType: input.contentType },
+						{
+							ContentType: input.contentType,
+							...(input.cacheControl && !input.unsignedContentType
+								? { CacheControl: input.cacheControl }
+								: {}),
+						},
 						{
 							expiresIn: 1800,
-							...(input.unsignedContentType
-								? {}
-								: { signableHeaders: new Set(["content-type"]) }),
+							...(signableHeaders ? { signableHeaders } : {}),
 						},
 					)
 					.pipe(mapStorageError);
-				return toPutUploadTarget(url, input.contentType);
+				return toPutUploadTarget(url, input.contentType, input.cacheControl);
 			}
 
 			const data = yield* s3
 				.getPresignedPostUrl(key, {
 					Fields: {
 						"Content-Type": input.contentType,
+						...(input.cacheControl
+							? { "Cache-Control": input.cacheControl }
+							: {}),
 						...(input.fields ?? {}),
 					},
 					Expires: 1800,

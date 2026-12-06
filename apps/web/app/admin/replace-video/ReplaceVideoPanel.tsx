@@ -66,13 +66,14 @@ export function ReplaceVideoPanel() {
 			setStatus({ type: "uploading", progress: 0 });
 
 			try {
-				const { presignedPostData } = await getVideoReplaceUploadUrl(trimmedId);
+				const { fileKey, presignedPostData } =
+					await getVideoReplaceUploadUrl(trimmedId);
 
 				await uploadWithPresignedPost(presignedPostData, file, (progress) => {
 					setStatus({ type: "uploading", progress });
 				});
 
-				await invalidateVideoCache(trimmedId);
+				await invalidateVideoCache(trimmedId, fileKey);
 				setStatus({ type: "success" });
 			} catch (err) {
 				setStatus({

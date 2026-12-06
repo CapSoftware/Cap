@@ -692,12 +692,12 @@ trait SegmentTransport: Send + Sync {
         video_id: &str,
         start: u32,
         count: u32,
-    ) -> impl Future<Output = Result<HashMap<String, String>, String>> + Send;
+    ) -> impl Future<Output = Result<HashMap<String, SignedUploadTarget>, String>> + Send;
     fn segment(
         &self,
         video_id: String,
         event: SegmentCompletedEvent,
-        signed_urls: Arc<Mutex<HashMap<String, String>>>,
+        signed_urls: Arc<Mutex<HashMap<String, SignedUploadTarget>>>,
         cancel: Arc<AtomicBool>,
     ) -> impl Future<Output = Result<SegmentCompletedEvent, SegmentUploadError>> + Send;
     fn manifest(
@@ -791,27 +791,21 @@ impl SegmentTransport for LiveSegmentTransport {
         video_id: &str,
         start: u32,
         count: u32,
-    ) -> Result<HashMap<String, String>, String> {
+    ) -> Result<HashMap<String, SignedUploadTarget>, String> {
         let signed_at = tokio::time::Instant::now();
-        let mut urls = prefetch_segment_urls(video_id, start, count)
+        let mut targets = prefetch_segment_urls(video_id, start, count)
             .await
             .map_err(|error| error.to_string())?;
-        if let Some(url) = urls.remove(MANIFEST_SUBPATH) {
-            self.keep_manifest_target(ReusableUploadTarget::new(
-                SignedUploadTarget {
-                    url,
-                    headers: HashMap::new(),
-                },
-                signed_at,
-            ));
+        if let Some(target) = targets.remove(MANIFEST_SUBPATH) {
+            self.keep_manifest_target(ReusableUploadTarget::new(target, signed_at));
         }
-        Ok(urls)
+        Ok(targets)
     }
     async fn segment(
         &self,
         video_id: String,
         event: SegmentCompletedEvent,
-        signed_urls: Arc<Mutex<HashMap<String, String>>>,
+        signed_urls: Arc<Mutex<HashMap<String, SignedUploadTarget>>>,
         cancel: Arc<AtomicBool>,
     ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
         upload_segment_with_retry(video_id, event, signed_urls, cancel).await
@@ -1084,16 +1078,59 @@ fn prefetched_segment_paths(start: u32, count: u32) -> Vec<String> {
     subpaths
 }
 
+#[derive(Deserialize)]
+struct BatchUploadTarget {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    url: String,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct BatchUploadResponse {
+    #[serde(default)]
+    uploads: HashMap<String, BatchUploadTarget>,
+    #[serde(default)]
+    urls: HashMap<String, String>,
+}
+
+// Current servers return full PUT targets under `uploads`, including headers such as
+// Cache-Control that must accompany the PUT. Older servers only return bare `urls`.
+fn batch_upload_targets(batch: BatchUploadResponse) -> HashMap<String, SignedUploadTarget> {
+    let mut targets: HashMap<String, SignedUploadTarget> = batch
+        .urls
+        .into_iter()
+        .map(|(subpath, url)| {
+            (
+                subpath,
+                SignedUploadTarget {
+                    url,
+                    headers: HashMap::new(),
+                },
+            )
+        })
+        .collect();
+    for (subpath, upload) in batch.uploads {
+        if upload.kind.as_deref() == Some("s3Post") {
+            continue;
+        }
+        targets.insert(
+            subpath,
+            SignedUploadTarget {
+                url: upload.url,
+                headers: upload.headers,
+            },
+        );
+    }
+    targets
+}
+
 async fn prefetch_segment_urls(
     video_id: &str,
     start: u32,
     count: u32,
-) -> Result<HashMap<String, String>, AuthApiError> {
-    #[derive(Deserialize)]
-    struct BatchResponse {
-        urls: HashMap<String, String>,
-    }
-
+) -> Result<HashMap<String, SignedUploadTarget>, AuthApiError> {
     let response = auth::authed_request(
         reqwest::Method::POST,
         "/api/upload/signed/batch",
@@ -1114,21 +1151,21 @@ async fn prefetch_segment_urls(
         )));
     }
     response
-        .json::<BatchResponse>()
+        .json::<BatchUploadResponse>()
         .await
-        .map(|batch| batch.urls)
+        .map(batch_upload_targets)
         .map_err(|error| AuthApiError::Other(format!("api/upload_signed_batch/response: {error}")))
 }
 
 async fn upload_segment_with_retry(
     video_id: String,
     event: SegmentCompletedEvent,
-    signed_urls: Arc<Mutex<HashMap<String, String>>>,
+    signed_urls: Arc<Mutex<HashMap<String, SignedUploadTarget>>>,
     cancel: Arc<AtomicBool>,
 ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
     let subpath = segment_subpath(&event);
     let bytes = read_completed_segment(&event, &subpath, &cancel).await?;
-    let mut cached_url = signed_urls
+    let mut cached_target = signed_urls
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(&subpath);
@@ -1141,17 +1178,8 @@ async fn upload_segment_with_retry(
             segment_retry_delay(&cancel, Duration::from_millis(250u64 << attempt)).await?;
         }
 
-        let result = if let Some(url) = cached_url.take() {
-            upload_signed_bytes_inner(
-                SignedUploadTarget {
-                    url,
-                    headers: HashMap::new(),
-                },
-                &subpath,
-                bytes.clone(),
-                Some(&cancel),
-            )
-            .await
+        let result = if let Some(target) = cached_target.take() {
+            upload_signed_bytes_inner(target, &subpath, bytes.clone(), Some(&cancel)).await
         } else {
             presigned_put_bytes_inner(&video_id, &subpath, bytes.clone(), Some(&cancel)).await
         };
@@ -3191,6 +3219,68 @@ mod tests {
     }
 
     #[test]
+    fn batch_upload_targets_send_server_headers_and_fall_back_to_urls() {
+        let current: BatchUploadResponse = serde_json::from_value(json!({
+            "uploads": {
+                "segments/video/segment_001.m4s": {
+                    "type": "put",
+                    "url": "https://s3.test/new-segment",
+                    "headers": {
+                        "Content-Type": "video/mp4",
+                        "Cache-Control": "public, max-age=31536000, immutable"
+                    }
+                },
+                "segments/manifest.json": {
+                    "type": "put",
+                    "url": "https://s3.test/new-manifest",
+                    "headers": { "Content-Type": "application/json" }
+                }
+            },
+            "urls": {
+                "segments/video/segment_001.m4s": "https://s3.test/new-segment",
+                "segments/manifest.json": "https://s3.test/new-manifest",
+                "segments/audio/segment_001.m4s": "https://s3.test/legacy-only"
+            }
+        }))
+        .unwrap();
+        let mut targets = batch_upload_targets(current);
+        assert_eq!(targets.len(), 3);
+
+        let segment = targets.remove("segments/video/segment_001.m4s").unwrap();
+        assert_eq!(segment.url, "https://s3.test/new-segment");
+        let request = signed_upload_request(
+            &reqwest::Client::new(),
+            segment,
+            "segments/video/segment_001.m4s",
+            vec![1, 2, 3],
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            request.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(request.headers().get_all("content-type").iter().count(), 1);
+        assert_eq!(request.headers()["content-type"], "video/mp4");
+
+        let manifest = targets.remove("segments/manifest.json").unwrap();
+        assert_eq!(manifest.headers.get("Cache-Control"), None);
+
+        let legacy_entry = targets.remove("segments/audio/segment_001.m4s").unwrap();
+        assert_eq!(legacy_entry.url, "https://s3.test/legacy-only");
+        assert!(legacy_entry.headers.is_empty());
+
+        let legacy: BatchUploadResponse = serde_json::from_value(json!({
+            "urls": { "segments/video/segment_002.m4s": "https://s3.test/old-server" }
+        }))
+        .unwrap();
+        let targets = batch_upload_targets(legacy);
+        let target = &targets["segments/video/segment_002.m4s"];
+        assert_eq!(target.url, "https://s3.test/old-server");
+        assert!(target.headers.is_empty());
+    }
+
+    #[test]
     fn signed_upload_request_preserves_drive_content_range() {
         let request = signed_upload_request(
             &reqwest::Client::new(),
@@ -3812,7 +3902,7 @@ mod tests {
             _: &str,
             _: u32,
             _: u32,
-        ) -> Result<HashMap<String, String>, String> {
+        ) -> Result<HashMap<String, SignedUploadTarget>, String> {
             let request = self.prefetch_count.fetch_add(1, Ordering::AcqRel) + 1;
             if request == self.delay_prefetch_at.load(Ordering::Acquire) {
                 self.prefetch_started.notify_one();
@@ -3824,7 +3914,7 @@ mod tests {
             &self,
             _: String,
             event: SegmentCompletedEvent,
-            _: Arc<Mutex<HashMap<String, String>>>,
+            _: Arc<Mutex<HashMap<String, SignedUploadTarget>>>,
             _: Arc<AtomicBool>,
         ) -> Result<SegmentCompletedEvent, SegmentUploadError> {
             let calls = self.segment_calls.fetch_add(1, Ordering::AcqRel) + 1;
