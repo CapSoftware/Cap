@@ -201,7 +201,7 @@ enum Commands {
     /// Inspect or validate a '.cap' project
     Project(ProjectArgs),
     /// Start a recording or list available capture targets and devices
-    Record(RecordArgs),
+    Record(Box<RecordArgs>),
     /// Capture a still screenshot of a screen or window
     Screenshot(screenshot::Screenshot),
     /// List recordings discovered in the desktop library (or a custom directory)
@@ -673,32 +673,35 @@ async fn run(cli: Cli) -> Result<(), CliFailure> {
         Commands::ExportPreview(e) => e.run().await,
         Commands::Selftest(args) => args.run(json).await,
         Commands::Project(args) => args.run(json),
-        Commands::Record(RecordArgs { command, args }) => match command {
-            Some(RecordCommands::Start(args)) => args.run(json).await,
-            Some(RecordCommands::Stop(args)) => args.run(json).await,
-            Some(RecordCommands::Status(args)) => {
-                let format = resolve_format(json, args.format);
-                finish_json(format, record::status(format))
+        Commands::Record(record) => {
+            let RecordArgs { command, args } = *record;
+            match command {
+                Some(RecordCommands::Start(args)) => args.run(json).await,
+                Some(RecordCommands::Stop(args)) => args.run(json).await,
+                Some(RecordCommands::Status(args)) => {
+                    let format = resolve_format(json, args.format);
+                    finish_json(format, record::status(format))
+                }
+                Some(RecordCommands::SessionRun(args)) => args.run().await,
+                Some(RecordCommands::Screens(args)) => {
+                    let format = resolve_format(json, args.format);
+                    finish_json(format, targets::print_screens(format))
+                }
+                Some(RecordCommands::Windows(args)) => {
+                    let format = resolve_format(json, args.format);
+                    finish_json(format, targets::print_windows(format))
+                }
+                Some(RecordCommands::Cameras(args)) => {
+                    let format = resolve_format(json, args.format);
+                    finish_json(format, targets::print_cameras(format))
+                }
+                Some(RecordCommands::Mics(args)) => {
+                    let format = resolve_format(json, args.format);
+                    finish_json(format, targets::print_mics(format))
+                }
+                None => args.run(json).await,
             }
-            Some(RecordCommands::SessionRun(args)) => args.run().await,
-            Some(RecordCommands::Screens(args)) => {
-                let format = resolve_format(json, args.format);
-                finish_json(format, targets::print_screens(format))
-            }
-            Some(RecordCommands::Windows(args)) => {
-                let format = resolve_format(json, args.format);
-                finish_json(format, targets::print_windows(format))
-            }
-            Some(RecordCommands::Cameras(args)) => {
-                let format = resolve_format(json, args.format);
-                finish_json(format, targets::print_cameras(format))
-            }
-            Some(RecordCommands::Mics(args)) => {
-                let format = resolve_format(json, args.format);
-                finish_json(format, targets::print_mics(format))
-            }
-            None => args.run(json).await,
-        },
+        }
         Commands::Screenshot(s) => s.run(json).await,
         Commands::Recordings(args) => args.run(json),
         Commands::Upload(args) => args.run(json).await,

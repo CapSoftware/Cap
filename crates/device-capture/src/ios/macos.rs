@@ -241,7 +241,7 @@ impl IosCaptureSession {
         if !screen_capture_devices_enabled() {
             return Err(IosCaptureError::NotEnabled);
         }
-        objc::ar_pool(|| {
+        {
             let device = av::CaptureDevice::with_unique_id(&ns::String::with_str(unique_id))
                 .ok_or(IosCaptureError::DeviceNotFound)?;
             let input = av::CaptureDeviceInput::with_device(&device)
@@ -327,7 +327,7 @@ impl IosCaptureSession {
                 _audio_delegate: audio_delegate,
                 torn_down: false,
             })
-        })
+        }
     }
 
     pub fn is_running(&self) -> bool {

@@ -18,5 +18,5 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 sha2 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cidre = { workspace = true }
+cidre = { workspace = true, features = ["cmio"] }
 cap-camera-avfoundation = { path = "../camera-avfoundation" }
