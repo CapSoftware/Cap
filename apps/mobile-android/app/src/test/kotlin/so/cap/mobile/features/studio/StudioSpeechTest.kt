@@ -141,6 +141,22 @@ class StudioSpeechTest {
     }
 
     @Test
+    fun pausesSavedByARunThatFailedOrWasCancelledShowAtOnce() = runTest {
+        val (speech, projects, id) = follow()
+        val pauses = SpeechAnalysis(listOf(EditRange(1.0, 2.5)))
+        val more = SpeechAnalysis(listOf(EditRange(4.0, 6.0)))
+
+        projects.saveSpeech(id, pauses)
+        show(work(WorkInfo.State.FAILED))
+        assertEquals(pauses, speech.analysis)
+
+        projects.saveSpeech(id, more)
+        show(work(WorkInfo.State.CANCELLED))
+        assertEquals(more, speech.analysis)
+        assertEquals(StudioSpeech.State.Idle, speech.state)
+    }
+
+    @Test
     fun anUnfinishedRunWinsOverAnOlderFinishedOne() = runTest {
         val (speech) = follow()
 

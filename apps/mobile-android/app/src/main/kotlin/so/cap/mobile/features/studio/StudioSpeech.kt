@@ -62,6 +62,10 @@ class StudioSpeech(
         var loaded: UUID? = null
         work.collect { infos ->
             val info = infos.firstOrNull { !it.state.isFinished } ?: infos.lastOrNull()
+            if (info != null && info.state.isFinished && loaded != info.id) {
+                loaded = info.id
+                analysis = withContext(io) { projects.speech(projectId) }
+            }
             state =
                 when (info?.state) {
                     null,
@@ -85,13 +89,7 @@ class StudioSpeech(
                         } else {
                             State.Listening
                         }
-                    WorkInfo.State.SUCCEEDED -> {
-                        if (loaded != info.id) {
-                            loaded = info.id
-                            analysis = withContext(io) { projects.speech(projectId) }
-                        }
-                        State.Idle
-                    }
+                    WorkInfo.State.SUCCEEDED -> State.Idle
                     WorkInfo.State.FAILED -> State.Failed(message(info))
                 }
         }
