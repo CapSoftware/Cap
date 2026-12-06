@@ -214,7 +214,6 @@ pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
         Entry::icon_item(tr::tray::row::display(), TrayItem::RecordDisplay, "display"),
     ]);
 
-    // The open pins' rows (`super::pins`) join this one.
     if let Some(pin_image) = shown(ShotAction::PinImage, menu) {
         entries.push(Entry::SectionHeader {
             title: tr::tray::section::pins().into(),
