@@ -116,6 +116,15 @@ fun openAppSettings(context: Context) {
     )
 }
 
+fun openOverlaySettings(context: Context) {
+    context.startActivity(
+        Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.fromParts("package", context.packageName, null),
+        )
+    )
+}
+
 enum class PermissionOutcome {
     Granted,
     Denied,

@@ -369,6 +369,8 @@
     <string name="first_run_microphone_detail">Your voice, with the screen.</string>
     <string name="first_run_notifications">Notifications</string>
     <string name="first_run_notifications_detail">Upload progress and new comments.</string>
+    <string name="first_run_overlay">Show over other apps</string>
+    <string name="first_run_overlay_detail">The stop pill and the camera bubble.</string>
     <string name="first_run_screen_capture">Screen capture</string>
     <string name="first_run_screen_capture_detail">Android asks each time you record.</string>
     <string name="first_run_title">Allow what you\'ll use.</string>

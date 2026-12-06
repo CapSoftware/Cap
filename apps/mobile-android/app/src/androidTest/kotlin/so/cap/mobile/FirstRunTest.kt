@@ -63,7 +63,7 @@ class FirstRunTest {
         compose.waitForIdle()
 
         compose.onNode(hasText("Allow what you'll use.")).assertIsDisplayed()
-        compose.onNode(hasText("Show over other apps")).assertDoesNotExist()
+        compose.onNode(hasText("Show over other apps")).assertIsDisplayed()
         compose.onNode(hasText("Microphone")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Camera")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Notifications")).performScrollTo().assertIsDisplayed()
