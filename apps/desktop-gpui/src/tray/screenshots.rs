@@ -157,7 +157,6 @@ pub fn set_recent(recent: Vec<RecentCapture>, cx: &mut App) {
     cx.set_global(NewDay { _task: task });
 }
 
-/// How long until just after the next local midnight.
 fn until_next_day(now: DateTime<Local>) -> Duration {
     now.date_naive()
         .succ_opt()
