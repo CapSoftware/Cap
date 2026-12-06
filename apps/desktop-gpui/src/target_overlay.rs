@@ -4556,6 +4556,7 @@ impl OverlayWindow {
                     root = root.child(crate::capture_overlay::key_hint_strip(
                         self.display_size,
                         usable.y + usable.height,
+                        crate::capture_overlay::PickerMode::current(cx),
                     ));
                 }
             }
@@ -4896,17 +4897,18 @@ impl OverlayWindow {
         let width = WIDTH.max(self.display_size.0);
         let theme = self.theme;
         let locked = self.area_locked;
+        let mode = self
+            .screenshot_aids(cx)
+            .then(|| crate::capture_overlay::PickerMode::current(cx));
         let label = match crop.filter(|_| valid) {
-            Some(_) if crate::text_capture::is_pending() => {
-                tr::text_capture::overlay_pill().to_string()
-            }
             Some(crop) => format!("{} × {}", crop.width.round(), crop.height.round()),
             // The screenshot picker takes a clicked window too.
-            None if self.screenshot_aids(cx) => {
-                tr::capture_overlay::picker::idle().to_string()
-            }
-            None => tr::overlay::area::draw().to_string(),
+            None => mode.map_or_else(
+                || tr::overlay::area::draw().to_string(),
+                crate::capture_overlay::PickerMode::help,
+            ),
         };
+        let badge = mode.and_then(crate::capture_overlay::PickerMode::badge);
         let divider = || div().h(px(24.)).w(px(1.)).flex_shrink_0().bg(theme.gray_5);
         let icon_button = |id: &'static str, icon: &'static str| {
             div()
@@ -4974,11 +4976,28 @@ impl OverlayWindow {
                 self.glass_surface()
                     .occlude()
                     .h(px(48.))
+                    .max_w(px((self.display_size.0 - 32.).max(0.)))
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .p(px(6.))
                     .text_color(theme.gray_12)
+                    .children(badge.map(|(icon, text)| {
+                        div()
+                            .h(px(32.))
+                            .px(px(8.))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(8.))
+                            .bg(Theme::with_alpha(theme.gray_12, 0.12))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .child(svg().path(icon).size(px(14.)).text_color(theme.gray_12))
+                            .child(text)
+                    }))
                     .child(
                         div()
                             .min_w(px(112.))
@@ -4990,7 +5009,7 @@ impl OverlayWindow {
                             // Medium default, so it must be stated here now
                             // that the window root carries Medium.
                             .font_weight(FontWeight::NORMAL)
-                            .whitespace_nowrap()
+                            .truncate()
                             .child(label),
                     )
                     .child(divider())

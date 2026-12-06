@@ -5509,6 +5509,13 @@ idle = "拖动选择区域 · 点击选择窗口"
 keys_mac = "按住 ⌃ 复制 · ⇧ 不加背景 · 方向键微移 1 pt"
 keys = "按住 Ctrl 复制 · Shift 不加背景 · 方向键微移 1 pt"
 
+[capture_overlay.mode]
+timer_label = "定时"
+text_label = "复制文字"
+timer_help = "拖动选择区域 · 点击选择窗口 · {seconds} 秒后截取"
+text_help = "拖过文字或点击窗口，复制其中的文字"
+text_keys = "方向键微移 1 pt · Esc 取消"
+
 [capture_overlay.magnifier]
 hex_hint = "{hex} · 按 C 复制"
 hex_copied = "已复制 {hex}"

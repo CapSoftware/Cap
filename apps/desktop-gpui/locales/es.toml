@@ -5509,6 +5509,13 @@ idle = "Arrastra para un área · haz clic en una ventana"
 keys_mac = "Mantén ⌃ para copiar · ⇧ sin fondo · las flechas mueven 1 pt"
 keys = "Mantén Ctrl para copiar · Mayús sin fondo · las flechas mueven 1 pt"
 
+[capture_overlay.mode]
+timer_label = "Temporizador"
+text_label = "Copiar texto"
+timer_help = "Arrastra para un área · haz clic en una ventana · se captura tras {seconds} s"
+text_help = "Arrastra sobre el texto o haz clic en una ventana para copiar su texto"
+text_keys = "Las flechas mueven 1 pt · Esc cancela"
+
 [capture_overlay.magnifier]
 hex_hint = "{hex} · C copia"
 hex_copied = "{hex} copiado"
