@@ -148,6 +148,24 @@ fn english_matches_the_literals_it_replaced() {
             "Always show dock icon".into(),
         ),
         (
+            tr::settings::general::app::menu_bar_icon::description(),
+            "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::description_windows(),
+            "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label(),
+            "Show menu bar icon".into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label_windows(),
+            "Show icon in the taskbar".into(),
+        ),
+        (
             tr::settings::general::app::notifications::description(),
             "Show notifications for clipboard copies, saved files, and more. \
                              You may need to allow Cap in your system's notification settings."
