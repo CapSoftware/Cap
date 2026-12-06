@@ -677,7 +677,7 @@ impl CardView {
                             this.child(self.corner_button(
                                 ("screenshot-card-upload", id),
                                 "icons/cloud-upload.svg",
-                                tr::screenshot_card::upload_tooltip(),
+                                tr::pro_link::tooltip(),
                                 Some(Key::Upload),
                                 cx.listener(move |this, _, _, cx| {
                                     this.update_stack(cx, |stack, cx| stack.upload(id, cx));

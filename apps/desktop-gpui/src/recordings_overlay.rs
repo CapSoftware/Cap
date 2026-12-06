@@ -1062,7 +1062,10 @@ impl Overlay {
         };
         if needs_upgrade {
             if self.entry(id).is_some_and(|entry| !entry.state.is_busy()) {
-                cx.open_url(crate::auth::PRICING_URL);
+                match kind {
+                    MediaKind::Screenshot => crate::auth::offer_pro_for_links(cx),
+                    MediaKind::Recording => cx.open_url(crate::auth::PRICING_URL),
+                }
                 self.set_state(
                     id,
                     ActionState::Failed(
@@ -1118,7 +1121,10 @@ impl Overlay {
                     Err(tr::editor::export::sign_in_required().to_string())
                 }
                 Ok(ShareOutcome::Upgrade) => {
-                    cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+                    cx.update(|cx| match kind {
+                        MediaKind::Screenshot => crate::auth::offer_pro_for_links(cx),
+                        MediaKind::Recording => cx.open_url(crate::auth::PRICING_URL),
+                    });
                     Err(tr::editor::export::upgrade_message().to_string())
                 }
                 Err(error) => Err(error),

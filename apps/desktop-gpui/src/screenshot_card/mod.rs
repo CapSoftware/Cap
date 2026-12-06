@@ -696,7 +696,7 @@ pub(crate) async fn share_link(
             Err(tr::editor::export::sign_in_required().to_string())
         }
         Shared::Upgrade => {
-            cx.update(|cx| cx.open_url(crate::auth::PRICING_URL));
+            cx.update(crate::auth::offer_pro_for_links);
             Err(tr::editor::export::upgrade_message().to_string())
         }
         Shared::Gone | Shared::NoLink => {

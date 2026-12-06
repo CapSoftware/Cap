@@ -14,6 +14,32 @@ use crate::store::{self, DEFAULT_SERVER_URL};
 
 pub const PRICING_URL: &str = "https://cap.so/pricing?ref=desktop";
 
+/// A screenshot's Get link on a plan without links: says what it is in
+/// Cap's own dialog, and opens the plans page only when the person picks
+/// Upgrade.
+pub fn offer_pro_for_links(cx: &mut gpui::App) {
+    cx.spawn(async move |cx| {
+        let ask = || {
+            crate::platform::confirm_dialog(
+                crate::i18n::tr::pro_link::title(),
+                crate::i18n::tr::pro_link::message(),
+                crate::i18n::tr::pro_link::upgrade(),
+                crate::i18n::tr::pro_link::not_now(),
+                false,
+            )
+        };
+        // zenity blocks, so Linux asks off the main thread.
+        #[cfg(target_os = "linux")]
+        let upgrade = cx.background_executor().spawn(async move { ask() }).await;
+        #[cfg(not(target_os = "linux"))]
+        let upgrade = ask();
+        if upgrade {
+            cx.update(|cx| cx.open_url(PRICING_URL));
+        }
+    })
+    .detach();
+}
+
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// How long the loopback server keeps answering after sign-in completes. The
