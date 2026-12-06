@@ -38,7 +38,12 @@ import {
 	type VideoTask,
 	type WorkItem,
 } from "./protocol";
-import { acceptOnce, completeUpload, reservePartRange } from "./recovery";
+import {
+	acceptOnce,
+	completeUpload,
+	PART_RANGES,
+	reservePartRange,
+} from "./recovery";
 import { mediaS3ConfigFromEnv, S3, s3ConfigFromEnv } from "./s3";
 import { pickQueued as pickQueuedTask } from "./scheduler";
 import {
@@ -1395,7 +1400,7 @@ async function resumeJournal() {
 						heldUntil: done ? undefined : Date.now() + RESUME_HOLD_MS,
 					};
 					job.tasks.set(task.taskId, state);
-					if (!done) queue.push(state);
+					if (!done && !duplicateOf) queue.push(state);
 				}
 				if ((task.attempt ?? 0) >= state.attempts) {
 					state.attempts = task.attempt ?? 0;
@@ -1546,8 +1551,17 @@ function retireTask(state: TaskState) {
 /** Put a task back in the queue, at most once. */
 function requeue(state: TaskState, reason: string) {
 	const job = jobs.get(state.task.jobId);
-	if (!job || job.status !== "rendering" || taskAccepted(job, state.task)) {
+	if (
+		!job ||
+		job.status !== "rendering" ||
+		state.duplicateOf ||
+		taskAccepted(job, state.task)
+	) {
 		retireTask(state);
+		if (job && state.duplicateOf) {
+			const original = job.tasks.get(state.duplicateOf);
+			if (original) original.duplicated = false;
+		}
 		return;
 	}
 	console.warn(`requeue ${state.task.taskId}: ${reason}`);
@@ -1821,8 +1835,12 @@ function straggler(): TaskState | undefined {
 		const typicalRate = rates[Math.floor(rates.length / 2)] ?? 0;
 		if (typicalRate <= 0) continue;
 		for (const state of job.tasks.values()) {
+			const chunk =
+				state.task.kind === "video" ? job.chunks[state.task.chunk] : undefined;
 			if (
 				state.task.kind !== "video" ||
+				!chunk ||
+				chunk.dispatches >= PART_RANGES - 1 ||
 				state.dispatching ||
 				state.state !== "running" ||
 				state.duplicated ||
@@ -1864,11 +1882,13 @@ function straggler(): TaskState | undefined {
 	const job = jobs.get(best.state.task.jobId);
 	if (!job) return undefined;
 	const original = best.state.task;
-	const task: VideoTask = { ...original, taskId: `${original.taskId}:dup` };
+	const taskId = `${original.taskId}:dup`;
+	const previous = job.tasks.get(taskId);
+	const task: VideoTask = { ...original, taskId };
 	const state: TaskState = {
 		task,
 		state: "queued",
-		attempts: 0,
+		attempts: previous?.attempts ?? 0,
 		duplicateOf: best.state.task.taskId,
 	};
 	job.tasks.set(task.taskId, state);
@@ -1945,6 +1965,17 @@ setInterval(() => {
 			continue;
 		}
 		for (const state of job.tasks.values()) {
+			if (
+				state.duplicateOf &&
+				state.state === "queued" &&
+				state.heldUntil !== undefined &&
+				state.heldUntil <= Date.now()
+			) {
+				retireTask(state);
+				const original = job.tasks.get(state.duplicateOf);
+				if (original) original.duplicated = false;
+				continue;
+			}
 			if (
 				state.state !== "running" ||
 				state.dispatching ||
