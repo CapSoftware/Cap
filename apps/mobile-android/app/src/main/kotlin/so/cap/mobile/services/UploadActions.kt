@@ -50,10 +50,15 @@ class UploadActionReceiver : BroadcastReceiver() {
             try {
                 val services = (context.applicationContext as CapApplication).services
                 services.workManager.cancelUniqueWork(UploadWorker.workName(capId)).result.get()
+                val owner =
+                    services.pendingUploads.records.firstOrNull { it.capId == capId }?.userId
+                        ?: services.vault.credentials?.userId
                 try {
                     services.pendingUploads.remove(capId)
                 } catch (_: IOException) {}
-                CapDeletionWorker.enqueue(services.workManager, capId)
+                if (owner != null) {
+                    CapDeletionWorker.enqueue(services.workManager, capId, owner).result.get()
+                }
                 context.getSystemService(NotificationManager::class.java).cancel(capId, 1)
             } finally {
                 pending.finish()
