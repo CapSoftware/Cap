@@ -758,9 +758,12 @@ pub fn availability(session: &RecordingSession) -> Result<(), Unavailable> {
     match session.capture_target() {
         Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => Ok(()),
         Some(ScreenCaptureTarget::Window { .. }) => Err(Unavailable::WindowRecording),
-        Some(ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly) | None => {
-            Err(Unavailable::NotRecording)
-        }
+        Some(
+            ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly
+            | ScreenCaptureTarget::Device { .. },
+        )
+        | None => Err(Unavailable::NotRecording),
     }
 }
 

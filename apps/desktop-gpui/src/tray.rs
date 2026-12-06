@@ -550,7 +550,7 @@ fn capture_title(target: TargetType, screenshot: bool) -> &'static str {
         (TargetType::Display, false) => tr::tray::record_display(),
         (TargetType::Window, false) => tr::tray::record_window(),
         (TargetType::Area, false) => tr::tray::record_area(),
-        (TargetType::CameraOnly | TargetType::AudioOnly, _) => "",
+        (TargetType::CameraOnly | TargetType::AudioOnly | TargetType::Device, _) => "",
     }
 }
 
@@ -559,7 +559,7 @@ fn capture_icon(target: TargetType) -> &'static str {
         TargetType::Display => "display",
         TargetType::Window => "window",
         TargetType::Area => "area",
-        TargetType::CameraOnly | TargetType::AudioOnly => "display",
+        TargetType::CameraOnly | TargetType::AudioOnly | TargetType::Device => "display",
     }
 }
 
@@ -602,7 +602,7 @@ fn capture_entry(target: TargetType, mode: Mode) -> Entry {
                 TrayItem::RecordArea
             },
         ),
-        TargetType::CameraOnly | TargetType::AudioOnly => {
+        TargetType::CameraOnly | TargetType::AudioOnly | TargetType::Device => {
             unreachable!("capture slots are display, window and area")
         }
     };
