@@ -25,6 +25,10 @@ const STALL_INTERVALS: u32 = 3;
 pub(crate) enum Paced<F> {
     Frame(F, Duration),
     Repeat(Duration),
+    /// Pause just became set. The caller maps any readback still in flight,
+    /// then calls `next` again to wait the pause out. Returned once per pause,
+    /// before a frame already queued during that pause is delivered.
+    Paused,
     End,
 }
 
@@ -32,6 +36,7 @@ pub(crate) struct FramePacer {
     interval: Duration,
     last: Option<LastFrame>,
     paused_since: Option<Instant>,
+    pause_announced: bool,
     #[cfg(windows)]
     stop_cut: Option<super::core::StopCut>,
 }
@@ -48,6 +53,7 @@ impl FramePacer {
             interval: Duration::from_secs_f64(1.0 / f64::from(frame_rate.max(1))),
             last: None,
             paused_since: None,
+            pause_announced: false,
             #[cfg(windows)]
             stop_cut: None,
         }
@@ -76,15 +82,19 @@ impl FramePacer {
         let slice = self.interval / 2;
         loop {
             let is_paused = paused.load(Ordering::Acquire);
-            match (is_paused, self.paused_since) {
-                (true, None) => self.paused_since = Some(Instant::now()),
-                (false, Some(since)) => {
-                    if let Some(last) = self.last.as_mut() {
-                        last.arrived += since.elapsed();
-                    }
-                    self.paused_since = None;
+            if !is_paused {
+                if let Some(since) = self.paused_since.take()
+                    && let Some(last) = self.last.as_mut()
+                {
+                    last.arrived += since.elapsed();
                 }
-                _ => {}
+                self.pause_announced = false;
+            } else if !self.pause_announced {
+                self.paused_since = Some(Instant::now());
+                self.pause_announced = true;
+                return Paced::Paused;
+            } else if self.paused_since.is_none() {
+                self.paused_since = Some(Instant::now());
             }
             let due = self
                 .last
@@ -170,6 +180,7 @@ mod tests {
             match pacer.next(&rx, &paused) {
                 Paced::Frame(n, ts) => seen.push((n, ts)),
                 Paced::Repeat(ts) => panic!("repeat at {ts:?} for a frame that was only late"),
+                Paced::Paused => continue,
                 Paced::End => break,
             }
         }
@@ -220,6 +231,7 @@ mod tests {
         loop {
             match pacer.next(&rx, &paused) {
                 Paced::Repeat(ts) => repeats.push(ts),
+                Paced::Paused => continue,
                 Paced::End => break,
                 Paced::Frame(..) => panic!("no frame was sent"),
             }
@@ -245,6 +257,7 @@ mod tests {
             tx.send(Some((2, at(40)))).unwrap();
             tx.send(None).unwrap();
         });
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Paused));
         assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(2, ts) if ts == at(40)));
         assert!(matches!(pacer.next(&rx, &paused), Paced::End));
         sender.join().unwrap();
@@ -266,6 +279,7 @@ mod tests {
                 paused.store(false, Ordering::Release);
             })
         };
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Paused));
         // A static screen: nothing arrives after the resume either.
         let Paced::Repeat(first) = pacer.next(&rx, &paused) else {
             panic!("expected a repeat after the resume");
@@ -289,6 +303,7 @@ mod tests {
         assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(1, _)));
         paused.store(true, Ordering::Release);
         tx.send(Some((2, at(1)))).unwrap();
+        assert!(matches!(pacer.next(&rx, &paused), Paced::Paused));
         assert!(matches!(pacer.next(&rx, &paused), Paced::Frame(2, _)));
         let arrived = Instant::now();
         paused.store(false, Ordering::Release);
