@@ -259,6 +259,9 @@ fun MainShell(
                             settings = settings,
                             firstRun = firstRun,
                             launch = recorderLaunchRequest,
+                            onLaunchHandled = { handled ->
+                                if (recorderLaunchRequest === handled) recorderLaunchRequest = null
+                            },
                             capture = capture,
                             surfaces = surfaces,
                             onOpenSettings = {

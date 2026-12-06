@@ -84,6 +84,7 @@ fun RecordScreen(
     settings: SettingsPreferences,
     firstRun: FirstRunPreferences,
     launch: DeepLink.OpenRecorder?,
+    onLaunchHandled: (DeepLink.OpenRecorder) -> Unit,
     capture: CapturePreferences,
     surfaces: RecorderSurfaceCenter,
     onOpenSettings: () -> Unit,
@@ -258,6 +259,10 @@ fun RecordScreen(
     var handledLaunch by remember {
         mutableStateOf<DeepLink.OpenRecorder?>(null, policy = referentialEqualityPolicy())
     }
+    val handled: (DeepLink.OpenRecorder) -> Unit = { request ->
+        handledLaunch = request
+        onLaunchHandled(request)
+    }
     LaunchedEffect(launch, model.phase, model.mode, model.screen) {
         val request = launch ?: return@LaunchedEffect
         if (handledLaunch === request) return@LaunchedEffect
@@ -266,7 +271,7 @@ fun RecordScreen(
         val target = RecorderSurfaceAvailability.supported(requested)
         capture.setMode(target.name)
         if (!request.start || surfaces.state.value.active != null) {
-            handledLaunch = request
+            handled(request)
             return@LaunchedEffect
         }
         when (target) {
@@ -285,17 +290,17 @@ fun RecordScreen(
                     RecordMode.CAMERA ->
                         if (model.phase == RecordPhase.Ready) {
                             startCameraRecording()
-                            handledLaunch = request
+                            handled(request)
                         }
                     RecordMode.SCREEN ->
                         if (model.screen == ScreenRecordingState.Idle) {
                             startScreenRecording()
-                            handledLaunch = request
+                            handled(request)
                         }
                 }
             }
             RecorderLaunchMode.STUDIO,
-            RecorderLaunchMode.SCREENSHOT -> handledLaunch = request
+            RecorderLaunchMode.SCREENSHOT -> handled(request)
         }
     }
 
