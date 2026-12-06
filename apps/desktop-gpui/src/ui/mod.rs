@@ -52,6 +52,7 @@ mod kbd;
 mod kept_text;
 pub mod keyboard_nav;
 mod menu;
+pub mod native_menu;
 mod microphone_level;
 mod number_field;
 mod position_pad;

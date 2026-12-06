@@ -1097,9 +1097,9 @@ impl SetupWindow {
                         "meeting-setup-lead",
                         lead_label(notifications.lead_secs),
                     )
-                    .on_click(cx.listener(
-                        |this, event: &gpui::ClickEvent, window, cx| {
-                            this.open_menu(SetupMenu::Lead, event.position(), window, cx)
+                    .on_open(cx.listener(
+                        |this, trigger: &gpui::Bounds<gpui::Pixels>, window, cx| {
+                            this.open_select(SetupMenu::Lead, *trigger, window, cx)
                         },
                     )),
                 )
@@ -1130,9 +1130,11 @@ impl SetupWindow {
         .into_any_element();
         let auto_control =
             ui::Select::settings(&self.theme, "meeting-setup-auto", auto_record_label(auto))
-                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                    this.open_menu(SetupMenu::AutoRecord, event.position(), window, cx)
-                }))
+                .on_open(
+                    cx.listener(|this, trigger: &gpui::Bounds<gpui::Pixels>, window, cx| {
+                        this.open_select(SetupMenu::AutoRecord, *trigger, window, cx)
+                    }),
+                )
                 .into_any_element();
         let auto_body: SharedString = if auto == AutoRecord::Off {
             tr::meeting_setup::behavior::auto_off().into()
