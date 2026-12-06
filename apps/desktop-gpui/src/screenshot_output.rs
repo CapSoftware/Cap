@@ -423,6 +423,35 @@ pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Resu
     })
 }
 
+/// Writes the capture over the file it was saved as, in that file's own
+/// format, so a change made after saving keeps the file's name and type.
+pub fn rewrite_saved_file(
+    bundle: PathBuf,
+    path: PathBuf,
+    cx: &mut App,
+) -> Task<Result<PathBuf, String>> {
+    let mut settings = OutputSettings::load();
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    if let Some(format) = FileFormat::ALL.into_iter().find(|format| {
+        extension.as_deref() == Some(format.extension())
+            || (*format == FileFormat::Jpeg && extension.as_deref() == Some("jpeg"))
+    }) {
+        settings.file_format = format;
+    }
+    let info = CaptureInfo::load(&bundle);
+    let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
+        bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
+    });
+    cx.spawn(async move |cx| {
+        let image = pixels.await.map_err(|error| format!("{error:#}"))?;
+        cx.background_executor()
+            .spawn(async move { write_to(path, image, &settings, &info) })
+            .await
+    })
+}
+
 /// Finishes and encodes `image` per the settings and writes it to `path`,
 /// with the extension the format needs.
 pub fn write_to(

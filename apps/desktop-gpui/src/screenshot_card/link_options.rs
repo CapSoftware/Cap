@@ -77,13 +77,14 @@ fn place(near: Bounds<Pixels>, work_area: Bounds<Pixels>, size: (f32, f32)) -> B
 }
 
 /// Opens the panel, closing one already up. `done` gets the choice, or
-/// `None` when the panel is dismissed.
+/// `None` when the panel is dismissed. False when the window could not open,
+/// and `done` is never called.
 pub fn open(
     request: Request,
     work_area: Bounds<Pixels>,
     done: impl FnOnce(Option<LinkOptions>, &mut App) + 'static,
     cx: &mut App,
-) {
+) -> bool {
     if let Some(OpenPanel(handle)) = cx.try_global::<OpenPanel>() {
         let handle = *handle;
         handle
@@ -114,8 +115,12 @@ pub fn open(
                 .update(cx, |_, window, _| window.activate_window())
                 .ok();
             cx.set_global(OpenPanel(handle));
+            true
         }
-        Err(error) => tracing::error!("opening the link options failed: {error:#}"),
+        Err(error) => {
+            tracing::error!("opening the link options failed: {error:#}");
+            false
+        }
     }
 }
 

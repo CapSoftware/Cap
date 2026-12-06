@@ -6342,6 +6342,9 @@ pub fn save_open_screenshot_edits(
 /// Whether an editor is open on the capture at `bundle`.
 pub fn screenshot_editor_open(bundle: &Path, cx: &App) -> bool {
     let key = editor_key(bundle);
+    if OPENING_EDITORS.with(|opening| opening.borrow().contains(&key)) {
+        return true;
+    }
     cx.try_global::<AppWindows>().is_some_and(|windows| {
         windows
             .screenshot_editors

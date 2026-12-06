@@ -16,7 +16,7 @@ pub enum Change {
     TurnRight,
     FlipHorizontal,
     FlipVertical,
-    /// The output scaled to this many percent of its current size.
+    /// Percent of the current output size.
     Scale(u32),
 }
 
@@ -66,27 +66,101 @@ pub fn changed_edit(edit: &CanvasEdit, composed: (u32, u32), change: Change) -> 
 /// was on the image.
 pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, String> {
     let prepared = bundle.clone();
-    tokio::task::spawn_blocking(move || change_canvas(&prepared, change))
+    let before = tokio::task::spawn_blocking(move || change_canvas(&prepared, change))
         .await
         .map_err(|error| error.to_string())??;
-    let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
-    tokio::task::spawn_blocking(move || {
-        let path = super::output::edited_path(&bundle);
-        let part = bundle.join(".edited.png.part");
-        super::output::write_image(&image, super::output::SaveFormat::Png, &part)?;
-        std::fs::rename(&part, &path).map_err(|error| {
-            let _ = std::fs::remove_file(&part);
-            error.to_string()
-        })?;
-        Ok(path)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let written = async {
+        let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
+        let target = bundle.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = super::output::edited_path(&target);
+            let part = target.join(".edited.png.part");
+            super::output::write_image(&image, super::output::SaveFormat::Png, &part)?;
+            std::fs::rename(&part, &path).map_err(|error| {
+                let _ = std::fs::remove_file(&part);
+                error.to_string()
+            })?;
+            Ok(path)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+    .await;
+    if written.is_err()
+        && let Some(before) = before
+    {
+        // The card still shows the image from before, so the editor must too.
+        let _ = tokio::task::spawn_blocking(move || before.put_back(&bundle)).await;
+    }
+    written
 }
 
-/// Saves the new canvas edit and the project with its annotations moved.
-/// Blocking. On a failure the canvas edit is put back.
-fn change_canvas(bundle: &Path, change: Change) -> Result<(), String> {
+/// The canvas edit and project file a change replaced, for putting back when
+/// its image cannot be written.
+struct Before {
+    edit: CanvasEdit,
+    project: Option<Vec<u8>>,
+}
+
+impl Before {
+    fn put_back(self, bundle: &Path) {
+        let _held = hold(bundle);
+        let _ = self.edit.save(bundle);
+        let project = bundle.join(PROJECT_FILE);
+        let _ = match self.project {
+            Some(bytes) => std::fs::write(&project, bytes),
+            None => std::fs::remove_file(&project),
+        };
+    }
+}
+
+const PROJECT_FILE: &str = "project-config.json";
+
+/// Editor loads wait while a change rewrites a capture's canvas edit and
+/// project, so none reads one file changed and the other not.
+pub struct Held(PathBuf);
+
+fn held() -> &'static (std::sync::Mutex<Vec<PathBuf>>, std::sync::Condvar) {
+    static HELD: std::sync::OnceLock<(std::sync::Mutex<Vec<PathBuf>>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Waits for any change to `bundle` to finish, then holds it until dropped.
+pub fn hold(bundle: &Path) -> Held {
+    let key = bundle
+        .canonicalize()
+        .unwrap_or_else(|_| bundle.to_path_buf());
+    let (lock, changed) = held();
+    let mut held = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while held.contains(&key) {
+        held = changed
+            .wait(held)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    held.push(key.clone());
+    Held(key)
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let (lock, changed) = held();
+        let mut held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.retain(|key| key != &self.0);
+        changed.notify_all();
+    }
+}
+
+/// Saves the new canvas edit and the project with its annotations moved,
+/// answering what they replaced (`None` when nothing changed). Blocking. On a
+/// failure the canvas edit is put back.
+fn change_canvas(bundle: &Path, change: Change) -> Result<Option<Before>, String> {
+    let _held = hold(bundle);
+    let project = std::fs::read(bundle.join(PROJECT_FILE)).ok();
     let before = crate::screenshot_editor::load_source(bundle)?;
     let old = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
     let layers: Vec<_> = old
@@ -99,7 +173,7 @@ fn change_canvas(bundle: &Path, change: Change) -> Result<(), String> {
     let composed = model::composed_bounds(old.original, &layers);
     let next = changed_edit(&old.edit, (composed.width, composed.height), change);
     if next == old.edit {
-        return Ok(());
+        return Ok(None);
     }
     next.save(bundle)
         .map_err(|error| format!("Could not save the canvas edit: {error}"))?;
@@ -107,7 +181,12 @@ fn change_canvas(bundle: &Path, change: Change) -> Result<(), String> {
     if moved.is_err() {
         let _ = old.edit.save(bundle);
     }
-    moved
+    moved.map(|()| {
+        Some(Before {
+            edit: old.edit,
+            project,
+        })
+    })
 }
 
 /// What the editor does to its project when a canvas edit reloads the

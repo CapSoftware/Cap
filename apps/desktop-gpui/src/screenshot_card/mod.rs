@@ -66,9 +66,7 @@ pub(crate) enum Job {
     Copy,
     Save,
     Upload,
-    /// Turn, flip or resize from the menu.
     Change,
-    /// The saved file to the Trash or Recycle Bin.
     Trash,
 }
 
@@ -143,8 +141,9 @@ pub(crate) struct Card {
     /// can keep the copied image there instead).
     pub link_copied: bool,
     saved_to: Option<PathBuf>,
-    /// The saved file just moved to the Trash, while Undo can put it back.
-    trashed: Option<PathBuf>,
+    /// The saved file just moved to the Trash and a copy of it, while Undo
+    /// can put it back exactly as it was.
+    trashed: Option<(PathBuf, PathBuf)>,
     pub added: Instant,
     pub swipe_dx: f32,
     pub swipe_dy: f32,
@@ -1174,7 +1173,7 @@ fn update_shared_link(png: &Path, cx: &mut App) {
                 .and_then(|model| model.update(cx, |stack, cx| stack.begin_link_update(&png, cx)))
         });
         let slot = upload_slot(&bundle);
-        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone())).await;
+        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone(), None)).await;
         match &result {
             Ok(LinkUpdate::Updated) => tracing::info!("screenshot share link updated to the edit"),
             Ok(LinkUpdate::Gone) => tracing::info!("screenshot share link was deleted on the web"),
@@ -3971,7 +3970,7 @@ impl Stack {
                     cx.update(|cx| crate::screenshot_wiring::editor_done(&png, &edited, cx));
                     let rewrite = saved.map(|file| {
                         cx.update(|cx| {
-                            crate::screenshot_output::save_bundle_to(bundle, file.clone(), cx)
+                            crate::screenshot_output::rewrite_saved_file(bundle, file.clone(), cx)
                         })
                     });
                     let rewritten = match rewrite {
@@ -3979,24 +3978,34 @@ impl Stack {
                         None => None,
                     };
                     this.update(cx, |stack, cx| {
-                        let saved = match rewritten {
-                            Some(Ok(file)) => Some(file),
+                        let failed = match rewritten {
+                            Some(Ok(file)) => {
+                                if let Some(card) = stack.card_mut(id) {
+                                    card.saved_to = Some(file);
+                                }
+                                None
+                            }
                             Some(Err(error)) => {
                                 tracing::error!(
                                     error,
                                     "rewriting the saved file after a change failed"
                                 );
-                                None
+                                Some(error)
                             }
                             None => None,
                         };
-                        if let Some(card) = stack.card_mut(id) {
-                            if saved.is_some() {
-                                card.saved_to = saved;
+                        match failed {
+                            Some(error) => {
+                                let state = CardState::Failed(Job::Save, card_message(error));
+                                stack.set_state(id, state, Then::Stay, cx);
                             }
-                            card.state = CardState::Idle;
+                            None => {
+                                if let Some(card) = stack.card_mut(id) {
+                                    card.state = CardState::Idle;
+                                }
+                                cx.notify();
+                            }
                         }
-                        cx.notify();
                     })
                     .ok();
                 }
@@ -4022,20 +4031,32 @@ impl Stack {
         if !self.begin(id, Job::Trash, cx) {
             return;
         }
+        let backup = cache_root().join("trashed").join(id.to_string());
         let task = cx.background_executor().spawn({
-            let file = file.clone();
-            async move { actions::move_to_trash(&file) }
+            let (file, backup) = (file.clone(), backup.clone());
+            async move {
+                let copy = backup.join(file.file_name().unwrap_or_default());
+                std::fs::create_dir_all(&backup)
+                    .and_then(|()| std::fs::copy(&file, &copy))
+                    .map_err(|error| error.to_string())?;
+                actions::move_to_trash(&file).inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&backup);
+                })?;
+                Ok::<_, String>(copy)
+            }
         });
         cx.spawn(async move |this, cx| {
             let moved = task.await;
             this.update(cx, |stack, cx| match moved {
-                Ok(()) => {
+                Ok(copy) => {
                     tracing::info!("screenshot card moved its saved file to the trash");
                     if let Some(card) = stack.card_mut(id) {
                         card.saved_to = None;
-                        card.trashed = Some(file);
+                        card.trashed = Some((file, copy));
                     }
                     stack.set_state(id, CardState::Done(Job::Trash), Then::Close, cx);
+                    // Undo goes with the card; the copy goes a little after.
+                    remove_later_after(backup, TRASHED_VISIBLE * 2, cx.background_executor());
                 }
                 Err(error) => {
                     tracing::error!(error, "moving the saved screenshot to the trash failed");
@@ -4048,20 +4069,26 @@ impl Stack {
         .detach();
     }
 
-    /// Undo of [`Self::trash`]: the capture is written back where it was, and
+    /// Undo of [`Self::trash`]: the same file comes back where it was, and
     /// the card stays.
     pub fn undo_trash(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some((bundle, file)) = self.card_mut(id).and_then(|card| {
-            let file = card.trashed.take()?;
+        let Some((file, copy)) = self.card_mut(id).and_then(|card| {
+            let trashed = card.trashed.take()?;
             // Cancels the close that was waiting.
             card.settle = None;
             card.state = CardState::Busy(Job::Save);
-            Some((card.bundle.clone(), file))
+            Some(trashed)
         }) else {
             return;
         };
         cx.notify();
-        let written = crate::screenshot_output::save_bundle_to(bundle, file, cx);
+        let written = cx.background_executor().spawn(async move {
+            if !file.exists() {
+                std::fs::copy(&copy, &file)
+                    .map_err(|error| format!("Could not put back {}: {error}", file.display()))?;
+            }
+            Ok::<_, String>(file)
+        });
         cx.spawn(async move |this, cx| {
             let written = written.await;
             this.update(cx, |stack, cx| match written {
@@ -4476,6 +4503,16 @@ const THUMBNAILS_LINGER: Duration = Duration::from_secs(60);
 fn forget_thumbnails(card: &Card, cx: &mut App) {
     evict_images(card_images(card), cx);
     remove_later(card.thumbnail_dir(), cx.background_executor());
+}
+
+fn remove_later_after(dir: PathBuf, after: Duration, executor: &gpui::BackgroundExecutor) {
+    let timer = executor.timer(after);
+    executor
+        .spawn(async move {
+            timer.await;
+            let _ = std::fs::remove_dir_all(&dir);
+        })
+        .detach();
 }
 
 fn remove_later(dir: PathBuf, executor: &gpui::BackgroundExecutor) {

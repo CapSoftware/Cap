@@ -414,7 +414,7 @@ impl CardView {
         // The card stays while its options are open.
         self.update_stack(cx, |stack, cx| stack.set_choosing(id, true, cx));
         let model = self.model.clone();
-        super::link_options::open(
+        let opened = super::link_options::open(
             super::link_options::Request {
                 name: name.unwrap_or_default(),
                 organizations,
@@ -431,6 +431,9 @@ impl CardView {
             },
             cx,
         );
+        if !opened {
+            self.update_stack(cx, |stack, cx| stack.set_choosing(id, false, cx));
+        }
     }
 
     fn context_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -787,7 +790,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Undo under "Moved to Trash": puts the file back and keeps the card.
     fn undo_pill(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id(("screenshot-card-undo", id))
