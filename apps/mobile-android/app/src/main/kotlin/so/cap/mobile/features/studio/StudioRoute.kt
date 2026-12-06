@@ -58,7 +58,6 @@ enum class ExportAction {
 @Composable
 fun StudioRoute(
     projectId: String,
-    suggestZooms: Boolean,
     projects: StudioProjects,
     client: OkHttpClient,
     uploads: UploadCenter,
@@ -82,14 +81,13 @@ fun StudioRoute(
         }
         return
     }
-    StudioSession(loaded, suggestZooms, projects, client, uploads, toasts, onClose)
+    StudioSession(loaded, projects, client, uploads, toasts, onClose)
 }
 
 @OptIn(UnstableApi::class)
 @Composable
 private fun StudioSession(
     initial: StudioProject,
-    suggestZooms: Boolean,
     projects: StudioProjects,
     client: OkHttpClient,
     uploads: UploadCenter,
@@ -144,7 +142,7 @@ private fun StudioSession(
         findZooms(projects.screen(initial.id), initial.recording.duration, report)
     }
     val suggest = { model.suggestZooms(find) }
-    LaunchedEffect(Unit) { if (suggestZooms) model.suggestZoomsOnOpen(find) }
+    LaunchedEffect(Unit) { model.suggestZoomsOnOpen(find) }
     val exports = remember { StudioExportModel(model) }
     DisposableEffect(exports) {
         onDispose { exports.cancel() }
