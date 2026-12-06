@@ -326,7 +326,7 @@ pub enum FrameTheme {
     Light,
 }
 
-#[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FrameConfiguration {
     pub style: FrameStyle,
@@ -348,6 +348,78 @@ impl Default for FrameConfiguration {
             title: String::new(),
             device: Default::default(),
         }
+    }
+}
+
+/// How a frame is written to disk. A device frame is stored as no frame plus
+/// an `on` device block: releases that predate device frames read project
+/// files strictly and would otherwise drop the whole project configuration
+/// over the one style they don't know, where this way they only show the
+/// recording unframed.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredFrameConfiguration {
+    style: FrameStyle,
+    theme: FrameTheme,
+    url: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<StoredDeviceFrame>,
+}
+
+impl Default for StoredFrameConfiguration {
+    fn default() -> Self {
+        let defaults = FrameConfiguration::default();
+        Self {
+            style: defaults.style,
+            theme: defaults.theme,
+            url: defaults.url,
+            title: defaults.title,
+            device: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredDeviceFrame {
+    on: bool,
+    #[serde(flatten)]
+    config: crate::DeviceFrameConfiguration,
+}
+
+impl Serialize for FrameConfiguration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let on = self.style == FrameStyle::Device;
+        let device = (on || !self.device.model.is_empty()).then(|| StoredDeviceFrame {
+            on,
+            config: self.device.clone(),
+        });
+        StoredFrameConfiguration {
+            style: if on { FrameStyle::None } else { self.style },
+            theme: self.theme,
+            url: self.url.clone(),
+            title: self.title.clone(),
+            device,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FrameConfiguration {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let stored = StoredFrameConfiguration::deserialize(deserializer)?;
+        let (on, device) = stored
+            .device
+            .map(|device| (device.on, device.config))
+            .unwrap_or_default();
+        Ok(Self {
+            style: if on { FrameStyle::Device } else { stored.style },
+            theme: stored.theme,
+            url: stored.url,
+            title: stored.title,
+            device,
+        })
     }
 }
 

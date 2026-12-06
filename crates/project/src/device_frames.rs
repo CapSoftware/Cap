@@ -1500,6 +1500,76 @@ mod tests {
     }
 
     #[test]
+    fn device_frames_store_as_no_frame_for_older_releases() {
+        let frame = crate::FrameConfiguration {
+            style: crate::FrameStyle::Device,
+            device: DeviceFrameConfiguration {
+                model: "iphone-16-pro".into(),
+                finish: "desert-titanium".into(),
+            },
+            ..Default::default()
+        };
+        let stored = serde_json::to_value(&frame).unwrap();
+        assert_eq!(stored["style"], "none");
+        assert_eq!(stored["device"]["on"], true);
+        assert_eq!(stored["device"]["model"], "iphone-16-pro");
+
+        #[derive(serde::Deserialize, PartialEq, Debug)]
+        #[serde(rename_all = "camelCase")]
+        enum OlderFrameStyle {
+            None,
+            MacOS,
+            Windows,
+            Browser,
+            Macbook,
+        }
+        #[derive(serde::Deserialize)]
+        struct OlderFrame {
+            style: OlderFrameStyle,
+        }
+        let older: OlderFrame = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(older.style, OlderFrameStyle::None);
+        assert_ne!(older.style, OlderFrameStyle::Macbook);
+        assert!(
+            [
+                OlderFrameStyle::MacOS,
+                OlderFrameStyle::Windows,
+                OlderFrameStyle::Browser
+            ]
+            .iter()
+            .all(|style| *style != older.style)
+        );
+
+        let read: crate::FrameConfiguration = serde_json::from_value(stored).unwrap();
+        assert_eq!(read, frame);
+    }
+
+    #[test]
+    fn other_frames_keep_their_stored_shape() {
+        let frame = crate::FrameConfiguration {
+            style: crate::FrameStyle::Browser,
+            url: "example.com".into(),
+            ..Default::default()
+        };
+        let stored = serde_json::to_value(&frame).unwrap();
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "style": "browser",
+                "theme": "dark",
+                "url": "example.com",
+                "title": ""
+            })
+        );
+        let read: crate::FrameConfiguration = serde_json::from_value(stored).unwrap();
+        assert_eq!(read, frame);
+        let read: crate::FrameConfiguration =
+            serde_json::from_value(serde_json::json!({ "style": "macbook" })).unwrap();
+        assert_eq!(read.style, crate::FrameStyle::Macbook);
+        assert_eq!(read.url, "Cap.so");
+    }
+
+    #[test]
     fn unknown_config_resolves_to_generic() {
         let config = DeviceFrameConfiguration {
             model: "not-a-device".into(),
