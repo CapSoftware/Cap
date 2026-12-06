@@ -73,7 +73,9 @@
     <string name="zoom_place_bottom">bottom</string>
     <string name="zoom_place_bottom_right">bottom right</string>
     <string name="zoom_add_at">Add one at %1$s</string>
-    <string name="zoom_keep_switch">Keep the zoom at %1$s</string>
+    <string name="zoom_use_switch">Use the zoom at %1$s</string>
+    <string name="zoom_keep">Keep</string>
+    <string name="zoom_keep_suggestion">Keep the suggested zoom at %1$s</string>
     <string name="zoom_suggest">Find zooms</string>
     <string name="zoom_analysing">Finding zoom moments… %1$d%%</string>
     <string name="zoom_stop">Stop</string>
