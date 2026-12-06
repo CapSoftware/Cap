@@ -152,12 +152,12 @@ pub const MENU_SCREENSHOT: [ShotAction; 5] = [
     ShotAction::Text,
 ];
 
-/// The Screenshot section's More submenu, in groups.
+/// The Screenshot section's More submenu, in groups. Pin an Image… sits
+/// with the other pin rows instead.
 pub const MENU_MORE: [&[ShotAction]; 2] = [
     &[
         ShotAction::SelfTimer,
         ShotAction::PreviousArea,
-        ShotAction::PinImage,
         ShotAction::OpenFile,
     ],
     &[ShotAction::ToggleDesktopIcons],

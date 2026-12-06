@@ -71,9 +71,8 @@ discord = "Join Discord Community"
 
 [tray]
 import_media = "Import Media…"
-no_recent_items = "No Recent Recordings"
+library = { text = "Library…", context = "Menu bar menu row: opens the library of recordings and screenshots." }
 open_main_window = "Open Main Window"
-previous = { text = "Recent Recordings", context = "Submenu listing the most recent studio and instant recordings." }
 recording_mode = "Recording Mode"
 quit = "Quit Cap"
 record_area = "Record Area"
@@ -90,8 +89,6 @@ take_screenshot = "Take a Screenshot"
 tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
-view_all_recordings = "View All Recordings"
-view_all_screenshots = "View All Screenshots"
 
 [streaming_mode]
 meeting = { text = "Meeting", context = "Stands in for a hidden meeting or calendar event title in streaming mode, followed by a short code, for example Meeting 7KQ2." }
@@ -114,6 +111,7 @@ window = "Window"
 
 [tray.section]
 more = "More"
+pins = { text = "Pins", context = "Menu bar menu section header above Pin an Image and the other pinned screenshot rows." }
 recent = "Recent"
 record = "Record"
 screenshot = "Screenshot"

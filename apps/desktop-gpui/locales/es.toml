@@ -71,9 +71,8 @@ discord = "Unirse a la comunidad de Discord"
 
 [tray]
 import_media = "Importar contenido…"
-no_recent_items = "No hay grabaciones recientes"
+library = "Biblioteca…"
 open_main_window = "Abrir ventana principal"
-previous = "Grabaciones recientes"
 recording_mode = "Modo de grabación"
 quit = "Salir de Cap"
 record_area = "Grabar área"
@@ -90,8 +89,6 @@ take_screenshot = "Hacer una captura de pantalla"
 tooltip_recording = "Cap - Detener grabación"
 upload_logs = "Subir registros"
 version = "Cap v{version}"
-view_all_recordings = "Ver todas las grabaciones"
-view_all_screenshots = "Ver todas las capturas de pantalla"
 
 [streaming_mode]
 meeting = "Reunión"
@@ -114,6 +111,7 @@ window = "Ventana"
 
 [tray.section]
 more = "Más"
+pins = "Fijadas"
 recent = "Recientes"
 record = "Grabar"
 screenshot = "Captura"

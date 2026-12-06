@@ -30,7 +30,7 @@ use crate::{
     hotkeys::{self, HotkeyAction},
     i18n::tr,
     library::{self, MediaKind},
-    main_window::{Mode, TargetType},
+    main_window::{LibraryKind, Mode, Panel, TargetType},
     menus,
     settings_window::Page,
 };
@@ -166,8 +166,8 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/scan-text.svg") as &[u8],
     ),
     (
-        "all_in_one",
-        include_bytes!("../assets/icons/corners.svg") as &[u8],
+        "quick-capture",
+        include_bytes!("../assets/icons/quick-capture.svg") as &[u8],
     ),
     (
         "screenshot",
@@ -349,16 +349,6 @@ pub fn truncate_title(title: &str) -> String {
     format!("{}\u{2026}", &title[..byte_index])
 }
 
-/// The `🎬 ` / `⚡ ` / `📷 ` prefix `create_previous_submenu` puts in front of
-/// every Previous title (trailing space included).
-pub fn type_indicator(kind: MediaKind) -> &'static str {
-    match kind {
-        MediaKind::Studio => "\u{1f3ac} ",
-        MediaKind::Instant => "\u{26a1} ",
-        MediaKind::Screenshot => "\u{1f4f7} ",
-    }
-}
-
 /// `load_thumbnail_data`'s geometry: scale so the *smaller* side reaches
 /// `size` (cover, not contain), then centre-crop to `size` x `size`.
 ///
@@ -458,43 +448,6 @@ pub fn scan_previous(load_thumbnails: bool) -> Vec<PreviousItem> {
             path: item.bundle,
         })
         .collect()
-}
-
-/// `create_previous_submenu`.
-fn previous_submenu(previous: &[PreviousItem]) -> Entry {
-    if previous.is_empty() {
-        return Entry::Submenu {
-            title: tr::tray::previous().into(),
-            enabled: false,
-            icon: menu_icon("previous"),
-            items: vec![Entry::disabled(tr::tray::no_recent_items())],
-        };
-    }
-    Entry::Submenu {
-        title: tr::tray::previous().into(),
-        enabled: true,
-        icon: menu_icon("previous"),
-        items: previous
-            .iter()
-            .map(|item| Entry::Item {
-                title: format!(
-                    "{}{}",
-                    type_indicator(item.kind),
-                    truncate_title(&crate::streaming_mode::title(
-                        item.kind.into(),
-                        &item.pretty_name
-                    ))
-                ),
-                item: Some(TrayItem::PreviousItem(item.path.clone())),
-                enabled: true,
-                icon: item
-                    .thumbnail
-                    .clone()
-                    .filter(|_| !crate::streaming_mode::enabled()),
-                accelerator: None,
-            })
-            .collect(),
-    }
 }
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -610,7 +563,7 @@ fn capture_entry(target: TargetType, mode: Mode) -> Entry {
 }
 
 /// `build_tray_menu`, minus the onboarding-minimal branch.
-pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<Entry> {
+pub fn build_menu(mode: Mode, version: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
 
     entries.push(Entry::item(tr::tray::open_main_window(), TrayItem::OpenCap));
@@ -633,16 +586,15 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
             "screenshot",
         ));
     }
-
-    entries.push(Entry::Separator);
-    entries.push(previous_submenu(previous));
+    // One way into everything Cap keeps, opened on what this mode makes. The
+    // screenshot block lands right above it, so it closes the Recent section.
     entries.push(Entry::item(
-        tr::tray::view_all_recordings(),
-        TrayItem::ViewAllRecordings,
-    ));
-    entries.push(Entry::item(
-        tr::tray::view_all_screenshots(),
-        TrayItem::ViewAllScreenshots,
+        tr::tray::library(),
+        if mode == Mode::Screenshot {
+            TrayItem::ViewAllScreenshots
+        } else {
+            TrayItem::ViewAllRecordings
+        },
     ));
 
     entries.push(Entry::Separator);
@@ -724,11 +676,11 @@ fn decorate_accelerators(entries: &mut [Entry], cx: &App) {
     }
 }
 
-fn current_menu_entries(cx: &App, mode: Mode, previous: &[PreviousItem]) -> Vec<Entry> {
+fn current_menu_entries(cx: &App, mode: Mode) -> Vec<Entry> {
     if crate::app_windows::onboarding_is_open(cx) && !crate::permissions::necessary_granted() {
         return build_onboarding_menu(crate::menus::app_version());
     }
-    let mut entries = build_menu(mode, previous, crate::menus::app_version());
+    let mut entries = build_menu(mode, crate::menus::app_version());
     if LOGS_UPLOADING.load(Ordering::Acquire) {
         mark_logs_uploading(&mut entries);
     }
@@ -832,14 +784,8 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         // `TrayItem::ImportVideo` (`src-tauri/src/tray.rs:839-911`): one
         // picker over both media filters, routed by extension.
         TrayItem::ImportMedia => crate::import::pick_and_import_media(cx),
-        TrayItem::ViewAllRecordings => {
-            app_windows::open_settings(Page::Recordings, cx);
-            cx.activate(true);
-        }
-        TrayItem::ViewAllScreenshots => {
-            app_windows::open_settings(Page::Screenshots, cx);
-            cx.activate(true);
-        }
+        TrayItem::ViewAllRecordings => open_library(LibraryKind::Recordings, cx),
+        TrayItem::ViewAllScreenshots => open_library(LibraryKind::Screenshots, cx),
         TrayItem::OpenSettings => {
             app_windows::open_settings(Page::General, cx);
             cx.activate(true);
@@ -890,6 +836,22 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::UnlockPins => crate::pinned_screenshots::unlock_all(cx),
         TrayItem::CloseAllPins => crate::pinned_screenshots::close_all(cx),
     }
+}
+
+/// The Library row: the Library window when it is on, otherwise the main
+/// window's library list on `kind`.
+fn open_library(kind: LibraryKind, cx: &mut App) {
+    if crate::library_window::enabled() {
+        crate::library_window::open(cx);
+        return;
+    }
+    app_windows::show_main_window(cx);
+    let main = cx.global::<app_windows::AppWindows>().main;
+    main.update(cx, |view, window, cx| {
+        view.open_panel(Panel::Library(kind), window, cx)
+    })
+    .ok();
+    cx.activate(true);
 }
 
 /// A menu row's fullscreen capture, with the keys held with the click.
@@ -1594,11 +1556,11 @@ mod mac {
         if !cx.has_global::<Tray>() {
             return;
         }
-        let (mode, previous, target) = {
+        let (mode, target) = {
             let tray = cx.global::<Tray>();
-            (tray.mode, tray.previous.clone(), tray.target.clone())
+            (tray.mode, tray.target.clone())
         };
-        let entries = current_menu_entries(cx, mode, &previous);
+        let entries = current_menu_entries(cx, mode);
         let mut actions = Vec::new();
         let menu = build_ns_menu(&entries, &target, &mut actions, cx);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
@@ -2265,7 +2227,7 @@ mod mac {
             return Vec::new();
         }
         let tray = cx.global::<Tray>();
-        current_menu_entries(cx, tray.mode, &tray.previous)
+        current_menu_entries(cx, tray.mode)
     }
 
     /// What the status item itself shows right now: whether a menu is
@@ -2330,11 +2292,7 @@ mod stub {
         scan_previous(false)
     }
     pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
-        current_menu_entries(
-            cx,
-            crate::main_window::Mode::from_store(),
-            &scan_previous(false),
-        )
+        current_menu_entries(cx, crate::main_window::Mode::from_store())
     }
 }
 
@@ -2611,7 +2569,7 @@ mod tests {
 
     #[test]
     fn menu_matches_build_tray_menu() {
-        let menu = build_menu(Mode::Studio, &[], "0.1.0");
+        let menu = build_menu(Mode::Studio, "0.1.0");
         // macOS renders the group as a section header naming the current
         // mode; the `mode_submenu` other platforms get keeps its group label.
         let mode_label = if cfg!(target_os = "macos") {
@@ -2625,10 +2583,7 @@ mod tests {
             "Record Window",
             "Record Area",
             "Take a Screenshot",
-            "-",
-            "Recent Recordings",
-            "View All Recordings",
-            "View All Screenshots",
+            "Library\u{2026}",
             "-",
             "Import Media\u{2026}",
             "Settings\u{2026}",
@@ -2650,7 +2605,7 @@ mod tests {
     /// Screenshot" entirely.
     #[test]
     fn screenshot_mode_relabels_the_capture_rows() {
-        let menu = build_menu(Mode::Screenshot, &[], "0.1.0");
+        let menu = build_menu(Mode::Screenshot, "0.1.0");
         let titles = titles(&menu);
         let mode_label = if cfg!(target_os = "macos") {
             "Screenshot"
@@ -2669,6 +2624,29 @@ mod tests {
             ]
         );
         assert!(!titles.iter().any(|title| title == "Take a Screenshot"));
+    }
+
+    #[test]
+    fn library_opens_on_what_the_mode_makes() {
+        for (mode, item) in [
+            (Mode::Studio, TrayItem::ViewAllRecordings),
+            (Mode::Instant, TrayItem::ViewAllRecordings),
+            (Mode::Screenshot, TrayItem::ViewAllScreenshots),
+        ] {
+            let menu = build_menu(mode, "0.1.0");
+            let library: Vec<_> = menu
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Item {
+                        title,
+                        item: Some(item),
+                        ..
+                    } if title == "Library\u{2026}" => Some(item.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(library, [item], "{mode:?}");
+        }
     }
 
     #[test]
@@ -2694,59 +2672,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn previous_is_disabled_and_says_so_when_empty() {
-        let Entry::Submenu {
-            title,
-            enabled,
-            items,
-            ..
-        } = previous_submenu(&[])
-        else {
-            panic!("Previous is a submenu");
-        };
-        assert_eq!(title, "Recent Recordings");
-        assert!(!enabled);
-        assert_eq!(titles(&items), vec!["No Recent Recordings"]);
-        assert!(matches!(items[0], Entry::Item { enabled: false, .. }));
-    }
-
-    #[test]
-    fn previous_items_carry_their_type_prefix() {
-        let items = [
-            (
-                MediaKind::Studio,
-                "Screen Recording",
-                "\u{1f3ac} Screen Recording",
-            ),
-            (MediaKind::Instant, "Quick Take", "\u{26a1} Quick Take"),
-            (MediaKind::Screenshot, "Shot", "\u{1f4f7} Shot"),
-        ]
-        .map(|(kind, name, _)| PreviousItem {
-            path: PathBuf::from(format!("/tmp/{name}.cap")),
-            kind,
-            pretty_name: name.to_string(),
-            thumbnail: None,
-        });
-        let Entry::Submenu { items, enabled, .. } = previous_submenu(&items) else {
-            panic!("Previous is a submenu");
-        };
-        assert!(enabled);
-        assert_eq!(
-            titles(&items),
-            vec![
-                "\u{1f3ac} Screen Recording",
-                "\u{26a1} Quick Take",
-                "\u{1f4f7} Shot",
-            ]
-        );
-    }
-
     /// Only the rows with a real handler are enabled; the deviations are
     /// present and greyed, in place, so the menu keeps its shape.
     #[test]
     fn unimplemented_rows_are_present_but_disabled() {
-        let menu = build_menu(Mode::Instant, &[], "0.1.0");
+        let menu = build_menu(Mode::Instant, "0.1.0");
         let disabled: Vec<_> = menu
             .iter()
             .filter_map(|entry| match entry {
@@ -2779,7 +2709,7 @@ mod tests {
 
     #[test]
     fn upload_logs_reads_uploading_and_does_nothing_while_one_runs() {
-        let mut menu = build_menu(Mode::Studio, &[], "0.1.0");
+        let mut menu = build_menu(Mode::Studio, "0.1.0");
         let before = menu.len();
         mark_logs_uploading(&mut menu);
         assert_eq!(menu.len(), before);
@@ -2802,7 +2732,7 @@ mod tests {
     }
     #[test]
     fn capture_rows_have_one_entry_per_action() {
-        let rows: Vec<_> = build_menu(Mode::Studio, &[], "0.1.0")
+        let rows: Vec<_> = build_menu(Mode::Studio, "0.1.0")
             .into_iter()
             .filter_map(|entry| match entry {
                 Entry::Item {
@@ -2833,7 +2763,7 @@ mod tests {
             ]
         );
 
-        let rows: Vec<_> = build_menu(Mode::Screenshot, &[], "0.1.0")
+        let rows: Vec<_> = build_menu(Mode::Screenshot, "0.1.0")
             .into_iter()
             .filter_map(|entry| match entry {
                 Entry::Item {
@@ -2872,7 +2802,7 @@ mod tests {
     #[test]
     fn screenshot_mode_drops_take_a_screenshot_and_recording_mode_keeps_it() {
         let has = |mode| {
-            build_menu(mode, &[], "0.1.0").iter().any(|entry| {
+            build_menu(mode, "0.1.0").iter().any(|entry| {
                 matches!(
                     entry,
                     Entry::Item {
@@ -2953,8 +2883,8 @@ mod tests {
     }
 
     #[test]
-    fn meeting_rows_sit_between_the_capture_rows_and_previous() {
-        let mut menu = build_menu(Mode::Studio, &[], "0.1.0");
+    fn meeting_rows_sit_between_the_library_and_import() {
+        let mut menu = build_menu(Mode::Studio, "0.1.0");
         let before = titles(&menu);
         meetings::insert(
             &mut menu,
@@ -2969,13 +2899,14 @@ mod tests {
             }),
         );
         let after = titles(&menu);
-        let previous = after
+        let import = after
             .iter()
-            .position(|title| title == "Recent Recordings")
+            .position(|title| title == "Import Media\u{2026}")
             .unwrap();
         assert_eq!(
-            &after[previous - 5..previous],
+            &after[import - 6..import],
             &[
+                "-".to_string(),
                 "Start notes".to_string(),
                 "New note".to_string(),
                 "Open Notes".to_string(),
@@ -3071,7 +3002,7 @@ mod tests {
             ),
             "Stop always leads while recording"
         );
-        let mut menu = build_menu(Mode::Studio, &[], "0.1.0");
+        let mut menu = build_menu(Mode::Studio, "0.1.0");
         let before = titles(&menu);
         meetings::insert(&mut menu, Vec::new());
         assert_eq!(titles(&menu), before);

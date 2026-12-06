@@ -1,7 +1,7 @@
 //! The capture block of the menu bar menu: Quick Capture, a Screenshot
 //! section (rarer actions under More), a Record section with the same three
-//! targets, and Recent with the newest captures as thumbnails. It replaces
-//! the mode-dependent capture rows and "Take a Screenshot".
+//! targets, Pins, and Recent with the newest captures as thumbnails. It
+//! replaces the mode-dependent capture rows and "Take a Screenshot".
 
 use std::path::Path;
 
@@ -43,7 +43,8 @@ impl ShotMenu {
 /// The raster Windows draws for a row; macOS draws [`symbol`].
 fn icon(action: ShotAction) -> Option<&'static str> {
     match action {
-        ShotAction::Area | ShotAction::AllInOne => Some("area"),
+        ShotAction::AllInOne => Some("quick-capture"),
+        ShotAction::Area => Some("area"),
         ShotAction::PreviousArea => Some("previous-area"),
         ShotAction::Fullscreen => Some("display"),
         ShotAction::Window => Some("window"),
@@ -57,7 +58,7 @@ fn icon(action: ShotAction) -> Option<&'static str> {
 #[cfg(target_os = "macos")]
 pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> Option<&'static str> {
     Some(match action {
-        ShotAction::AllInOne => "1.circle",
+        ShotAction::AllInOne => return None,
         ShotAction::Area
         | ShotAction::AreaCopy
         | ShotAction::AreaSave
@@ -213,6 +214,14 @@ pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
         Entry::icon_item(tr::tray::row::display(), TrayItem::RecordDisplay, "display"),
     ]);
 
+    // The open pins' rows (`super::pins`) join this one.
+    if let Some(pin_image) = shown(ShotAction::PinImage, menu) {
+        entries.push(Entry::SectionHeader {
+            title: tr::tray::section::pins().into(),
+        });
+        entries.push(pin_image);
+    }
+
     entries.push(Entry::Separator);
     entries.push(Entry::SectionHeader {
         title: tr::tray::section::recent().into(),
@@ -259,14 +268,19 @@ pub fn insert(entries: &mut Vec<Entry>, block: Vec<Entry>) {
     if block.is_empty() {
         return;
     }
-    let previous = crate::i18n::tr::tray::previous();
     let at = entries
         .iter()
         .position(is_mode_row)
         .or_else(|| {
-            entries.iter().position(
-                |entry| matches!(entry, Entry::Submenu { title, .. } if title == previous),
-            )
+            entries.iter().position(|entry| {
+                matches!(
+                    entry,
+                    Entry::Item {
+                        item: Some(TrayItem::ViewAllRecordings | TrayItem::ViewAllScreenshots),
+                        ..
+                    }
+                )
+            })
         })
         .unwrap_or(entries.len());
     let had_mode_rows = entries.iter().any(is_mode_row);
@@ -327,11 +341,7 @@ mod tests {
     }
 
     fn more() -> String {
-        let mut rows = vec![
-            "Screenshot with Timer",
-            "Pin an Image\u{2026}",
-            "Edit an Image\u{2026}",
-        ];
+        let mut rows = vec!["Screenshot with Timer", "Edit an Image\u{2026}"];
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             rows.extend(["-", "Hide Desktop Icons"]);
         }
@@ -370,6 +380,8 @@ mod tests {
                 "Area".into(),
                 "Window".into(),
                 "Display".into(),
+                "[Pins]".into(),
+                "Pin an Image\u{2026}".into(),
                 "-".into(),
                 "[Recent]".into(),
                 "one".into(),
@@ -466,7 +478,7 @@ mod tests {
     #[test]
     fn the_block_takes_the_place_of_the_mode_rows() {
         for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
-            let mut menu = super::super::build_menu(mode, &[], "0.1.0");
+            let mut menu = super::super::build_menu(mode, "0.1.0");
             insert(&mut menu, entries(&ShotMenu::everything(), &[]));
             let titles = titles(&menu);
             assert_eq!(
@@ -485,12 +497,12 @@ mod tests {
                 .position(|title| title == "Quick Capture")
                 .unwrap();
             assert_eq!(titles[quick - 1], "-");
-            let previous = titles
+            let library = titles
                 .iter()
-                .position(|title| title.starts_with("Recent Recordings"))
+                .position(|title| title == "Library\u{2026}")
                 .unwrap();
-            assert_eq!(titles[previous - 1], "-");
-            assert_eq!(titles[previous - 2], "Recent Captures\u{2026}");
+            assert_eq!(titles[library - 1], "Recent Captures\u{2026}");
+            assert_eq!(titles[library + 1], "-");
             assert!(titles.iter().any(|title| title == "Settings\u{2026}"));
         }
     }

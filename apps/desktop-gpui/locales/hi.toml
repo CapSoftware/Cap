@@ -71,9 +71,8 @@ discord = "Discord समुदाय से जुड़ें"
 
 [tray]
 import_media = "मीडिया इम्पोर्ट करें…"
-no_recent_items = "हाल की कोई रिकॉर्डिंग नहीं"
+library = "लाइब्रेरी…"
 open_main_window = "मुख्य विंडो खोलें"
-previous = "हाल की रिकॉर्डिंग"
 recording_mode = "रिकॉर्डिंग मोड"
 quit = "Cap से बाहर निकलें"
 record_area = "क्षेत्र रिकॉर्ड करें"
@@ -90,8 +89,6 @@ take_screenshot = "स्क्रीनशॉट लें"
 tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
 upload_logs = "लॉग अपलोड करें"
 version = "Cap v{version}"
-view_all_recordings = "सभी रिकॉर्डिंग देखें"
-view_all_screenshots = "सभी स्क्रीनशॉट देखें"
 
 [streaming_mode]
 meeting = "मीटिंग"
@@ -114,6 +111,7 @@ window = "विंडो"
 
 [tray.section]
 more = "और"
+pins = "पिन"
 recent = "हाल के"
 record = "रिकॉर्ड"
 screenshot = "स्क्रीनशॉट"
