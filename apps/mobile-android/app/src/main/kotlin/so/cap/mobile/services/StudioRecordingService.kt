@@ -150,6 +150,7 @@ class StudioRecordingService : Service() {
         val current = recording ?: return
         val next = measureInsets(current.statusBar) ?: return
         current.insets = ScreenInsetsProbe.recording(current.insets, next)
+        saveProgress()
     }
 
     private fun measureInsets(statusBar: AppStatusBar): MeasuredInsets? {

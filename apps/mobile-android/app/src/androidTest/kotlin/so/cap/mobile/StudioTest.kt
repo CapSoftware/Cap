@@ -559,6 +559,16 @@ class StudioTest {
     }
 
     @Test
+    fun aRecordingCutOffAfterATurnKeepsTheTurnedStretch() {
+        var cutOff: StudioProject? = null
+        val project = record(turn = true) { id -> cutOff = app.services.studioProjects.draft(id) }
+        val recovered = checkNotNull(cutOff).recording.insets.map { it.copy(barColor = null) }
+        val saved = project.recording.insets.map { it.copy(barColor = null) }
+        assertTrue(recovered.toString(), recovered.any { it.insets.width > it.insets.height })
+        assertEquals(saved.take(recovered.size), recovered)
+    }
+
+    @Test
     fun aFailedExportSaysSoAndKeepsTheRecording() {
         val recorded = record()
         scenario.close()
@@ -780,7 +790,7 @@ class StudioTest {
         assertEquals(1.0, kept, 0.05)
     }
 
-    private fun record(turn: Boolean = false): StudioProject {
+    private fun record(turn: Boolean = false, beforeStop: (String) -> Unit = {}): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitRecording()
@@ -803,6 +813,7 @@ class StudioTest {
             val backAt = segments("screen")
             compose.waitUntil(WAIT_MILLIS) { segments("screen") >= backAt + 1 }
         }
+        beforeStop(recording.name)
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(SAVE_MILLIS) {
             compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
