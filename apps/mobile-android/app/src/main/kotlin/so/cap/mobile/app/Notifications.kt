@@ -98,7 +98,7 @@ class Notifications(private val context: Context) {
                         .build()
                 )
             }
-            if (capId != null) {
+            if (capId != null && kind != LiveKind.Loom) {
                 builder.addAction(
                     Notification.Action.Builder(
                             null,

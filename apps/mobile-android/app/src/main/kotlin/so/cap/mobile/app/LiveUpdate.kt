@@ -74,12 +74,13 @@ object LiveCopy {
 
     fun body(title: String, kind: LiveKind, state: LiveState, stale: Boolean): String {
         val moving = state.phase == LivePhase.Uploading || state.phase == LivePhase.Importing
-        if (stale || !moving || kind == LiveKind.Loom) return status(kind, state, stale)
+        if (!moving) return status(kind, state, stale)
         val name = title.ifEmpty { "Cap" }
-        return if (state.linkCopied) {
-            "Uploading $name. The link is already copied."
-        } else {
-            "Uploading $name."
+        val doing = if (kind == LiveKind.Loom) "Importing $name from Loom" else "Uploading $name"
+        return when {
+            stale -> "$doing in the background."
+            state.linkCopied && kind != LiveKind.Loom -> "$doing. The link is already copied."
+            else -> "$doing."
         }
     }
 }
