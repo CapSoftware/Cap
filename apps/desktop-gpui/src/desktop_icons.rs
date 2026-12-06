@@ -361,15 +361,88 @@ impl gpui::Render for IconCover {
     }
 }
 
-/// `kCGDesktopIconWindowLevel + 1`: over the icons and widgets, under
-/// everything else.
+/// Over the desktop icons and the desktop widgets, under everything else.
+/// From macOS 14 the system draws its desktop widgets in windows a little
+/// above the icons, so the cover goes one level over the highest of those
+/// on screen. Blocking: reads the window list.
 #[cfg(target_os = "macos")]
 fn cover_level() -> isize {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
     }
-    unsafe { CGWindowLevelForKey(18) as isize + 1 }
+    const NORMAL_LEVEL_KEY: i32 = 4;
+    const DESKTOP_ICON_LEVEL_KEY: i32 = 18;
+    let icons = i64::from(unsafe { CGWindowLevelForKey(DESKTOP_ICON_LEVEL_KEY) });
+    let normal = i64::from(unsafe { CGWindowLevelForKey(NORMAL_LEVEL_KEY) });
+    level_over_desktop(icons, normal, &widget_levels()) as isize
+}
+
+/// One level over the icons, or over the highest widget window between the
+/// icons and ordinary windows.
+#[cfg(any(target_os = "macos", test))]
+fn level_over_desktop(icons: i64, normal: i64, widgets: &[i64]) -> i64 {
+    widgets
+        .iter()
+        .copied()
+        .filter(|level| *level > icons && *level + 1 < normal)
+        .map(|level| level + 1)
+        .fold(icons + 1, i64::max)
+}
+
+/// The window levels of the desktop widgets on screen: the windows the
+/// system's widget host (Notification Center) shows.
+#[cfg(target_os = "macos")]
+fn widget_levels() -> Vec<i64> {
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::CFType;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::{CFString, CFStringRef};
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
+        static kCGWindowLayer: CFStringRef;
+        static kCGWindowOwnerPID: CFStringRef;
+    }
+    const ON_SCREEN_ONLY: u32 = 1 << 0;
+
+    let list = unsafe {
+        let raw = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0);
+        if raw.is_null() {
+            return Vec::new();
+        }
+        CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(raw)
+    };
+    let (layer_key, pid_key) = unsafe {
+        (
+            CFString::wrap_under_get_rule(kCGWindowLayer),
+            CFString::wrap_under_get_rule(kCGWindowOwnerPID),
+        )
+    };
+    let mut hosts = std::collections::HashMap::new();
+    list.iter()
+        .filter_map(|window| {
+            let field = |key: &CFString| window.find(key)?.downcast::<CFNumber>()?.to_i64();
+            let layer = field(&layer_key)?;
+            let pid = field(&pid_key)?;
+            let host = *hosts
+                .entry(pid)
+                .or_insert_with(|| is_widget_host(pid as libc::pid_t));
+            host.then_some(layer)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn is_widget_host(pid: libc::pid_t) -> bool {
+    const WIDGET_HOST: &[u8] =
+        b"/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter";
+    let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let length =
+        unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    length > 0 && buffer.split(|byte| *byte == 0).next() == Some(WIDGET_HOST)
 }
 
 #[cfg(target_os = "macos")]
@@ -435,9 +508,9 @@ fn show(cx: &mut App) {
         let placed = placed.clone();
         cx.spawn(async move |cx| {
             let display = handle.update(cx, |view, _, _| view.display.clone()).ok();
-            let fill = cx
+            let (fill, level) = cx
                 .background_executor()
-                .spawn(async move { cover_fill(&source, display.as_ref()) })
+                .spawn(async move { (cover_fill(&source, display.as_ref()), cover_level()) })
                 .await;
             let native = handle
                 .update(cx, |view, window, cx| {
@@ -456,7 +529,7 @@ fn show(cx: &mut App) {
                     bounds.position().y(),
                     bounds.size().width(),
                     bounds.size().height(),
-                    cover_level(),
+                    level,
                 );
                 // A capture waits for the cover to be on screen, which is
                 // the second frame after it is shown: the compositor asks for
@@ -845,6 +918,21 @@ mod tests {
             folder.join("notes 2")
         );
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Measured on macOS 26: icons at -2147483603, widgets at -2147483601.
+    #[test]
+    fn the_cover_goes_over_the_widgets_and_under_windows() {
+        let (icons, normal) = (-2_147_483_603, 0);
+        assert_eq!(level_over_desktop(icons, normal, &[]), icons + 1);
+        assert_eq!(
+            level_over_desktop(icons, normal, &[-2_147_483_601, -2_147_483_601]),
+            -2_147_483_600
+        );
+        assert_eq!(
+            level_over_desktop(icons, normal, &[icons - 5, 21, -1]),
+            icons + 1
+        );
     }
 
     #[test]
