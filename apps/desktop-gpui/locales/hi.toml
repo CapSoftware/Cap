@@ -103,6 +103,11 @@ instant = "Instant"
 screenshot = "स्क्रीनशॉट"
 studio = "Studio"
 
+[tray.recent]
+recording = "रिकॉर्डिंग"
+row = "{kind} · {when}"
+screenshot = "स्क्रीनशॉट"
+
 [tray.row]
 area = "क्षेत्र"
 display = "डिस्प्ले"

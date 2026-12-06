@@ -103,6 +103,11 @@ instant = { text = "Instant", context = "Recording mode name." }
 screenshot = { text = "Screenshot", context = "Recording mode name." }
 studio = { text = "Studio", context = "Recording mode name." }
 
+[tray.recent]
+recording = "Recording"
+row = { text = "{kind} · {when}", context = "A Recent row in the menu bar menu: {kind} is Screenshot or Recording, {when} a clock time today, Yesterday or a number of days ago." }
+screenshot = "Screenshot"
+
 [tray.row]
 area = "Area"
 display = "Display"

@@ -103,6 +103,11 @@ instant = "Instant"
 screenshot = "截图"
 studio = "Studio"
 
+[tray.recent]
+recording = "录制"
+row = "{kind} · {when}"
+screenshot = "截图"
+
 [tray.row]
 area = "区域"
 display = "显示器"
