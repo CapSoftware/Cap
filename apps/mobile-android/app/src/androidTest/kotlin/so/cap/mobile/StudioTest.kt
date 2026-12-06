@@ -472,9 +472,9 @@ class StudioTest {
                     project,
                     projects.screen(project.id),
                     projects.camera(project.id),
-                    ExportQuality.HD,
-                    projects.export(project),
-                    scope,
+                    quality = ExportQuality.HD,
+                    out = projects.export(project),
+                    scope = scope,
                     onProgress = {},
                     onFinished = {},
                 )
