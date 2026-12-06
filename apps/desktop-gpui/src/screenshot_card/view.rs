@@ -907,7 +907,8 @@ impl CardView {
                     return;
                 }
                 this.press = None;
-                let Some((file, image, size)) = this.model.read(cx).drag_file(id) else {
+                let Some((file, image, size)) = this.model.update(cx, |stack, _| stack.drag_file(id))
+                else {
                     return;
                 };
                 if native::begin_file_drag(window, id, &file, &image, size) {

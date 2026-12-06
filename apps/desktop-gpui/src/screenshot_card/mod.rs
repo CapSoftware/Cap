@@ -2886,12 +2886,13 @@ impl Stack {
             0 => card.thumbnail_dir(),
             edits => card.thumbnail_dir().join(format!("edit-{edits}")),
         };
-        let stem = card.stem.clone();
+        let bundle = card.bundle.clone();
         // Sized to the card as it is now; a bigger card size makes new ones.
         let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
-        let task = cx
-            .background_executor()
-            .spawn(async move { write_thumbnails(&png, &dir, &stem, width) });
+        let task = cx.background_executor().spawn(async move {
+            let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
+            write_thumbnails(&png, &dir, &drag_name, width)
+        });
         cx.spawn(async move |this, cx| {
             let made = task.await;
             this.update(cx, |stack, cx| {
@@ -3888,9 +3889,21 @@ impl Stack {
         .detach();
     }
 
-    pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
+    pub fn drag_file(&mut self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
         const DRAG_WIDTH: f64 = 130.;
-        let card = self.card(id)?;
+        let card = self.card_mut(id)?;
+        // The name follows the File name template as it is now: a copy made
+        // before a change to it is renamed, not copied again.
+        if let Some(made) = card.drag_file.clone().filter(|file| file.exists()) {
+            let named = made.with_file_name(crate::screenshot_output::drag_out_file_name(
+                &card.bundle,
+                "png",
+            ));
+            if named != made && std::fs::rename(&made, &named).is_ok() {
+                card.drag_file = Some(named);
+            }
+        }
+        let card = &*card;
         let file = card
             .drag_file
             .clone()
@@ -4097,10 +4110,15 @@ struct Thumbnails {
     aspect: f32,
 }
 
-/// A small sharp copy and a blurred one for the hover state, and a hard link
-/// (or copy) of the capture under its own name, which is what a drag hands
-/// to other apps instead of `original.png`.
-fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Thumbnails, String> {
+/// A small sharp copy and a blurred one for the hover state, and a copy of
+/// the capture as `drag_name` (the name Save would give it), which is what a
+/// drag hands to other apps instead of `original.png`.
+fn write_thumbnails(
+    png: &Path,
+    dir: &Path,
+    drag_name: &str,
+    width: u32,
+) -> Result<Thumbnails, String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let image = image::open(png).map_err(|error| error.to_string())?;
     let aspect = image.width() as f32 / image.height().max(1) as f32;
@@ -4116,7 +4134,7 @@ fn write_thumbnails(png: &Path, dir: &Path, stem: &str, width: u32) -> Result<Th
         .map_err(|error| error.to_string())?;
     let drag_dir = dir.join("file");
     std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
-    let drag_file = drag_dir.join(format!("{stem}.png"));
+    let drag_file = drag_dir.join(drag_name);
     // A copy, not a link: an app that edits the dropped file in place must
     // not change the capture Cap keeps. On APFS the copy is a clone.
     if !drag_file.exists() {
@@ -4277,7 +4295,8 @@ mod thumbnail_tests {
             .save(&png)
             .unwrap();
         let width = (settings::SIZE_STEPS[2] * THUMBNAIL_SCALE) as u32;
-        let made = write_thumbnails(&png, &root.join("thumbs"), "Capture", width).unwrap();
+        let made = write_thumbnails(&png, &root.join("thumbs"), "Capture.png", width).unwrap();
+        assert!(made.drag_file.ends_with("file/Capture.png"));
         assert!(made.sharp.ends_with(format!("sharp-{width}.png")));
         assert!(made.blurred.ends_with(format!("blurred-{width}.png")));
         let sharp = image::open(&made.sharp).unwrap();
