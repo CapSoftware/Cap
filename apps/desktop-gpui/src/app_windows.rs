@@ -6339,6 +6339,17 @@ pub fn save_open_screenshot_edits(
         .ok()
 }
 
+/// Whether an editor is open on the capture at `bundle`.
+pub fn screenshot_editor_open(bundle: &Path, cx: &App) -> bool {
+    let key = editor_key(bundle);
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows
+            .screenshot_editors
+            .iter()
+            .any(|(existing, _)| existing == &key)
+    })
+}
+
 /// Open (or focus) the editor for a `.cap` bundle.
 ///
 /// `ShowCapWindow::Editor` looks the path up in `EditorWindowIds` and reuses

@@ -1,0 +1,282 @@
+//! Turning, flipping and resizing a capture with no editor open on it (the
+//! card's menu): the same canvas edit the editor's crop mode makes, with the
+//! annotations moved the way the editor moves them, then the finished image
+//! written where Done writes it.
+
+use std::path::{Path, PathBuf};
+
+use cap_project::ProjectConfiguration;
+
+use super::apply;
+use super::model::{self, CanvasEdit, IRect};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    TurnLeft,
+    TurnRight,
+    FlipHorizontal,
+    FlipVertical,
+    /// The output scaled to this many percent of its current size.
+    Scale(u32),
+}
+
+/// `edit` after `change`, for a capture whose composed image (the original
+/// and any images added to it) is `composed` pixels.
+pub fn changed_edit(edit: &CanvasEdit, composed: (u32, u32), change: Change) -> CanvasEdit {
+    let canvas = model::turned_size(composed, edit.quarter_turns);
+    let rect = edit.crop.unwrap_or_else(|| IRect::of_size(canvas));
+    let mut next = edit.clone();
+    match change {
+        Change::TurnLeft | Change::TurnRight => {
+            let clockwise = change == Change::TurnRight;
+            let flipped_once = edit.flip_horizontal != edit.flip_vertical;
+            let step = if clockwise != flipped_once { 1 } else { 3 };
+            next.quarter_turns = (edit.quarter_turns + step) % 4;
+            let rect = model::turn_rect(rect, canvas, clockwise);
+            let full = IRect::of_size(model::turned_size(composed, next.quarter_turns));
+            next.crop = (rect != full).then_some(rect);
+            next.resize = edit.resize.map(|(width, height)| (height, width));
+        }
+        Change::FlipHorizontal | Change::FlipVertical => {
+            let horizontal = change == Change::FlipHorizontal;
+            let rect = model::flip_rect(rect, canvas, horizontal);
+            if horizontal {
+                next.flip_horizontal = !next.flip_horizontal;
+            } else {
+                next.flip_vertical = !next.flip_vertical;
+            }
+            next.crop = (rect != IRect::of_size(canvas)).then_some(rect);
+        }
+        Change::Scale(percent) => {
+            let (width, height) = edit.resize.unwrap_or((rect.width, rect.height));
+            let scale = |side: u32| {
+                ((u64::from(side) * u64::from(percent) + 50) / 100).clamp(1, u64::from(u32::MAX))
+                    as u32
+            };
+            let size = (scale(width), scale(height));
+            next.resize = (size != (rect.width, rect.height)).then_some(size);
+        }
+    }
+    next
+}
+
+/// Applies `change` to the capture at `bundle` and writes the image as Done
+/// would (`edited.png`), returning its path. The original stays in the
+/// bundle, and the editor opens on the change with every annotation where it
+/// was on the image.
+pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, String> {
+    let prepared = bundle.clone();
+    tokio::task::spawn_blocking(move || change_canvas(&prepared, change))
+        .await
+        .map_err(|error| error.to_string())??;
+    let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
+    tokio::task::spawn_blocking(move || {
+        let path = super::output::edited_path(&bundle);
+        let part = bundle.join(".edited.png.part");
+        super::output::write_image(&image, super::output::SaveFormat::Png, &part)?;
+        std::fs::rename(&part, &path).map_err(|error| {
+            let _ = std::fs::remove_file(&part);
+            error.to_string()
+        })?;
+        Ok(path)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Saves the new canvas edit and the project with its annotations moved.
+/// Blocking. On a failure the canvas edit is put back.
+fn change_canvas(bundle: &Path, change: Change) -> Result<(), String> {
+    let before = crate::screenshot_editor::load_source(bundle)?;
+    let old = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
+    let layers: Vec<_> = old
+        .edit
+        .layers
+        .iter()
+        .zip(&old.layer_sizes)
+        .map(|(layer, size)| (*size, layer.x, layer.y))
+        .collect();
+    let composed = model::composed_bounds(old.original, &layers);
+    let next = changed_edit(&old.edit, (composed.width, composed.height), change);
+    if next == old.edit {
+        return Ok(());
+    }
+    next.save(bundle)
+        .map_err(|error| format!("Could not save the canvas edit: {error}"))?;
+    let moved = move_annotations(bundle, before.config, (before.width, before.height), &old);
+    if moved.is_err() {
+        let _ = old.edit.save(bundle);
+    }
+    moved
+}
+
+/// What the editor does to its project when a canvas edit reloads the
+/// image, written to the bundle's own project file.
+fn move_annotations(
+    bundle: &Path,
+    mut project: ProjectConfiguration,
+    old_size: (u32, u32),
+    old: &super::CanvasInfo,
+) -> Result<(), String> {
+    let (frame_size, _) = apply::frame_layout(old_size, &project);
+    let after = crate::screenshot_editor::load_source_with_inset(bundle, Some(old.inset))?;
+    let new = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
+    apply::drop_display_position(&mut project, frame_size);
+    let to_original = apply::frame_to_original(&project, old_size, frame_size, old);
+    project.background.crop = None;
+    project.background.inset = new.inset;
+    let image_size = (after.width, after.height);
+    let (_, transform) = apply::frame_layout(image_size, &project);
+    if let Some(to_original) = to_original {
+        apply::remap_onto(&mut project, image_size, &transform, &new, &to_original);
+    }
+    // Only what a canvas edit changes goes back, onto the file as stored: the
+    // editor's own reading of it (an unstyled capture opens with no
+    // background) stays the editor's.
+    let mut stored = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let unchanged = stored.annotations.len() == project.annotations.len()
+        && serde_json::to_value(&stored.annotations).ok()
+            == serde_json::to_value(&project.annotations).ok()
+        && stored.background.crop.is_none()
+        && stored.background.display_position.is_none()
+        && stored.background.inset == project.background.inset;
+    if unchanged {
+        return Ok(());
+    }
+    stored.annotations = project.annotations;
+    stored.background.crop = None;
+    stored.background.display_position = None;
+    stored.background.inset = project.background.inset;
+    stored
+        .write(bundle)
+        .map_err(|error| format!("Could not save the project: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMPOSED: (u32, u32) = (400, 200);
+
+    fn apply_all(changes: &[Change]) -> CanvasEdit {
+        changes.iter().fold(CanvasEdit::default(), |edit, change| {
+            changed_edit(&edit, COMPOSED, *change)
+        })
+    }
+
+    #[test]
+    fn four_turns_and_two_flips_are_no_change() {
+        assert!(apply_all(&[Change::TurnRight; 4]).is_identity());
+        assert!(apply_all(&[Change::TurnLeft; 4]).is_identity());
+        assert!(apply_all(&[Change::TurnLeft, Change::TurnRight]).is_identity());
+        assert!(apply_all(&[Change::FlipHorizontal; 2]).is_identity());
+        assert!(apply_all(&[Change::FlipVertical; 2]).is_identity());
+    }
+
+    #[test]
+    fn a_turn_swaps_the_sides_and_keeps_a_crop_on_its_pixels() {
+        let turned = apply_all(&[Change::TurnRight]);
+        assert_eq!(turned.quarter_turns, 1);
+        assert_eq!(turned.crop, None);
+        let cropped = CanvasEdit {
+            crop: Some(IRect::new(0, 0, 100, 50)),
+            ..CanvasEdit::default()
+        };
+        let turned = changed_edit(&cropped, COMPOSED, Change::TurnRight);
+        let crop = turned.crop.unwrap();
+        assert_eq!((crop.width, crop.height), (50, 100));
+        let back = changed_edit(&turned, COMPOSED, Change::TurnLeft);
+        assert_eq!(back, cropped);
+    }
+
+    #[test]
+    fn a_turn_after_a_flip_turns_the_way_it_looks() {
+        let flipped = apply_all(&[Change::FlipHorizontal]);
+        let turned = changed_edit(&flipped, COMPOSED, Change::TurnRight);
+        assert_eq!(turned.quarter_turns, 3);
+        assert!(turned.flip_horizontal);
+    }
+
+    #[test]
+    fn scaling_halves_the_output_and_turns_carry_it() {
+        let half = apply_all(&[Change::Scale(50)]);
+        assert_eq!(half.resize, Some((200, 100)));
+        let quarter = changed_edit(&half, COMPOSED, Change::Scale(50));
+        assert_eq!(quarter.resize, Some((100, 50)));
+        let turned = changed_edit(&quarter, COMPOSED, Change::TurnLeft);
+        assert_eq!(turned.resize, Some((50, 100)));
+        assert_eq!(apply_all(&[Change::Scale(100)]).resize, None);
+    }
+
+    /// The whole path on a real bundle: the image comes out turned, the
+    /// original stays as it was, and an arrow drawn over the image's top-left
+    /// corner ends up over its top-right corner.
+    #[test]
+    fn turning_a_capture_turns_its_image_and_its_annotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("turn.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let mut image = image::RgbaImage::from_pixel(40, 20, image::Rgba([10, 10, 10, 255]));
+        image.put_pixel(0, 0, image::Rgba([250, 0, 0, 255]));
+        image.save(bundle.join("original.png")).unwrap();
+        cap_project::RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.clone(),
+            pretty_name: "Turn".into(),
+            sharing: None,
+            inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                cap_project::StudioRecordingMeta::SingleSegment {
+                    segment: cap_project::SingleSegment {
+                        display: cap_project::VideoMeta {
+                            path: "original.png".into(),
+                            fps: 0,
+                            start_time: Some(0.0),
+                            device_id: None,
+                        },
+                        camera: None,
+                        audio: None,
+                        cursor: None,
+                    },
+                },
+            )),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        let mut project = crate::screenshot_output::capture_config();
+        project.annotations.push(cap_project::Annotation {
+            id: "a".into(),
+            annotation_type: cap_project::AnnotationType::Rectangle,
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 2.,
+            stroke_color: "#ff0000".into(),
+            stroke_width: 1.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: None,
+            mask_level: None,
+            points: None,
+            style: None,
+        });
+        project.write(&bundle).unwrap();
+        let original = std::fs::read(bundle.join("original.png")).unwrap();
+
+        change_canvas(&bundle, Change::TurnRight).unwrap();
+
+        assert_eq!(
+            std::fs::read(bundle.join("original.png")).unwrap(),
+            original
+        );
+        assert_eq!(CanvasEdit::load(&bundle).quarter_turns, 1);
+        let source = crate::screenshot_editor::load_source(&bundle).unwrap();
+        assert_eq!((source.width, source.height), (20, 40));
+        let turned = &ProjectConfiguration::load(&bundle).unwrap().annotations[0];
+        assert!((turned.x - 18.).abs() < 0.01, "{turned:?}");
+        assert!(turned.y.abs() < 0.01, "{turned:?}");
+        assert!((turned.width - 2.).abs() < 0.01 && (turned.height - 4.).abs() < 0.01);
+    }
+}

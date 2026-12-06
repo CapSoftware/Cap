@@ -273,6 +273,12 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
         .await
         .map_err(|error| error.to_string())?;
     }
+    render_bundle_unedited(bundle).await
+}
+
+/// The capture as its project and canvas edit draw it, ignoring the image
+/// Done last wrote: what a change made outside the editor renders from.
+pub async fn render_bundle_unedited(bundle: PathBuf) -> Result<RgbaImage, String> {
     let config = ProjectConfiguration::load(&bundle).ok();
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)

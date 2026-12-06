@@ -12,6 +12,7 @@
 //! What happens after a capture (card, copy, save, upload, editor) is read
 //! from [`settings`].
 
+mod actions;
 pub(crate) mod anim;
 mod hover_keys;
 mod layout;
@@ -47,6 +48,8 @@ const DONE_VISIBLE: Duration = Duration::from_millis(700);
 /// How long "Link copied" stays.
 const LINK_VISIBLE: Duration = Duration::from_millis(1500);
 const FAILURE_VISIBLE: Duration = Duration::from_secs(5);
+/// How long "Moved to Trash" and its Undo stay before the card closes.
+const TRASHED_VISIBLE: Duration = Duration::from_secs(5);
 /// Thumbnails are drawn at this many times the largest card width, so they
 /// stay sharp on Retina screens.
 const THUMBNAIL_SCALE: f32 = 2.;
@@ -62,6 +65,10 @@ pub(crate) enum Job {
     Copy,
     Save,
     Upload,
+    /// Turn, flip or resize from the menu.
+    Change,
+    /// The saved file to the Trash or Recycle Bin.
+    Trash,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +96,20 @@ impl CardState {
             Self::Failed(Job::Copy, _) => tr::recordings_overlay::progress::copy_failed(),
             Self::Failed(Job::Save, _) => tr::recordings_overlay::progress::save_failed(),
             Self::Failed(Job::Upload, _) => tr::recordings_overlay::progress::share_failed(),
+            Self::Busy(Job::Change) | Self::Done(Job::Change) => return None,
+            Self::Failed(Job::Change, _) => tr::screenshot_card::change_failed(),
+            Self::Busy(Job::Trash) => return None,
+            Self::Done(Job::Trash) => trashed_title(),
+            Self::Failed(Job::Trash, _) => tr::screenshot_card::trash_failed(),
         })
+    }
+}
+
+fn trashed_title() -> &'static str {
+    if cfg!(windows) {
+        tr::screenshot_card::moved_to_recycle_bin()
+    } else {
+        tr::screenshot_card::moved_to_trash()
     }
 }
 
@@ -122,6 +142,8 @@ pub(crate) struct Card {
     /// can keep the copied image there instead).
     pub link_copied: bool,
     saved_to: Option<PathBuf>,
+    /// The saved file just moved to the Trash, while Undo can put it back.
+    trashed: Option<PathBuf>,
     pub added: Instant,
     pub swipe_dx: f32,
     pub swipe_dy: f32,
@@ -162,6 +184,12 @@ pub(crate) struct Card {
 impl Card {
     fn thumbnail_dir(&self) -> PathBuf {
         cache_root().join(self.id.to_string())
+    }
+
+    /// Whether After capture or Save wrote the capture to a file. Read while
+    /// drawing, so it does not look at the disk.
+    fn has_saved_file(&self) -> bool {
+        self.saved_to.is_some()
     }
 
     /// The image the card stands for: the edited one once the editor has
@@ -2841,6 +2869,7 @@ impl Stack {
                 state: CardState::Idle,
                 link_copied: true,
                 saved_to: None,
+                trashed: None,
                 added: Instant::now(),
                 swipe_dx: 0.,
                 swipe_dy: 0.,
@@ -3221,6 +3250,7 @@ impl Stack {
         let visible = card.visible;
         let linger = match &state {
             CardState::Done(Job::Upload) => Some(LINK_VISIBLE),
+            CardState::Done(Job::Trash) => Some(TRASHED_VISIBLE),
             CardState::Done(_) => Some(DONE_VISIBLE),
             CardState::Failed(..) => Some(FAILURE_VISIBLE),
             _ => None,
@@ -3310,7 +3340,14 @@ impl Stack {
         true
     }
 
-    fn finish(&mut self, id: u64, job: Job, result: Result<(), String>, then: Then, cx: &mut Context<Self>) {
+    fn finish(
+        &mut self,
+        id: u64,
+        job: Job,
+        result: Result<(), String>,
+        then: Then,
+        cx: &mut Context<Self>,
+    ) {
         let visible = match self.card_mut(id) {
             Some(card) => {
                 card.job = None;
@@ -3375,7 +3412,9 @@ impl Stack {
                     card_message(crate::recordings_overlay::failure_message(
                         match job {
                             Job::Upload => crate::recordings_overlay::ActionKind::Share,
-                            Job::Save => crate::recordings_overlay::ActionKind::Save,
+                            Job::Save | Job::Change | Job::Trash => {
+                                crate::recordings_overlay::ActionKind::Save
+                            }
                             Job::Copy => crate::recordings_overlay::ActionKind::Copy,
                         },
                         error,
@@ -3779,6 +3818,182 @@ impl Stack {
             let path = card.saved_to.clone().filter(|path| path.exists()).unwrap_or_else(|| card.content().to_path_buf());
             crate::library::reveal_path(&path, cx);
         }
+    }
+
+    /// The file After capture or Save wrote, while it is still there.
+    pub fn saved_file(&self, id: u64) -> Option<PathBuf> {
+        self.card(id)?
+            .saved_to
+            .clone()
+            .filter(|path| path.is_file())
+    }
+
+    /// The saved file can go to the Trash or Recycle Bin from the card.
+    pub fn can_trash(&self, id: u64) -> bool {
+        self.saved_file(id)
+            .is_some_and(|path| actions::can_trash(&path))
+    }
+
+    /// Whether an editor is open on the card's capture, which then owns its
+    /// turns and sizes.
+    pub fn editing(&self, id: u64, cx: &App) -> bool {
+        self.card(id)
+            .is_some_and(|card| crate::app_windows::screenshot_editor_open(&card.bundle, cx))
+    }
+
+    /// Turns, flips or resizes the capture: the card, the saved file, a pin
+    /// and Recent Captures all show the result, and the editor opens on it.
+    pub fn change(
+        &mut self,
+        id: u64,
+        change: crate::screenshot_canvas::turn::Change,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing(id, cx) || !self.begin(id, Job::Change, cx) {
+            return;
+        }
+        let Some((bundle, png, saved)) = self
+            .card(id)
+            .map(|card| (card.bundle.clone(), card.png.clone(), self.saved_file(id)))
+        else {
+            return;
+        };
+        let task = gpui_tokio::Tokio::spawn_result(cx, {
+            let bundle = bundle.clone();
+            async move {
+                crate::screenshot_canvas::turn::change_capture(bundle, change)
+                    .await
+                    .map_err(anyhow::Error::msg)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let changed = task.await;
+            match changed {
+                Ok(edited) => {
+                    cx.update(|cx| crate::screenshot_wiring::editor_done(&png, &edited, cx));
+                    let rewrite = saved.map(|file| {
+                        cx.update(|cx| {
+                            crate::screenshot_output::save_bundle_to(bundle, file.clone(), cx)
+                        })
+                    });
+                    let rewritten = match rewrite {
+                        Some(task) => Some(task.await),
+                        None => None,
+                    };
+                    this.update(cx, |stack, cx| {
+                        let saved = match rewritten {
+                            Some(Ok(file)) => Some(file),
+                            Some(Err(error)) => {
+                                tracing::error!(
+                                    error,
+                                    "rewriting the saved file after a change failed"
+                                );
+                                None
+                            }
+                            None => None,
+                        };
+                        if let Some(card) = stack.card_mut(id) {
+                            if saved.is_some() {
+                                card.saved_to = saved;
+                            }
+                            card.state = CardState::Idle;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(error) => {
+                    tracing::error!(%error, ?change, "changing the screenshot failed");
+                    this.update(cx, |stack, cx| {
+                        let state = CardState::Failed(Job::Change, card_message(error.to_string()));
+                        stack.set_state(id, state, Then::Stay, cx);
+                    })
+                    .ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Moves the saved file to the Trash or Recycle Bin. The capture stays in
+    /// the library; the card says so with Undo for a moment, then closes.
+    pub fn trash(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.saved_file(id) else {
+            return;
+        };
+        if !self.begin(id, Job::Trash, cx) {
+            return;
+        }
+        let task = cx.background_executor().spawn({
+            let file = file.clone();
+            async move { actions::move_to_trash(&file) }
+        });
+        cx.spawn(async move |this, cx| {
+            let moved = task.await;
+            this.update(cx, |stack, cx| match moved {
+                Ok(()) => {
+                    tracing::info!("screenshot card moved its saved file to the trash");
+                    if let Some(card) = stack.card_mut(id) {
+                        card.saved_to = None;
+                        card.trashed = Some(file);
+                    }
+                    stack.set_state(id, CardState::Done(Job::Trash), Then::Close, cx);
+                }
+                Err(error) => {
+                    tracing::error!(error, "moving the saved screenshot to the trash failed");
+                    let state = CardState::Failed(Job::Trash, card_message(error));
+                    stack.set_state(id, state, Then::Stay, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Undo of [`Self::trash`]: the capture is written back where it was, and
+    /// the card stays.
+    pub fn undo_trash(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((bundle, file)) = self.card_mut(id).and_then(|card| {
+            let file = card.trashed.take()?;
+            // Cancels the close that was waiting.
+            card.settle = None;
+            card.state = CardState::Busy(Job::Save);
+            Some((card.bundle.clone(), file))
+        }) else {
+            return;
+        };
+        cx.notify();
+        let written = crate::screenshot_output::save_bundle_to(bundle, file, cx);
+        cx.spawn(async move |this, cx| {
+            let written = written.await;
+            this.update(cx, |stack, cx| match written {
+                Ok(file) => {
+                    if let Some(card) = stack.card_mut(id) {
+                        card.saved_to = Some(file);
+                        card.state = CardState::Idle;
+                    }
+                    cx.notify();
+                }
+                Err(error) => {
+                    let state = CardState::Failed(Job::Save, card_message(error));
+                    stack.set_state(id, state, Then::Stay, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The file handed to another app, email, print or share: the saved
+    /// file, else the copy a drag would hand over (named like a save), else
+    /// the capture itself.
+    pub fn hand_off(&self, id: u64) -> Option<PathBuf> {
+        let card = self.card(id)?;
+        Some(
+            self.saved_file(id)
+                .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
+                .unwrap_or_else(|| card.content().to_path_buf()),
+        )
     }
 
     /// Pins the capture above other windows; the card stays.
