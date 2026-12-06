@@ -4303,7 +4303,7 @@ async fn create_segment_pipeline(
                         .with_video::<crate::feeds::device::DeviceVideoSource<
                             crate::output_pipeline::DeviceNativeFrame,
                         >>(crate::feeds::device::DeviceVideoSourceConfig {
-                            rx: device.attach_native(),
+                            rx: device.attach_native(start_gate.clone()),
                             feed: device.clone(),
                             info,
                             stop_mark: stop_mark.clone(),

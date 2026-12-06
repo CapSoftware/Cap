@@ -146,6 +146,14 @@ pub enum DeviceVideoKind {
 struct Sinks {
     #[cfg(target_os = "macos")]
     native: Option<flume::Sender<crate::output_pipeline::DeviceNativeFrame>>,
+    /// The device's latest picture. An iPhone sends nothing while its screen
+    /// is still, so a segment starts from this one.
+    #[cfg(target_os = "macos")]
+    last_native: Option<crate::output_pipeline::DeviceNativeFrame>,
+    /// Mach time of the picture a segment was started from; anything the
+    /// device captured before it is older than what was already sent.
+    #[cfg(target_os = "macos")]
+    native_floor: Option<u64>,
     packets: Option<flume::Sender<EncodedVideoPacket>>,
     awaiting_keyframe: bool,
     attached_at: Option<Instant>,
@@ -322,9 +330,9 @@ impl DeviceFeed {
             *video_shared.size.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((sample.width, sample.height));
             let timestamp = host_timestamp(sample.host_time);
-            let mut sinks = video_shared.sinks();
-            let Some(tx) = sinks.native.as_ref() else {
-                return;
+            let mach = match timestamp {
+                Timestamp::MachAbsoluteTime(t) => Some(t),
+                _ => None,
             };
             let frame = crate::output_pipeline::DeviceNativeFrame(
                 crate::output_pipeline::NativeCameraFrame {
@@ -332,6 +340,16 @@ impl DeviceFeed {
                     timestamp,
                 },
             );
+            let mut sinks = video_shared.sinks();
+            sinks.last_native = crate::output_pipeline::VideoFrame::duplicate(&frame);
+            if let (Some(floor), Some(at)) = (sinks.native_floor, mach)
+                && at.raw() <= floor
+            {
+                return;
+            }
+            let Some(tx) = sinks.native.as_ref() else {
+                return;
+            };
             match tx.try_send(frame) {
                 Ok(()) => {
                     video_shared.video_frames.fetch_add(1, Ordering::Relaxed);
@@ -477,11 +495,7 @@ impl DeviceFeed {
             model: d.model.clone(),
             product_type: d.product_type.clone(),
             screen_size: d.screen_size.or_else(|| self.size()),
-            tablet: d
-                .product_type
-                .as_deref()
-                .is_some_and(|t| t.starts_with("iPad"))
-                || d.model.as_deref().is_some_and(|m| m == "iPad"),
+            tablet: d.tablet,
         }
     }
 
@@ -527,9 +541,55 @@ impl DeviceFeed {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn attach_native(&self) -> flume::Receiver<crate::output_pipeline::DeviceNativeFrame> {
+    /// A queue of the device's pictures for one segment. It starts with the
+    /// device's latest picture, stamped when the segment starts (when its
+    /// start gate opens, if it has one), so a still screen is not missing
+    /// from the start of the segment.
+    pub fn attach_native(
+        &self,
+        start_gate: Option<crate::RecordingStartGate>,
+    ) -> flume::Receiver<crate::output_pipeline::DeviceNativeFrame> {
         let (tx, rx) = flume::bounded(120);
-        self.shared.sinks().native = Some(tx);
+        {
+            let mut sinks = self.shared.sinks();
+            sinks.native = Some(tx);
+            sinks.native_floor = None;
+        }
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cap-device-first-picture".into())
+            .spawn(move || {
+                let deadline = Instant::now() + crate::output_pipeline::START_GATE_FAILSAFE;
+                while start_gate.as_ref().is_some_and(|gate| !gate.is_armed())
+                    && Instant::now() < deadline
+                {
+                    if shared.stopped.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let now = cap_timestamp::MachAbsoluteTimestamp::now();
+                let mut sinks = shared.sinks();
+                let Some(last) = sinks.last_native.take() else {
+                    return;
+                };
+                let first = crate::output_pipeline::DeviceNativeFrame(
+                    crate::output_pipeline::NativeCameraFrame {
+                        sample_buf: last.0.sample_buf.clone(),
+                        timestamp: Timestamp::MachAbsoluteTime(now),
+                    },
+                );
+                sinks.last_native = Some(last);
+                sinks.native_floor = Some(now.raw());
+                if let Some(tx) = sinks.native.as_ref()
+                    && tx.try_send(first).is_ok()
+                {
+                    shared.video_frames.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        if let Err(err) = spawned {
+            warn!(%err, "device first picture thread did not start");
+        }
         rx
     }
 
@@ -568,6 +628,7 @@ impl DeviceFeed {
         #[cfg(target_os = "macos")]
         {
             sinks.native = None;
+            sinks.native_floor = None;
         }
         sinks.packets = None;
         sinks.start_gate = None;
@@ -762,6 +823,7 @@ impl AudioSource for DeviceAudioSource {
 fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared: Arc<Shared>) {
     let mut config: Option<Vec<u8>> = None;
     let mut gop = GopBuffer::default();
+    let mut order = cap_device_capture::StreamOrder::default();
     for event in rx {
         if shared.stopped.load(Ordering::Relaxed) {
             break;
@@ -780,11 +842,13 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
                 keyframe,
                 arrival,
             } => {
-                let mapped = shared
-                    .clock
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .observe_and_map(pts_us, arrival);
+                let mapped = order.next(
+                    shared
+                        .clock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .observe_and_map(pts_us, arrival),
+                );
                 if keyframe {
                     let mut keyframes = shared.keyframes();
                     keyframes.last_keyframe = Some(Instant::now());
@@ -868,15 +932,18 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
 
 fn android_audio_loop(rx: std::sync::mpsc::Receiver<android::AudioPacket>, shared: Arc<Shared>) {
     let format = PcmFormat::S16LE_STEREO_48K;
+    let mut order = cap_device_capture::StreamOrder::default();
     for packet in rx {
         if shared.stopped.load(Ordering::Relaxed) {
             break;
         }
-        let mapped = shared
-            .clock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .observe_and_map(packet.pts_us, packet.arrival);
+        let mapped = order.next(
+            shared
+                .clock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .observe_and_map(packet.pts_us, packet.arrival),
+        );
         if let Some(audio) = cap_device_capture::pcm::to_stereo_f32(&format, &[&packet.data]) {
             shared.send_audio(audio, Timestamp::Instant(mapped));
         }
