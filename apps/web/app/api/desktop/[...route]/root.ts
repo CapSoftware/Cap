@@ -40,7 +40,7 @@ import {
 import { recordingLimitStillApplies } from "@/lib/free-plan-duration";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
-import { apiToHandler, runPromise } from "@/lib/server";
+import { runPromise } from "@/lib/server";
 import { trackServerEvent } from "@/lib/server-analytics";
 import { zValidator } from "@/utils/zod-validator";
 import { withAuth, withOptionalAuth } from "../../utils";
@@ -55,19 +55,24 @@ import {
 	toDesktopOrganization,
 } from "./organization-branding";
 
-import { makeUploadHealthLive } from "./upload-health-api";
-
 export const app = new Hono();
 
-const uploadHealthHandler = apiToHandler(
-	makeUploadHealthLive((account, headers) =>
-		isRateLimited(RATE_LIMIT_IDS.DESKTOP_UPLOAD_HEALTH, {
-			key: account,
-			headers,
-		}),
-	),
-);
-app.post("/upload-health", (c) => uploadHealthHandler(c.req.raw));
+let uploadHealthHandler: ((request: Request) => Promise<Response>) | undefined;
+app.post("/upload-health", async (c) => {
+	if (!uploadHealthHandler) {
+		const { apiToHandler } = await import("@/lib/server");
+		const { makeUploadHealthLive } = await import("./upload-health-api");
+		uploadHealthHandler = apiToHandler(
+			makeUploadHealthLive((account, headers) =>
+				isRateLimited(RATE_LIMIT_IDS.DESKTOP_UPLOAD_HEALTH, {
+					key: account,
+					headers,
+				}),
+			),
+		);
+	}
+	return uploadHealthHandler(c.req.raw);
+});
 
 const MAX_DESKTOP_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024;
 
