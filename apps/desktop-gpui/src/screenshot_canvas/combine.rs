@@ -57,7 +57,12 @@ fn import_layer(source: &Path, dest: &Path) -> Result<(u32, u32), String> {
     if width > model::MAX_CANVAS || height > model::MAX_CANVAS {
         return Err(tr::screenshot_editor::error::too_large(width, height));
     }
-    super::output::write_image(&image, super::output::SaveFormat::Png, dest)?;
+    super::output::write_image(
+        &image,
+        super::output::SaveFormat::Png,
+        dest,
+        &Default::default(),
+    )?;
     Ok((width, height))
 }
 

@@ -149,7 +149,11 @@ pub fn render(
 
 /// Marked sRGB because that is what the renderer writes.
 pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    screenshot_output::encode::encode(image, FileFormat::Png, 100, true)
+    let srgb = cap_gpui_kernels::image_meta::ImageMeta {
+        dpi: None,
+        colour: cap_gpui_kernels::image_meta::Colour::Srgb,
+    };
+    screenshot_output::encode::encode(image, FileFormat::Png, 100, &srgb)
 }
 
 /// Claimed when the action starts, so a copy made while the frame renders

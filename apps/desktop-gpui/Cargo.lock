@@ -1859,6 +1859,7 @@ dependencies = [
  "flate2",
  "image 0.25.10",
  "md-5",
+ "moxcms",
  "simd-adler32",
  "tracing",
 ]
