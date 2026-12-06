@@ -1,10 +1,14 @@
 import { Video } from "@cap/web-domain";
 import { describe, expect, it, vi } from "vitest";
 
+const env = vi.hoisted(() => ({
+	CAP_FREE_PLAN_DESKTOP_LIMIT_FROM: undefined as string | undefined,
+}));
+
 vi.mock("server-only", () => ({}));
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
-	serverEnv: () => ({ CAP_FREE_PLAN_DESKTOP_LIMIT_FROM: undefined }),
+	serverEnv: () => env,
 }));
 vi.mock("@cap/database", () => ({ db: () => ({}) }));
 
@@ -87,5 +91,22 @@ describe("videosLockedOnFreePlan", () => {
 			seconds: 400,
 		});
 		expect(videosLockedOnFreePlan(rows)).toBe(rows.length);
+	});
+
+	it("counts a long desktop recording only when its build stopped at the limit", () => {
+		const start = new Date(FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM.getTime());
+		const long = (index: number, stopsAtFreeLimit: boolean) =>
+			video(index, new Date(start.getTime() + index * 1000), {
+				source: { type: "desktopSegments" },
+				seconds: 400,
+				metadata: stopsAtFreeLimit
+					? { desktopClient: { stopsAtFreeLimit: true } }
+					: null,
+			});
+		const rows = [long(0, true), long(1, false)];
+		expect(videosLockedOnFreePlan(rows)).toBe(0);
+		env.CAP_FREE_PLAN_DESKTOP_LIMIT_FROM = start.toISOString();
+		expect(videosLockedOnFreePlan(rows)).toBe(1);
+		env.CAP_FREE_PLAN_DESKTOP_LIMIT_FROM = undefined;
 	});
 });
