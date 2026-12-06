@@ -176,7 +176,6 @@ impl SettingsWindow {
         ))
     }
 
-    /// Display screenshots leave out the strip beside a camera notch.
     fn notch_crop_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !notch_crop::SUPPORTED {
             return None;

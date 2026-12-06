@@ -30,7 +30,6 @@ pub fn seed_existing_users() {
     store::update_store_section(store::GENERAL_SETTINGS, seed_section);
 }
 
-/// True when `section` changed. A value already stored wins.
 fn seed_section(section: &mut Map<String, Value>) -> bool {
     if section.get(SEEDED_KEY).and_then(Value::as_bool) == Some(true) {
         return false;
@@ -140,7 +139,6 @@ pub fn rows_to_crop(image: &image::DynamicImage, band: Option<Band>) -> u32 {
     if black { rows } else { 0 }
 }
 
-/// `image` without its top `rows`.
 pub fn crop(image: image::DynamicImage, rows: u32) -> image::DynamicImage {
     if rows == 0 || rows >= image.height() {
         return image;
