@@ -584,13 +584,14 @@ pub fn rewrite_saved_file(
         settings.file_format = format;
     }
     let info = CaptureInfo::load(&bundle);
+    let source = bundle.clone();
     let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
     });
     cx.spawn(async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         cx.background_executor()
-            .spawn(async move { write_to(path, image, &settings, &info) })
+            .spawn(async move { write_to(path, image, &settings, &info, Some(&source)) })
             .await
     })
 }
