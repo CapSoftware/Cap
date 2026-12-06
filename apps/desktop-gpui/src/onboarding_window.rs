@@ -319,6 +319,9 @@ impl OnboardingWindow {
             cx.defer(crate::app_windows::onboarding_closed);
             true
         });
+        if crate::screenshot_shortcuts::SUPPORTED {
+            crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
+        }
         let forced = crate::permissions_ui::surface_forced();
         let state = PermissionsState::initial();
         let revisit = store::has_completed_onboarding() && !state.necessary_granted();
@@ -835,6 +838,71 @@ fn surface_visible(window: &Window) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         window.is_window_active()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotKeys {
+    Mac,
+    PrintScreen,
+}
+
+impl ScreenshotKeys {
+    fn here() -> Option<Self> {
+        if crate::screenshot_shortcuts::SUPPORTED {
+            Some(Self::Mac)
+        } else if crate::print_screen::SUPPORTED {
+            Some(Self::PrintScreen)
+        } else {
+            None
+        }
+    }
+
+    /// Done only when the keys are bound, registered, and (macOS) no longer
+    /// answered by the system.
+    fn taken(self, bindings: &serde_json::Map<String, serde_json::Value>, cx: &gpui::App) -> bool {
+        use crate::screenshot_entry::ShotAction;
+        let unavailable = crate::hotkeys::unavailable_actions(cx);
+        let live = |action: ShotAction| !unavailable.contains(&action.store_key());
+        match self {
+            Self::Mac => {
+                crate::screenshot_shortcuts::holds_system_defaults(bindings)
+                    && live(ShotAction::Area)
+                    && live(ShotAction::Fullscreen)
+                    && crate::screenshot_shortcuts::keys_free(
+                        &crate::screenshot_shortcuts::macos_owned(),
+                    )
+            }
+            Self::PrintScreen => crate::print_screen::holds_key(bindings) && live(ShotAction::Area),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::title(),
+            Self::PrintScreen => tr::print_screen::title(),
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::description(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_description(),
+        }
+    }
+
+    fn done(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::done(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_done(),
+        }
+    }
+
+    fn run(self, cx: &mut gpui::App) {
+        match self {
+            Self::Mac => crate::screenshot_shortcuts::run(false, cx).detach(),
+            Self::PrintScreen => crate::print_screen::run(cx).detach(),
+        }
     }
 }
 
@@ -1425,15 +1493,16 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_detail(&self, index: usize) -> AnyElement {
+    fn render_detail(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let paper = stage::Paper::new(&self.theme);
         let mode = &MODES[index];
-        div()
+        let keys = (mode.mode == Mode::Screenshot)
+            .then(ScreenshotKeys::here)
+            .flatten();
+        let row = div()
             .flex()
             .items_center()
-            .min_h_full()
-            .px(px(40.))
-            .py(px(24.))
+            .w_full()
             .gap(px(32.))
             .child(
                 div()
@@ -1503,8 +1572,22 @@ impl OnboardingWindow {
                     .rounded(px(16.))
                     .p(px(16.))
                     .child(self.render_demo(index)),
-            )
-            .into_any_element()
+            );
+        let page = div()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .min_h_full()
+            .px(px(40.))
+            .py(px(24.))
+            .gap(px(20.))
+            .child(row);
+        match keys {
+            Some(keys) => page
+                .child(self.render_screenshot_tool_card(keys, cx))
+                .into_any_element(),
+            None => page.into_any_element(),
+        }
     }
 
     fn choose_mode(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1607,7 +1690,7 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn render_shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_shortcuts(&self) -> AnyElement {
         let theme = self.theme;
         div()
             .flex()
@@ -1663,22 +1746,26 @@ impl OnboardingWindow {
                         }),
                     ),
             )
-            .when(crate::screenshot_shortcuts::SUPPORTED, |el| {
-                el.child(self.render_screenshot_tool_card(cx))
-            })
             .child(copy(tr::onboarding::customize::footer(), 12., theme.gray_9))
             .into_any_element()
     }
 
-    /// "Set Cap as your screenshot tool?": the same flow as Settings ›
-    /// Shortcuts › Use System Default Shortcuts...
-    fn render_screenshot_tool_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_screenshot_tool_card(
+        &self,
+        keys: ScreenshotKeys,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let (ink, track) = (paper.ink, paper.track);
+        let taken = keys.taken(&store::hotkeys_raw(), cx);
+        let description = if taken {
+            keys.done()
+        } else {
+            keys.description()
+        };
         self.paper_card()
             .w_full()
-            .max_w(px(420.))
             .rounded(px(16.))
             .px(px(18.))
             .py(px(13.))
@@ -1693,16 +1780,20 @@ impl OnboardingWindow {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.))
-                    .child(
-                        copy(tr::shot_entry::onboarding::title(), 13., theme.gray_12)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        copy(tr::shot_entry::onboarding::description(), 11., theme.gray_10)
-                            .line_height(px(15.)),
-                    ),
+                    .child(copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM))
+                    .child(copy(description, 11., theme.gray_10).line_height(px(15.))),
             )
-            .child(
+            .child(if taken {
+                div()
+                    .id("onboarding-screenshot-tool-done")
+                    .flex_shrink_0()
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph("icons/circle-check.svg", 18., ink))
+                    .into_any_element()
+            } else {
                 div()
                     .id("onboarding-screenshot-tool")
                     .flex_shrink_0()
@@ -1716,10 +1807,9 @@ impl OnboardingWindow {
                     .cursor_pointer()
                     .hover(move |el| el.bg(track))
                     .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        crate::screenshot_shortcuts::run(false, cx).detach();
-                    })),
-            )
+                    .on_click(cx.listener(move |_, _, _, cx| keys.run(cx)))
+                    .into_any_element()
+            })
             .into_any_element()
     }
 
@@ -2847,11 +2937,11 @@ impl Render for OnboardingWindow {
         let content = match self.step {
             Step::Permissions => self.render_permissions(cx),
             Step::Overview => self.render_overview(),
-            Step::Instant => self.render_detail(0),
-            Step::Studio => self.render_detail(1),
-            Step::Screenshot => self.render_detail(2),
+            Step::Instant => self.render_detail(0, cx),
+            Step::Studio => self.render_detail(1, cx),
+            Step::Screenshot => self.render_detail(2, cx),
             Step::Toggle => self.render_toggle(cx),
-            Step::Shortcuts => self.render_shortcuts(cx),
+            Step::Shortcuts => self.render_shortcuts(),
             Step::Faq => self.render_faq(cx),
         };
         let content = div().relative().min_h_full().w_full().child(content);

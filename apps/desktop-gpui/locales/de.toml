@@ -4777,6 +4777,9 @@ shortcuts = "Bildschirmfoto-Kurzbefehle von macOS ausschalten"
 
 [shot_entry.onboarding]
 description = "⇧⌘3 und ⇧⌘4 für Bildschirmfotos mit Cap statt mit macOS verwenden."
+done = "⇧⌘4 wählt jetzt einen Bereich, ⇧⌘3 nimmt den ganzen Bildschirm auf."
+print_screen_description = "Die Druck-Taste öffnet die Bereichsauswahl von Cap statt des Snipping Tools."
+print_screen_done = "Die Druck-Taste wählt jetzt einen Bereich mit Cap."
 set_up = "Einrichten"
 title = "Cap für Bildschirmfotos verwenden?"
 

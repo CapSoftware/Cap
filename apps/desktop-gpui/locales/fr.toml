@@ -4777,6 +4777,9 @@ shortcuts = "Désactiver les raccourcis de capture de macOS"
 
 [shot_entry.onboarding]
 description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de celles de macOS."
+done = "⇧⌘4 sélectionne maintenant une zone et ⇧⌘3 capture tout l’écran."
+print_screen_description = "Impr. écran ouvre la sélection de zone de Cap au lieu de l’Outil Capture."
+print_screen_done = "Impr. écran sélectionne maintenant une zone avec Cap."
 set_up = "Configurer"
 title = "Utiliser Cap pour les captures d’écran ?"
 
