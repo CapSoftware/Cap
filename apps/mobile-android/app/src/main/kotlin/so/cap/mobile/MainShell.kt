@@ -67,8 +67,10 @@ import so.cap.mobile.features.home.HomeScreen
 import so.cap.mobile.features.home.LibraryDisplay
 import so.cap.mobile.features.home.LoomImportSheet
 import so.cap.mobile.features.home.OpenLinkSheet
+import so.cap.mobile.features.home.closeLibrary
 import so.cap.mobile.features.home.isLargeWindow
 import so.cap.mobile.features.home.openCap
+import so.cap.mobile.features.home.openFromLibrary
 import so.cap.mobile.features.permissions.RuntimeAppPermission
 import so.cap.mobile.features.permissions.RuntimePermissionPrimeSheet
 import so.cap.mobile.features.permissions.granted
@@ -285,11 +287,11 @@ fun MainShell(
                             session = session,
                             uploads = uploads,
                             onOpenFolder = { folder, scope ->
-                                if (backStack.lastOrNull() == Route.Caps) {
-                                    backStack.add(
-                                        Route.Folder(folder.id, folder.name, scope.spaceId)
-                                    )
-                                }
+                                backStack.openFromLibrary(
+                                    Route.Caps,
+                                    Route.Folder(folder.id, folder.name, scope.spaceId),
+                                    twoPane,
+                                )
                             },
                             onOpenCap = { id ->
                                 if (backStack.lastOrNull() == Route.Caps) {
@@ -297,7 +299,7 @@ fun MainShell(
                                 }
                             },
                             onAdd = add,
-                            onClose = { backStack.removeLastOrNull() },
+                            onClose = { backStack.closeLibrary() },
                         )
                     }
                     entry<Route.Folder> { route ->
@@ -308,7 +310,7 @@ fun MainShell(
                             name = route.name,
                             scope =
                                 route.spaceId?.let(LibraryScope::Space) ?: LibraryScope.Personal,
-                            onBack = { backStack.removeLastOrNull() },
+                            onBack = { backStack.remove(route) },
                             onOpenCap = { id ->
                                 if (backStack.lastOrNull() == route) {
                                     backStack.add(Route.Cap(id.rawValue))
