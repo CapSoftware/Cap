@@ -5187,6 +5187,7 @@ grab_failed = "Cap can't capture this area right now. Click Done to keep what wa
 [all_in_one]
 capture = "Capture"
 help = "Drag for an area · click a window · R records · Esc"
+help_selected = "⏎ capture · drag the edges to adjust · Esc"
 
 [all_in_one.mode]
 area = "Area"
@@ -5200,7 +5201,7 @@ window = "Window"
 [all_in_one.hint]
 area = "Area"
 fullscreen = "Whole display"
-toggle_fullscreen = "Whole display"
+toggle_fullscreen = "Fill the display"
 with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
 not_available = "Not available yet"
 record = "Record"

@@ -654,6 +654,37 @@ pub fn help_shown(cx: &App) -> bool {
         .is_some_and(|session| session.help)
 }
 
+/// The help line under the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelpLine {
+    /// How to pick a target.
+    Start,
+    /// How to finish the selection on screen.
+    Selected,
+}
+
+/// Which help line shows: none while a drag runs, and once a selection
+/// exists, how to finish it instead of how to start.
+pub fn help_line(dragging: bool, selected: bool) -> Option<HelpLine> {
+    match (dragging, selected) {
+        (true, _) => None,
+        (false, true) => Some(HelpLine::Selected),
+        (false, false) => Some(HelpLine::Start),
+    }
+}
+
+/// Whether the hovered window's outline shows. A selection is the target
+/// once it exists, so the outline clears for it; a click on a window still
+/// takes the window.
+pub fn shows_window_outline(
+    dragging: bool,
+    selected: bool,
+    over_controls: bool,
+    handed_off: bool,
+) -> bool {
+    !(dragging || selected || over_controls || handed_off)
+}
+
 /// The picker follows the window under the pointer while the bar is up, for
 /// the highlight and click-to-capture.
 pub fn wants_window_hover(mode: Option<TargetType>, cx: &App) -> bool {
@@ -1355,5 +1386,22 @@ mod tests {
         assert_eq!(next_phase(Phase::Closed, true, start), Phase::Closed);
         let late = start + OPENING_GRACE + Duration::from_millis(1);
         assert_eq!(next_phase(opening, false, late), Phase::Closed);
+    }
+
+    #[test]
+    fn the_help_line_switches_once_a_selection_exists() {
+        assert_eq!(help_line(false, false), Some(HelpLine::Start));
+        assert_eq!(help_line(false, true), Some(HelpLine::Selected));
+        assert_eq!(help_line(true, false), None);
+        assert_eq!(help_line(true, true), None);
+    }
+
+    #[test]
+    fn the_window_outline_clears_while_a_selection_exists() {
+        assert!(shows_window_outline(false, false, false, false));
+        assert!(!shows_window_outline(false, true, false, false));
+        assert!(!shows_window_outline(true, false, false, false));
+        assert!(!shows_window_outline(false, false, true, false));
+        assert!(!shows_window_outline(false, false, false, true));
     }
 }

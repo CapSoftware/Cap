@@ -6,6 +6,8 @@ const BUTTON_HEIGHT: f32 = 48.;
 const PILL_PADDING: f32 = 3.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
 const PILL_RADIUS: f32 = 16.;
+/// The bar's fill, opaque so nothing behind it shows through.
+const PILL_FILL: u32 = 0x28292b;
 const PILL_GAP: f32 = 12.;
 const DIVIDER_WIDTH: f32 = 2.;
 const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
@@ -206,11 +208,12 @@ impl OverlayWindow {
     }
 
     pub(super) fn render_all_in_one_window(&self, cx: &App) -> Option<gpui::AnyElement> {
-        if self.drag.is_some()
-            || self.area_hover.is_some()
-            || self.hud.over_bar
-            || self.hud.handed_off
-        {
+        if !all_in_one::shows_window_outline(
+            self.drag.is_some(),
+            self.crop.is_some(),
+            self.area_hover.is_some() || self.hud.over_bar,
+            self.hud.handed_off,
+        ) {
             return None;
         }
         let bounds = self
@@ -238,9 +241,13 @@ impl OverlayWindow {
     }
 
     pub(super) fn render_all_in_one_help(&self, cx: &App) -> Option<gpui::AnyElement> {
-        if !all_in_one::help_shown(cx) || self.drag.is_some() || self.hud.handed_off {
+        if !all_in_one::help_shown(cx) || self.hud.handed_off {
             return None;
         }
+        let line = match all_in_one::help_line(self.drag.is_some(), self.crop.is_some())? {
+            all_in_one::HelpLine::Start => tr::all_in_one::help(),
+            all_in_one::HelpLine::Selected => tr::all_in_one::help_selected(),
+        };
         let work = self.controls_work_area.clamped(self.display_size);
         Some(
             div()
@@ -262,7 +269,7 @@ impl OverlayWindow {
                         .font_weight(FontWeight::NORMAL)
                         .text_color(gpui::rgb(0xe4e4e7))
                         .whitespace_nowrap()
-                        .child(tr::all_in_one::help()),
+                        .child(line),
                 )
                 .into_any_element(),
         )
@@ -689,24 +696,37 @@ impl OverlayWindow {
         )
     }
 
+    /// A solid pill rather than glass over the desktop still: the still
+    /// painted around a glass pane shows as a lighter box on light pages.
+    /// The edge is the one dark glass panes draw.
     fn hud_pill(&self) -> gpui::Div {
-        crate::ui::glass::pane_over(
-            crate::ui::glass::GlassKind::Regular,
-            true,
-            PILL_RADIUS,
-            &self.backdrop,
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(PILL_RADIUS))
-                .bg(gpui::rgba(0x28292bd4)),
-        )
-        .h(px(PILL_HEIGHT))
-        .p(px(PILL_PADDING))
-        .flex()
-        .items_center()
+        div()
+            .relative()
+            .rounded(px(PILL_RADIUS))
+            .bg(gpui::rgb(PILL_FILL))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(PILL_RADIUS))
+                    .border_1()
+                    .border_color(gpui::hsla(0., 0., 0., 0.28)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .left(px(1.))
+                    .right(px(1.))
+                    .bottom(px(1.))
+                    .rounded(px(PILL_RADIUS - 1.))
+                    .border_1()
+                    .border_color(gpui::hsla(0., 0., 1., 0.14)),
+            )
+            .h(px(PILL_HEIGHT))
+            .p(px(PILL_PADDING))
+            .flex()
+            .items_center()
     }
 
     fn hud_divider() -> gpui::Div {

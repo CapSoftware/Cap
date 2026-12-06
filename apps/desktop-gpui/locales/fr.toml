@@ -5185,6 +5185,7 @@ grab_failed = "Cap ne peut pas capturer cette zone pour l'instant. Cliquez sur T
 [all_in_one]
 capture = "Capturer"
 help = "Faites glisser pour une zone · cliquez sur une fenêtre · R enregistre · Échap"
+help_selected = "⏎ capture · faites glisser les bords pour ajuster · Échap"
 
 [all_in_one.mode]
 area = "Zone"
@@ -5198,7 +5199,7 @@ window = "Fenêtre"
 [all_in_one.hint]
 area = "Zone"
 fullscreen = "Écran entier"
-toggle_fullscreen = "Écran entier"
+toggle_fullscreen = "Remplir l'écran"
 with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
 record = "Enregistrer"

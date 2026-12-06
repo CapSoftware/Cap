@@ -5185,6 +5185,7 @@ grab_failed = "Cap अभी इस हिस्से को कैप्चर
 [all_in_one]
 capture = "कैप्चर"
 help = "क्षेत्र के लिए खींचें · विंडो पर क्लिक करें · R रिकॉर्ड करता है · Esc"
+help_selected = "⏎ कैप्चर करता है · समायोजित करने के लिए किनारे खींचें · Esc"
 
 [all_in_one.mode]
 area = "क्षेत्र"
@@ -5198,7 +5199,7 @@ window = "विंडो"
 [all_in_one.hint]
 area = "क्षेत्र"
 fullscreen = "पूरा डिस्प्ले"
-toggle_fullscreen = "पूरा डिस्प्ले"
+toggle_fullscreen = "डिस्प्ले भरें"
 with_key = "{action} ({key})"
 not_available = "अभी उपलब्ध नहीं"
 record = "रिकॉर्ड"
