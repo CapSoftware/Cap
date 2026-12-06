@@ -5476,3 +5476,7 @@ declined = "Les raccourcis de capture n'ont pas été approuvés et risquent de 
 pending = "Approuvez les raccourcis de capture de Cap lorsque votre bureau le demande."
 ready = "Les raccourcis de capture fonctionnent dans toutes les apps. Modifiez-les dans les réglages clavier de votre bureau."
 unavailable = "Ce bureau ne permet pas aux apps d'ajouter des raccourcis globaux, les raccourcis de capture risquent donc de ne pas fonctionner dans toutes les apps."
+
+[notch_crop]
+label = "Retirer la bande de l'encoche"
+description = "Les captures de l'écran laissent de côté la bande noire autour de l'encoche de la caméra quand une app est en plein écran."

@@ -5476,3 +5476,7 @@ declined = "Los atajos de captura no se aprobaron, así que puede que no funcion
 pending = "Aprueba los atajos de captura de Cap cuando tu escritorio lo pida."
 ready = "Los atajos de captura funcionan en todas las apps. Cámbialos en los ajustes de teclado de tu escritorio."
 unavailable = "Este escritorio no permite que las apps añadan atajos globales, así que puede que los atajos de captura no funcionen en todas las apps."
+
+[notch_crop]
+label = "Quitar la franja del notch"
+description = "Las capturas de la pantalla omiten la franja negra junto al notch de la cámara cuando una app está a pantalla completa."
