@@ -180,20 +180,29 @@ pub fn display_profile(display_id: Option<&str>) -> Option<Arc<[u8]>> {
 /// Captures elsewhere are already sRGB, so this is macOS only; a failed
 /// conversion keeps the pixels as they were.
 pub fn convert_to_srgb(image: RgbaImage, display_id: Option<&str>) -> RgbaImage {
+    try_convert_to_srgb(image, display_id).unwrap_or_else(|image| image)
+}
+
+/// [`convert_to_srgb`], with the pixels back unchanged as the error when the
+/// conversion fails, so the file is not tagged sRGB.
+pub fn try_convert_to_srgb(
+    image: RgbaImage,
+    display_id: Option<&str>,
+) -> Result<RgbaImage, RgbaImage> {
     #[cfg(target_os = "macos")]
     {
         match mac::convert_to_srgb(&image, display_id.and_then(|id| id.parse().ok())) {
-            Some(converted) => converted,
+            Some(converted) => Ok(converted),
             None => {
                 tracing::warn!("sRGB conversion failed; saving the capture's own colours");
-                image
+                Err(image)
             }
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = display_id;
-        image
+        Ok(image)
     }
 }
 

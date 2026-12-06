@@ -439,17 +439,43 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
 }
 
 pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> RgbaImage {
+    finish(image, settings, info).0
+}
+
+/// [`finish_pixels`] and the file's [`output_meta`] together: a failed sRGB
+/// conversion keeps the capture's own colours and its own profile.
+pub fn finish_with_meta(
+    image: RgbaImage,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    bundle: Option<&Path>,
+) -> (RgbaImage, ImageMeta) {
+    let (image, srgb_failed) = finish(image, settings, info);
+    let mut meta = output_meta(settings, info, bundle);
+    if srgb_failed {
+        meta.colour = pixel_meta(bundle, info).colour;
+    }
+    (image, meta)
+}
+
+fn finish(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> (RgbaImage, bool) {
     let mut image = image;
+    let mut srgb_failed = false;
     if settings.scale_retina_to_1x {
         image = encode::scale_to_1x(image, info.scale());
     }
     if settings.convert_to_srgb && !info.srgb {
-        image = encode::convert_to_srgb(image, info.display_id.as_deref());
+        image = encode::try_convert_to_srgb(image, info.display_id.as_deref()).unwrap_or_else(
+            |image| {
+                srgb_failed = true;
+                image
+            },
+        );
     }
     if settings.add_border {
         image = encode::add_border(&image);
     }
-    image
+    (image, srgb_failed)
 }
 
 pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
@@ -607,8 +633,8 @@ pub fn write_to(
     bundle: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let path = with_extension(path, settings.file_format);
-    let image = finish_pixels(image, settings, info);
-    let bytes = encode_file(&image, settings, &output_meta(settings, info, bundle))?;
+    let (image, meta) = finish_with_meta(image, settings, info, bundle);
+    let bytes = encode_file(&image, settings, &meta)?;
     std::fs::write(&path, &bytes)
         .map(|()| path.clone())
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
@@ -665,8 +691,8 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
         let dest = cx
             .background_executor()
             .spawn(async move {
-                let image = finish_pixels(image, &encode_settings, &info);
-                let meta = output_meta(&encode_settings, &info, bundle.as_deref());
+                let (image, meta) =
+                    finish_with_meta(image, &encode_settings, &info, bundle.as_deref());
                 let bytes = encode_file(&image, &encode_settings, &meta)?;
                 write_new_file(&dir, &name, &bytes)
             })
@@ -816,8 +842,7 @@ async fn copy_pixels(
     let (png, file) = cx
         .background_executor()
         .spawn(async move {
-            let image = finish_pixels(image, &settings, &info);
-            let meta = output_meta(&settings, &info, bundle.as_deref());
+            let (image, meta) = finish_with_meta(image, &settings, &info, bundle.as_deref());
             let file_bytes = if format.includes_file() {
                 Some(encode_file(&image, &settings, &meta)?)
             } else {
