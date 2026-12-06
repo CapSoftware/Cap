@@ -540,6 +540,7 @@ private fun Controls(
                         secondary =
                             RecorderNoticeAction(stringResource(R.string.recorder_use_screen)) {
                                 onCancelCountdown()
+                                capture.setInstantMode(RecordMode.SCREEN.name)
                                 model.choose(RecordMode.SCREEN)
                             },
                     )
@@ -618,6 +619,7 @@ private fun Controls(
                         model.mode,
                         { mode ->
                             onCancelCountdown()
+                            capture.setInstantMode(mode.name)
                             model.choose(mode)
                         },
                     )
