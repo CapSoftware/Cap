@@ -7,6 +7,7 @@
     <string name="settings_frames_a_second">Frames a second</string>
     <string name="settings_countdown">Countdown</string>
     <string name="settings_countdown_seconds">%1$d s</string>
+    <string name="settings_camera_on">Camera on</string>
     <string name="settings_microphone_on">Microphone on</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_system">System</string>
@@ -30,6 +31,7 @@
         <item quantity="one">This device will record at %1$d frame a second at this quality.</item>
         <item quantity="other">This device will record at %1$d frames a second at this quality.</item>
     </plurals>
+    <string name="recording_defaults_camera">Start studio recordings with the camera on</string>
     <string name="recording_defaults_microphone">Start with the microphone on</string>
 
     <string name="organisation_title">Organisation</string>

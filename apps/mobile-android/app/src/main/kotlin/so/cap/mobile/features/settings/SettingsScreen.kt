@@ -181,6 +181,11 @@ fun SettingsScreen(
                         onClick = { onOpen(SettingsDestination.RecordingDefaults) },
                     )
                     SettingsSwitchRow(
+                        label = stringResource(R.string.settings_camera_on),
+                        checked = defaults.cameraOn,
+                        onCheckedChange = settings::setRecordingCameraOn,
+                    )
+                    SettingsSwitchRow(
                         label = stringResource(R.string.settings_microphone_on),
                         checked = defaults.microphoneOn,
                         onCheckedChange = settings::setRecordingMicrophoneOn,

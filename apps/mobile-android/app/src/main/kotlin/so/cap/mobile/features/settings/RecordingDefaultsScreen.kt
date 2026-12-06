@@ -80,6 +80,12 @@ fun RecordingDefaultsScreen(settings: SettingsPreferences, onBack: () -> Unit) {
             spacing = 30.dp,
         )
         SettingsDetailSwitchLine(
+            label = stringResource(R.string.recording_defaults_camera),
+            checked = defaults.cameraOn,
+            onCheckedChange = settings::setRecordingCameraOn,
+            bottomHairline = false,
+        )
+        SettingsDetailSwitchLine(
             label = stringResource(R.string.recording_defaults_microphone),
             checked = defaults.microphoneOn,
             onCheckedChange = settings::setRecordingMicrophoneOn,
