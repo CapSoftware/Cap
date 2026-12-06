@@ -13,13 +13,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.CapEnvironment
 import so.cap.kit.CredentialSnapshot
+import so.cap.mobile.FreshAppState
 
 @RunWith(AndroidJUnit4::class)
 class CredentialVaultInstrumentedTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val credentials =
         CredentialSnapshot("0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e", "user_richie")
