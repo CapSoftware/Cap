@@ -28,6 +28,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GalleryTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val hasLabel =

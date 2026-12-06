@@ -17,11 +17,15 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.FreshAppState
 
 @RunWith(AndroidJUnit4::class)
 class ImageEncoderTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private fun blocks(width: Int, height: Int): Bitmap {
         val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)

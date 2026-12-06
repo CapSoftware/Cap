@@ -39,6 +39,7 @@ import so.cap.mobile.features.cap.CapPlayer
 
 @RunWith(AndroidJUnit4::class)
 class CapDetailTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
@@ -56,11 +57,7 @@ class CapDetailTest {
     @Before
     fun forgetEverything() {
         app.services.vault.clear()
-        runBlocking {
-            app.services.cache.removeAll()
-            app.services.playback.setSpeed(1f)
-            app.services.playback.setCaptionsEnabled(true)
-        }
+        runBlocking { app.services.cache.removeAll() }
     }
 
     @After
