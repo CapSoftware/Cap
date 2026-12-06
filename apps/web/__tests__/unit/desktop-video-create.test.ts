@@ -171,6 +171,7 @@ vi.mock("@/lib/desktop-share-url", () => ({
 vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...args: unknown[]) => args),
 	eq: vi.fn((field: unknown, value: unknown) => ({ field, value })),
+	inArray: vi.fn((field: unknown, values: unknown) => ({ field, values })),
 	isNull: vi.fn((field: unknown) => ({ isNull: field })),
 	count: vi.fn(() => "count()"),
 	lte: vi.fn(() => "lte()"),

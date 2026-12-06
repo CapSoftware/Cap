@@ -363,12 +363,10 @@ fn a_feed_refresh_reports_success_and_each_failure_in_its_own_kind() {
     let missing = serve(vec![(404, "text/plain", "gone".into())]);
     let broken = serve(vec![(500, "text/plain", "oops".into())]);
     let html = serve(vec![(200, "text/html", "<html>no</html>".into())]);
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{address}/feed.ics")
-    };
+    // A port freed by dropping a listener can be handed straight to a server
+    // another test binds in parallel, which then answers this request. Port 1
+    // is outside every OS's ephemeral range, so nothing in the suite gets it.
+    let closed = "http://127.0.0.1:1/feed.ics".to_string();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
