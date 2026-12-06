@@ -2,6 +2,7 @@ package so.cap.media
 
 import android.media.MediaCodec
 import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
 import java.io.IOException
@@ -63,10 +64,27 @@ object TrackFiles {
         }
     }
 
+    fun videoDuration(file: File): Double {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.path)
+            return (0 until extractor.trackCount)
+                .map { extractor.getTrackFormat(it) }
+                .firstOrNull {
+                    it.getString(MediaFormat.KEY_MIME).orEmpty().startsWith("video/") &&
+                        it.containsKey(MediaFormat.KEY_DURATION)
+                }
+                ?.let { it.getLong(MediaFormat.KEY_DURATION) / MICROS } ?: 0.0
+        } finally {
+            extractor.release()
+        }
+    }
+
     private fun sampleFlags(extractorFlags: Int): Int =
         if (extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
             MediaCodec.BUFFER_FLAG_KEY_FRAME
         else 0
 
+    private const val MICROS = 1_000_000.0
     private const val BUFFER_BYTES = 4 * 1024 * 1024
 }
