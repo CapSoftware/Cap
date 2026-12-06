@@ -27,13 +27,16 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -259,6 +262,7 @@ fun RecorderHome(
                     RecorderNoticeContent(
                         notice,
                         width = upperContentWidth(width, fontScale, 328.dp),
+                        maxHeight = (upperMaxBottom - upperMinTop).coerceAtLeast(0.dp),
                     )
                 preparing -> CircularProgressIndicator(color = colors.text)
                 else ->
@@ -568,11 +572,15 @@ private fun TimerReadout(
 }
 
 @Composable
-private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp) {
+private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp, maxHeight: Dp) {
     val colors = CapTheme.colors
     val fontScale = LocalDensity.current.fontScale
     Column(
-        modifier = Modifier.width(width).testTag("recorder-permission"),
+        modifier =
+            Modifier.width(width)
+                .heightIn(max = maxHeight)
+                .testTag("recorder-permission")
+                .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

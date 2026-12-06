@@ -26,6 +26,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -78,17 +79,72 @@ class RecorderHomeOverlapTest {
         assertRecorderHomeIsClear(width = 412, fontScale = 2f, darkTheme = false)
     }
 
+    @Test
+    fun aPermissionNoticeOnAShortScreenStaysClearOfTheDialAndScrolls() {
+        notice = cameraNotice
+        showRecorderHome(width = 360, height = 640, fontScale = 1f, darkTheme = true)
+        compose.waitForIdle()
+
+        assertClearOfDial("recorder-permission")
+        compose.onNode(hasText("Use screen")).performScrollTo().assertIsDisplayed()
+        assertClearOfDial("recorder-permission")
+    }
+
+    private var phase by mutableStateOf(RecorderVisualPhase.Idle)
+    private var readout by mutableStateOf("0:00")
+    private var notice by mutableStateOf<RecorderNotice?>(null)
+
+    private val cameraNotice =
+        RecorderNotice(
+            title = "Cap needs your camera",
+            message =
+                "Cap records the bubble in the corner. Nothing is filmed until you press the shutter.",
+            primary = RecorderNoticeAction("Allow camera") {},
+            secondary = RecorderNoticeAction("Use screen") {},
+        )
+
     private fun assertRecorderHomeIsClear(width: Int, fontScale: Float, darkTheme: Boolean) {
-        var phase by mutableStateOf(RecorderVisualPhase.Idle)
-        var readout by mutableStateOf("0:00")
-        var notice by mutableStateOf<RecorderNotice?>(null)
+        showRecorderHome(width, height = 915, fontScale, darkTheme)
+        compose.waitForIdle()
+        listOf("0:00", "12:34", "1:23:45").forEach { candidate ->
+            compose.runOnIdle { readout = candidate }
+            compose.waitForIdle()
+            assertTextIsFullyDrawn(candidate)
+            assertEveryTextNodeIsFullyDrawn()
+        }
+        assertClearOfDial("recorder-timer-caption")
+        assertCameraBubbleKeepsItsDesignPosition()
+        assertCameraFlipControlIsAccessible(darkTheme)
+
+        RecorderVisualPhase.entries.forEach { nextPhase ->
+            compose.runOnIdle {
+                notice = null
+                phase = nextPhase
+            }
+            compose.waitForIdle()
+            assertClearOfDial("recorder-timer-caption")
+            assertEveryTextNodeIsFullyDrawn()
+        }
+
+        compose.runOnIdle {
+            phase = RecorderVisualPhase.Idle
+            notice = cameraNotice
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recorder-timer-caption").assertDoesNotExist()
+        compose.onNodeWithTag("recorder-camera-flip").assertDoesNotExist()
+        assertClearOfDial("recorder-permission")
+        assertEveryTextNodeIsFullyDrawn()
+    }
+
+    private fun showRecorderHome(width: Int, height: Int, fontScale: Float, darkTheme: Boolean) {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(density.density, fontScale = fontScale)
             ) {
                 CapTheme(darkTheme = darkTheme) {
-                    Box(Modifier.requiredWidth(width.dp).requiredHeight(915.dp)) {
+                    Box(Modifier.requiredWidth(width.dp).requiredHeight(height.dp)) {
                         RecorderHome(
                             modes =
                                 listOf(
@@ -151,43 +207,6 @@ class RecorderHomeOverlapTest {
                 }
             }
         }
-        compose.waitForIdle()
-        listOf("0:00", "12:34", "1:23:45").forEach { candidate ->
-            compose.runOnIdle { readout = candidate }
-            compose.waitForIdle()
-            assertTextIsFullyDrawn(candidate)
-            assertEveryTextNodeIsFullyDrawn()
-        }
-        assertClearOfDial("recorder-timer-caption")
-        assertCameraBubbleKeepsItsDesignPosition()
-        assertCameraFlipControlIsAccessible(darkTheme)
-
-        RecorderVisualPhase.entries.forEach { nextPhase ->
-            compose.runOnIdle {
-                notice = null
-                phase = nextPhase
-            }
-            compose.waitForIdle()
-            assertClearOfDial("recorder-timer-caption")
-            assertEveryTextNodeIsFullyDrawn()
-        }
-
-        compose.runOnIdle {
-            phase = RecorderVisualPhase.Idle
-            notice =
-                RecorderNotice(
-                    title = "Cap needs your camera",
-                    message =
-                        "Cap records the bubble in the corner. Nothing is filmed until you press the shutter.",
-                    primary = RecorderNoticeAction("Allow camera") {},
-                    secondary = RecorderNoticeAction("Use screen") {},
-                )
-        }
-        compose.waitForIdle()
-        compose.onNodeWithTag("recorder-timer-caption").assertDoesNotExist()
-        compose.onNodeWithTag("recorder-camera-flip").assertDoesNotExist()
-        assertClearOfDial("recorder-permission")
-        assertEveryTextNodeIsFullyDrawn()
     }
 
     private fun assertCameraFlipControlIsAccessible(darkTheme: Boolean) {
