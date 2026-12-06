@@ -110,6 +110,7 @@ class StudioRecordingService : Service() {
     private var startedAt = 0L
     private var projection: MediaProjection? = null
     private var recording: Recording? = null
+    private var live: String? = null
     private var clock = RecordingClock(0)
     private var countdown: Job? = null
     @Volatile private var microphoneCaptureOn = true
@@ -143,6 +144,7 @@ class StudioRecordingService : Service() {
     override fun onDestroy() {
         clearCountdownRequest()
         if (state.value is StudioRecordingState.Counting) state.value = StudioRecordingState.Idle
+        live?.let(StudioAssembly::recorded)
         scope.cancel()
         super.onDestroy()
     }
@@ -248,6 +250,7 @@ class StudioRecordingService : Service() {
                         VideoFormat.screenBitrate(screenFormat.width, screenFormat.height),
                     ),
                     onFailure = { main.post { stop(ScreenRecordingStop.FAILED) } },
+                    onSegment = { main.post(::saveProgress) },
                 )
             } catch (_: SegmentWriterException) {
                 projects.delete(id)
@@ -285,7 +288,7 @@ class StudioRecordingService : Service() {
         val camera =
             if (withCamera) startCamera(projects.cameraSegments(id), cameraFormat) else null
         val stops = ScreenRecordingStops(scope, ScreenRecordingStops.FREE_LIMIT, onStop = ::finish)
-        recording =
+        val begun =
             Recording(
                 id,
                 "Studio Recording " +
@@ -304,6 +307,10 @@ class StudioRecordingService : Service() {
                 camera,
                 stops,
             )
+        recording = begun
+        StudioAssembly.recording(id)
+        live = id
+        saveProgress()
         ContextCompat.registerReceiver(
             this,
             screenOff,
@@ -378,6 +385,7 @@ class StudioRecordingService : Service() {
                         VideoFormat.CAMERA_BITRATE,
                     ),
                     onFailure = {},
+                    onSegment = { main.post(::saveProgress) },
                 )
             } catch (_: SegmentWriterException) {
                 renderer.release()
@@ -568,13 +576,22 @@ class StudioRecordingService : Service() {
         camera: Result<Double>?,
     ): StudioProject? {
         val duration =
-            (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf { it >= MIN_DURATION }
-                ?: return null
+            (screen.getOrNull() ?: screen.unfinishedKept())?.takeIf {
+                it >= StudioAssembly.MIN_DURATION
+            } ?: return null
         val cameraDuration =
             camera
                 ?.let { result -> result.getOrNull() ?: result.unfinishedKept() }
                 ?.takeIf { it > 0.0 }
-        val hasCamera = cameraDuration != null
+        return draft(current, duration, cameraDuration, hasCamera = cameraDuration != null)
+    }
+
+    private fun draft(
+        current: Recording,
+        duration: Double,
+        cameraDuration: Double?,
+        hasCamera: Boolean,
+    ): StudioProject {
         val screenOrigin = current.writer.videoOriginUs
         val cameraOrigin = current.camera?.writer?.videoOriginUs
         return StudioProject(
@@ -601,6 +618,15 @@ class StudioRecordingService : Service() {
         )
     }
 
+    private fun saveProgress() {
+        val current = recording ?: return
+        try {
+            projects.saveDraft(
+                draft(current, 0.0, cameraDuration = null, hasCamera = current.camera != null)
+            )
+        } catch (_: IOException) {}
+    }
+
     private fun Result<Double>.unfinishedKept(): Double? =
         (exceptionOrNull() as? SegmentWriterException)
             ?.takeIf { it.reason == SegmentWriterException.Reason.UNFINISHED }
@@ -624,6 +650,8 @@ class StudioRecordingService : Service() {
     }
 
     private fun end() {
+        live?.let(StudioAssembly::recorded)
+        live = null
         releaseProjection()
         microphoneOn.value = true
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -651,7 +679,6 @@ class StudioRecordingService : Service() {
         private const val EXTRA_COUNTDOWN = "countdown"
         private const val NOTIFICATION_ID = 5
         private const val SAVED_NOTIFICATION_ID = 6
-        private const val MIN_DURATION = 0.5
         private const val MICROS = 1_000_000.0
 
         private val state = MutableStateFlow<StudioRecordingState>(StudioRecordingState.Idle)

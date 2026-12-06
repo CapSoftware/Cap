@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -55,6 +55,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlin.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -102,6 +103,7 @@ fun RecordScreen(
     settings: SettingsPreferences,
     firstRun: FirstRunPreferences,
     launch: DeepLink.OpenRecorder?,
+    onLaunchHandled: (DeepLink.OpenRecorder) -> Unit,
     surfaces: RecorderSurfaceCenter,
     current: Boolean,
     onOpenSettings: () -> Unit,
@@ -436,6 +438,10 @@ fun RecordScreen(
     var handledLaunch by remember {
         mutableStateOf<DeepLink.OpenRecorder?>(null, policy = referentialEqualityPolicy())
     }
+    val handled: (DeepLink.OpenRecorder) -> Unit = { request ->
+        handledLaunch = request
+        onLaunchHandled(request)
+    }
     LaunchedEffect(
         launch,
         model.phase,
@@ -469,7 +475,7 @@ fun RecordScreen(
             }
         }
         if (!request.start || surfaces.state.value.active != null || captureStarting) {
-            handledLaunch = request
+            handled(request)
             return@LaunchedEffect
         }
         when (target) {
@@ -488,22 +494,22 @@ fun RecordScreen(
                     RecordMode.CAMERA ->
                         if (model.phase == RecordPhase.Ready) {
                             startCameraRecording()
-                            handledLaunch = request
+                            handled(request)
                         }
                     RecordMode.SCREEN ->
                         if (model.screen == ScreenRecordingState.Idle) {
                             startScreenRecording()
-                            handledLaunch = request
+                            handled(request)
                         }
                 }
             }
             RecorderLaunchMode.STUDIO -> {
                 if (studio == StudioRecordingState.Idle) startStudioCapture()
-                handledLaunch = request
+                handled(request)
             }
             RecorderLaunchMode.SCREENSHOT -> {
                 if (screenshot == ScreenshotState.Idle) screenshotConsent.launch(Unit)
-                handledLaunch = request
+                handled(request)
             }
         }
     }
@@ -701,9 +707,12 @@ private fun Controls(
     val frame =
         stringResource(R.string.screenshot_dimensions, metrics.widthPixels, metrics.heightPixels)
     val limitSeconds =
-        if (cameraRecording != null || screenRecording != null || studioRecording != null) {
-            model.limit?.inWholeSeconds
-        } else null
+        appliedLimit(
+                cameraRecording != null || studioRecording != null,
+                screenRecording,
+                model.limit,
+            )
+            ?.inWholeSeconds
     val remainingSeconds = limitSeconds?.let { (it - liveSeconds).coerceAtLeast(0) }
     val readout =
         when (visualPhase) {
@@ -840,6 +849,7 @@ private fun Controls(
                         secondary =
                             RecorderNoticeAction(stringResource(R.string.recorder_use_screen)) {
                                 onCancelCountdown()
+                                capture.setInstantMode(RecordMode.SCREEN.name)
                                 model.choose(RecordMode.SCREEN)
                             },
                     )
@@ -954,7 +964,7 @@ private fun Controls(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (open) {
+                if (open && captureMode == CaptureMode.INSTANT) {
                     ModePicker(
                         model.mode,
                         { mode ->
@@ -977,7 +987,7 @@ private fun Controls(
 }
 
 @Composable
-private fun ModePicker(
+internal fun ModePicker(
     mode: RecordMode,
     onChoose: (RecordMode) -> Unit,
     modifier: Modifier = Modifier,
@@ -998,11 +1008,11 @@ private fun ModePicker(
             )) {
             val chosen = option == mode
             Box(
-                Modifier.height(34.dp)
+                Modifier.heightIn(min = 34.dp)
                     .clip(CircleShape)
                     .background(if (chosen) colors.text else Color.Transparent)
                     .clickable(role = Role.Tab) { onChoose(option) }
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
                     .semantics(mergeDescendants = true) { selected = chosen },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1021,6 +1031,17 @@ private fun ModePicker(
 private fun Viewfinder(recorder: CameraRecorder, modifier: Modifier) {
     CameraBubbleSurface(onSurface = recorder::setViewfinder, modifier = modifier)
 }
+
+internal fun appliedLimit(
+    cameraRecording: Boolean,
+    screenRecording: ScreenRecordingState.Recording?,
+    cameraLimit: Duration?,
+): Duration? =
+    when {
+        screenRecording != null -> screenRecording.limit
+        cameraRecording -> cameraLimit
+        else -> null
+    }
 
 @Composable
 private fun serviceCountdownSeconds(recordingAt: Long?): Int? {

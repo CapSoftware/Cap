@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
+import so.cap.mobile.BuildConfig
 import so.cap.mobile.R
 import so.cap.mobile.app.AppVersion
 import so.cap.mobile.app.Appearance
@@ -91,6 +92,7 @@ enum class SettingsDestination {
     OrganizationSettings,
     Notifications,
     RecordingDefaults,
+    Analytics,
     DeleteAccount,
 }
 
@@ -458,7 +460,7 @@ private fun KeptSettingsRows(
             }
         },
     )
-    if (upgraded == false) {
+    if (BuildConfig.WEB_UPGRADE && upgraded == false) {
         QuietRow(
             label = stringResource(R.string.settings_upgrade),
             onClick = { openInAppBrowser(context, environment.upgradeUrl) },
@@ -477,6 +479,10 @@ private fun KeptSettingsRows(
     QuietRow(
         label = stringResource(R.string.settings_notifications),
         onClick = { onOpen(SettingsDestination.Notifications) },
+    )
+    QuietRow(
+        label = stringResource(R.string.settings_analytics),
+        onClick = { onOpen(SettingsDestination.Analytics) },
     )
     QuietRow(
         label = stringResource(R.string.settings_dashboard),

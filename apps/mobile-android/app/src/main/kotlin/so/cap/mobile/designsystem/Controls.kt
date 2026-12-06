@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -59,6 +61,7 @@ fun CapSwitch(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     Box(
         modifier =
             modifier
@@ -77,6 +80,12 @@ fun CapSwitch(
         contentAlignment = Alignment.Center,
     ) {
         CapSwitchTrack(checked, pressed = pressed)
+        if (focused) {
+            Box(
+                Modifier.requiredSize(SWITCH_FOCUS_WIDTH, SWITCH_FOCUS_HEIGHT)
+                    .border(SWITCH_FOCUS_STROKE, CapTheme.colors.blue, CircleShape)
+            )
+        }
     }
 }
 
@@ -117,6 +126,9 @@ fun CapSwitchTrack(checked: Boolean, modifier: Modifier = Modifier, pressed: Boo
 private val SWITCH_KNOB = 20.dp
 private val SWITCH_KNOB_STRETCH = 5.dp
 private val SWITCH_TRAVEL = 18.dp
+private val SWITCH_FOCUS_STROKE = 2.dp
+private val SWITCH_FOCUS_WIDTH = 50.dp
+private val SWITCH_FOCUS_HEIGHT = 32.dp
 
 @Composable
 fun CapTickSlider(

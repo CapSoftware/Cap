@@ -1,6 +1,7 @@
 package so.cap.mobile.services
 
 import java.io.File
+import so.cap.media.Segment
 import so.cap.media.SegmentWriter
 import so.cap.media.SegmentWriterException
 import so.cap.media.VideoEndOfInput
@@ -18,12 +19,13 @@ interface StudioWriterFactory {
         video: VideoFormat,
         onFailure: (SegmentWriterException) -> Unit,
         videoEndOfInput: VideoEndOfInput = VideoEndOfInput.SIGNAL,
+        onSegment: (Segment) -> Unit = {},
     ): SegmentWriter =
         SegmentWriter(
             directory,
             video,
             audio = track == StudioWriterTrack.SCREEN,
-            onSegment = {},
+            onSegment = onSegment,
             onFailure = onFailure,
             videoEndOfInput = videoEndOfInput,
         )

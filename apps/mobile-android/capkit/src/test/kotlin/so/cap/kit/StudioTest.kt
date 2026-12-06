@@ -97,6 +97,50 @@ class StudioTest {
     }
 
     @Test
+    fun cuttingEarlierFootageMovesZoomsWithTheirFootage() {
+        val offCentre = ZoomSegment(10.0, 12.0, 2.0, 0.3, 0.4)
+        val zoomed =
+            project.copy(
+                zoomSegments = listOf(ZoomSegment(2.0, 4.0), offCentre, ZoomSegment(15.0, 17.0))
+            )
+
+        val trimmed = zoomed.editing(zoomed.timeline.trimmingStart(0, 5.0))
+
+        assertEquals(
+            listOf(offCentre.copy(start = 5.0, end = 7.0), ZoomSegment(10.0, 12.0)),
+            trimmed.zoomSegments,
+        )
+    }
+
+    @Test
+    fun cuttingFootageUnderAZoomShrinksItOrRemovesIt() {
+        val zoomed =
+            project.copy(zoomSegments = listOf(ZoomSegment(4.0, 6.0), ZoomSegment(15.0, 17.0)))
+        val cut =
+            zoomed.timeline
+                .splitting(3.0)!!
+                .splitting(7.0)!!
+                .deleting(1)!!
+                .splitting(11.5)!!
+                .splitting(12.5)!!
+                .deleting(2)!!
+
+        val edited = zoomed.editing(cut)
+
+        assertEquals(listOf(ZoomSegment(11.0, 12.0)), edited.zoomSegments)
+    }
+
+    @Test
+    fun splittingAClipLeavesZoomsWhereTheyAre() {
+        val zoomed = project.copy(zoomSegments = listOf(ZoomSegment(4.0, 6.0)))
+
+        assertEquals(
+            zoomed.zoomSegments,
+            zoomed.editing(zoomed.timeline.splitting(5.0)!!).zoomSegments,
+        )
+    }
+
+    @Test
     fun aCameraDurationRoundTripsAndIsAbsentInOlderProjects() {
         val withDuration = project.copy(recording = project.recording.copy(cameraDuration = 12.0))
         val encoded = CapJson.json.encodeToString(StudioProject.serializer(), withDuration)
