@@ -691,8 +691,9 @@ pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.8;
 /// Steps between neighbouring pixels below this (on the 0..=765 sum of a
 /// pixel's colour bytes) are never edges.
 const INK_MIN_STEP: u32 = 24;
-/// Fewer edges than this and a row crosses at most the sides of a panel or a
-/// rule, not a line of text.
+/// A row with this many edges crosses text. With two, it does when they close a
+/// band no wider than half the region (a stroke, as in a lone digit) rather
+/// than the sides of a panel.
 const INK_MIN_EDGES: u32 = 3;
 
 fn colour_sum(pixel: &[u8]) -> u32 {
@@ -700,8 +701,9 @@ fn colour_sum(pixel: &[u8]) -> u32 {
 }
 
 /// The tallest run of rows inside `region` that cross text: rows with at
-/// least three edges, an edge being a visible step between neighbouring
-/// pixels (a soft edge over several pixels counts once). The step is fixed,
+/// least three edges, or two that close a narrow band, an edge being a
+/// visible step between neighbouring pixels (a soft edge over several pixels
+/// counts once). The step is fixed,
 /// not relative to the strongest one, so faint text next to black text
 /// still counts. Text lines are separated by rows with no such edges,
 /// and so are lines on a panel whose sides are the only edges in the row, so
@@ -722,8 +724,10 @@ pub fn ink_height(
     for y in y0..y0 + height {
         let row = &rgba[y as usize * stride..][start..end];
         let (mut edges, mut last) = (0, 0i8);
+        let mut first: Option<(usize, i8)> = None;
+        let mut band = None;
         let mut previous = colour_sum(&row[..4]);
-        for pixel in row.chunks_exact(4).skip(1) {
+        for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
             let sum = colour_sum(pixel);
             let sign = if sum >= previous + INK_MIN_STEP {
                 1
@@ -734,11 +738,21 @@ pub fn ink_height(
             };
             if sign != 0 && sign != last {
                 edges += 1;
+                match first {
+                    None => first = Some((x, sign)),
+                    Some((at, opening)) if edges == 2 && opening != sign => band = Some(x - at),
+                    _ => {}
+                }
             }
             last = sign;
             previous = sum;
         }
-        run = if edges >= INK_MIN_EDGES { run + 1 } else { 0 };
+        let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width as usize);
+        run = if edges >= INK_MIN_EDGES || stroke {
+            run + 1
+        } else {
+            0
+        };
         longest = longest.max(run);
     }
     longest
@@ -1009,6 +1023,24 @@ mod tests {
         strokes(10..18, 0..40, 0);
         strokes(30..90, 50..150, 200);
         assert_eq!(ink_height(&faint, 160 * 4, (0, 0, 160, 100)), 60);
+
+        let mut digit = vec![255u8; 100 * 80 * 4];
+        for y in 10..70 {
+            for x in 46..52 {
+                let at = ((y * 100 + x) * 4) as usize;
+                digit[at..at + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        assert_eq!(ink_height(&digit, 100 * 4, (0, 0, 100, 80)), 60);
+
+        let mut wide = text_like(120, 100, 10, 18, 9, 1);
+        for y in 35..95 {
+            for x in 20..100 {
+                let at = ((y * 120 + x) * 4) as usize;
+                wide[at..at + 3].copy_from_slice(&[30, 30, 34]);
+            }
+        }
+        assert_eq!(ink_height(&wide, stride, (0, 0, 120, 100)), 18);
         assert_eq!(ink_height(&rgba, stride, (0, 0, 0, 10)), 0);
     }
 
