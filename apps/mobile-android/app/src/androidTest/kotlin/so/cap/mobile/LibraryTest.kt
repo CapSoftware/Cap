@@ -55,6 +55,7 @@ import so.cap.mobile.features.cap.CapDetailModels
 
 @RunWith(AndroidJUnit4::class)
 class LibraryTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
