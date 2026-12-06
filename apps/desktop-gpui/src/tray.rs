@@ -170,6 +170,10 @@ const ROW_ICON_SOURCES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/quick-capture.svg") as &[u8],
     ),
     (
+        "library",
+        include_bytes!("../assets/icons/header-library.svg") as &[u8],
+    ),
+    (
         "screenshot",
         include_bytes!("../assets/icons/screenshot.svg") as &[u8],
     ),
@@ -263,6 +267,7 @@ fn row_symbol(item: &TrayItem) -> Option<&'static str> {
         TrayItem::RecordArea | TrayItem::ScreenshotArea => Some("rectangle.dashed"),
         TrayItem::TakeScreenshot => Some("camera.on.rectangle"),
         TrayItem::ImportMedia => Some("square.and.arrow.down"),
+        TrayItem::ViewAllRecordings | TrayItem::ViewAllScreenshots => Some("folder"),
         TrayItem::OpenSettings => Some("gear"),
         TrayItem::Shot(action) => screenshots::symbol(*action, screenshots::desktop_icons_hidden()),
         TrayItem::PinLastScreenshot => Some("pin"),
@@ -588,13 +593,14 @@ pub fn build_menu(mode: Mode, version: &str) -> Vec<Entry> {
     }
     // One way into everything Cap keeps, opened on what this mode makes. The
     // screenshot block lands right above it, so it closes the Recent section.
-    entries.push(Entry::item(
+    entries.push(Entry::icon_item(
         tr::tray::library(),
         if mode == Mode::Screenshot {
             TrayItem::ViewAllScreenshots
         } else {
             TrayItem::ViewAllRecordings
         },
+        "library",
     ));
 
     entries.push(Entry::Separator);
@@ -2865,6 +2871,8 @@ mod tests {
             TrayItem::ScreenshotArea,
             TrayItem::TakeScreenshot,
             TrayItem::ImportMedia,
+            TrayItem::ViewAllRecordings,
+            TrayItem::ViewAllScreenshots,
         ] {
             let symbol = row_symbol(&item).unwrap();
             assert!(mac::row_image(symbol).is_some(), "{symbol} has no image");
