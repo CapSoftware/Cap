@@ -54,7 +54,7 @@ def export_x264(src: Source, p: dict) -> list[str]:
 
 def export_crf(src: Source, p: dict) -> list[str]:
     k = keyint(src)
-    return ["-pix_fmt", "nv12", "-c:v", "libx264", "-preset", "slow", "-crf", str(p["crf"]), "-g", str(k),
+    return ["-pix_fmt", "nv12", "-c:v", "libx264", "-preset", "medium", "-crf", str(p["crf"]), "-g", str(k),
             "-keyint_min", str(k)]
 
 
@@ -79,7 +79,7 @@ def cap_adapters() -> list[FFmpegAdapter]:
         CapX264("cap-export-x264", "Desktop export default and render-farm libx264 override: veryfast ABR at Cap's bpp "
                 "presets (Potato 0.04, Web 0.08, Social 0.15, Maximum 0.3), bf 0, rc-lookahead 10, trellis 0, 2 s GOP",
                 [Point(f"bpp{b:g}", {"bpp": b}, b == 0.3) for b in (0.04, 0.08, 0.15, 0.3)], export_x264),
-        CapX264("cap-export-crf", "Desktop export 'Optimize file size': libx264 slow CRF 24/28/32/36, 3 B-frames, 2 s GOP",
+        CapX264("cap-export-crf", "Desktop export 'Optimize file size': libx264 medium CRF 24/28/32/36, 3 B-frames, 2 s GOP",
                 [Point(f"crf{c}", {"crf": c}, c == 28) for c in (24, 28, 32, 36)], export_crf),
         CapX264("cap-rec-linux", "Desktop recording on Linux: libx264 ultrafast zerolatency ABR at bpp 0.3 (Balanced), "
                 "2 s GOP; ladder adds Compat 0.15, 0.08 and Ultra-level 1.0",
