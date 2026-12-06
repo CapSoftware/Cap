@@ -60,7 +60,11 @@ async fn studio_records_a_connected_device_across_a_pause() {
     let handle = builder.build().await.expect("device recording starts");
 
     tokio::time::sleep(Duration::from_secs(5)).await;
-    handle.pause().await.unwrap();
+    handle
+        .pause()
+        .await
+        .map_err(|error| format!("{error:#}"))
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     handle.resume().await.unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;

@@ -155,6 +155,21 @@ impl Muxer for DevicePassthroughMuxer {
             stream.set_time_base(ffmpeg::Rational::new(1, TIME_BASE));
             stream.index()
         };
+        // Fragmented, one fragment per keyframe: if Cap is killed mid-take
+        // the file still plays up to the last keyframe instead of having no
+        // index at all.
+        unsafe {
+            let context = output.as_mut_ptr();
+            let set = ffmpeg::ffi::av_opt_set(
+                (*context).priv_data,
+                c"movflags".as_ptr(),
+                c"frag_keyframe+empty_moov+default_base_moof+skip_trailer".as_ptr(),
+                0,
+            );
+            if set < 0 {
+                return Err(anyhow!("could not configure fragmented mp4 ({set})"));
+            }
+        }
         output.write_header().context("write device mp4 header")?;
         let time_base = output
             .stream(stream_index)
@@ -182,10 +197,14 @@ impl Muxer for DevicePassthroughMuxer {
         }
         self.finished = true;
         let held = self.write_held(None);
+        if let Err(error) = &held {
+            tracing::warn!(%error, "device video track lost its last picture");
+        }
         tracing::info!(packets = self.packets, "device video track finished");
-        self.output
-            .write_trailer()
-            .context("write device mp4 trailer")?;
+        if let Err(error) = self.output.write_trailer() {
+            tracing::warn!(%error, "device video track trailer failed");
+            return Err(anyhow!("write device mp4 trailer: {error}"));
+        }
         Ok(held)
     }
 }

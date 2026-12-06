@@ -1,6 +1,7 @@
 pub mod benchmark;
 pub mod camera_placement;
 mod capture_pipeline;
+mod device_repair;
 pub mod cursor;
 pub mod defaults;
 pub mod diagnostics;
