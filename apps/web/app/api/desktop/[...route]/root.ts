@@ -58,6 +58,23 @@ import {
 
 export const app = new Hono();
 
+let uploadHealthHandler: ((request: Request) => Promise<Response>) | undefined;
+app.post("/upload-health", async (c) => {
+	if (!uploadHealthHandler) {
+		const { apiToHandler } = await import("@/lib/server");
+		const { makeUploadHealthLive } = await import("./upload-health-api");
+		uploadHealthHandler = apiToHandler(
+			makeUploadHealthLive((account, headers) =>
+				isRateLimited(RATE_LIMIT_IDS.DESKTOP_UPLOAD_HEALTH, {
+					key: account,
+					headers,
+				}),
+			),
+		);
+	}
+	return uploadHealthHandler(c.req.raw);
+});
+
 const MAX_DESKTOP_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024;
 
 async function resolveOrganizationIconUrl(iconUrl: string | null) {

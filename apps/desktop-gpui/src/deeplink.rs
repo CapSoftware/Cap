@@ -676,6 +676,7 @@ fn start_confirmed_link_recording(
                         #[cfg(target_os = "linux")]
                         linux_instant_picture: None,
                         start_gate: None,
+                        upload_resolution_cap: None,
                     },
                     permit.clone(),
                     cx,

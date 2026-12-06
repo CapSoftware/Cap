@@ -1,3 +1,9 @@
+[main.upload_health]
+contact_support = "Le test d’envoi a échoué. Contactez l’assistance Cap si le problème persiste."
+unknown = "Envoi non testé"
+failed = "Échec du test d’envoi"
+probe_description = "Vitesse d’envoi vers l’API Cap ; état de la destination de stockage non vérifié."
+
 [common]
 add = "Ajouter"
 back = "Retour"
