@@ -219,10 +219,6 @@ fun StudioEditorScreen(
     }
 }
 
-/**
- * Where the editor's parts sit inside the safe area. The preview is laid out at its panel size and
- * scaled up by [rootScale] when no panel is open, so opening a panel shrinks it in place.
- */
 internal class EditorLayout(
     val preview: DpSize,
     val rootScale: Float,

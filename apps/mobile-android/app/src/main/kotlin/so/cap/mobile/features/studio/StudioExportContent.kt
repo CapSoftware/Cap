@@ -278,10 +278,6 @@ private fun ExportDone(
     }
 }
 
-/**
- * Keeps [action] in view: the content above it scrolls when the panel is too short for both, and
- * the action follows the content directly when there is room.
- */
 @Composable
 private fun PinnedAction(
     action: @Composable ColumnScope.() -> Unit,
