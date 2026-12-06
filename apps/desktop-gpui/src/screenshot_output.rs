@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cap_gpui_kernels::image_meta::{self, ImageMeta};
 use cap_project::ProjectConfiguration;
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use chrono::{DateTime, FixedOffset, Local, Utc};
