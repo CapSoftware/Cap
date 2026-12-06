@@ -6301,14 +6301,23 @@ mod tests {
             let Some(Gesture::Create(creating)) = editor.annotation_state.gesture.take() else {
                 panic!("the first drag outside the selection draws");
             };
-            editor.annotation_state.gesture =
-                Some(Gesture::Create(editor.drag_create(creating, (160., 90.), false)));
+            editor.annotation_state.gesture = Some(Gesture::Create(editor.drag_create(
+                creating,
+                (160., 90.),
+                false,
+            )));
             assert!(editor.annotation_mouse_up(window, cx));
             assert_eq!(editor.project.annotations.len(), 2);
             let drawn = editor.project.annotations[1].clone();
             assert_eq!(drawn.annotation_type, AnnotationType::Mask);
-            assert_eq!((drawn.x, drawn.y, drawn.width, drawn.height), (100., 50., 60., 40.));
-            assert_eq!(editor.selected_annotation.as_deref(), Some(drawn.id.as_str()));
+            assert_eq!(
+                (drawn.x, drawn.y, drawn.width, drawn.height),
+                (100., 50., 60., 40.)
+            );
+            assert_eq!(
+                editor.selected_annotation.as_deref(),
+                Some(drawn.id.as_str())
+            );
 
             assert!(editor.drawing_tool_press((150., 20.), 1, false, window, cx));
             assert!(editor.annotation_mouse_up(window, cx));
@@ -6318,7 +6327,10 @@ mod tests {
             editor.tool = Tool::Text;
             editor.selected_annotation = Some("a".into());
             assert!(editor.drawing_tool_press((150., 20.), 1, false, window, cx));
-            assert!(editor.annotation_state.gesture.is_none(), "Text only deselects");
+            assert!(
+                editor.annotation_state.gesture.is_none(),
+                "Text only deselects"
+            );
             assert_eq!(editor.selected_annotation, None);
         });
     }
