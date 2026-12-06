@@ -8,7 +8,7 @@
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -154,7 +154,17 @@ struct Sinks {
     /// device captured before it is older than what was already sent.
     #[cfg(target_os = "macos")]
     native_floor: Option<u64>,
+    /// Mach time of the newest picture sent to the current segment.
+    #[cfg(target_os = "macos")]
+    native_sent: Option<u64>,
     packets: Option<flume::Sender<EncodedVideoPacket>>,
+    /// The pictures since the device's last keyframe. A still screen sends
+    /// nothing, so a segment starts from these.
+    gop: GopBuffer,
+    /// The instant a segment was started from its buffered pictures; packets
+    /// captured before it are stamped no earlier, so the track never goes
+    /// backwards.
+    packet_floor: Option<Instant>,
     awaiting_keyframe: bool,
     attached_at: Option<Instant>,
     start_gate: Option<crate::RecordingStartGate>,
@@ -267,6 +277,28 @@ impl std::fmt::Debug for DeviceFeed {
     }
 }
 
+static OPEN_FEEDS: Mutex<Vec<(String, Weak<Shared>)>> = Mutex::new(Vec::new());
+
+fn register_open(id: &str, shared: &Arc<Shared>) {
+    let mut feeds = OPEN_FEEDS.lock().unwrap_or_else(|e| e.into_inner());
+    feeds.retain(|(_, feed)| feed.strong_count() > 0);
+    feeds.push((id.to_string(), Arc::downgrade(shared)));
+}
+
+/// Whether a recording of device `id` lost its capture stream while the
+/// device may still be listed as connected, as when the capture server on the
+/// phone exits.
+pub fn capture_lost(id: &str) -> bool {
+    let feeds = OPEN_FEEDS.lock().unwrap_or_else(|e| e.into_inner());
+    feeds
+        .iter()
+        .filter(|(feed_id, _)| feed_id == id)
+        .filter_map(|(_, feed)| feed.upgrade())
+        .any(|shared| {
+            shared.disconnected.load(Ordering::Acquire) && !shared.stopped.load(Ordering::Acquire)
+        })
+}
+
 pub struct DeviceFeedOptions {
     pub capture_audio: bool,
     pub max_fps: u32,
@@ -291,10 +323,12 @@ impl DeviceFeed {
                     descriptor.status
                 );
             }
-            match platform {
+            let feed = match platform {
                 DevicePlatform::Android => Self::open_android(descriptor, &native_id, options),
                 DevicePlatform::Ios => Self::open_ios(descriptor, &native_id, options),
-            }
+            }?;
+            register_open(&id, &feed.shared);
+            Ok(feed)
         })
         .await
         .context("device open task")?
@@ -353,6 +387,9 @@ impl DeviceFeed {
             match tx.try_send(frame) {
                 Ok(()) => {
                     video_shared.video_frames.fetch_add(1, Ordering::Relaxed);
+                    if let Some(at) = mach {
+                        sinks.native_sent = Some(at.raw());
+                    }
                 }
                 Err(flume::TrySendError::Disconnected(_)) => sinks.native = None,
                 Err(flume::TrySendError::Full(_)) => {
@@ -554,22 +591,20 @@ impl DeviceFeed {
             let mut sinks = self.shared.sinks();
             sinks.native = Some(tx);
             sinks.native_floor = None;
+            sinks.native_sent = None;
         }
         let shared = self.shared.clone();
         let spawned = std::thread::Builder::new()
             .name("cap-device-first-picture".into())
             .spawn(move || {
-                let deadline = Instant::now() + crate::output_pipeline::START_GATE_FAILSAFE;
-                while start_gate.as_ref().is_some_and(|gate| !gate.is_armed())
-                    && Instant::now() < deadline
-                {
-                    if shared.stopped.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                let now = cap_timestamp::MachAbsoluteTimestamp::now();
+                let Some(started) = wait_for_start(&shared, start_gate.as_ref()) else {
+                    return;
+                };
+                let now = started.mach_absolute_time();
                 let mut sinks = shared.sinks();
+                if sinks.native_sent.is_some_and(|sent| sent >= now.raw()) {
+                    return;
+                }
                 let Some(last) = sinks.last_native.take() else {
                     return;
                 };
@@ -605,9 +640,38 @@ impl DeviceFeed {
         {
             let mut sinks = self.shared.sinks();
             sinks.packets = Some(tx);
+            sinks.packet_floor = None;
             sinks.awaiting_keyframe = true;
             sinks.attached_at = Some(Instant::now());
-            sinks.start_gate = start_gate.filter(|_| gated);
+            sinks.start_gate = start_gate.clone().filter(|_| gated);
+        }
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cap-device-first-picture".into())
+            .spawn(move || {
+                let Some(started) = wait_for_start(&shared, start_gate.as_ref()) else {
+                    return;
+                };
+                let mut sinks = shared.sinks();
+                if !sinks.awaiting_keyframe || sinks.packets.is_none() {
+                    return;
+                }
+                let at = started.instant();
+                let replay = sinks.gop.replay_at(Timestamp::Instant(at));
+                if replay.is_empty() {
+                    return;
+                }
+                sinks.start_gate = None;
+                sinks.awaiting_keyframe = false;
+                sinks.packet_floor = Some(at);
+                debug!(
+                    replayed = replay.len(),
+                    "device video starts from the buffered picture when the segment starts"
+                );
+                send_packets(&shared, &mut sinks, replay);
+            });
+        if let Err(err) = spawned {
+            warn!(%err, "device first picture thread did not start");
         }
         rx
     }
@@ -629,6 +693,7 @@ impl DeviceFeed {
         {
             sinks.native = None;
             sinks.native_floor = None;
+            sinks.native_sent = None;
         }
         sinks.packets = None;
         sinks.start_gate = None;
@@ -820,9 +885,54 @@ impl AudioSource for DeviceAudioSource {
     }
 }
 
+/// Waits until a segment starts and returns when it did: the instant its start
+/// gate opened, or now once the gate's failsafe passes. None when the device
+/// stopped first.
+fn wait_for_start(
+    shared: &Shared,
+    start_gate: Option<&crate::RecordingStartGate>,
+) -> Option<cap_timestamp::Timestamps> {
+    let deadline = Instant::now() + crate::output_pipeline::START_GATE_FAILSAFE;
+    while start_gate.is_some_and(|gate| !gate.is_armed()) && Instant::now() < deadline {
+        if shared.stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if shared.stopped.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(
+        start_gate
+            .and_then(|gate| gate.armed_at())
+            .unwrap_or_else(cap_timestamp::Timestamps::now),
+    )
+}
+
+fn send_packets(shared: &Shared, sinks: &mut Sinks, batch: Vec<EncodedVideoPacket>) {
+    let Some(tx) = sinks.packets.clone() else {
+        return;
+    };
+    for packet in batch {
+        match tx.try_send(packet) {
+            Ok(()) => {
+                shared.video_frames.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(flume::TrySendError::Disconnected(_)) => {
+                sinks.packets = None;
+                break;
+            }
+            Err(flume::TrySendError::Full(_)) => {
+                shared.video_dropped.fetch_add(1, Ordering::Relaxed);
+                sinks.awaiting_keyframe = true;
+                break;
+            }
+        }
+    }
+}
+
 fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared: Arc<Shared>) {
     let mut config: Option<Vec<u8>> = None;
-    let mut gop = GopBuffer::default();
     let mut order = cap_device_capture::StreamOrder::default();
     for event in rx {
         if shared.stopped.load(Ordering::Relaxed) {
@@ -867,19 +977,21 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
                 } else {
                     data
                 };
-                let packet = EncodedVideoPacket {
+                let mut packet = EncodedVideoPacket {
                     data: Arc::new(data),
                     keyframe,
                     timestamp: Timestamp::Instant(mapped),
                     tail: false,
                 };
-                if gop.push(packet.clone()) {
+                let mut sinks = shared.sinks();
+                if sinks.gop.push(packet.clone()) {
                     shared.want_keyframe();
                 }
-
-                let mut sinks = shared.sinks();
                 if sinks.packets.is_none() {
                     continue;
+                }
+                if let Some(floor) = sinks.packet_floor {
+                    packet.timestamp = Timestamp::Instant(mapped.max(floor));
                 }
                 if let Some(gate) = sinks.start_gate.as_ref() {
                     if !gate.is_armed() {
@@ -889,7 +1001,7 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
                     sinks.awaiting_keyframe = true;
                 }
                 let batch = if sinks.awaiting_keyframe {
-                    let replay = gop.replay_at(packet.timestamp);
+                    let replay = sinks.gop.replay_at(packet.timestamp);
                     if replay.is_empty() {
                         shared.want_keyframe();
                         continue;
@@ -904,25 +1016,7 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
                 } else {
                     vec![packet]
                 };
-                let Some(tx) = sinks.packets.clone() else {
-                    continue;
-                };
-                for packet in batch {
-                    match tx.try_send(packet) {
-                        Ok(()) => {
-                            shared.video_frames.fetch_add(1, Ordering::Relaxed);
-                        }
-                        Err(flume::TrySendError::Disconnected(_)) => {
-                            sinks.packets = None;
-                            break;
-                        }
-                        Err(flume::TrySendError::Full(_)) => {
-                            shared.video_dropped.fetch_add(1, Ordering::Relaxed);
-                            sinks.awaiting_keyframe = true;
-                            break;
-                        }
-                    }
-                }
+                send_packets(&shared, &mut sinks, batch);
             }
         }
     }
@@ -969,6 +1063,22 @@ fn keyframe_watchdog(feed: std::sync::Weak<DeviceFeed>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_capture_stream_is_reported_until_stop() {
+        let id = "android:capture-lost-test";
+        let shared = Arc::new(Shared::new());
+        register_open(id, &shared);
+        assert!(!capture_lost(id));
+        shared.disconnected.store(true, Ordering::Release);
+        assert!(capture_lost(id));
+        assert!(!capture_lost("android:another-device"));
+        shared.stopped.store(true, Ordering::Release);
+        assert!(!capture_lost(id));
+        shared.stopped.store(false, Ordering::Release);
+        drop(shared);
+        assert!(!capture_lost(id));
+    }
 
     #[test]
     fn keyframe_requests_are_rare() {

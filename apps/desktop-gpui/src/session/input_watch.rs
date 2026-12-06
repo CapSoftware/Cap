@@ -384,9 +384,10 @@ fn list_presence(watched: &WatchedInputs) -> Presence {
             cap_camera::list_cameras().any(|camera| camera.device_id() == device_id)
         }),
         phone: watched.phone.as_ref().map(|id| {
-            crate::devices::list_phones()
-                .iter()
-                .any(|phone| &phone.id == id && phone.status.is_ready())
+            !cap_recording::feeds::device::capture_lost(id)
+                && crate::devices::list_phones()
+                    .iter()
+                    .any(|phone| &phone.id == id && phone.status.is_ready())
         }),
     }
 }
