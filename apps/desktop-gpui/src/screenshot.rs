@@ -302,7 +302,12 @@ fn capture_without_overlays(
     );
 }
 
-pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTarget, cx: &mut App) {
+pub(crate) fn save_captured(
+    image: image::DynamicImage,
+    target: ScreenCaptureTarget,
+    after: Option<crate::screenshot_entry::AfterCapture>,
+    cx: &mut App,
+) {
     let automation_target = crate::automation::screenshot_target(&target);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         crate::screenshot_output::play_screenshot_sound(
@@ -315,7 +320,7 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
         task,
         automation_target,
         Finish {
-            after: None,
+            after,
             options: CaptureOptions::default(),
             ends_icon_capture: false,
             held_picker: Vec::new(),

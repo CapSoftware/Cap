@@ -187,15 +187,37 @@ pub enum AfterCapture {
     Save,
     Annotate,
     Pin,
+    /// Never uploads by itself, whatever the after-capture settings say.
+    Link(Option<LinkStep>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkStep {
+    Copy,
+    Save,
+    Annotate,
+    Pin,
+}
+
+impl LinkStep {
+    fn shortcut(self) -> AfterCapture {
+        match self {
+            Self::Copy => AfterCapture::Copy,
+            Self::Save => AfterCapture::Save,
+            Self::Annotate => AfterCapture::Annotate,
+            Self::Pin => AfterCapture::Pin,
+        }
+    }
 }
 
 impl AfterCapture {
     /// The plain Screenshot area shortcut follows the After capture settings;
     /// these slots do only their own action. Pin runs through the pin hook in
-    /// [`after_capture_extras`].
+    /// [`after_capture_extras`]. A plain link capture follows the settings
+    /// without their upload.
     pub fn card_actions(
         self,
-        _settings: crate::screenshot_card::settings::AfterCapture,
+        settings: crate::screenshot_card::settings::AfterCapture,
     ) -> crate::screenshot_card::settings::AfterCapture {
         use crate::screenshot_card::settings::AfterCapture as Card;
         match self {
@@ -212,7 +234,16 @@ impl AfterCapture {
                 ..Card::NONE
             },
             Self::Pin => Card::NONE,
+            Self::Link(Some(step)) => step.shortcut().card_actions(settings),
+            Self::Link(None) => Card {
+                upload: false,
+                ..settings
+            },
         }
+    }
+
+    fn pins(self) -> bool {
+        matches!(self, Self::Pin | Self::Link(Some(LinkStep::Pin)))
     }
 
     /// The after-capture setting this capture behaves as. Pin saves, then
@@ -223,6 +254,8 @@ impl AfterCapture {
             Self::Copy => Behaviour::Copy,
             Self::Save | Self::Pin => Behaviour::Save,
             Self::Annotate => Behaviour::OpenEditor,
+            Self::Link(Some(step)) => step.shortcut().behaviour(),
+            Self::Link(None) => Behaviour::default(),
         }
     }
 }
@@ -520,8 +553,20 @@ pub fn active(action: ShotAction, cx: &App) -> bool {
 }
 
 pub fn run(action: ShotAction, cx: &mut App) {
-    tracing::info!(?action, "screenshot entry");
     set_armed(None);
+    run_unarmed(action, cx);
+}
+
+/// A bare link that captures with no picker (Display, Previous Area) follows
+/// the link rules: no upload by itself, and the notice. Previous Area with no
+/// area yet opens the area picker instead, which keeps the choice.
+pub fn run_from_link(action: ShotAction, cx: &mut App) {
+    let opens_picker = action == ShotAction::PreviousArea && !visible(action, cx);
+    run_for_link(None, opens_picker, |cx| run_unarmed(action, cx), cx);
+}
+
+fn run_unarmed(action: ShotAction, cx: &mut App) {
+    tracing::info!(?action, "screenshot entry");
     if let Some(hook) = hook(action, cx) {
         (hook.run)(cx);
         return;
@@ -592,8 +637,35 @@ pub fn picker_closed() {
     set_armed(None);
 }
 
+/// Opening a picker closes any picker already up and drops its armed
+/// choice, so a picker is armed after it opens. A capture with no picker
+/// takes the choice as it starts, so it is armed before and cleared after.
+pub fn run_for_link(
+    step: Option<LinkStep>,
+    opens_picker: bool,
+    start: impl FnOnce(&mut App),
+    cx: &mut App,
+) {
+    set_armed(None);
+    if step == Some(LinkStep::Pin) && pin_capture(cx).is_none() {
+        tracing::warn!("pinning is not in this build");
+        return;
+    }
+    if opens_picker {
+        start(cx);
+        set_armed(Some(AfterCapture::Link(step)));
+    } else {
+        set_armed(Some(AfterCapture::Link(step)));
+        start(cx);
+        set_armed(None);
+    }
+}
+
 pub fn after_capture_extras(after: AfterCapture, png: &Path, cx: &mut App) {
-    if after == AfterCapture::Pin
+    if let AfterCapture::Link(_) = after {
+        crate::text_capture::show_link_notice(crate::text_capture::LinkNotice::Screenshot, cx);
+    }
+    if after.pins()
         && let Some(pin) = pin_capture(cx)
     {
         pin(png.to_path_buf(), cx);
@@ -685,6 +757,40 @@ mod tests {
             Card::NONE,
             "pinned once, by the pin hook, with nothing else"
         );
+    }
+
+    #[test]
+    fn a_link_capture_never_uploads_by_itself() {
+        use crate::screenshot_card::settings::AfterCapture as Card;
+        let settings = Card {
+            show_card: true,
+            copy: false,
+            save: false,
+            upload: true,
+            open_editor: false,
+            pin: false,
+        };
+        let plain = AfterCapture::Link(None).card_actions(settings);
+        assert_eq!(
+            plain,
+            Card {
+                upload: false,
+                ..settings
+            }
+        );
+        for step in [
+            LinkStep::Copy,
+            LinkStep::Save,
+            LinkStep::Annotate,
+            LinkStep::Pin,
+        ] {
+            let after = AfterCapture::Link(Some(step)).card_actions(settings);
+            assert_eq!(after, step.shortcut().card_actions(settings), "{step:?}");
+            assert!(!after.upload, "{step:?}");
+        }
+        assert!(AfterCapture::Link(Some(LinkStep::Pin)).pins());
+        assert!(AfterCapture::Pin.pins());
+        assert!(!AfterCapture::Link(None).pins());
     }
 
     #[test]
@@ -874,8 +980,8 @@ mod tests {
 
     /// One test owns the shared slot, so these steps cannot interleave with
     /// another test's.
-    #[test]
-    fn an_armed_choice_goes_to_one_capture_only() {
+    #[gpui::test]
+    fn an_armed_choice_goes_to_one_capture_only(cx: &mut gpui::TestAppContext) {
         set_armed(Some(AfterCapture::Copy));
         picker_closed();
         assert_eq!(take_armed().0, None, "a cancelled picker leaves nothing");
@@ -910,6 +1016,36 @@ mod tests {
             take_armed().0,
             Some(AfterCapture::Save),
             "a late reply never replaces a newer choice"
+        );
+
+        cx.update(|cx| run_from_link(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            Some(AfterCapture::Link(None)),
+            "with no area yet, the picker it opens keeps the link's choice"
+        );
+        cx.update(|cx| {
+            register(
+                ShotAction::PreviousArea,
+                Hook {
+                    visible: |_| true,
+                    ..Hook::new(|_| {})
+                },
+                cx,
+            )
+        });
+        cx.update(|cx| run_from_link(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            None,
+            "a capture that never took the choice leaves nothing for a later one"
+        );
+        set_armed(Some(AfterCapture::Copy));
+        cx.update(|cx| run(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            None,
+            "a shortcut or menu entry arms nothing"
         );
     }
 

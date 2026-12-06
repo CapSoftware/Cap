@@ -4796,6 +4796,13 @@ print_screen_done = "Print Screen अब Cap से एक क्षेत्र
 set_up = "सेट अप करें"
 title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
 
+[url_api.notice]
+image = "किसी दूसरे ऐप ने Cap में एक इमेज खोली"
+open_failed = "यह इमेज नहीं खुल सकी: {error}"
+opening = "किसी दूसरे ऐप ने Cap से “{name}” खोलने को कहा"
+screenshot = "किसी दूसरे ऐप ने Cap से स्क्रीनशॉट लिया"
+settings = "सेटिंग्स"
+
 [url_api.prompt]
 allow = "अनुमति दें"
 deny = "अनुमति न दें"

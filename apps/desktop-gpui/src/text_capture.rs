@@ -9,6 +9,8 @@ mod settings_section;
 mod sound;
 mod toast;
 
+pub use toast::LinkNotice;
+
 #[cfg(target_os = "macos")]
 mod child;
 #[cfg(target_os = "macos")]
@@ -838,4 +840,16 @@ fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     {
         a.to_lowercase().cmp(&b.to_lowercase())
     }
+}
+
+pub fn show_link_notice(notice: LinkNotice, cx: &mut App) {
+    toast::show(toast::Kind::Link(notice), None, cx);
+}
+
+pub fn show_image_open_failed(reason: String, cx: &mut App) {
+    toast::show(toast::Kind::ImageOpenFailed(reason), None, cx);
+}
+
+pub fn show_link_opening(name: String, cx: &mut App) {
+    toast::show(toast::Kind::LinkOpening(name), None, cx);
 }

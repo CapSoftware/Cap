@@ -4796,6 +4796,13 @@ print_screen_done = "Impr Pant ahora selecciona un área con Cap."
 set_up = "Configurar"
 title = "¿Usar Cap para capturas de pantalla?"
 
+[url_api.notice]
+image = "Otra app abrió una imagen en Cap"
+open_failed = "No se pudo abrir la imagen: {error}"
+opening = "Otra app pidió a Cap que abra «{name}»"
+screenshot = "Otra app hizo una captura de pantalla con Cap"
+settings = "Ajustes"
+
 [url_api.prompt]
 allow = "Permitir"
 deny = "No permitir"
