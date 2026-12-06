@@ -160,7 +160,11 @@ class RecordingCoordinatorTest {
         val message =
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
         assertEquals(RecentStatus.Failed(message), coordinator.recent.single().status)
-        assertEquals(message, coordinator.session?.toasts?.current?.value?.message)
+        runBlocking {
+            withTimeout(10_000) {
+                checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
+            }
+        }
 
         coordinator.dismissAfter()
 
@@ -271,7 +275,11 @@ class RecordingCoordinatorTest {
         awaitPhase(coordinator, LivePhase.Failed)
         val message =
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
-        assertEquals(message, coordinator.session?.toasts?.current?.value?.message)
+        runBlocking {
+            withTimeout(10_000) {
+                checkNotNull(coordinator.session).toasts.current.first { it?.message == message }
+            }
+        }
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
