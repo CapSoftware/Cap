@@ -194,7 +194,25 @@ private fun ExportingProgress(
 ) {
     val shown = ((progress.index + progress.fraction) / progress.files.size).coerceIn(0f, 1f)
     val percent = (shown * 100).toInt()
-    Column(Modifier.fillMaxWidth()) {
+    PinnedAction(
+        action = {
+            Box(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .defaultMinSize(minHeight = 52.dp)
+                        .clickable(onClick = onCancel, role = Role.Button)
+                        .testTag("export-cancel"),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = stringResource(R.string.export_cancel),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = CapType.bodyStrong,
+                )
+            }
+        }
+    ) {
         CapLargeNumericReadout(
             value = stringResource(R.string.export_percent, percent),
             size = CapNumericSize.Count,
@@ -236,21 +254,6 @@ private fun ExportingProgress(
                     )
                 }
             }
-        }
-        Box(
-            modifier =
-                Modifier.fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .defaultMinSize(minHeight = 52.dp)
-                    .clickable(onClick = onCancel, role = Role.Button)
-                    .testTag("export-cancel"),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = stringResource(R.string.export_cancel),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = CapType.bodyStrong,
-            )
         }
     }
 }
