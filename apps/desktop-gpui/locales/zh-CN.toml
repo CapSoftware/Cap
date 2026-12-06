@@ -4957,6 +4957,15 @@ email = "电子邮件"
 print = "打印…"
 move_to_trash = "移到废纸篓"
 move_to_recycle_bin = "删除"
+upload_with_options = "带选项获取链接…"
+
+[screenshot_card.link_options]
+title = "新链接"
+name = "名称"
+name_placeholder = "截图名称"
+organization = "组织"
+default_organization = "你的默认组织"
+cancel = "取消"
 
 [screenshot_card.after_capture]
 open = "更改"

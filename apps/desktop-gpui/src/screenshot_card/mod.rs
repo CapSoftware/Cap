@@ -16,6 +16,7 @@ mod actions;
 pub(crate) mod anim;
 mod hover_keys;
 mod layout;
+mod link_options;
 mod native;
 pub(crate) use native::choose_save_path_in;
 mod preview;
@@ -458,7 +459,7 @@ pub fn captured(png: &Path, settings: &Settings, cx: &mut App) {
         if after.upload {
             let keep_image =
                 after.copy && stack.prefs.clipboard_when_both == settings::ClipboardWhenBoth::Image;
-            stack.upload_and_copy(id, !keep_image, cx);
+            stack.upload_and_copy(id, !keep_image, None, cx);
         }
     });
     #[cfg(debug_assertions)]
@@ -710,9 +711,27 @@ pub(crate) async fn share_link(
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
 ) -> Result<Option<String>, String> {
+    share_link_with(bundle, shown, None, cx).await
+}
+
+/// What the person chose for a new link: its name and organization. A
+/// capture that already has a link keeps it as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinkOptions {
+    pub name: Option<String>,
+    pub organization_id: Option<String>,
+}
+
+/// [`share_link`], with `options` for a link made now.
+pub(crate) async fn share_link_with(
+    bundle: PathBuf,
+    shown: PathBuf,
+    options: Option<LinkOptions>,
+    cx: &mut gpui::AsyncApp,
+) -> Result<Option<String>, String> {
     take_open_edits(&bundle, cx).await?;
     let slot = upload_slot(&bundle);
-    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone())).await? {
+    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone(), options)).await? {
         Shared::Link(link) => Ok(Some(link)),
         Shared::Superseded => Ok(None),
         Shared::SignIn => {
@@ -731,6 +750,41 @@ pub(crate) async fn share_link(
         Shared::Gone | Shared::NoLink => {
             Err("The screenshot's record no longer exists.".to_string())
         }
+    }
+}
+
+/// A new link for `png`, made with the person's chosen name and organization.
+async fn upload_with_options(
+    png: PathBuf,
+    options: LinkOptions,
+    cx: &mut gpui::AsyncApp,
+) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
+    use crate::recordings_overlay::ScreenshotUpload;
+    use crate::upload::ScreenshotShareOutcome;
+    let bytes = cx
+        .background_executor()
+        .spawn(async move { std::fs::read(&png) })
+        .await
+        .map_err(|error| format!("Could not read the screenshot: {error}"))?;
+    let upload = gpui_tokio::Tokio::spawn(cx, async move {
+        crate::upload::upload_named_screenshot(
+            bytes,
+            "image/png",
+            options.organization_id,
+            options.name,
+        )
+        .await
+    });
+    match upload.await {
+        Ok(Ok(Some(ScreenshotShareOutcome::Uploaded(item)))) => Ok(ScreenshotUpload::Uploaded {
+            id: item.id,
+            link: item.link,
+        }),
+        Ok(Ok(Some(ScreenshotShareOutcome::NotAuthenticated))) => Ok(ScreenshotUpload::SignIn),
+        Ok(Ok(Some(ScreenshotShareOutcome::UpgradeRequired))) => Ok(ScreenshotUpload::Upgrade),
+        Ok(Ok(None)) => Ok(ScreenshotUpload::Gone),
+        Ok(Err(error)) => Err(error),
+        Err(error) => Err(format!("Upload task failed: {error}")),
     }
 }
 
@@ -812,7 +866,7 @@ trait ShareOps {
     fn distrust(&self, bundle: &Path, id: &str) -> Result<(), String>;
 }
 
-struct AppShare(gpui::AsyncApp);
+struct AppShare(gpui::AsyncApp, Option<LinkOptions>);
 
 impl ShareOps for AppShare {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
@@ -838,7 +892,13 @@ impl ShareOps for AppShare {
         update: bool,
     ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
         let mut cx = self.0.clone();
-        crate::recordings_overlay::upload_screenshot_file(image, video_id, update, &mut cx).await
+        match (&self.1, &video_id) {
+            (Some(options), None) => upload_with_options(image, options.clone(), &mut cx).await,
+            _ => {
+                crate::recordings_overlay::upload_screenshot_file(image, video_id, update, &mut cx)
+                    .await
+            }
+        }
     }
 
     fn save(&self, bundle: &Path, id: String, link: String, content_hash: Option<String>) {
@@ -1115,7 +1175,7 @@ fn update_shared_link(png: &Path, cx: &mut App) {
                 .and_then(|model| model.update(cx, |stack, cx| stack.begin_link_update(&png, cx)))
         });
         let slot = upload_slot(&bundle);
-        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone())).await;
+        let result = update_link_turn(&slot, &bundle, &png, &AppShare(cx.clone(), None)).await;
         match &result {
             Ok(LinkUpdate::Updated) => tracing::info!("screenshot share link updated to the edit"),
             Ok(LinkUpdate::Gone) => tracing::info!("screenshot share link was deleted on the web"),
@@ -1812,6 +1872,13 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
             if let Some(window) = window {
                 window
                     .update(cx, |view, window, cx| view.save(card, false, window, cx))
+                    .ok();
+            }
+        }
+        Key::LinkOptions => {
+            if let Some(window) = window {
+                window
+                    .update(cx, |view, window, cx| view.link_options(card, window, cx))
                     .ok();
             }
         }
@@ -3627,13 +3694,44 @@ impl Stack {
     }
 
     pub fn upload(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.upload_and_copy(id, true, cx);
+        self.upload_and_copy(id, true, None, cx);
+    }
+
+    /// Get link with the name and organization chosen in its options. Only
+    /// ever from the person's own click or key.
+    pub fn upload_with(&mut self, id: u64, options: LinkOptions, cx: &mut Context<Self>) {
+        self.upload_and_copy(id, true, Some(options), cx);
+    }
+
+    /// Whether the capture already has a link, which keeps its name.
+    pub fn has_link(&self, id: u64) -> bool {
+        self.card(id).is_some_and(|card| {
+            RecordingMeta::load_for_project(&card.bundle)
+                .ok()
+                .and_then(|meta| meta.sharing)
+                .is_some()
+        })
+    }
+
+    /// The name Save would give the capture, to start its link's name from.
+    pub fn link_name(&self, id: u64) -> Option<String> {
+        let card = self.card(id)?;
+        Some(crate::screenshot_output::template_stem(
+            &crate::screenshot_output::OutputSettings::load(),
+            &crate::screenshot_output::CaptureInfo::load(&card.bundle),
+        ))
     }
 
     /// Uploads the card, and copies the link when `copy_link`. Only an
     /// after-capture upload that runs next to an after-capture Copy may
     /// leave the clipboard alone (the Clipboard setting).
-    fn upload_and_copy(&mut self, id: u64, copy_link: bool, cx: &mut Context<Self>) {
+    fn upload_and_copy(
+        &mut self,
+        id: u64,
+        copy_link: bool,
+        options: Option<LinkOptions>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_start(id) {
             return;
         }
@@ -3654,7 +3752,7 @@ impl Stack {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let (result, then) = match share_link(bundle, shown, cx).await {
+            let (result, then) = match share_link_with(bundle, shown, options, cx).await {
                 Ok(Some(link)) => {
                     if copy_link {
                         cx.update(|cx| {
@@ -4088,6 +4186,8 @@ impl Stack {
             Key::Copy => self.copy(id, false, cx),
             Key::Annotate => self.annotate(id, cx),
             Key::Upload => self.upload(id, cx),
+            // Needs a window for its options; see `hotkey_event`.
+            Key::LinkOptions => {}
             Key::Close => self.close(id, cx),
             Key::QuickLook => self.toggle_preview(id, cx),
             // Needs a window for "ask"; see `hotkey_pressed`.

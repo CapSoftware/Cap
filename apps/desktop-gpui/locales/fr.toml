@@ -4957,6 +4957,15 @@ email = "E-mail"
 print = "Imprimer…"
 move_to_trash = "Placer dans la corbeille"
 move_to_recycle_bin = "Supprimer"
+upload_with_options = "Obtenir un lien avec options…"
+
+[screenshot_card.link_options]
+title = "Nouveau lien"
+name = "Nom"
+name_placeholder = "Nom de la capture"
+organization = "Organisation"
+default_organization = "Votre organisation par défaut"
+cancel = "Annuler"
 
 [screenshot_card.after_capture]
 open = "Modifier"
