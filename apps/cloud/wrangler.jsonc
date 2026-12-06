@@ -12,7 +12,9 @@
 		}
 	],
 	"vars": {
-		"SHARE_ORIGIN": "https://review.jacks.med"
+		"SHARE_ORIGIN": "https://review.jacks.med",
+		"PUBLISH_COMMENTS_WORK_ITEM": "oncall-967mr",
+		"PUBLISH_COMMENTS_PROJECT": "oncall"
 	},
 	"build": {
 		"command": "node scripts/vendor.mjs"
