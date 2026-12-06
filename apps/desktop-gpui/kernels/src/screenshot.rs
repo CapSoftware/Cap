@@ -625,6 +625,114 @@ pub fn redact_filter(
     Some(pixelated)
 }
 
+/// Redacts `region` at the chosen `level`, never weaker than the floor for the
+/// tallest line of text inside it (see `redact_level`). Every redaction the
+/// editor shows or an export writes goes through here.
+#[allow(clippy::too_many_arguments)]
+pub fn redact_region(
+    rgba: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+    region: (u32, u32, u32, u32),
+    redaction: Redaction,
+    pixelate: bool,
+    level: f64,
+    seed: u64,
+) -> Option<image::RgbaImage> {
+    if frame_width == 0 || frame_height == 0 {
+        return None;
+    }
+    let stride = frame_width as usize * 4;
+    let (x0, y0, width, height) = region;
+    if rgba.len() < stride * frame_height as usize
+        || x0.saturating_add(width) > frame_width
+        || y0.saturating_add(height) > frame_height
+    {
+        return None;
+    }
+    let level = redact_level(redaction, pixelate, level, ink_height(rgba, stride, region));
+    if redaction == Redaction::Legacy {
+        return mask_filter(rgba, frame_width, frame_height, region, pixelate, level);
+    }
+    redact_filter(
+        rgba,
+        frame_width,
+        frame_height,
+        region,
+        redaction,
+        level,
+        seed,
+    )
+}
+
+/// The level a redaction draws at: the chosen one, raised so the tallest line
+/// of text it covers (`text_height` pixels) is never readable. Below the floor
+/// the chosen level still scales the result, so lighter levels stay lighter.
+pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_height: u32) -> f64 {
+    let per_pixel = match (redaction, pixelate) {
+        (Redaction::NoisyPixelate, _) => REDACT_FLOOR_PIXELATE,
+        (Redaction::SecureBlur, _) => REDACT_FLOOR_SECURE_BLUR,
+        (Redaction::Legacy, true) => REDACT_FLOOR_PIXELATE,
+        (Redaction::Legacy, false) => REDACT_FLOOR_SMOOTH_BLUR,
+    };
+    let floor = f64::from(text_height) * per_pixel;
+    let weight = 1. + level.clamp(0., REDACT_FLOOR_SPAN) / REDACT_FLOOR_SPAN;
+    level.max(floor * weight)
+}
+
+/// Floor levels per pixel of text height, measured with on-device text
+/// recognition over 11 to 40 pt text at 1x and 2x, both polarities.
+pub const REDACT_FLOOR_PIXELATE: f64 = 0.45;
+pub const REDACT_FLOOR_SECURE_BLUR: f64 = 0.8;
+pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.6;
+/// The chosen level at which the floor doubles.
+pub const REDACT_FLOOR_SPAN: f64 = 50.;
+
+/// Rows below this contrast (on the 0..=765 sum of a pixel's colour bytes) are
+/// background.
+const INK_MIN_CONTRAST: u32 = 24;
+
+/// The tallest run of rows inside `region` that carry ink: rows whose darkest
+/// and brightest pixels differ by at least a quarter of the strongest row's
+/// contrast. Text lines are separated by ink-free rows, so this is the height
+/// of the largest line; a region with no ink-free row reports its own height,
+/// and a flat one reports 0. The sum of the colour bytes is the same for RGBA
+/// and BGRA, so the editor and the export see the same height.
+pub fn ink_height(
+    rgba: &[u8],
+    stride: usize,
+    (x0, y0, width, height): (u32, u32, u32, u32),
+) -> u32 {
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let start = x0 as usize * 4;
+    let end = start + width as usize * 4;
+    let contrast: Vec<u32> = (y0..y0 + height)
+        .map(|y| {
+            let row = &rgba[y as usize * stride..][start..end];
+            let (mut low, mut high) = (u32::MAX, 0);
+            for pixel in row.chunks_exact(4) {
+                let sum = u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]);
+                low = low.min(sum);
+                high = high.max(sum);
+            }
+            high - low
+        })
+        .collect();
+    let peak = contrast.iter().copied().max().unwrap_or(0);
+    if peak < INK_MIN_CONTRAST {
+        return 0;
+    }
+    let threshold = (peak / 4).max(INK_MIN_CONTRAST);
+    let (mut longest, mut run) = (0, 0);
+    for value in contrast {
+        run = if value >= threshold { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    longest
+}
+
 pub const REDACT_NOISE: i32 = 28;
 
 fn splitmix64(mut value: u64) -> u64 {
@@ -827,6 +935,137 @@ mod tests {
         let rgba = gradient(16, 16);
         assert!(
             redact_filter(&rgba, 16, 16, (10, 0, 10, 4), Redaction::NoisyPixelate, 4., 1).is_none()
+        );
+    }
+
+    /// White with `lines` bands of dark glyph-like strokes, `line` rows tall
+    /// and `gap` rows apart, starting at row `top`.
+    fn text_like(width: u32, height: u32, top: u32, line: u32, gap: u32, lines: u32) -> Vec<u8> {
+        let mut rgba = vec![255u8; (width * height * 4) as usize];
+        for index in 0..lines {
+            let start = top + index * (line + gap);
+            for y in start..(start + line).min(height) {
+                for x in (0..width).filter(|x| (x / 3 + y) % 4 == 0) {
+                    let at = ((y * width + x) * 4) as usize;
+                    rgba[at..at + 3].copy_from_slice(&[20, 20, 24]);
+                }
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn ink_height_is_the_tallest_line_whatever_the_channel_order() {
+        let rgba = text_like(120, 100, 10, 18, 9, 3);
+        let stride = 120 * 4;
+        assert_eq!(ink_height(&rgba, stride, (0, 0, 120, 100)), 18);
+        // One line taller than the rest wins.
+        let first = text_like(120, 100, 10, 18, 9, 1);
+        let second = text_like(120, 100, 40, 30, 0, 1);
+        let tall: Vec<u8> = first.iter().zip(&second).map(|(a, b)| *a.min(b)).collect();
+        assert_eq!(ink_height(&tall, stride, (0, 0, 120, 100)), 30);
+        let bgra: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        assert_eq!(ink_height(&bgra, stride, (0, 0, 120, 100)), 18);
+        // Flat: nothing to hide. No ink-free row: the region's own height.
+        assert_eq!(ink_height(&[200u8; 40 * 40 * 4], 160, (0, 0, 40, 40)), 0);
+        assert_eq!(ink_height(&gradient(40, 30), 160, (0, 0, 40, 30)), 30);
+        assert_eq!(ink_height(&rgba, stride, (0, 0, 0, 10)), 0);
+    }
+
+    #[test]
+    fn the_floor_follows_the_text_and_lighter_levels_stay_lighter() {
+        for redaction in [
+            Redaction::NoisyPixelate,
+            Redaction::SecureBlur,
+            Redaction::Legacy,
+        ] {
+            for pixelate in [true, false] {
+                // A 60 px line at the slider's minimum is raised to its floor.
+                let per_pixel = match (redaction, pixelate) {
+                    (Redaction::NoisyPixelate, _) | (Redaction::Legacy, true) => {
+                        REDACT_FLOOR_PIXELATE
+                    }
+                    (Redaction::SecureBlur, _) => REDACT_FLOOR_SECURE_BLUR,
+                    (Redaction::Legacy, false) => REDACT_FLOOR_SMOOTH_BLUR,
+                };
+                let minimum = redact_level(redaction, pixelate, 4., 60);
+                assert!(minimum >= 60. * per_pixel, "{redaction:?} {pixelate}");
+                // Stored levels below the slider, from older projects, too.
+                assert!(redact_level(redaction, pixelate, 1., 60) >= 60. * per_pixel);
+                // Every step up the slider is still a step up.
+                let mut previous = 0.;
+                for level in [4., 6., 10., 16., 17.4, 24., 34., 46., 50.] {
+                    let drawn = redact_level(redaction, pixelate, level, 60);
+                    assert!(drawn > previous, "{redaction:?} {pixelate} {level}");
+                    assert!(drawn >= level);
+                    previous = drawn;
+                }
+                // Small text already covered at the chosen level is untouched,
+                // and so is a region with nothing on it.
+                assert_eq!(redact_level(redaction, pixelate, 46., 4), 46.);
+                assert_eq!(redact_level(redaction, pixelate, 4., 0), 4.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_region_is_redacted_at_its_floor_not_the_chosen_level() {
+        let (width, height) = (160u32, 90u32);
+        let rgba = text_like(width, height, 20, 40, 10, 1);
+        let region = (0, 0, width, height);
+        for (redaction, pixelate) in [
+            (Redaction::NoisyPixelate, true),
+            (Redaction::SecureBlur, false),
+            (Redaction::Legacy, false),
+            (Redaction::Legacy, true),
+        ] {
+            let drawn = redact_level(redaction, pixelate, 4., 40);
+            assert!(drawn > 4.);
+            let out =
+                redact_region(&rgba, width, height, region, redaction, pixelate, 4., 3).unwrap();
+            let expected = if redaction == Redaction::Legacy {
+                mask_filter(&rgba, width, height, region, pixelate, drawn)
+            } else {
+                redact_filter(&rgba, width, height, region, redaction, drawn, 3)
+            }
+            .unwrap();
+            assert_eq!(out, expected, "{redaction:?} {pixelate}");
+            let weak = if redaction == Redaction::Legacy {
+                mask_filter(&rgba, width, height, region, pixelate, 4.)
+            } else {
+                redact_filter(&rgba, width, height, region, redaction, 4., 3)
+            }
+            .unwrap();
+            assert_ne!(out, weak, "{redaction:?} {pixelate}");
+        }
+        assert!(
+            redact_region(
+                &rgba,
+                width,
+                height,
+                (100, 0, 80, 10),
+                Redaction::NoisyPixelate,
+                true,
+                4.,
+                3
+            )
+            .is_none()
+        );
+        assert!(
+            redact_region(
+                &rgba[..16],
+                width,
+                height,
+                region,
+                Redaction::Legacy,
+                true,
+                4.,
+                3
+            )
+            .is_none()
         );
     }
 
