@@ -858,9 +858,10 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         tracing::info!("All-In-One copy is not available on Wayland");
         return;
     }
+    let bar_hold = crate::controls_window::hide_for_capture(cx);
     let settle = crate::app_windows::prepare_for_screenshot_capture(cx)
         | crate::pinned_screenshots::hide_chrome_for_capture(cx)
-        | crate::controls_window::hide_for_capture(cx);
+        | bar_hold.was_up;
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path =
@@ -880,7 +881,9 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         anyhow::Ok(())
     });
     cx.spawn(async move |cx| {
-        match task.await {
+        let copied = task.await;
+        cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
+        match copied {
             Ok(()) => {
                 crate::app_sounds::AppSound::Notification.play();
                 let copied =
@@ -894,7 +897,6 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         std::fs::remove_file(&path).ok();
         cx.update(|cx| {
             crate::pinned_screenshots::release_chrome_after_capture(cx);
-            crate::controls_window::show_after_capture(cx);
             let windows = cx.global_mut::<crate::app_windows::AppWindows>();
             let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
             let was_visible = std::mem::take(&mut windows.main_visible_before_picker);

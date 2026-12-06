@@ -2396,7 +2396,6 @@ fn close_windows(cx: &mut App) -> Option<gpui::Entity<ScrollSession>> {
         .try_global::<SessionWindows>()
         .map(|current| (current.session.clone(), current.windows.clone()))?;
     cx.remove_global::<SessionWindows>();
-    crate::controls_window::hold_for_scrolling(false, cx);
     platform::unregister_return_hotkey();
     for handle in windows {
         handle
@@ -2437,6 +2436,7 @@ fn cancel(cx: &mut App) {
         return;
     };
     release_desktop_icons(cx);
+    crate::controls_window::hold_for_scrolling(false, cx);
     session.update(cx, |session, _| {
         session.shared.stop.store(true, Ordering::Release);
         session.worker.take();
@@ -2485,7 +2485,10 @@ fn done(cx: &mut App) {
             close_windows(cx);
         });
         let image = task.await;
-        cx.update(|cx| release_desktop_icons(cx));
+        cx.update(|cx| {
+            release_desktop_icons(cx);
+            crate::controls_window::hold_for_scrolling(false, cx);
+        });
         cx.update(|cx| match image {
             Some(image) => crate::screenshot::save_captured(image, target, cx),
             None => {

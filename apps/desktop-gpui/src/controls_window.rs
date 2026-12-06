@@ -1453,26 +1453,41 @@ impl Render for ControlsWindow {
 /// screen, so there the bar steps off screen for a grab (unmapped on X11, an
 /// empty frame on Wayland) and comes back once the grab has its pixels.
 ///
-/// Before a screenshot grab. Returns whether the bar was on screen: the
-/// caller's cue to let a frame land before grabbing.
-pub fn hide_for_capture(cx: &mut gpui::App) -> bool {
+/// One capture's hold on the bar, from [`hide_for_capture`] to
+/// [`show_after_capture`]. A hold that outlives its time limit has let go
+/// already, and ending it then does nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureHold {
+    #[cfg(target_os = "linux")]
+    id: Option<u64>,
+    /// The bar was on screen: the caller's cue to let a frame land before
+    /// grabbing.
+    pub was_up: bool,
+}
+
+/// Before a screenshot grab.
+pub fn hide_for_capture(cx: &mut gpui::App) -> CaptureHold {
     #[cfg(target_os = "linux")]
     {
-        capture_hold::begin(false, cx)
+        let (id, was_up) = capture_hold::begin(false, cx);
+        CaptureHold {
+            id: Some(id),
+            was_up,
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = cx;
-        false
+        CaptureHold::default()
     }
 }
 
 /// [`hide_for_capture`] for a picker's freeze grab, held until the picker is
-/// up ([`release_picker_hold`]).
+/// up ([`release_picker_hold`]). Returns whether the bar was on screen.
 pub fn hide_for_picker(cx: &mut gpui::App) -> bool {
     #[cfg(target_os = "linux")]
     {
-        capture_hold::begin(true, cx)
+        capture_hold::begin(true, cx).1
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1489,17 +1504,18 @@ pub fn release_picker_hold(cx: &mut gpui::App) {
     let _ = cx;
 }
 
-/// A grab [`hide_for_capture`] made room for has its pixels. Captures finish
-/// in the order they started, so the oldest hold goes.
-pub fn show_after_capture(cx: &mut gpui::App) {
+/// The grab `hold` made room for has its pixels.
+pub fn show_after_capture(hold: CaptureHold, cx: &mut gpui::App) {
     #[cfg(target_os = "linux")]
-    capture_hold::end(None, cx);
+    if let Some(id) = hold.id {
+        capture_hold::end(id, cx);
+    }
     #[cfg(not(target_os = "linux"))]
-    let _ = cx;
+    let _ = (hold, cx);
 }
 
-/// A scrolling capture takes its frames from the screen for as long as it
-/// runs, so the bar stays away from its start to its end.
+/// A scrolling capture takes its frames from the screen for as long as its
+/// worker runs, so the bar stays away from its start until the last frame.
 pub fn hold_for_scrolling(held: bool, cx: &mut gpui::App) {
     #[cfg(target_os = "linux")]
     capture_hold::scrolling(held, cx);
@@ -1542,41 +1558,34 @@ mod capture_hold {
             self.next
         }
 
-        /// Ends `hold`, or the oldest one. False when nothing was held.
-        fn end(&mut self, hold: Option<u64>) -> bool {
-            let ended = match hold {
-                Some(hold) => {
-                    let before = self.holds.len();
-                    self.holds.retain(|held| *held != hold);
-                    (self.holds.len() != before).then_some(hold)
-                }
-                None if self.holds.is_empty() => None,
-                None => Some(self.holds.remove(0)),
-            };
-            if ended.is_some() && self.picker == ended {
+        /// Ends `hold`. False when it had ended already.
+        fn end(&mut self, hold: u64) -> bool {
+            let before = self.holds.len();
+            self.holds.retain(|held| *held != hold);
+            if self.picker == Some(hold) {
                 self.picker = None;
             }
-            ended.is_some()
+            self.holds.len() != before
         }
     }
 
-    pub(super) fn begin(picker: bool, cx: &mut App) -> bool {
+    pub(super) fn begin(picker: bool, cx: &mut App) -> (u64, bool) {
         let hold = cx.default_global::<Holds>().take(picker);
         cx.spawn(async move |cx| {
             cx.background_executor().timer(LONGEST).await;
-            let _ = cx.update(|cx| end(Some(hold), cx));
+            let _ = cx.update(|cx| end(hold, cx));
         })
         .detach();
-        sync(cx)
+        (hold, sync(cx))
     }
 
     pub(super) fn end_picker(cx: &mut App) {
         if let Some(hold) = cx.try_global::<Holds>().and_then(|holds| holds.picker) {
-            end(Some(hold), cx);
+            end(hold, cx);
         }
     }
 
-    pub(super) fn end(hold: Option<u64>, cx: &mut App) {
+    pub(super) fn end(hold: u64, cx: &mut App) {
         if cx.has_global::<Holds>() && cx.global_mut::<Holds>().end(hold) {
             sync(cx);
         }
@@ -1625,20 +1634,25 @@ mod capture_hold {
             let picker = holds.take(true);
             let shot = holds.take(false);
             assert!(holds.active());
-            assert!(holds.end(Some(picker)));
+            assert!(holds.end(picker));
+            assert_eq!(holds.picker, None);
             assert!(holds.active(), "the screenshot still holds the bar");
-            assert!(holds.end(None));
+            assert!(holds.end(shot));
             assert!(!holds.active());
-            assert!(!holds.end(Some(shot)), "a hold ends once");
-            assert!(!holds.end(None));
+            assert!(!holds.end(shot), "a hold ends once");
         }
 
         #[test]
-        fn an_oldest_first_end_lets_the_picker_hold_go_too() {
+        fn a_late_end_leaves_a_newer_capture_holding_the_bar() {
             let mut holds = Holds::default();
-            holds.take(true);
-            assert!(holds.end(None));
-            assert_eq!(holds.picker, None);
+            let first = holds.take(false);
+            // The first capture's time limit lets go of it.
+            assert!(holds.end(first));
+            let second = holds.take(false);
+            // The first capture reports back late: nothing of the second's goes.
+            assert!(!holds.end(first));
+            assert!(holds.active());
+            assert!(holds.end(second));
             assert!(!holds.active());
         }
 
@@ -1646,8 +1660,8 @@ mod capture_hold {
         fn a_scrolling_capture_holds_the_bar_until_it_ends() {
             let mut holds = Holds::default();
             holds.scrolling = true;
-            holds.take(false);
-            holds.end(None);
+            let shot = holds.take(false);
+            holds.end(shot);
             assert!(holds.active());
             holds.scrolling = false;
             assert!(!holds.active());

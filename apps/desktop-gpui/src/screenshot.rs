@@ -209,8 +209,8 @@ fn capture_without_overlays(
     picker_held: bool,
     cx: &mut App,
 ) {
-    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx)
-        | crate::controls_window::hide_for_capture(cx);
+    let bar_hold = crate::controls_window::hide_for_capture(cx);
+    let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx) | bar_hold.was_up;
     #[cfg(target_os = "linux")]
     let (settle, held_picker) = if picker_held {
         // It has drawn its empty frame already; the pause stays for what
@@ -292,6 +292,7 @@ fn capture_without_overlays(
             options: finish,
             ends_icon_capture: true,
             held_picker,
+            bar_hold,
         },
         cx,
     );
@@ -314,6 +315,7 @@ pub(crate) fn save_captured(image: image::DynamicImage, target: ScreenCaptureTar
             options: CaptureOptions::default(),
             ends_icon_capture: false,
             held_picker: Vec::new(),
+            bar_hold: Default::default(),
         },
         cx,
     );
@@ -327,6 +329,8 @@ struct Finish {
     ends_icon_capture: bool,
     /// Wayland: the emptied picker windows kept up until the copy is written.
     held_picker: Vec<gpui::WindowHandle<crate::target_overlay::OverlayWindow>>,
+    /// Linux: the recording bar, off screen until the grab has its pixels.
+    bar_hold: crate::controls_window::CaptureHold,
 }
 
 fn deliver(
@@ -335,8 +339,11 @@ fn deliver(
     finish: Finish,
     cx: &mut App,
 ) {
+    let bar_hold = finish.bar_hold;
     cx.spawn(async move |cx| {
-        let captured = match task.await {
+        let captured = task.await;
+        cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
+        let captured = match captured {
             Ok(png) => {
                 tracing::info!(path = %png.display(), "screenshot captured");
                 Some(png)
@@ -368,6 +375,7 @@ fn deliver(
                 options,
                 ends_icon_capture,
                 held_picker,
+                ..
             } = finish;
             if ends_icon_capture {
                 crate::desktop_icons::end_capture(cx);
