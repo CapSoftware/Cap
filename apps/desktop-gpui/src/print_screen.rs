@@ -52,13 +52,31 @@ pub fn give_back(cx: &mut App) -> Task<()> {
         ) {
             return;
         }
-        cx.update(|cx| {
+        let released = cx.update(|cx| {
             let mut bindings = crate::store::hotkeys_raw();
-            if release_binding(&mut bindings) {
-                crate::screenshot_shortcuts::save(&bindings, cx);
-            }
+            !release_binding(&mut bindings) || crate::screenshot_shortcuts::save(&bindings, cx)
         });
-        imp::restore_switch(None);
+        if !released {
+            crate::platform::alert_dialog(
+                tr::shot_entry::shortcuts::give_back_failed_title(),
+                tr::shot_entry::shortcuts::give_back_failed_message(),
+            );
+            return;
+        }
+        if let Err(error) = imp::restore_default() {
+            tracing::warn!(%error, "print screen given back, but the Windows setting did not change");
+            let open = crate::platform::confirm_dialog(
+                tr::print_screen::give_back_settings_title(),
+                tr::print_screen::give_back_settings_message(),
+                tr::print_screen::open_settings(),
+                tr::print_screen::cancel(),
+                true,
+            );
+            if open {
+                cx.update(|cx| cx.open_url(KEYBOARD_SETTINGS_URL));
+            }
+            return;
+        }
         tracing::info!(
             owned_after = imp::system_owns_key_now(),
             "print screen given back to windows"
@@ -258,6 +276,10 @@ mod imp {
         }
     }
 
+    pub fn restore_default() -> Result<(), String> {
+        write_value(None)
+    }
+
     /// `None` removes the value, which puts the switch back on its default.
     fn write_value(value: Option<u32>) -> Result<(), String> {
         let (key, name) = (wide(KEYBOARD), wide(VALUE));
@@ -317,6 +339,10 @@ mod imp {
     }
 
     pub fn restore_switch(_previous: Option<u32>) {}
+
+    pub fn restore_default() -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn release_key() -> Result<(), String> {
         Err("Print Screen belongs to the system here".into())

@@ -319,6 +319,9 @@ impl OnboardingWindow {
             cx.defer(crate::app_windows::onboarding_closed);
             true
         });
+        if crate::screenshot_shortcuts::SUPPORTED {
+            crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
+        }
         let forced = crate::permissions_ui::surface_forced();
         let state = PermissionsState::initial();
         let revisit = store::has_completed_onboarding() && !state.necessary_granted();
@@ -855,10 +858,22 @@ impl ScreenshotKeys {
         }
     }
 
-    fn taken(self, bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    /// Done only when the keys are bound, registered, and (macOS) no longer
+    /// answered by the system.
+    fn taken(self, bindings: &serde_json::Map<String, serde_json::Value>, cx: &gpui::App) -> bool {
+        use crate::screenshot_entry::ShotAction;
+        let unavailable = crate::hotkeys::unavailable_actions(cx);
+        let live = |action: ShotAction| !unavailable.contains(&action.store_key());
         match self {
-            Self::Mac => crate::screenshot_shortcuts::holds_system_defaults(bindings),
-            Self::PrintScreen => crate::print_screen::holds_key(bindings),
+            Self::Mac => {
+                crate::screenshot_shortcuts::holds_system_defaults(bindings)
+                    && live(ShotAction::Area)
+                    && live(ShotAction::Fullscreen)
+                    && crate::screenshot_shortcuts::keys_free(
+                        &crate::screenshot_shortcuts::macos_owned(),
+                    )
+            }
+            Self::PrintScreen => crate::print_screen::holds_key(bindings) && live(ShotAction::Area),
         }
     }
 
@@ -1743,7 +1758,7 @@ impl OnboardingWindow {
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let (ink, track) = (paper.ink, paper.track);
-        let taken = keys.taken(&store::hotkeys_raw());
+        let taken = keys.taken(&store::hotkeys_raw(), cx);
         let description = if taken {
             keys.done()
         } else {
