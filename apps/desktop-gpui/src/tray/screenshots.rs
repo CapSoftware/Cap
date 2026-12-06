@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use chrono::{DateTime, Local, Utc};
 use gpui::{App, Global};
 
 use super::{Entry, TrayItem, menu_icon};
@@ -162,16 +163,33 @@ pub fn open_recent(bundle: &Path, cx: &mut App) {
     }
 }
 
-fn recent_title(item: &HistoryItem) -> String {
+/// A Recent row names no window or display: the kind, then when, in steps
+/// that stay true while the menu sits built (a clock time today, then days).
+fn recent_title(item: &HistoryItem, now: DateTime<Local>) -> String {
     let kind = if item.kind == Kind::Screenshot {
-        crate::streaming_mode::TitleKind::Screenshot
+        tr::tray::recent::screenshot()
     } else {
-        crate::streaming_mode::TitleKind::Recording
+        tr::tray::recent::recording()
     };
-    super::truncate_title(&crate::streaming_mode::title(kind, &item.name))
+    let when = match DateTime::<Utc>::from_timestamp_millis(item.created_millis as i64) {
+        Some(created) => {
+            let days = (now.date_naive() - created.with_timezone(&Local).date_naive()).num_days();
+            match days {
+                ..=0 => crate::meetings_ui::live::model::clock(created),
+                1 => tr::capture_history::yesterday().to_string(),
+                days => tr::capture_history::days_ago(days as usize),
+            }
+        }
+        None => String::new(),
+    };
+    if when.is_empty() {
+        return kind.to_string();
+    }
+    tr::tray::recent::row(kind, &when)
 }
 
 pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
+    let now = Local::now();
     let mut entries: Vec<Entry> = shown(ShotAction::AllInOne, menu).into_iter().collect();
 
     entries.push(Entry::SectionHeader {
@@ -227,7 +245,7 @@ pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
     });
     entries.extend(recent.iter().map(|recent| {
         Entry::Item {
-            title: recent_title(&recent.item),
+            title: recent_title(&recent.item, now),
             item: Some(TrayItem::Recent(recent.item.bundle.clone())),
             enabled: true,
             icon: recent
@@ -383,11 +401,36 @@ mod tests {
                 "Pin an Image\u{2026}".into(),
                 "-".into(),
                 "[Recent]".into(),
-                "one".into(),
-                "two".into(),
+                recent_title(&recent[0].item, Local::now()),
+                recent_title(&recent[1].item, Local::now()),
                 "Recent Captures\u{2026}".into(),
             ]
         );
+    }
+
+    #[test]
+    fn recent_rows_say_the_kind_and_when_without_names() {
+        let now = Local::now();
+        let at = |days: i64| {
+            let mut item = recent_item("Built-in Display (Area) 2026-12-06 06.48.12").item;
+            item.created_millis = (now - chrono::Duration::days(days)).timestamp_millis() as f64;
+            item
+        };
+        let today = at(0);
+        let created = DateTime::<Utc>::from_timestamp_millis(today.created_millis as i64).unwrap();
+        assert_eq!(
+            recent_title(&today, now),
+            format!(
+                "Screenshot \u{b7} {}",
+                crate::meetings_ui::live::model::clock(created)
+            )
+        );
+        assert_eq!(recent_title(&at(1), now), "Screenshot \u{b7} Yesterday");
+        assert_eq!(recent_title(&at(3), now), "Screenshot \u{b7} 3 days ago");
+        let mut recording = at(3);
+        recording.kind = Kind::Studio;
+        assert_eq!(recent_title(&recording, now), "Recording \u{b7} 3 days ago");
+        assert!(!recent_title(&today, now).contains("Display"));
     }
 
     #[test]

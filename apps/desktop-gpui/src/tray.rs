@@ -37,8 +37,6 @@ use crate::{
 
 /// `MAX_PREVIOUS_ITEMS`.
 const MAX_PREVIOUS_ITEMS: usize = 6;
-/// `MAX_TITLE_LENGTH`.
-const MAX_TITLE_LENGTH: usize = 30;
 /// `THUMBNAIL_SIZE`.
 const THUMBNAIL_SIZE: u32 = 32;
 
@@ -335,23 +333,6 @@ pub struct PreviousItem {
     /// The cover-cropped 32x32 thumbnail, PNG-encoded so the AppKit side is a
     /// single `NSImage initWithData:`.
     pub thumbnail: Option<Vec<u8>>,
-}
-
-/// `truncate_title`: at most 30 *characters*, with the 30th replaced by an
-/// ellipsis. The byte index is taken through `char_indices` because the title
-/// is arbitrary user text -- slicing at byte 29 of a Japanese file name would
-/// panic.
-pub fn truncate_title(title: &str) -> String {
-    if title.chars().count() <= MAX_TITLE_LENGTH {
-        return title.to_string();
-    }
-    let truncate_at = MAX_TITLE_LENGTH - 1;
-    let byte_index = title
-        .char_indices()
-        .nth(truncate_at)
-        .map(|(index, _)| index)
-        .unwrap_or(title.len());
-    format!("{}\u{2026}", &title[..byte_index])
 }
 
 /// `load_thumbnail_data`'s geometry: scale so the *smaller* side reaches
@@ -2311,35 +2292,6 @@ fn _global_bound<T: Global>() {}
 mod tests {
     use super::*;
 
-
-    #[test]
-    fn titles_truncate_at_thirty_characters() {
-        assert_eq!(truncate_title("short"), "short");
-        let exactly_thirty = "a".repeat(30);
-        assert_eq!(truncate_title(&exactly_thirty), exactly_thirty);
-
-        let thirty_one = "a".repeat(31);
-        let truncated = truncate_title(&thirty_one);
-        assert_eq!(truncated.chars().count(), 30);
-        assert!(truncated.ends_with('\u{2026}'));
-        assert_eq!(truncated, format!("{}\u{2026}", "a".repeat(29)));
-    }
-
-    /// The byte-index dance in `truncate_title` exists for exactly this: a
-    /// title of multi-byte characters must not be sliced mid-character.
-    #[test]
-    fn titles_truncate_on_character_boundaries() {
-        let japanese = "画面収録".repeat(10); // 40 characters, 120 bytes
-        let truncated = truncate_title(&japanese);
-        assert_eq!(truncated.chars().count(), 30);
-        assert!(truncated.ends_with('\u{2026}'));
-        assert!(truncated.starts_with("画面収録"));
-
-        // A grapheme built from a base plus a combining mark still counts as
-        // two `char`s, which is what the Tauri version counts too.
-        let combining = "e\u{0301}".repeat(20);
-        assert_eq!(truncate_title(&combining).chars().count(), 30);
-    }
 
     /// `load_thumbnail_data`'s cover-crop: the scale is the *max* of the two
     /// ratios, so the short side reaches 32 and the long side overhangs, and

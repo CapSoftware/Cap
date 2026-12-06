@@ -1609,7 +1609,7 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
         format!("Installing v{version}…")
     );
 
-    let keys = "⌘⇧4".to_string();
+    let keys = "⇧⌘4".to_string();
     let effect = tr::settings::shortcuts::effect::screenshot_area_copy();
     let mut moved = format!("Saved. Press {} in any app to {effect}.", keys);
     assert_eq!(tr::settings::shortcuts::saved(&keys, effect), moved);
