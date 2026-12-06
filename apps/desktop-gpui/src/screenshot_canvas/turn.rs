@@ -66,9 +66,13 @@ pub fn changed_edit(edit: &CanvasEdit, composed: (u32, u32), change: Change) -> 
 /// was on the image.
 pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, String> {
     let prepared = bundle.clone();
-    let before = tokio::task::spawn_blocking(move || change_canvas(&prepared, change))
-        .await
-        .map_err(|error| error.to_string())??;
+    // Editors wait until the image is written or the change is rolled back.
+    let (_held, before) = tokio::task::spawn_blocking(move || {
+        let held = hold(&prepared);
+        change_canvas(&prepared, change).map(|before| (held, before))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     let written = async {
         let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
         let target = bundle.clone();
@@ -104,7 +108,6 @@ struct Before {
 
 impl Before {
     fn put_back(self, bundle: &Path) {
-        let _held = hold(bundle);
         let _ = self.edit.save(bundle);
         let project = bundle.join(PROJECT_FILE);
         let _ = match self.project {
@@ -159,7 +162,6 @@ impl Drop for Held {
 /// answering what they replaced (`None` when nothing changed). Blocking. On a
 /// failure the canvas edit is put back.
 fn change_canvas(bundle: &Path, change: Change) -> Result<Option<Before>, String> {
-    let _held = hold(bundle);
     let project = std::fs::read(bundle.join(PROJECT_FILE)).ok();
     let before = crate::screenshot_editor::load_source(bundle)?;
     let old = super::canvas_info(bundle).ok_or("The canvas edit did not load")?;
