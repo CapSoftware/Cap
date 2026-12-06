@@ -19,7 +19,6 @@
 	},
 	"devDependencies": {
 		"@cap/web-domain": "workspace:*",
-		"tsconfig": "workspace:*",
 		"typescript": "^5.8.3",
 		"vitest": "^4.1.11"
 	}
