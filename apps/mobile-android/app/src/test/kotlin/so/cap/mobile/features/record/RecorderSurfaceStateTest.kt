@@ -1,0 +1,100 @@
+package so.cap.mobile.features.record
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import so.cap.kit.RecorderLaunchMode
+
+class RecorderSurfaceStateTest {
+    private fun capture(
+        mode: RecorderLaunchMode = RecorderLaunchMode.INSTANT,
+        paused: Boolean = false,
+        elapsedMillis: Long = 5_000,
+        measuredAtMillis: Long = 10_000,
+    ) = ActiveCapture(mode, paused, elapsedMillis, measuredAtMillis)
+
+    @Test
+    fun idleUsesTheChosenMode() {
+        val state =
+            recorderSurfaceState(
+                captures = listOf(null),
+                chosenMode = RecorderLaunchMode.SCREENSHOT.name,
+            )
+
+        assertEquals(RecorderSurfaceStatus.Idle, state.status)
+        assertEquals(RecorderLaunchMode.SCREENSHOT, state.mode)
+        assertEquals(true, state.modeChosen)
+        assertNull(state.active)
+        assertEquals(0L, state.elapsedMillis(20_000))
+    }
+
+    @Test
+    fun liveElapsedCountsForwardFromTheLastMeasurement() {
+        val active = capture()
+        val state =
+            recorderSurfaceState(
+                captures = listOf(active),
+                chosenMode = RecorderLaunchMode.STUDIO.name,
+            )
+
+        assertEquals(RecorderSurfaceStatus.Live, state.status)
+        assertEquals(RecorderLaunchMode.INSTANT, state.mode)
+        assertEquals(8_000, state.elapsedMillis(13_000))
+    }
+
+    @Test
+    fun pausedElapsedDoesNotCountForward() {
+        val active = capture(paused = true)
+        val state =
+            recorderSurfaceState(
+                captures = listOf(active),
+                chosenMode = null,
+            )
+
+        assertEquals(RecorderSurfaceStatus.Paused, state.status)
+        assertEquals(5_000, state.elapsedMillis(30_000))
+    }
+
+    @Test
+    fun screenCaptureWinsWhenBothRecordersAreActive() {
+        val screen = capture(RecorderLaunchMode.SCREENSHOT)
+        val camera = capture(RecorderLaunchMode.INSTANT, paused = true)
+        val state =
+            recorderSurfaceState(
+                captures = listOf(screen, camera),
+                chosenMode = null,
+            )
+
+        assertEquals(RecorderSurfaceStatus.Live, state.status)
+        assertEquals(RecorderLaunchMode.SCREENSHOT, state.mode)
+    }
+
+    @Test
+    fun refreshingALiveCaptureAdvancesItsClockBase() {
+        val refreshed = capture().refreshElapsed(13_000)
+
+        assertEquals(8_000, refreshed.elapsedMillis)
+        assertEquals(13_000, refreshed.measuredAtMillis)
+        assertEquals(9_000, refreshed.elapsedNow(14_000))
+    }
+
+    @Test
+    fun refreshingAPausedCaptureKeepsItsFrozenElapsed() {
+        val refreshed = capture(paused = true).refreshElapsed(30_000)
+
+        assertEquals(5_000, refreshed.elapsedMillis)
+        assertEquals(5_000, refreshed.elapsedNow(31_000))
+    }
+
+    @Test
+    fun unknownStoredModesFallBackToInstantUnchosen() {
+        val state =
+            recorderSurfaceState(
+                captures = listOf(null),
+                chosenMode = "unknown",
+            )
+
+        assertEquals(RecorderLaunchMode.INSTANT, state.mode)
+        assertEquals(false, state.modeChosen)
+    }
+}
