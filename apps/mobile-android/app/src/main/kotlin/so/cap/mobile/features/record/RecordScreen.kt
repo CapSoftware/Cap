@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -574,7 +574,7 @@ private fun Controls(
 }
 
 @Composable
-private fun ModePicker(
+internal fun ModePicker(
     mode: RecordMode,
     onChoose: (RecordMode) -> Unit,
     modifier: Modifier = Modifier,
@@ -595,11 +595,11 @@ private fun ModePicker(
             )) {
             val chosen = option == mode
             Box(
-                Modifier.height(34.dp)
+                Modifier.heightIn(min = 34.dp)
                     .clip(CircleShape)
                     .background(if (chosen) colors.text else Color.Transparent)
                     .clickable(role = Role.Tab) { onChoose(option) }
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
                     .semantics(mergeDescendants = true) { selected = chosen },
                 contentAlignment = Alignment.Center,
             ) {
