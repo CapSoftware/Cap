@@ -386,15 +386,22 @@ class UploadCenter(private val services: AppServices, context: Context) {
                         notifications.upload(update.title, LiveKind.Recording, state, stale),
                     )
                 }
-                if (update.state.isActive) {
-                    lives
-                        .getOrPut(update.capId) {
-                            LiveUpdate(this) { state, stale -> show(state, stale) }
-                        }
-                        .update(update.state)
-                } else {
-                    lives.remove(update.capId)?.stop()
-                    show(update.state, false)
+                val state = update.state
+                when {
+                    state == null -> {
+                        lives.remove(update.capId)?.stop()
+                        notifications.cancel(update.capId)
+                    }
+                    state.isActive ->
+                        lives
+                            .getOrPut(update.capId) {
+                                LiveUpdate(this) { state, stale -> show(state, stale) }
+                            }
+                            .update(state)
+                    else -> {
+                        lives.remove(update.capId)?.stop()
+                        show(state, false)
+                    }
                 }
             }
         }

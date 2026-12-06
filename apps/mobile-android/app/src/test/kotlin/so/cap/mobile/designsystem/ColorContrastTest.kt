@@ -11,12 +11,21 @@ class ColorContrastTest {
 
     @Test fun errorTextReadsOnTheSurfaceInDark() = assertErrorTextReads(DarkColorScheme)
 
+    @Test fun accentTextReadsOnTheSurfaceInLight() = assertAccentReadsOnSurface(LightColorScheme)
+
+    @Test fun accentTextReadsOnTheSurfaceInDark() = assertAccentReadsOnSurface(DarkColorScheme)
+
     @Test fun accentTextReadsOnAccentColoursInLight() = assertAccentTextReads(LightColorScheme)
 
     @Test fun accentTextReadsOnAccentColoursInDark() = assertAccentTextReads(DarkColorScheme)
 
     private fun assertErrorTextReads(scheme: ColorScheme) {
         assertContrast(scheme.error, scheme.surface, "error on surface")
+    }
+
+    private fun assertAccentReadsOnSurface(scheme: ColorScheme) {
+        assertContrast(scheme.primary, scheme.surface, "primary on surface")
+        assertContrast(scheme.primary, scheme.background, "primary on background")
     }
 
     private fun assertAccentTextReads(scheme: ColorScheme) {

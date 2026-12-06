@@ -1,6 +1,7 @@
 package so.cap.mobile.features.settings
 
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -129,6 +130,26 @@ class SettingsRequestsTest {
 
         assertEquals(listOf("DELETE", "PATCH"), answered)
         assertEquals("Ricardo", session.bootstrap?.user?.name)
+    }
+
+    @Test
+    fun anOlderFreePlanReplyCannotUndoANewerUpgrade() = runBlocking {
+        val older = HeldReply(json(Samples.plan(upgraded = false)))
+        val asked = AtomicInteger()
+        val session = session { request ->
+            if (request.path != "/api/desktop/plan") return@session null
+            if (asked.incrementAndGet() == 2) older.answer()
+            else json(Samples.plan(upgraded = true))
+        }
+        session.start()?.join()
+
+        val first = session.refreshPlan()
+        older.arrived.await()
+        session.refreshPlan().join()
+        older.release.complete(Unit)
+        first.join()
+
+        assertEquals(true, session.plan?.upgraded)
     }
 
     private fun user(name: String) =

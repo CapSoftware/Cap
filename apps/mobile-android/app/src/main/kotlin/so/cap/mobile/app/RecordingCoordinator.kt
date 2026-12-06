@@ -81,7 +81,7 @@ class RecordingCoordinator(
     fun start() {
         if (started) return
         started = true
-        scope.launch { recordings.events.collect(::handle) }
+        scope.launch { recordings.feed.collect(::handle) }
     }
 
     fun cameraRecordingStopped(jobId: String) = recordingStopped(jobId, screen = false)
@@ -192,7 +192,7 @@ class RecordingCoordinator(
                     links[event.jobId] = event.capId to event.shareUrl
                 }
                 val job = recordings.job(event.jobId)
-                if (job != null && job.phase != RecordingJob.Phase.RECORDING) {
+                if (job != null && job.phase != RecordingJob.Phase.RECORDING && !job.isFinished) {
                     publish(job, LivePhase.Uploading)
                     session?.refreshLibraries()
                 }
@@ -200,7 +200,7 @@ class RecordingCoordinator(
             is RecordingUploadEvent.Progress -> {
                 if (event.total <= 0) return
                 val job = recordings.job(event.jobId) ?: return
-                if (job.phase == RecordingJob.Phase.RECORDING) return
+                if (job.phase == RecordingJob.Phase.RECORDING || job.isFinished) return
                 publish(job, LivePhase.Uploading)
                 val fraction = event.uploaded.toDouble() / event.total
                 update(event.jobId) {
@@ -231,7 +231,15 @@ class RecordingCoordinator(
                 if (capturing) return
                 if (event.job.id != afterJobId) discardFailed(event.job.id)
             }
-            is RecordingUploadEvent.Discarded -> Unit
+            is RecordingUploadEvent.Discarded -> {
+                if (event.job.phase == RecordingJob.Phase.FAILED) return
+                links.remove(event.jobId)
+                completions.remove(event.jobId)
+                recent = recent.filterNot { it.jobId == event.jobId }
+                if (afterJobId == event.jobId) afterJobId = null
+                val capId = event.job.capId ?: return
+                uploadUpdates.trySend(RecordingUploadUpdate(capId, event.job.title, null))
+            }
         }
     }
 
