@@ -111,6 +111,7 @@ vi.mock("@cap/web-backend", async () => {
 		Storage: {
 			getOrganizationWritableAccess: vi.fn(),
 			getS3WritableAccessForUser: vi.fn(),
+			getWritableAccessForUser: vi.fn(),
 		},
 	};
 });
@@ -254,13 +255,15 @@ function stubStorage() {
 		Storage.getOrganizationWritableAccess as ReturnType<typeof vi.fn>;
 	const getS3WritableAccessForUser =
 		Storage.getS3WritableAccessForUser as ReturnType<typeof vi.fn>;
+	const getWritableAccessForUser =
+		Storage.getWritableAccessForUser as ReturnType<typeof vi.fn>;
 	getOrganizationWritableAccess.mockReturnValue(Effect.succeed(Option.none()));
-	getS3WritableAccessForUser.mockReturnValue(
-		Effect.succeed({
-			bucketId: Option.some("bucket-1"),
-			storageIntegrationId: Option.none(),
-		}),
-	);
+	const writable = Effect.succeed({
+		bucketId: Option.some("bucket-1"),
+		storageIntegrationId: Option.none(),
+	});
+	getS3WritableAccessForUser.mockReturnValue(writable);
+	getWritableAccessForUser.mockReturnValue(writable);
 }
 
 describe("GET /new-id", () => {
@@ -1131,7 +1134,7 @@ describe("GET /create", () => {
 			const fixture = recordingTransactionFixture(false);
 
 			const response = await app.request(
-				"https://cap.test/create?recordingMode=desktopMP4",
+				"https://cap.test/create?recordingMode=desktopSegments",
 				{ headers },
 			);
 
