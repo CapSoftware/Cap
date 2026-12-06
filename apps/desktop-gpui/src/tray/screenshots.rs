@@ -4,9 +4,10 @@
 //! replaces the mode-dependent capture rows and "Take a Screenshot".
 
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 
 use super::{Entry, TrayItem, menu_icon};
 use crate::capture_history::{self, HistoryItem, Kind};
@@ -135,8 +136,35 @@ pub fn scan_recent() -> Vec<RecentCapture> {
         .collect()
 }
 
+struct NewDay {
+    _task: Task<()>,
+}
+
+impl Global for NewDay {}
+
 pub fn set_recent(recent: Vec<RecentCapture>, cx: &mut App) {
     cx.set_global(Recent(recent));
+    // Row labels count days from when the menu was built, so it is built
+    // again just after each local midnight.
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(until_next_day(Local::now()))
+                .await;
+            cx.update(super::refresh_menu);
+        }
+    });
+    cx.set_global(NewDay { _task: task });
+}
+
+/// How long until just after the next local midnight.
+fn until_next_day(now: DateTime<Local>) -> Duration {
+    now.date_naive()
+        .succ_opt()
+        .and_then(|day| day.and_hms_opt(0, 0, 1))
+        .and_then(|start| start.and_local_timezone(Local).earliest())
+        .and_then(|start| (start - now).to_std().ok())
+        .unwrap_or(Duration::from_secs(60 * 60))
 }
 
 pub fn recent(cx: &App) -> Vec<RecentCapture> {
@@ -405,6 +433,24 @@ mod tests {
                 recent_title(&recent[1].item, Local::now()),
                 "Recent Captures\u{2026}".into(),
             ]
+        );
+    }
+
+    #[test]
+    fn the_menu_is_rebuilt_just_after_midnight() {
+        use chrono::TimeZone;
+        let late = Local
+            .with_ymd_and_hms(2026, 12, 6, 23, 59, 0)
+            .single()
+            .unwrap();
+        assert_eq!(until_next_day(late), Duration::from_secs(61));
+        let morning = Local
+            .with_ymd_and_hms(2026, 12, 6, 9, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            until_next_day(morning),
+            Duration::from_secs(15 * 60 * 60 + 1)
         );
     }
 
