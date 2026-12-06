@@ -81,6 +81,26 @@ unsafe fn data(object: *mut AnyObject) -> Option<Vec<u8>> {
     (!bytes.is_null()).then(|| unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec())
 }
 
+/// Finder sends file reference URLs (`file:///.file/id=...`), which only
+/// name the file once resolved to its path.
+unsafe fn file_path(raw: *mut AnyObject) -> Option<std::path::PathBuf> {
+    if raw.is_null() {
+        return None;
+    }
+    unsafe {
+        let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: raw];
+        if url.is_null() {
+            return None;
+        }
+        let resolved: *mut AnyObject = msg_send![url, filePathURL];
+        if resolved.is_null() {
+            return None;
+        }
+        let path: *mut AnyObject = msg_send![resolved, path];
+        string(path).map(std::path::PathBuf::from)
+    }
+}
+
 /// Files first (Finder sends each selected file), else the image itself (an
 /// app such as Preview sends its selection as PNG or TIFF data).
 unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
@@ -101,10 +121,7 @@ unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
         for index in 0..count.min(MAX_ITEMS) {
             let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
             let raw: *mut AnyObject = msg_send![item, stringForType: &*file_url];
-            if let Some(path) = string(raw)
-                .and_then(|raw| reqwest::Url::parse(&raw).ok())
-                .and_then(|url| url.to_file_path().ok())
-            {
+            if let Some(path) = file_path(raw) {
                 files.push(path);
             }
         }
