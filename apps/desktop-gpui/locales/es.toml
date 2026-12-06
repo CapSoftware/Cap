@@ -4780,6 +4780,11 @@ description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de
 set_up = "Configurar"
 title = "¿Usar Cap para capturas de pantalla?"
 
+[url_api.notice]
+image = "Otra app abrió una imagen en Cap"
+screenshot = "Otra app hizo una captura de pantalla con Cap"
+settings = "Ajustes"
+
 [url_api.prompt]
 allow = "Permitir"
 deny = "No permitir"

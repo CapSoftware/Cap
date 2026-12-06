@@ -349,7 +349,7 @@ impl QueuedAction {
                 Ok(())
             }
             Self::ImageOpen(path) => {
-                crate::image_open::open(path, crate::image_open::Then::Edit, cx);
+                crate::image_open::open(path, crate::image_open::Then::Edit, false, cx);
                 Ok(())
             }
             #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -4780,6 +4780,11 @@ description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーン�
 set_up = "設定する"
 title = "スクリーンショットにCapを使いますか？"
 
+[url_api.notice]
+image = "別のアプリがCapで画像を開きました"
+screenshot = "別のアプリがCapでスクリーンショットを撮りました"
+settings = "設定"
+
 [url_api.prompt]
 allow = "許可"
 deny = "許可しない"

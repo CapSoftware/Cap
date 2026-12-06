@@ -480,7 +480,7 @@ impl Command {
                     tracing::info!("pinned screenshots are not available on this platform");
                     return;
                 }
-                crate::image_open::open(path, then, cx);
+                crate::image_open::open(path, then, true, cx);
             }
             Self::Settings(page) => {
                 crate::app_windows::open_settings(page.unwrap_or(Page::General), cx)

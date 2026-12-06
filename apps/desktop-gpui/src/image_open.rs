@@ -499,16 +499,29 @@ pub fn import(path: &Path) -> Result<PathBuf, OpenError> {
 }
 
 /// The whole flow, off the main thread, then `then` on the new screenshot.
-/// A failure says why in Cap's import error dialog.
-pub fn open(path: PathBuf, then: Then, cx: &mut App) {
-    tracing::info!(then = then.name(), "opening an image from outside Cap");
+/// A failure says why in Cap's import error dialog. `from_link`: another app
+/// asked for it, which Cap says once the image is open.
+pub fn open(path: PathBuf, then: Then, from_link: bool, cx: &mut App) {
+    tracing::info!(
+        then = then.name(),
+        from_link,
+        "opening an image from outside Cap"
+    );
     cx.spawn(async move |cx| {
         let imported = cx
             .background_executor()
             .spawn(async move { import(&path) })
             .await;
         match imported {
-            Ok(bundle) => cx.update(|cx| finish(bundle, then, cx)),
+            Ok(bundle) => cx.update(|cx| {
+                finish(bundle, then, cx);
+                if from_link {
+                    crate::text_capture::show_link_notice(
+                        crate::text_capture::LinkNotice::Image,
+                        cx,
+                    );
+                }
+            }),
             Err(error) => {
                 tracing::warn!(%error, "could not open the image");
                 crate::import::show_error_dialog(crate::i18n::tr::import::image_failed(

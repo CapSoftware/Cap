@@ -4780,6 +4780,11 @@ description = "Utiliser ⇧⌘3 et ⇧⌘4 pour les captures Cap au lieu de cell
 set_up = "Configurer"
 title = "Utiliser Cap pour les captures d’écran ?"
 
+[url_api.notice]
+image = "Une autre app a ouvert une image dans Cap"
+screenshot = "Une autre app a pris une capture d’écran avec Cap"
+settings = "Réglages"
+
 [url_api.prompt]
 allow = "Autoriser"
 deny = "Ne pas autoriser"
