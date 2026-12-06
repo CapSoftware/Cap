@@ -368,7 +368,7 @@ export function DashboardSearch({
 				type="button"
 				onClick={() => setOpen(true)}
 				className={clsx(
-					"flex group gap-2 items-center px-3 max-w-[480px] h-9 lg:h-8 rounded-lg border transition-colors duration-200 bg-gray-2 border-gray-3 hover:bg-gray-3 hover:border-gray-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-6",
+					"flex group gap-2 items-center px-2.5 max-w-[480px] h-9 lg:h-8 rounded-lg border transition-colors duration-150 bg-app-sunken border-app-line hover:border-app-line-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-8",
 					compact ? "w-auto" : "w-full",
 				)}
 				aria-label="Search dashboard"
@@ -382,7 +382,7 @@ export function DashboardSearch({
 				>
 					Search caps, spaces, settings…
 				</span>
-				<kbd className="hidden items-center px-1.5 h-[18px] text-[11px] font-medium rounded-[5px] border select-none sm:inline-flex text-gray-10 border-gray-4 bg-gray-1">
+				<kbd className="hidden items-center px-1.5 h-[18px] font-sans text-[11px] font-medium rounded-[5px] border select-none sm:inline-flex text-gray-10 border-app-line bg-app-surface shadow-app-xs">
 					{shortcutKey}
 				</kbd>
 			</button>
@@ -535,9 +535,7 @@ function ResultRow({
 				)}
 			</div>
 			{badge && (
-				<span className="flex-shrink-0 text-[10px] font-medium tracking-wide uppercase text-gray-9">
-					{badge}
-				</span>
+				<span className="flex-shrink-0 text-[11px] text-gray-9">{badge}</span>
 			)}
 		</CommandItem>
 	);

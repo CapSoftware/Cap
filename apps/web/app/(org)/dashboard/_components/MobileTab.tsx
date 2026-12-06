@@ -133,7 +133,7 @@ const Orgs = ({
 			type="button"
 			onClick={() => setOpen((p) => !p)}
 			ref={containerRef}
-			className="flex gap-2 items-center w-full max-w-[224px] h-10 pl-1.5 pr-2.5 rounded-full border bg-gray-1 border-gray-4 shadow-[0_1px_2px_rgba(0,0,0,0.05)] transition-colors hover:bg-gray-2 hover:border-gray-5"
+			className="flex gap-2 items-center w-full max-w-[224px] h-10 pl-1.5 pr-2.5 rounded-full border bg-gray-1 border-gray-4 shadow-app-xs transition-colors hover:bg-gray-2 hover:border-gray-5"
 		>
 			<SignedImageUrl
 				image={activeOrg?.organization.iconUrl}
@@ -141,7 +141,7 @@ const Orgs = ({
 				letterClass="text-xs"
 				className="relative flex-shrink-0 mx-auto size-6"
 			/>
-			<p className="flex-1 min-w-0 text-sm font-medium text-left truncate text-gray-12">
+			<p className="flex-1 min-w-0 text-sm font-medium text-left truncate text-gray-12 max-[359px]:sr-only">
 				{activeOrg?.organization.name}
 			</p>
 			<ChevronDown

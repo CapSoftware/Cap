@@ -88,7 +88,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 				transition={{ ease: "easeOut", duration: 0.2 }}
 				onClick={(e) => e.stopPropagation()}
 				className={clsx(
-					"flex overflow-hidden absolute right-0 top-11 flex-col rounded-xl border origin-top-right cursor-default w-[400px] h-[450px] bg-gray-1 border-gray-3 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.2)]",
+					"flex overflow-hidden absolute right-0 top-11 flex-col rounded-xl border origin-top-right cursor-default w-[400px] h-[450px] bg-app-raised border-app-line shadow-app-pop",
 					className,
 				)}
 				{...rest}
@@ -102,7 +102,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 				/>
 				<div
 					ref={scrollRef}
-					className="flex isolate flex-col flex-1 h-full divide-y custom-scroll divide-gray-3"
+					className="flex isolate flex-col flex-1 py-1 h-full custom-scroll"
 				>
 					{notifications.isPending ? (
 						<NotificationsSkeleton />
@@ -132,7 +132,7 @@ const Notifications = forwardRef<HTMLDivElement, NotificationsProps>(
 							/>
 						))
 					)}
-					<div className="flex-1 border-t border-gray-3" />
+					<div className="flex-1 border-t border-app-line" />
 				</div>
 
 				<NotificationFooter onClose={onClose} />

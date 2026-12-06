@@ -20,8 +20,6 @@ import {
 } from "@cap/ui";
 import { classNames } from "@cap/utils";
 import { faBuilding } from "@fortawesome/free-solid-svg-icons/faBuilding";
-import { faCircleInfo } from "@fortawesome/free-solid-svg-icons/faCircleInfo";
-import { faLink } from "@fortawesome/free-solid-svg-icons/faLink";
 import clsx from "clsx";
 import { motion } from "framer-motion";
 import { Check, ChevronsUpDown, Gift, Plus } from "lucide-react";
@@ -36,6 +34,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { Icon } from "@/components/app-ui/icon";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { NewOrganization } from "@/components/forms/NewOrganization";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
@@ -59,10 +58,10 @@ import {
 	CodeIcon,
 	CogIcon,
 	ImportIcon,
-	RecordIcon,
 } from "../AnimatedIcons";
 import type { CogIconHandle } from "../AnimatedIcons/Cog";
-import { MemberAvatars } from "./MemberAvatars";
+import { InviteCard } from "./InviteCard";
+import { NewCapMenu } from "./NewCapMenu";
 import SpacesList from "./SpacesList";
 import { updateActiveOrganization } from "./server";
 
@@ -94,19 +93,6 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 			href: `/dashboard/analytics`,
 			matchChildren: true,
 			icon: <ChartLineIcon />,
-			subNav: [],
-		},
-		{
-			name: "Record a Cap",
-			href: `/dashboard/caps/record`,
-			icon: <RecordIcon />,
-			subNav: [],
-		},
-		{
-			name: "Import Media",
-			href: loomImportPageHref(loomImportDestinationFromPathname(pathname)),
-			matchChildren: true,
-			icon: <ImportIcon />,
 			subNav: [],
 		},
 		{
@@ -208,10 +194,6 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 		return pathname === basePath;
 	};
 
-	const isDomainSetupVerified =
-		activeOrg?.organization.customDomain &&
-		activeOrg?.organization.domainVerified;
-
 	return (
 		<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
 			<div className="flex flex-col flex-1 w-full min-h-0">
@@ -229,8 +211,10 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 										duration: 0.2,
 									}}
 									className={clsx(
-										"mx-auto rounded-xl transition-colors cursor-pointer dashboard-nav-hover data-[state=open]:bg-gray-3",
-										sidebarCollapsed ? "w-fit p-1.5" : "w-full px-2 py-1.5",
+										"mx-auto rounded-lg transition-colors cursor-pointer dashboard-nav-hover data-[state=open]:bg-app-press",
+										sidebarCollapsed
+											? "w-fit p-1"
+											: "w-full px-2 h-9 flex items-center",
 									)}
 								>
 									<div
@@ -262,7 +246,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 													)}
 													className={clsx(
 														"relative flex-shrink-0 mx-auto",
-														sidebarCollapsed ? "size-7" : "size-8",
+														sidebarCollapsed ? "size-7" : "size-6",
 													)}
 												/>
 											</div>
@@ -272,48 +256,24 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 													sidebarCollapsed && "hidden",
 												)}
 											>
-												<div className="flex gap-1 justify-between items-center w-full">
+												<div className="flex gap-1 items-center pr-7 w-full">
 													{!sidebarCollapsed && (
 														<p
 															title={activeOrg?.organization.name}
-															className="text-sm font-medium leading-tight truncate text-gray-12"
+															className="font-medium truncate text-ui text-fg-1"
 														>
 															{activeOrg?.organization.name ??
 																"No organization found"}
 														</p>
 													)}
 													{!sidebarCollapsed && (
-														<ChevronsUpDown className="size-3.5 shrink-0 text-gray-9" />
+														<Icon
+															icon={ChevronsUpDown}
+															size={14}
+															className="shrink-0 text-fg-3"
+														/>
 													)}
 												</div>
-												{!sidebarCollapsed && (
-													<Link
-														href={
-															isDomainSetupVerified
-																? `https://${activeOrg.organization.customDomain}`
-																: "/dashboard/settings/organization"
-														}
-														rel={
-															isDomainSetupVerified
-																? "noopener noreferrer"
-																: undefined
-														}
-														target={isDomainSetupVerified ? "_blank" : "_self"}
-														className="flex overflow-hidden gap-1 items-center self-start w-full truncate group/domain"
-													>
-														<FontAwesomeIcon
-															icon={
-																isDomainSetupVerified ? faLink : faCircleInfo
-															}
-															className="size-2.5 shrink-0 text-gray-9"
-														/>
-														<p className="flex-1 w-full text-xs leading-tight truncate transition-colors text-gray-10 group-hover/domain:text-gray-12">
-															{isDomainSetupVerified
-																? activeOrg?.organization.customDomain
-																: "No custom domain set"}
-														</p>
-													</Link>
-												)}
 											</div>
 										</div>
 									</div>
@@ -404,7 +364,13 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 							</PopoverTrigger>
 						</Tooltip>
 					</Popover>
-					<MemberAvatars />
+					<NewCapMenu
+						collapsed={sidebarCollapsed}
+						importHref={loomImportPageHref(
+							loomImportDestinationFromPathname(pathname),
+						)}
+						onNavigate={toggleMobileNav}
+					/>
 				</div>
 				<nav
 					className="flex flex-col flex-1 w-full min-h-0"
@@ -424,7 +390,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 						<div
 							ref={contentRef}
 							className={clsx(
-								"pt-4",
+								"pt-3",
 								sidebarCollapsed ? "flex flex-col items-center" : "",
 							)}
 						>
@@ -452,7 +418,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 													},
 												}}
 												layoutId="navlinks"
-												className="absolute w-full h-9 rounded-lg pointer-events-none dashboard-nav-active"
+												className="absolute w-full h-8 rounded-lg pointer-events-none dashboard-nav-active"
 											/>
 										)}
 
@@ -473,6 +439,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 						</div>
 					</div>
 					<div className="pt-2 pb-3 w-full shrink-0">
+						<InviteCard />
 						<UsageButton
 							toggleMobileNav={() => toggleMobileNav?.()}
 							subscribed={user.isPro}
@@ -587,7 +554,7 @@ const NavItem = ({
 					isPathActive(href, matchChildren)
 						? "bg-transparent pointer-events-none"
 						: "dashboard-nav-hover",
-					"flex overflow-hidden justify-start items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-gray-6",
+					"flex overflow-hidden justify-start items-center rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-blue-8",
 				)}
 			>
 				{cloneElement(icon, {
@@ -596,11 +563,11 @@ const NavItem = ({
 						sidebarCollapsed && "mx-auto",
 						isPathActive(href, matchChildren) ? "text-gray-12" : "text-gray-10",
 					),
-					size: sidebarCollapsed ? 18 : 16,
+					size: sidebarCollapsed ? 17 : 15,
 				})}
-				<p
+				<span
 					className={clsx(
-						"text-sm truncate",
+						"text-[13px] leading-5 truncate",
 						isPathActive(href, matchChildren)
 							? "font-medium text-gray-12"
 							: "text-gray-11",
@@ -608,11 +575,11 @@ const NavItem = ({
 					)}
 				>
 					{name}
-				</p>
-				{extraText !== null && !sidebarCollapsed && (
-					<p className="ml-auto text-xs tabular-nums text-gray-10">
-						{extraText}
-					</p>
+				</span>
+				{extraText !== null && extraText !== undefined && !sidebarCollapsed && (
+					<span className="ml-auto text-xs leading-5 tabular-nums text-gray-10">
+						{extraText.toLocaleString("en-US")}
+					</span>
 				)}
 			</Link>
 		</Tooltip>

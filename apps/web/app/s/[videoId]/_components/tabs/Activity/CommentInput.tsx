@@ -1,4 +1,3 @@
-import { Button } from "@cap/ui";
 import type React from "react";
 import {
 	type ReactNode,
@@ -8,13 +7,14 @@ import {
 	useTransition,
 } from "react";
 import { toast } from "sonner";
+import { AppButton } from "@/components/app-ui/button";
 
 interface CommentInputProps {
 	onSubmit?: (content: string) => void | Promise<void>;
 	onCancel?: () => void;
 	placeholder?: string;
 	showCancelButton?: boolean;
-	buttonLabel?: string;
+	buttonLabel?: ReactNode;
 	autoFocus?: boolean;
 	disabled?: boolean;
 	/** Rendered to the left of the field, e.g. the viewer's avatar. */
@@ -76,7 +76,7 @@ const CommentInput: React.FC<CommentInputProps> = ({
 	return (
 		<div className="flex items-start space-x-3">
 			<div className="flex-1">
-				<div className="flex items-start gap-2 p-2 rounded-lg border bg-gray-1 border-gray-5 focus-within:border-gray-6">
+				<div className="flex items-start gap-2 p-2 rounded-xl border bg-white border-gray-4 shadow-app-xs transition-[border-color,box-shadow] duration-150 focus-within:border-blue-8 focus-within:ring-[3px] focus-within:ring-blue-3">
 					{avatar && <div className="shrink-0">{avatar}</div>}
 					<div className="flex-1 min-w-0">
 						{/* Two rows even at idle: a one-line sliver reads as a search box,
@@ -92,27 +92,27 @@ const CommentInput: React.FC<CommentInputProps> = ({
 							onFocus={() => setFocused(true)}
 							onBlur={() => setFocused(false)}
 							placeholder={placeholder || "Leave a comment..."}
-							className="w-full resize-none placeholder:text-gray-8 text-sm leading-[22px] text-gray-12 bg-transparent focus:outline-none"
+							className="pt-0.5 w-full bg-transparent resize-none placeholder:text-fg-3 text-body text-fg-1 focus:outline-none"
 						/>
 						{expanded && (
-							<div className="flex items-center mt-2 space-x-2">
-								<Button
-									size="xs"
-									variant="primary"
+							<div className="flex gap-1.5 items-center mt-2">
+								<AppButton
+									size="sm"
+									variant="dark"
 									onClick={() => handleSubmit()}
 									disabled={!content.trim() || disabled || isSubmitting}
 								>
 									{buttonLabel}
-								</Button>
+								</AppButton>
 								{showCancelButton && onCancel && (
-									<Button
-										size="xs"
-										variant="outline"
+									<AppButton
+										size="sm"
+										variant="ghost"
 										onClick={onCancel}
 										disabled={isSubmitting}
 									>
 										Cancel
-									</Button>
+									</AppButton>
 								)}
 							</div>
 						)}

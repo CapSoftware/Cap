@@ -115,6 +115,7 @@ import { PasswordGate } from "./_components/PasswordGate";
 import { PendingRecordingShare } from "./_components/PendingRecordingShare";
 import { ShareHeader } from "./_components/ShareHeader";
 import { Share } from "./Share";
+import { getSeenBy } from "./seen-by";
 
 const VIEW_NOTIFICATION_DELAY_MS = 2 * 60 * 1000;
 const VIDEO_ID_PATTERN = /^[0-9abcdefghjkmnpqrstvwxyz]+$/;
@@ -894,6 +895,13 @@ async function AuthorizedContent({
 	}).pipe(EffectRuntime.runPromise);
 
 	const viewsPromise = getVideoViewCount(videoId).then((v) => v.count);
+	const seenByPromise =
+		user?.id === video.owner.id
+			? getSeenBy(videoId, video.owner.id).catch((error) => {
+					console.warn("Failed to load seen-by list:", error);
+					return [];
+				})
+			: null;
 
 	const videoOrganizationRolePromise = (async () => {
 		if (!userId) return null;
@@ -1170,10 +1178,55 @@ async function AuthorizedContent({
 	// rail is flush to the viewport edge, so only the video column is centred
 	// in a container.
 	return (
-		<div className="flex flex-col flex-1 min-h-0">
+		<div className="flex flex-col flex-1 min-h-0" data-app-surface="">
 			<Share
 				header={
 					<ShareHeader
+						canMoveToFolder={
+							user?.id === video.owner.id && videoOrganizationRole !== null
+						}
+						data={{
+							...videoWithOrganizationInfo,
+							createdAt: video.metadata?.customCreatedAt
+								? new Date(video.metadata.customCreatedAt)
+								: video.createdAt,
+						}}
+						customDomain={customDomain}
+						domainVerified={domainVerified}
+						allowedEmailDomain={video.allowedEmailDomain}
+						allowLinkOverride={
+							video.orgSettings?.allowPublicLinkOverride === true
+						}
+						linkOpenToAnyone={video.videoSettings?.linkAccess === "anyone"}
+						sharedOrganizations={
+							videoWithOrganizationInfo.sharedOrganizations || []
+						}
+						sharedSpaces={sharedSpaces}
+						viewerCount={viewerCount}
+						spacesData={spacesData}
+						branding={getSharePageBranding(videoWithOrganizationInfo)}
+						canManageSharePageBranding={canManageOrganizationSettings(
+							videoOrganizationRole,
+						)}
+						brandColor={
+							getPlayerBrand({
+								ownerIsPro,
+								organizationMetadata,
+							})?.color ?? null
+						}
+						canDownload={canDownloadVideo}
+						hasEdits={videoHasEdits}
+						// Caught separately from the copy the sidebar consumes: the
+						// header renders for everyone, and a failed count is worth
+						// less than the header it would otherwise take down.
+						views={viewsPromise.catch(() => null)}
+						dashboardDestination={dashboardDestination}
+					/>
+				}
+				titleBlock={
+					<ShareHeader
+						part="title"
+						seenBy={seenByPromise}
 						canMoveToFolder={
 							user?.id === video.owner.id && videoOrganizationRole !== null
 						}

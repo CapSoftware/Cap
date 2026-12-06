@@ -180,7 +180,7 @@ export const CollectionShareControl = ({
 					<button
 						type="button"
 						onClick={copy}
-						className="group flex gap-2 items-center pr-1.5 pl-3.5 h-9 text-sm rounded-full border shadow-[0_1px_2px_rgba(0,0,0,0.05)] transition-colors border-gray-4 bg-gray-1 hover:bg-gray-2 hover:border-gray-5"
+						className="group flex gap-2 items-center pr-1.5 pl-3.5 h-9 text-sm rounded-full border shadow-app-xs transition-colors border-gray-4 bg-gray-1 hover:bg-gray-2 hover:border-gray-5"
 					>
 						<FontAwesomeIcon icon={faGlobe} className="text-blue-9 size-3" />
 						<span className="max-w-[140px] truncate text-gray-11 sm:max-w-[220px]">

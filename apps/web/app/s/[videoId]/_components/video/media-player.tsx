@@ -2899,7 +2899,7 @@ function MediaPlayerPlaybackSpeedDial(
 
 	return (
 		<div className="flex absolute inset-0 z-20 justify-center items-center pointer-events-none">
-			<div className="translate-y-[3.5rem] xs:translate-y-20 md:translate-y-28">
+			<div className="translate-y-[3.75rem] xs:translate-y-[4.5rem] md:translate-y-[5.25rem]">
 				<AnimatePresence>
 					{show && (
 						<motion.div
@@ -2930,7 +2930,7 @@ function MediaPlayerPlaybackSpeedDial(
 									damping: 38,
 									mass: 0.7,
 								}}
-								className="flex flex-col gap-0.5 sm:gap-1 items-center p-1 sm:p-1.5 rounded-xl sm:rounded-2xl ring-1 shadow-lg sm:shadow-xl bg-zinc-900/95 text-white ring-white/10"
+								className="flex flex-col gap-0.5 sm:gap-1 items-center p-1 sm:p-1.5 rounded-xl sm:rounded-2xl ring-1 shadow-lg sm:shadow-xl bg-black/70 backdrop-blur-md text-white ring-white/10"
 							>
 								<div className="flex justify-center items-center px-0.5 sm:px-1 min-h-0 sm:min-h-8">
 									<AnimatePresence mode="popLayout" initial={false}>

@@ -204,12 +204,61 @@ function contents() {
 		container.querySelectorAll('[id^="comment-"]'),
 		(element) => ({
 			id: element.id,
-			text: element.querySelector("p.mt-2")?.textContent,
+			text: element.querySelector("[data-comment-text]")?.textContent,
 		}),
 	);
 }
 
 describe("share comments rendering", () => {
+	it("counts reactors by person, not by first name", async () => {
+		const emoji = (id: string, authorId: string, authorName: string) =>
+			({
+				...comment(id),
+				type: "emoji",
+				content: "🎉",
+				authorId,
+				authorName,
+			}) as CommentType;
+		comments = [
+			emoji("a", "alex-1", "Alex Kim"),
+			emoji("b", "alex-2", "Alex Moreno"),
+			emoji("c", "alex-1", "Alex Kim"),
+		];
+		await render();
+		expect(
+			container
+				.querySelector('[aria-label$="Show all 3 reactions"]')
+				?.getAttribute("aria-label"),
+		).toBe("Alex and Alex reacted. Show all 3 reactions");
+	});
+
+	it("keeps later comment cards mounted when reactions fold in front of them", async () => {
+		const emoji = (id: string): CommentType => ({
+			...comment(id),
+			type: "emoji",
+			content: "🎉",
+		});
+		comments = [
+			comment("first"),
+			emoji("wave-1"),
+			emoji("wave-2"),
+			comment("answer", "wave-1"),
+			comment("later"),
+		];
+		await render();
+		const before = row("later");
+		expect(container.textContent).not.toContain("reacted. Show all");
+
+		// The only reply on the first reaction goes away, so both reactions
+		// become foldable and turn into one run ahead of the later card.
+		comments = comments.filter((entry) => entry.id !== "answer");
+		await render();
+		expect(
+			container.querySelector('[aria-label$="Show all 2 reactions"]'),
+		).not.toBeNull();
+		expect(row("later")).toBe(before);
+	});
+
 	it("only renders the affected threads when opening and switching replies", async () => {
 		await render();
 		expect(mocks.rowRenders).toBe(300);
@@ -295,9 +344,9 @@ describe("share comments rendering", () => {
 				text: entry.content,
 			})),
 		);
-		expect(row("root-1").querySelector("p.mt-2")?.className).toContain(
-			"whitespace-pre-wrap",
-		);
+		expect(
+			row("root-1").querySelector("[data-comment-text]")?.className,
+		).toContain("whitespace-pre-wrap");
 	});
 
 	it("uses the current reply target and callbacks when submitting or cancelling", async () => {
@@ -339,7 +388,7 @@ describe("share comments rendering", () => {
 		comments = [...comments, pending];
 		await render();
 		const mounted = row("pending");
-		expect(mounted.className).toContain("opacity-20");
+		expect(mounted.className).toContain("opacity-40");
 		comments = comments.map((entry) =>
 			entry === pending
 				? {

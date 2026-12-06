@@ -4,7 +4,7 @@ import type { ImageUpload, Video } from "@cap/web-domain";
 import clsx from "clsx";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
-import { forwardRef, Suspense, useState } from "react";
+import { forwardRef, Suspense, useMemo, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
@@ -153,6 +153,12 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 			(summaryEditingState !== "dirty" ||
 				window.confirm("Discard your unsaved summary and chapter changes?"));
 
+		const commentCount = useMemo(
+			() =>
+				optimisticComments.filter((comment) => comment.type !== "emoji").length,
+			[optimisticComments],
+		);
+
 		const [activeTab, setActiveTab] = useState<TabType>(defaultTab);
 		const [[page, direction], setPage] = useState([0, 0]);
 
@@ -254,51 +260,56 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 		// Desktop: a flush pane that fills its rail, so the comment list gets the
 		// viewport's height rather than the video's. Phones keep the card.
 		return (
-			<div className="bg-white rounded-2xl border border-gray-5 overflow-hidden h-[70svh] flex flex-col lg:h-full lg:rounded-none lg:border-0">
+			<div className="flex overflow-hidden flex-col h-[70svh] bg-white rounded-2xl border border-app-line lg:h-full lg:border-0 lg:shadow-app-md">
 				<div className="flex-none">
 					<div
+						role="tablist"
+						aria-label="Cap details"
 						className={clsx(
-							"flex border-b border-gray-5",
+							"flex gap-5 items-end px-4 h-12 border-b border-app-line",
 							allTabsDisabled && "hidden",
 						)}
 					>
 						{tabs
 							.filter((tab) => !tab.disabled)
-							.map((tab) => (
-								<button
-									type="button"
-									key={tab.id}
-									onClick={() => paginate(tab.id as TabType)}
-									onPointerEnter={() => prefetchTab(tab.id)}
-									onFocus={() => prefetchTab(tab.id)}
-									className={classNames(
-										"flex-1 px-5 py-3 text-sm font-medium relative transition-colors duration-200",
-										"hover:bg-gray-1",
-										activeTab === tab.id ? "bg-gray-3" : "",
-									)}
-								>
-									<span
+							.map((tab) => {
+								const selected = activeTab === tab.id;
+								return (
+									<button
+										type="button"
+										role="tab"
+										aria-selected={selected}
+										key={tab.id}
+										onClick={() => paginate(tab.id as TabType)}
+										onPointerEnter={() => prefetchTab(tab.id)}
+										onFocus={() => prefetchTab(tab.id)}
 										className={classNames(
-											"relative z-10 text-sm",
-											activeTab === tab.id ? "text-gray-12" : "text-gray-9",
+											"relative flex gap-1.5 items-center h-full font-medium transition-colors duration-150 text-ui focus-visible:outline-none focus-visible:text-fg-1",
+											selected ? "text-fg-1" : "text-fg-3 hover:text-fg-1",
 										)}
 									>
 										{tab.label}
-									</span>
-									{activeTab === tab.id && (
-										<motion.div
-											layoutId="activeTab"
-											className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-500"
-											initial={false}
-											transition={{
-												type: "spring",
-												stiffness: 500,
-												damping: 30,
-											}}
-										/>
-									)}
-								</button>
-							))}
+										{tab.id === "activity" && commentCount > 0 && (
+											<span className="px-1.5 rounded-full text-micro bg-app-sunken text-fg-2">
+												{commentCount}
+											</span>
+										)}
+										{selected && (
+											<motion.span
+												layoutId="activeTab"
+												aria-hidden
+												className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-fg-1"
+												initial={false}
+												transition={{
+													type: "tween",
+													ease: [0.77, 0, 0.175, 1],
+													duration: 0.24,
+												}}
+											/>
+										)}
+									</button>
+								);
+							})}
 						{onCollapse && (
 							<button
 								type="button"
@@ -309,7 +320,7 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 								title="Hide sidebar"
 								aria-controls={sidebarId}
 								aria-expanded={true}
-								className="hidden shrink-0 items-center justify-center px-3 text-gray-9 transition-colors hover:bg-gray-1 hover:text-gray-12 lg:flex"
+								className="hidden justify-center items-center self-center ml-auto rounded-lg transition-colors size-7 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-visible:outline-none focus-visible:shadow-app-ring lg:flex"
 							>
 								<svg
 									viewBox="0 0 16 16"

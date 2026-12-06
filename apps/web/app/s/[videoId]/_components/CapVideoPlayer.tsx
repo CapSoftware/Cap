@@ -1189,18 +1189,18 @@ export function CapVideoPlayer({
 					!showUploadFailureOverlay &&
 					!showPlaybackResolutionError && (
 						<motion.div
-							whileHover={{ scale: 1.1 }}
-							whileTap={{ scale: 0.9 }}
-							initial={{ opacity: 0, y: 10 }}
-							animate={{ opacity: 1, y: 0 }}
-							exit={{ opacity: 0, y: 10 }}
-							transition={{ duration: 0.2 }}
+							whileHover={{ scale: 1.06 }}
+							whileTap={{ scale: 0.94 }}
+							initial={{ opacity: 0, scale: 0.9 }}
+							animate={{ opacity: 1, scale: 1 }}
+							exit={{ opacity: 0, scale: 0.9 }}
+							transition={{ type: "spring", stiffness: 520, damping: 32 }}
 							onClick={() => videoRef.current?.play()}
-							className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
+							className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full ring-[6px] ring-white/15 shadow-[0_12px_40px_rgba(0,0,0,0.35)] transition-colors cursor-pointer hover:bg-blue-600 size-14 xs:size-16 md:size-20"
 						>
 							<FontAwesomeIcon
 								icon={faPlay}
-								className="text-white size-4 xs:size-8 md:size-12"
+								className="text-white translate-x-[2px] size-5 xs:size-6 md:size-7"
 							/>
 						</motion.div>
 					)}

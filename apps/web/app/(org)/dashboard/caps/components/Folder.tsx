@@ -444,9 +444,11 @@ const FolderCard = ({
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
 			className={clsx(
-				"flex relative justify-between items-center w-full h-auto min-w-0 rounded-xl border shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-200 bg-gray-1 hover:border-gray-5 hover:shadow-[0_6px_20px_-8px_rgba(0,0,0,0.12)]",
-				isList ? "gap-3 px-3 py-2" : "gap-2 px-4 py-3.5 min-h-[94px]",
-				isDragOver ? "border-transparent bg-gray-2" : "border-gray-3",
+				"flex relative justify-between items-center w-full h-auto min-w-0 rounded-xl border transition-[border-color,box-shadow,background-color,opacity] duration-200 ease-app bg-app-surface hover:shadow-app-md",
+				isList ? "gap-3 px-3 py-2" : "gap-2 pr-1.5 pl-3 h-14",
+				isDragOver
+					? "border-transparent bg-gray-2"
+					: "border-app-line hover:border-transparent",
 				isMovingVideo && "opacity-70",
 				isDraggingSelf && "opacity-50",
 			)}
@@ -490,7 +492,7 @@ const FolderCard = ({
 				<div className="shrink-0 pointer-events-none">
 					<FolderRive
 						key={`${theme}folder${id}`}
-						className={isList ? "size-9" : "w-[50px] h-[50px]"}
+						className={isList ? "size-9" : "size-8"}
 					/>
 				</div>
 				<div
@@ -528,10 +530,10 @@ const FolderCard = ({
 						>
 							<span
 								className={clsx(
-									"text-gray-12 m-0 p-0 font-normal tracking-normal",
+									"text-gray-12 m-0 p-0 tracking-normal",
 									isList
-										? "block text-[14px] truncate h-[22px] leading-[22px]"
-										: "text-[15px] leading-[22px] line-clamp-2 break-words",
+										? "block text-[14px] font-normal truncate h-[22px] leading-[22px]"
+										: "block truncate text-ui font-medium",
 								)}
 							>
 								{updateName}
@@ -552,8 +554,10 @@ const FolderCard = ({
 						)}
 						<p
 							className={clsx(
-								"text-sm truncate text-gray-10 w-fit",
-								isList && "tabular-nums",
+								"truncate w-fit",
+								isList
+									? "text-sm tabular-nums text-gray-10"
+									: "text-caption text-fg-3",
 							)}
 						>{`${videoCount} ${videoCount === 1 ? "video" : "videos"}`}</p>
 						{publicEnabled && !isList && (
