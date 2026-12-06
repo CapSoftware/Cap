@@ -3933,7 +3933,11 @@ impl Stack {
         if !self.begin(id, Job::Trash, cx) {
             return;
         }
-        let backup = cache_root().join("trashed").join(id.to_string());
+        static TRASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let backup = cache_root().join("trashed").join(format!(
+            "{id}-{}",
+            TRASHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let task = cx.background_executor().spawn({
             let (file, backup) = (file.clone(), backup.clone());
             async move {
