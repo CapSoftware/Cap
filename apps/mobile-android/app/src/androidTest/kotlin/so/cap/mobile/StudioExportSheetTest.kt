@@ -2,12 +2,18 @@ package so.cap.mobile
 
 import android.content.Intent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,13 +39,19 @@ class StudioExportSheetTest {
     private val editor = StudioEditorModel(sampleStudioProject(), MainScope()) {}
     private val exports = StudioExportModel(editor) { true }
 
-    private fun showing(onExport: () -> Unit = {}, test: () -> Unit) {
+    private fun showing(
+        onExport: () -> Unit = {},
+        height: Dp = Dp.Unspecified,
+        test: () -> Unit,
+    ) {
         ActivityScenario.launch<GalleryActivity>(Intent(app, GalleryActivity::class.java)).use {
             scenario ->
             scenario.onActivity {
                 it.setContent {
                     CapTheme(darkTheme = true) {
-                        StudioExportContent(exports, "0:42", onExport, {}, {}, {})
+                        Box(Modifier.height(height)) {
+                            StudioExportContent(exports, "0:42", onExport, {}, {}, {})
+                        }
                     }
                 }
             }
@@ -90,6 +102,18 @@ class StudioExportSheetTest {
             compose.onNodeWithTag("export-file-0").assertTextEquals("9:16", "Done")
             compose.onNodeWithTag("export-file-1").assertTextEquals("1:1", "40%")
             compose.onNodeWithTag("export-file-2").assertTextEquals("16:9", "Waiting")
+        }
+    }
+
+    @Test
+    fun cancelStaysInViewWhileAllThreeExportOnAShortPanel() {
+        exports.open()
+        exports.choose(ExportFormat.ALL)
+        exports.start { StudioBatch(emptyList()) }
+        exports.progressed(1, 0.4f)
+        showing(height = 240.dp) {
+            compose.onNodeWithTag("export-cancel").assertIsDisplayed().performClick()
+            compose.runOnIdle { assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage) }
         }
     }
 
