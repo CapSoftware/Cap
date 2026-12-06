@@ -113,6 +113,7 @@ struct SessionGuard {
     streams: Vec<TcpStream>,
     stop: Arc<AtomicBool>,
     server: ServerProcess,
+    _pushed: server::PushedServer,
     readers: Vec<JoinHandle<()>>,
     readers_done: Receiver<()>,
 }
@@ -146,13 +147,6 @@ impl Drop for SessionGuard {
             self.server.kill(&self.serial);
         }
         self.server.close();
-        let serial = self.serial.clone();
-        if let Err(err) = std::thread::Builder::new()
-            .name("cap-android-cleanup".into())
-            .spawn(move || server::remove_pushed(&serial))
-        {
-            tracing::debug!(%err, "could not start the device cleanup");
-        }
         tracing::debug!(serial = %self.serial, elapsed = ?started.elapsed(), "android session stopped");
     }
 }
@@ -297,9 +291,8 @@ pub fn start_session(
     options: SessionOptions,
 ) -> Result<AndroidSession, AndroidError> {
     let sdk = devices::sdk_level(serial)?;
-    server::ensure_pushed(serial)?;
-
     let scid = random_scid();
+    let pushed = server::PushedServer::push(serial, scid)?;
     let socket_name = server::socket_name(scid);
     let args = server::server_args(scid, sdk, &options);
     let mut server = ServerProcess::spawn(serial, &server::server_command(scid, &args))?;
@@ -369,6 +362,7 @@ pub fn start_session(
             streams,
             stop,
             server,
+            _pushed: pushed,
             readers,
             readers_done,
         },

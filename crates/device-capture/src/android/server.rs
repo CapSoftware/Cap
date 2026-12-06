@@ -3,12 +3,8 @@ use std::time::Duration;
 use super::{AndroidError, SessionOptions, adb};
 
 pub const SERVER_VERSION: &str = "5.0.1";
-pub(crate) const SERVER_SHA256: &str =
-    "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536";
 pub(crate) static SERVER_JAR: &[u8] = include_bytes!("../../assets/scrcpy-server");
 
-pub(crate) const REMOTE_PATH: &str = "/data/local/tmp/cap-device-server.jar";
-const REMOTE_MARKER: &str = "/data/local/tmp/cap-device-server.sha256";
 pub(crate) const PID_PREFIX: &str = "cap-server-pid:";
 const ANDROID_13: u32 = 33;
 // Encoders measured so far turn this interval into a frame count at the server's
@@ -62,52 +58,54 @@ pub(crate) fn server_args(scid: u32, sdk: Option<u32>, options: &SessionOptions)
     args
 }
 
-// The server unlinks its own classpath jar at startup when cleanup is on, so each
-// session runs from a copy and the pushed jar survives for the next session.
+// Each session pushes its own copy, so one session ending can never remove the
+// server another session is about to start from.
+pub(crate) fn remote_path(scid: u32) -> String {
+    format!("/data/local/tmp/cap-device-server-{scid:08x}.jar")
+}
+
 pub(crate) fn server_command(scid: u32, args: &[String]) -> String {
     format!(
-        "J=/data/local/tmp/cap-device-server-{scid:08x}.jar; cp {REMOTE_PATH} $J || exit 1; export CLASSPATH=$J; echo {PID_PREFIX}$$; exec app_process / com.genymobile.scrcpy.Server {}",
+        "export CLASSPATH={}; echo {PID_PREFIX}$$; exec app_process / com.genymobile.scrcpy.Server {}",
+        remote_path(scid),
         args.join(" ")
     )
 }
 
-/// Removes the server from the phone once a session is over, so nothing Cap
-/// put there stays behind.
-pub(crate) fn remove_pushed(serial: &str) {
-    if let Err(err) = adb::shell(
-        serial,
-        &format!("rm -f {REMOTE_PATH} {REMOTE_MARKER}"),
-        SHELL_TIMEOUT,
-    ) {
-        tracing::debug!(%err, "could not remove the capture server from the device");
+/// The server a session pushed to the phone. Dropping it removes the file, so
+/// nothing Cap put there stays behind, whether the session ran or failed to
+/// start.
+pub(crate) struct PushedServer {
+    serial: String,
+    scid: u32,
+}
+
+impl PushedServer {
+    pub(crate) fn push(serial: &str, scid: u32) -> Result<Self, AndroidError> {
+        let pushed = Self {
+            serial: serial.to_string(),
+            scid,
+        };
+        adb::push(serial, &remote_path(scid), SERVER_JAR, PUSH_TIMEOUT)?;
+        Ok(pushed)
     }
 }
 
-pub(crate) fn ensure_pushed(serial: &str) -> Result<(), AndroidError> {
-    let check = adb::shell(
-        serial,
-        &format!("cat {REMOTE_MARKER} 2>/dev/null; echo; stat -c %s {REMOTE_PATH} 2>/dev/null"),
-        SHELL_TIMEOUT,
-    )?;
-    if is_current(&check) {
-        return Ok(());
+impl Drop for PushedServer {
+    fn drop(&mut self) {
+        let serial = std::mem::take(&mut self.serial);
+        let command = format!("rm -f {}", remote_path(self.scid));
+        let spawned = std::thread::Builder::new()
+            .name("cap-android-cleanup".into())
+            .spawn(move || {
+                if let Err(err) = adb::shell(&serial, &command, SHELL_TIMEOUT) {
+                    tracing::debug!(%err, "could not remove the capture server from the device");
+                }
+            });
+        if let Err(err) = spawned {
+            tracing::debug!(%err, "could not start the device cleanup");
+        }
     }
-    adb::push(serial, REMOTE_PATH, SERVER_JAR, PUSH_TIMEOUT)?;
-    adb::shell(
-        serial,
-        &format!("echo {SERVER_SHA256} > {REMOTE_MARKER}"),
-        SHELL_TIMEOUT,
-    )?;
-    Ok(())
-}
-
-fn is_current(check_output: &str) -> bool {
-    let mut lines = check_output.lines().map(str::trim);
-    let marker = lines.next().unwrap_or_default();
-    let size = lines
-        .find(|line| !line.is_empty())
-        .and_then(|line| line.parse::<usize>().ok());
-    marker == SERVER_SHA256 && size == Some(SERVER_JAR.len())
 }
 
 pub(crate) fn classify_exit(output: &str) -> AndroidError {
@@ -149,7 +147,10 @@ mod tests {
     fn embedded_server_matches_the_pinned_hash() {
         let digest = Sha256::digest(SERVER_JAR);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, SERVER_SHA256);
+        assert_eq!(
+            hex,
+            "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536"
+        );
     }
 
     #[test]
@@ -210,18 +211,17 @@ mod tests {
     fn command_execs_app_process_with_the_jar() {
         let command = server_command(7, &server_args(7, Some(34), &options(false)));
         assert!(command.starts_with(
-            "J=/data/local/tmp/cap-device-server-00000007.jar; cp /data/local/tmp/cap-device-server.jar $J || exit 1; export CLASSPATH=$J; echo cap-server-pid:$$; exec app_process / com.genymobile.scrcpy.Server 5.0.1 scid=00000007 "
+            "export CLASSPATH=/data/local/tmp/cap-device-server-00000007.jar; echo cap-server-pid:$$; exec app_process / com.genymobile.scrcpy.Server 5.0.1 scid=00000007 "
         ));
     }
 
     #[test]
-    fn push_is_skipped_only_for_the_same_build() {
-        let len = SERVER_JAR.len();
-        assert!(is_current(&format!("{SERVER_SHA256}\n{len}\n")));
-        assert!(is_current(&format!("{SERVER_SHA256}\r\n\r\n{len}\r\n")));
-        assert!(!is_current(&format!("{SERVER_SHA256}\n{}\n", len - 1)));
-        assert!(!is_current(&format!("deadbeef\n{len}\n")));
-        assert!(!is_current("\n"));
+    fn sessions_never_share_a_pushed_file() {
+        assert_ne!(remote_path(7), remote_path(8));
+        assert_eq!(
+            remote_path(0x1234_abcd),
+            "/data/local/tmp/cap-device-server-1234abcd.jar"
+        );
     }
 
     #[test]
