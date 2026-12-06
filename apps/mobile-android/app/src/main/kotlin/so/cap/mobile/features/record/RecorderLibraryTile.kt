@@ -53,6 +53,7 @@ fun rememberLatestCap(session: SessionModel): CapSummary? {
 internal fun RecorderLibraryTile(
     latest: CapSummary?,
     saved: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -65,7 +66,12 @@ internal fun RecorderLibraryTile(
                 .clip(TileShape)
                 .background(if (latest == null) Color.Transparent else colors.quietFill)
                 .border(1.dp, colors.dialRim, TileShape)
-                .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+                .clickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClickLabel = label,
+                    onClick = onClick,
+                )
                 .testTag("recorder-library")
                 .semantics {
                     contentDescription = label
