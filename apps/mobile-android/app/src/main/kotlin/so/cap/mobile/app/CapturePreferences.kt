@@ -53,6 +53,12 @@ class CapturePreferences(file: File) {
         }
     }
 
+    suspend fun reset() {
+        try {
+            store.edit { it.clear() }
+        } catch (_: IOException) {}
+    }
+
     private companion object {
         val MODE = stringPreferencesKey("capture.mode")
         val INSTANT_MODE = stringPreferencesKey("capture.instantMode")

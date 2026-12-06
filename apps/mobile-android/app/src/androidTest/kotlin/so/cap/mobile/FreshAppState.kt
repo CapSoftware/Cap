@@ -36,6 +36,7 @@ class FreshAppState : ExternalResource() {
             app.services.playback.setCaptionsEnabled(true)
         }
         resetSettings()
+        runBlocking { app.services.capture.reset() }
         stopWork()
         resetFixture()
     }
