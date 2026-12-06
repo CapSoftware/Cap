@@ -69,16 +69,25 @@ unsafe fn string(object: *mut AnyObject) -> Option<String> {
     })
 }
 
-unsafe fn data(object: *mut AnyObject) -> Option<Vec<u8>> {
+enum Data {
+    Bytes(Vec<u8>),
+    TooLarge,
+}
+
+unsafe fn data(object: *mut AnyObject) -> Option<Data> {
     if object.is_null() {
         return None;
     }
     let length: usize = unsafe { msg_send![object, length] };
-    if length == 0 || length as u64 > crate::image_open::MAX_FILE_BYTES {
+    if length == 0 {
         return None;
     }
+    if length as u64 > crate::image_open::MAX_FILE_BYTES {
+        return Some(Data::TooLarge);
+    }
     let bytes: *const u8 = unsafe { msg_send![object, bytes] };
-    (!bytes.is_null()).then(|| unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec())
+    (!bytes.is_null())
+        .then(|| Data::Bytes(unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()))
 }
 
 /// Finder sends file reference URLs (`file:///.file/id=...`), which only
@@ -135,16 +144,25 @@ unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
         }
         return;
     }
+    let mut too_large = false;
     for kind in ["public.png", "public.tiff"] {
-        let bytes = unsafe {
+        let found = unsafe {
             let kind = NSString::from_str(kind);
             let object: *mut AnyObject = msg_send![pasteboard, dataForType: &*kind];
             data(object)
         };
-        if let Some(bytes) = bytes {
-            crate::deeplink::submit_service(ServiceItem::Data(bytes), then);
-            return;
+        match found {
+            Some(Data::Bytes(bytes)) => {
+                crate::deeplink::submit_service(ServiceItem::Data(bytes), then);
+                return;
+            }
+            Some(Data::TooLarge) => too_large = true,
+            None => {}
         }
+    }
+    if too_large {
+        crate::deeplink::submit_service(ServiceItem::TooLarge, then);
+        return;
     }
     tracing::info!("the Services menu sent no image Cap can open");
 }

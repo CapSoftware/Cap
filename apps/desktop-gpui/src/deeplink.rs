@@ -373,6 +373,14 @@ impl QueuedAction {
                 Ok(())
             }
             #[cfg(target_os = "macos")]
+            Self::Service(ServiceItem::TooLarge, _) => {
+                crate::text_capture::show_image_open_failed(
+                    crate::image_open::OpenError::TooLarge.to_string(),
+                    cx,
+                );
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
             Self::Service(ServiceItem::Skipped(opened), _) => {
                 crate::text_capture::show_services_limit(opened, cx);
                 Ok(())
@@ -467,6 +475,7 @@ pub(crate) enum ServiceItem {
     Data(Vec<u8>),
     /// More images were selected than Cap takes at once; this many opened.
     Skipped(usize),
+    TooLarge,
 }
 
 #[cfg(target_os = "macos")]
