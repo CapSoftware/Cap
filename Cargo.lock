@@ -1337,6 +1337,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-device-capture"
+version = "0.1.0"
+dependencies = [
+ "cap-camera-avfoundation",
+ "cap-timestamp",
+ "cidre",
+ "plist",
+ "serde",
+ "sha2",
+ "thiserror 1.0.69",
+ "tracing",
+ "workspace-hack",
+]
+
+[[package]]
 name = "cap-editor"
 version = "0.1.0"
 dependencies = [
@@ -1614,6 +1629,7 @@ dependencies = [
  "cap-cursor-capture",
  "cap-cursor-info",
  "cap-d3d-adapter",
+ "cap-device-capture",
  "cap-enc-avfoundation",
  "cap-enc-ffmpeg",
  "cap-enc-mediafoundation",
