@@ -69,6 +69,7 @@ import so.cap.mobile.services.hasFrontCamera
 
 @RunWith(AndroidJUnit4::class)
 class OverlayTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()

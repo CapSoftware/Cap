@@ -2,6 +2,7 @@ package so.cap.mobile
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.os.ParcelFileDescriptor
 import android.service.notification.StatusBarNotification
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,6 +38,7 @@ class FreshAppState : ExternalResource() {
         }
         resetSettings()
         runBlocking { app.services.capture.reset() }
+        shell("appops set ${app.packageName} SYSTEM_ALERT_WINDOW default")
         stopWork()
         resetFixture()
     }
@@ -79,6 +81,15 @@ class FreshAppState : ExternalResource() {
         }
         work.pruneWork().result.get()
         notifications.cancelAll()
+    }
+
+    private fun shell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(
+                InstrumentationRegistry.getInstrumentation()
+                    .uiAutomation
+                    .executeShellCommand(command)
+            )
+            .use { it.readBytes() }
     }
 
     private fun StatusBarNotification.isForeground() =
