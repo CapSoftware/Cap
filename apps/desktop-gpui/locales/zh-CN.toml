@@ -5227,6 +5227,7 @@ grab_failed = "Cap 现在无法截取此区域。点按“完成”可保留已�
 [all_in_one]
 capture = "截取"
 help = "拖动选择区域 · 点击选择窗口 · R 录制 · Esc"
+help_selected = "⏎ 截取 · 拖动边缘调整 · Esc"
 
 [all_in_one.mode]
 area = "区域"
@@ -5240,7 +5241,7 @@ window = "窗口"
 [all_in_one.hint]
 area = "区域"
 fullscreen = "整个屏幕"
-toggle_fullscreen = "整个屏幕"
+toggle_fullscreen = "铺满屏幕"
 with_key = "{action}（{key}）"
 not_available = "暂不可用"
 record = "录制"

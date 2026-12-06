@@ -5227,6 +5227,7 @@ grab_failed = "Cap kann diesen Bereich gerade nicht aufnehmen. Klicken Sie auf F
 [all_in_one]
 capture = "Erfassen"
 help = "Ziehen für einen Bereich · Fenster anklicken · R nimmt auf · Esc"
+help_selected = "⏎ erfasst · zum Anpassen die Ränder ziehen · Esc"
 
 [all_in_one.mode]
 area = "Bereich"
@@ -5240,7 +5241,7 @@ window = "Fenster"
 [all_in_one.hint]
 area = "Bereich"
 fullscreen = "Ganzer Bildschirm"
-toggle_fullscreen = "Ganzer Bildschirm"
+toggle_fullscreen = "Bildschirm ausfüllen"
 with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
 record = "Aufnahme"

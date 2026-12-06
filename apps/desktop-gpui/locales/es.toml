@@ -5227,6 +5227,7 @@ grab_failed = "Cap no puede capturar esta área ahora. Haz clic en Listo para gu
 [all_in_one]
 capture = "Capturar"
 help = "Arrastra para un área · haz clic en una ventana · R graba · Esc"
+help_selected = "⏎ captura · arrastra los bordes para ajustar · Esc"
 
 [all_in_one.mode]
 area = "Área"
@@ -5240,7 +5241,7 @@ window = "Ventana"
 [all_in_one.hint]
 area = "Área"
 fullscreen = "Pantalla completa"
-toggle_fullscreen = "Pantalla completa"
+toggle_fullscreen = "Llenar la pantalla"
 with_key = "{action} ({key})"
 not_available = "Aún no disponible"
 record = "Grabar"

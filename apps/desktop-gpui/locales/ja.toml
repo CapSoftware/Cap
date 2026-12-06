@@ -5227,6 +5227,7 @@ grab_failed = "現在この範囲をキャプチャできません。「完了�
 [all_in_one]
 capture = "キャプチャ"
 help = "ドラッグで範囲 · クリックでウィンドウ · R で録画 · Esc"
+help_selected = "⏎ でキャプチャ · 端をドラッグして調整 · Esc"
 
 [all_in_one.mode]
 area = "範囲"
@@ -5240,7 +5241,7 @@ window = "ウィンドウ"
 [all_in_one.hint]
 area = "範囲"
 fullscreen = "ディスプレイ全体"
-toggle_fullscreen = "ディスプレイ全体"
+toggle_fullscreen = "ディスプレイ全体に広げる"
 with_key = "{action}（{key}）"
 not_available = "まだ利用できません"
 record = "録画"
