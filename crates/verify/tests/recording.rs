@@ -600,6 +600,26 @@ fn cap_log_lines() -> std::sync::MutexGuard<'static, Option<std::sync::mpsc::Sen
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+static CAP_LOG_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+fn cap_log_path() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
+    CAP_LOG_PATH
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The longest encode call Cap logged in this repetition so far
+/// (`... exceeded Nms threshold elapsed_ms=M`), in ms.
+fn cap_longest_encode_call_ms() -> Option<u64> {
+    let path = cap_log_path().clone()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .filter(|line| line.contains("encoder.queue") && line.contains("exceeded"))
+        .filter_map(|line| line.split("elapsed_ms=").nth(1))
+        .filter_map(|rest| rest.split_whitespace().next()?.parse().ok())
+        .max()
+}
+
 struct CapLogWriter;
 
 impl std::io::Write for CapLogWriter {
@@ -636,13 +656,15 @@ impl CapLog {
             }
         });
         *cap_log_lines() = Some(lines);
+        *cap_log_path() = Some(path.clone());
         Some(Self { path, writer })
     }
 
     fn close(self, case: &mut Case) {
         *cap_log_lines() = None;
+        *cap_log_path() = None;
         let _ = self.writer.join();
-        if case.failed() || env_flag("CAP_VERIFY_KEEP") {
+        if case.failed() || env_flag("CAP_VERIFY_KEEP") || RECLASSIFIED.get() {
             case.note(format!("recorder log kept at {}", self.path.display()));
         } else {
             let _ = std::fs::remove_file(&self.path);
@@ -889,6 +911,7 @@ fn real_capture() {
             if repeat > 1 {
                 case.note(format!("repeat {}/{repeat}", attempt + 1));
             }
+            RECLASSIFIED.set(false);
             let cap_log = CapLog::open(spec.id, attempt + 1);
             if let Err(e) = rt.block_on(run_case(&spec, capture, &shareable, &mut case)) {
                 case.problem("error", format!("{e:#}"));
@@ -903,6 +926,13 @@ fn real_capture() {
                 failures.push(e);
             }
         }
+    }
+    if ENCODER_PROBE_ENABLED.load(Ordering::Relaxed) {
+        eprintln!(
+            "[cap-verify] excused by the encoder probe: {} cases, {} pictures",
+            EXCUSED_CASES.load(Ordering::Relaxed),
+            EXCUSED_PICTURES.load(Ordering::Relaxed)
+        );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -1696,6 +1726,21 @@ async fn run_case(
             sentinel_evidence.display(),
             describe_sentinel(sentinel, reference, window)
         ));
+        let encoder_probe = EncoderProbe::read();
+        let encoder_stalls = encoder_probe
+            .as_ref()
+            .map(|probe| probe.stalls(reference, window))
+            .unwrap_or_default();
+        if let Some(probe) = &encoder_probe {
+            case.note(format!(
+                "attempt {tries} encoder probe ({}): {}",
+                probe.path.display(),
+                describe_intervals(&encoder_stalls).unwrap_or_else(|| format!(
+                    "no encode over {:.0} ms in the recording",
+                    ENCODER_STALL_SECS * 1000.0
+                ))
+            ));
+        }
         let product: Vec<&(&str, String)> = verdicts.iter().flat_map(|v| &v.product).collect();
         let product_failed = !product.is_empty();
         // The recorder's own feed failed its source: a product failure that
@@ -1721,17 +1766,70 @@ async fn run_case(
             check_export(&recorded, case).await?;
         }
         let implicated = IMPLICATED.with(|m| std::mem::take(&mut *m.borrow_mut()));
-        let excuse = (!product_failed)
-            .then(|| frozen_failures(case, before.problems(), &implicated, &freezes))
-            .flatten();
+        let frozen = (!product_failed)
+            .then(|| {
+                frozen_failures(
+                    case,
+                    before.problems(),
+                    &implicated,
+                    &freezes,
+                    "machine froze (stimulus sentinel asleep",
+                )
+            })
+            .flatten()
+            .map(|reason| format!("{reason}; evidence {}", sentinel_evidence.display()));
+        let mut reclassified = None;
+        let excuse = match (frozen, encoder_probe.as_ref()) {
+            (Some(reason), _) => Some(reason),
+            (None, Some(probe)) if !product_failed && screen_only(case, before.problems()) => frozen_failures(
+                case,
+                before.problems(),
+                &implicated,
+                &encoder_stalls,
+                "video encoder stalled for every client (independent encoder probe waited",
+            )
+            .and_then(|reason| {
+                let lost = lost_pictures(case, before.problems(), &implicated);
+                let idle = probe.idle_stalls(reference);
+                let detail = describe_reclassification(&lost, &encoder_stalls, &idle);
+                let refusal = if tries > 1 {
+                    Some("this case already had its one automatic retry")
+                } else if !first_run_attempt() {
+                    Some("this run is already a re-run")
+                } else if idle.is_empty() {
+                    Some(
+                        "the probe showed no stall while Cap was idle in this job, so the stall may be Cap's own load on the shared encoder",
+                    )
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    case.note(format!("not reclassified ({refusal}): {detail}"));
+                    return None;
+                }
+                reclassified = Some((lost.len(), detail));
+                Some(format!("{reason}; evidence {}", probe.path.display()))
+            }),
+            (None, _) => None,
+        };
         let Some(reason) = excuse else {
             break (recorded, reference);
         };
-        // Every unexpected failure lies inside a machine freeze: the
+        // Every unexpected failure lies inside a machine freeze, or inside
+        // a stall of the machine's video encoder that another process saw
+        // too while the same machine also stalled it with Cap idle: the
         // recording cannot tell Cap from the host. Discard the analysis.
         case.rollback(before);
-        let reason = format!("{reason}; evidence {}", sentinel_evidence.display());
         keep_stimulus_log(&attempt_scratch, &stem);
+        if let Some((pictures, detail)) = reclassified {
+            RECLASSIFIED.set(true);
+            EXCUSED_CASES.fetch_add(1, Ordering::Relaxed);
+            EXCUSED_PICTURES.fetch_add(pictures, Ordering::Relaxed);
+            case.note(format!(
+                "reclassified as environment: {detail}; attempt {tries} kept at {}",
+                attempt_scratch.display()
+            ));
+        }
         if tries < 2 {
             case.note(format!("inconclusive, retrying: {reason}"));
             continue;
@@ -1743,7 +1841,7 @@ async fn run_case(
     if self_check_enabled() {
         self_check(&recorded, reference, case)?;
     }
-    if !case.failed() && !env_flag("CAP_VERIFY_KEEP") {
+    if !case.failed() && !env_flag("CAP_VERIFY_KEEP") && !RECLASSIFIED.get() {
         let _ = std::fs::remove_dir_all(&scratch);
     } else {
         case.note(format!("artifacts kept at {}", scratch.display()));
@@ -1829,31 +1927,255 @@ fn describe_sentinel(log: &SentinelLog, reference: u64, window: (f64, f64)) -> S
     )
 }
 
+/// An independent client of the machine's video encoder: the macOS workflow
+/// runs scripts/verify/encoder-probe.swift, a small hardware H.264 encode in
+/// its own process, for the whole job and names its log here. Without it (a
+/// local run, Windows, no hardware encoder) nothing is excused.
+const ENCODER_PROBE_ENV: &str = "CAP_VERIFY_ENCODER_PROBE";
+/// A probe encode that took this long from submission to its output means
+/// the machine's video encoder stalled for every client. Runner VMs stall it
+/// for up to 1.8 s, and each run of missing pictures in Cap's recording lay
+/// inside such a stall, matching Cap's own blocked encode calls (run
+/// 47527675972); healthy, the probe's encodes take under 35 ms.
+const ENCODER_STALL_SECS: f64 = 0.2;
+
+struct EncoderProbe {
+    path: PathBuf,
+    /// (submitted, done) host times of the probe's slow encodes.
+    slow: Vec<(u64, u64)>,
+}
+
+impl EncoderProbe {
+    /// The probe's log, when the probe is running and has a hardware
+    /// encoder.
+    fn read() -> Option<Self> {
+        let path = PathBuf::from(std::env::var_os(ENCODER_PROBE_ENV)?);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let probe = Self::parse(path, &text)?;
+        ENCODER_PROBE_ENABLED.store(true, Ordering::Relaxed);
+        Some(probe)
+    }
+
+    fn parse(path: PathBuf, text: &str) -> Option<Self> {
+        if !text.lines().any(|line| line == "ready") {
+            return None;
+        }
+        let slow = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                if parts.next()? != "slow" {
+                    return None;
+                }
+                Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+            })
+            .collect();
+        Some(Self { path, slow })
+    }
+
+    /// Probe encodes over `ENCODER_STALL_SECS`: (start, end) in seconds
+    /// from the reference.
+    fn long(&self, reference: u64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.slow
+            .iter()
+            .map(move |&(submitted, done)| {
+                (host_secs(submitted, reference), host_secs(done, reference))
+            })
+            .filter(|(start, end)| end - start > ENCODER_STALL_SECS)
+    }
+
+    /// Probe encodes over `ENCODER_STALL_SECS` that overlap `window`.
+    fn stalls(&self, reference: u64, window: (f64, f64)) -> Vec<(f64, f64)> {
+        self.long(reference)
+            .filter(|(start, end)| *end >= window.0 && *start <= window.1)
+            .collect()
+    }
+
+    /// Probe encodes over `ENCODER_STALL_SECS` in this job so far that lie
+    /// away from every one of Cap's spans: the machine stalled the shared
+    /// encoder with no Cap session alive, so Cap's own load is not why.
+    fn idle_stalls(&self, reference: u64) -> Vec<(f64, f64)> {
+        let spans = CAP_SPANS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        self.idle_stalls_among(&spans, reference)
+    }
+
+    fn idle_stalls_among(&self, spans: &[(u64, u64)], reference: u64) -> Vec<(f64, f64)> {
+        let spans: Vec<(f64, f64)> = spans
+            .iter()
+            .map(|&(start, end)| {
+                (
+                    host_secs(start, reference) - IDLE_MARGIN_SECS,
+                    host_secs(end, reference) + IDLE_MARGIN_SECS,
+                )
+            })
+            .collect();
+        self.long(reference)
+            .filter(|&(start, end)| spans.iter().all(|&(a, b)| end < a || start > b))
+            .collect()
+    }
+}
+
+/// Keeps a probe stall this far from any of Cap's spans out of the idle
+/// count: encoder sessions draining after a stop, or opening before a start.
+const IDLE_MARGIN_SECS: f64 = 1.0;
+
+/// When Cap's own pipelines ran in this process (a recording with its stop
+/// and finalize, or an export), in host ticks.
+static CAP_SPANS: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+struct CapSpan(u64);
+
+impl CapSpan {
+    fn open() -> Self {
+        Self(host_now())
+    }
+}
+
+impl Drop for CapSpan {
+    fn drop(&mut self) {
+        CAP_SPANS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((self.0, host_now()));
+    }
+}
+
+static ENCODER_PROBE_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static EXCUSED_CASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static EXCUSED_PICTURES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+thread_local! {
+    /// The repetition being run had a case reclassified by the encoder
+    /// probe: its discarded attempt and recorder log are kept.
+    static RECLASSIFIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A re-run of a whole workflow run is itself the automatic retry, so the
+/// probe never reclassifies there.
+fn first_run_attempt() -> bool {
+    std::env::var("CAP_VERIFY_RUN_ATTEMPT")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_none_or(|attempt| attempt <= 1)
+}
+
+/// Capture times of the pictures and markers behind the problems added
+/// since `from`, sorted.
+fn lost_pictures(case: &Case, from: usize, implicated: &BTreeMap<usize, Vec<f64>>) -> Vec<f64> {
+    let mut times: Vec<f64> = (from..case.problems.len())
+        .filter_map(|i| implicated.get(&i))
+        .flatten()
+        .copied()
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    times
+}
+
+fn episodes(intervals: &[(f64, f64)]) -> (usize, f64) {
+    let mut sorted = intervals.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (start, end) in sorted {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    let longest = merged.iter().map(|(a, b)| b - a).fold(0.0, f64::max);
+    (merged.len(), longest * 1000.0)
+}
+
+/// Lost pictures more than this apart belong to different holes.
+const HOLE_GAP_SECS: f64 = 0.2;
+
+fn describe_reclassification(lost: &[f64], stalls: &[(f64, f64)], idle: &[(f64, f64)]) -> String {
+    // (pictures, first, last) of each hole.
+    let mut holes: Vec<(usize, f64, f64)> = Vec::new();
+    for &t in lost {
+        match holes.last_mut() {
+            Some(hole) if t - hole.2 <= HOLE_GAP_SECS => *hole = (hole.0 + 1, hole.1, t),
+            _ => holes.push((1, t, t)),
+        }
+    }
+    let (longest_hole, longest_hole_ms) = holes
+        .iter()
+        .max_by_key(|hole| hole.0)
+        .map_or((0, 0.0), |hole| (hole.0, (hole.2 - hole.1) * 1000.0));
+    let (stall_count, stall_ms) = episodes(stalls);
+    let (idle_count, idle_ms) = episodes(idle);
+    let cap_call = cap_longest_encode_call_ms().map_or_else(
+        || "Cap logged no slow encode call".to_string(),
+        |ms| format!("Cap's longest encode call {ms} ms"),
+    );
+    format!(
+        "{} pictures lost in {} holes (longest {longest_hole} pictures over {longest_hole_ms:.0} ms); probe waited over {:.0} ms {stall_count} times in the recording (longest {stall_ms:.0} ms), {cap_call}; {idle_count} probe stalls while Cap was idle in this job (longest {idle_ms:.0} ms)",
+        lost.len(),
+        holes.len(),
+        ENCODER_STALL_SECS * 1000.0
+    )
+}
+
+/// The longest of `intervals` and how many there are, or `None` without any.
+fn describe_intervals(intervals: &[(f64, f64)]) -> Option<String> {
+    let (start, end) = intervals
+        .iter()
+        .copied()
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    Some(format!(
+        "{} encodes over {:.0} ms, longest {:.0} ms at {start:.2}s",
+        intervals.len(),
+        ENCODER_STALL_SECS * 1000.0,
+        (end - start) * 1000.0
+    ))
+}
+
 /// `Some(reason)` when the analysis added unexpected failures (classes the
 /// case has no xfail for) and every one of them is localized to frames or
-/// markers captured within a machine freeze. Failures that are not
-/// localized (sync medians, spreads, unreadable or unknown frames) are never
-/// attributed to a freeze, and a case without a freeze keeps every failure.
-fn frozen_failures(
-    case: &Case,
-    from: usize,
-    implicated: &BTreeMap<usize, Vec<f64>>,
-    freezes: &[(f64, f64)],
-) -> Option<String> {
-    if freezes.is_empty() {
-        return None;
-    }
+/// markers captured within one of `freezes`: a machine freeze, or a stall
+/// of the machine's video encoder that an independent client saw too.
+/// Failures that are not localized (sync medians, spreads, unreadable or
+/// unknown frames) are never attributed to a freeze, and a case without a
+/// freeze keeps every failure. `cause` opens the reason, the freezes close
+/// it.
+/// Problems added since `from` with a class the case has no xfail for.
+fn unexpected_problems(case: &Case, from: usize) -> Vec<usize> {
     let expected: Vec<String> = report::xfails_for(&case.id)
         .into_iter()
         .map(|x| x.class)
         .collect();
-    let unexpected: Vec<usize> = (from..case.problems.len())
+    (from..case.problems.len())
         .filter(|&i| {
             case.problem_classes[i]
                 .split(',')
                 .any(|class| !expected.iter().any(|e| e == class))
         })
-        .collect();
+        .collect()
+}
+
+/// A stalled video encoder explains lost screen pictures only, never a lost
+/// audio marker, camera frame or export picture.
+fn screen_only(case: &Case, from: usize) -> bool {
+    unexpected_problems(case, from)
+        .iter()
+        .all(|&i| case.problems[i].starts_with("screen:"))
+}
+
+fn frozen_failures(
+    case: &Case,
+    from: usize,
+    implicated: &BTreeMap<usize, Vec<f64>>,
+    freezes: &[(f64, f64)],
+    cause: &str,
+) -> Option<String> {
+    if freezes.is_empty() {
+        return None;
+    }
+    let unexpected = unexpected_problems(case, from);
     if unexpected.is_empty() {
         return None;
     }
@@ -1869,7 +2191,7 @@ fn frozen_failures(
         }
     }
     Some(format!(
-        "machine froze (stimulus sentinel asleep {}) and every unexpected failure lies within it: {}",
+        "{cause} {}) and every unexpected failure lies within it: {}",
         freezes
             .iter()
             .map(|(start, end)| format!("{:.0} ms at {start:.2}s", (end - start) * 1000.0))
@@ -2422,7 +2744,7 @@ fn sentinel_freezes_excuse_only_failures_localized_inside_them() {
             }
         }
         let implicated = IMPLICATED.with(|m| std::mem::take(&mut *m.borrow_mut()));
-        frozen_failures(&case, 0, &implicated, freezes)
+        frozen_failures(&case, 0, &implicated, freezes, "machine froze (asleep")
     };
     let lost = ("missing", Some(vec![9.8, 10.0, 10.4]));
     // Expected classes (sync-screen-mic here) never need an excuse.
@@ -2436,6 +2758,120 @@ fn sentinel_freezes_excuse_only_failures_localized_inside_them() {
     assert!(excuse(&[lost, ("sync-screen-system", None)], &freezes).is_none());
     // Only expected failures: nothing to excuse.
     assert!(excuse(&[clock], &freezes).is_none());
+}
+
+/// Only stalls of the independent encoder probe that are long enough and
+/// overlap the recording count, and only pictures lost inside one are
+/// excused: a loss while the probe kept encoding stays Cap's.
+#[test]
+fn encoder_probe_stalls_excuse_only_losses_inside_them() {
+    let reference = host_now();
+    let at = |secs: f64| host_add_secs(reference, secs);
+    let log = format!(
+        "ready\nslow {} {}\nslow {} {}\nslow {} {}\nslow {} {}\n",
+        // A 1.8 s stall inside the recording (it starts at 2 s).
+        at(2.4),
+        at(4.2),
+        // Its submit call, logged on its own.
+        at(2.6),
+        at(4.2),
+        // Slow but under ENCODER_STALL_SECS.
+        at(6.0),
+        at(6.15),
+        // Long, but after the recording ended at 10 s.
+        at(11.0),
+        at(12.0),
+    );
+    let probe = EncoderProbe::parse(PathBuf::from("encoder-probe.log"), &log).unwrap();
+    let stalls = probe.stalls(reference, (2.0, 10.0));
+    assert_eq!(stalls.len(), 2, "{stalls:?}");
+    assert!((stalls[0].0 - 2.4).abs() < 1e-3 && (stalls[0].1 - 4.2).abs() < 1e-3);
+    assert!(
+        describe_intervals(&stalls).is_some_and(|d| d.contains("longest 1800 ms at 2.40s")),
+        "{:?}",
+        describe_intervals(&stalls)
+    );
+    // A probe that never got a hardware encoder excuses nothing.
+    assert!(EncoderProbe::parse(PathBuf::new(), "unavailable -12903\n").is_none());
+
+    let excuse = |times: Vec<f64>| {
+        let mut case = Case::new("recording/studio-screen/gated");
+        IMPLICATED.with(|m| m.borrow_mut().clear());
+        case.problem("missing", "screen: frames missing");
+        implicate(&case, times);
+        let implicated = IMPLICATED.with(|m| std::mem::take(&mut *m.borrow_mut()));
+        frozen_failures(
+            &case,
+            0,
+            &implicated,
+            &stalls,
+            "encoder stalled (probe waited",
+        )
+    };
+    // The run 47527675972 shape: pictures shown 0.2 to 1.8 s into the stall.
+    assert!(excuse((0..33).map(|k| 2.6 + f64::from(k) * 0.05).collect()).is_some());
+    // The same loss while the probe was encoding normally is Cap's.
+    assert!(excuse((0..33).map(|k| 6.5 + f64::from(k) * 0.05).collect()).is_none());
+    // One picture outside the stall keeps the whole failure.
+    assert!(excuse(vec![3.0, 3.5, 5.0]).is_none());
+    // Under the stall threshold nothing is excused.
+    assert!(excuse(vec![6.05, 6.1]).is_none());
+
+    // Only lost screen pictures qualify, not audio inside the same stall.
+    let mut case = Case::new("recording/studio-screen/gated");
+    case.problem("missing", "screen: 33 produced frames missing");
+    assert!(screen_only(&case, 0));
+    case.problem("missing", "mic: 2 markers missing");
+    assert!(!screen_only(&case, 0));
+    assert!(screen_only(&case, 2));
+}
+
+/// A probe stall counts as idle, evidence that the machine stalls the shared
+/// encoder by itself, only away from every span in which Cap ran.
+#[test]
+fn encoder_probe_idle_stalls_lie_away_from_cap() {
+    let reference = host_now();
+    let at = |secs: f64| host_add_secs(reference, secs);
+    let log = format!(
+        "ready\nslow {} {}\nslow {} {}\nslow {} {}\nslow {} {}\nslow {} {}\n",
+        at(0.2),
+        at(0.7),
+        at(5.0),
+        at(6.0),
+        at(10.5),
+        at(10.8),
+        at(13.0),
+        at(13.4),
+        at(16.0),
+        at(16.1),
+    );
+    let probe = EncoderProbe::parse(PathBuf::from("encoder-probe.log"), &log).unwrap();
+    let spans = [(at(2.0), at(10.0)), (at(15.0), at(20.0))];
+    let idle = probe.idle_stalls_among(&spans, reference);
+    // Before Cap's first span and between its spans; not the stall inside
+    // a span, not the one within IDLE_MARGIN_SECS of a span's end, and not
+    // the one under ENCODER_STALL_SECS.
+    assert_eq!(idle.len(), 2, "{idle:?}");
+    assert!((idle[0].0 - 0.2).abs() < 1e-3 && (idle[1].0 - 13.0).abs() < 1e-3);
+    // Stalls only inside Cap's spans leave nothing idle.
+    let inside = format!("ready\nslow {} {}\n", at(5.0), at(6.0));
+    let probe = EncoderProbe::parse(PathBuf::new(), &inside).unwrap();
+    assert!(probe.idle_stalls_among(&spans, reference).is_empty());
+
+    assert_eq!(episodes(&[(1.0, 2.0), (1.5, 3.0), (5.0, 5.5)]), (2, 2000.0));
+    let lost: Vec<f64> = (0..33)
+        .map(|k| 2.6 + f64::from(k) * 0.05)
+        .chain([7.0, 7.05, 7.1])
+        .collect();
+    let detail = describe_reclassification(&lost, &[(2.4, 4.2), (2.6, 4.2), (6.9, 7.3)], &idle);
+    assert!(
+        detail.starts_with("36 pictures lost in 2 holes (longest 33 pictures over 1600 ms); probe waited over 200 ms 2 times in the recording (longest 1800 ms)"),
+        "{detail}"
+    );
+    assert!(
+        detail.ends_with("2 probe stalls while Cap was idle in this job (longest 500 ms)"),
+        "{detail}"
+    );
 }
 
 /// A feed that stops taking frames (scripted slow consumer: its actor is
@@ -2536,6 +2972,7 @@ async fn record(
     reference: u64,
     case: &mut Case,
 ) -> anyhow::Result<Recorded> {
+    let _cap_span = CapSpan::open();
     // Focus records one window, whatever the host's default capture is.
     let capture = if spec.focus {
         CaptureMode::Window
@@ -4794,6 +5231,7 @@ fn mic_markers(path: &Path, offset: f64) -> anyhow::Result<(BTreeMap<u32, f64>, 
 /// Decoders placed frames on that coarse grid, so exports dropped pictures
 /// and drifted from the audio while the tracks themselves were fine.
 async fn check_export(rec: &Recorded, case: &mut Case) -> anyhow::Result<()> {
+    let _cap_span = CapSpan::open();
     const EDGE_SECS: f64 = 0.3;
     const SLACK_SECS: f64 = 0.002;
     const MIC_TOLERANCE_SECS: f64 = 0.005;
