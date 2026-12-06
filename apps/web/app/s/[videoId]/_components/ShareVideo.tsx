@@ -27,6 +27,7 @@ import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import type { SpaceUpNext } from "@/lib/space-up-next";
 import type { VideoData } from "../types";
 import { type CaptionLanguage, useCaptionContext } from "./CaptionContext";
+import { useOptionalPlayback } from "./playback/PlaybackContext";
 import {
 	PreparingVideoOverlay,
 	RecordingInProgressOverlay,
@@ -178,8 +179,25 @@ export const ShareVideo = forwardRef<
 		}, [router]);
 
 		const captionContext = useCaptionContext();
+		const playback = useOptionalPlayback();
+		const captionsVisibleAtStart =
+			!(areCaptionsDisabled ?? false) && !captionsInitiallyOff;
+
+		useEffect(() => {
+			if (captionsVisibleAtStart) captionContext.markCaptionFetchesReady();
+		}, [captionsVisibleAtStart, captionContext.markCaptionFetchesReady]);
+
+		useEffect(() => {
+			if (!playback) return;
+			const markReadyWhenPlaying = () => {
+				if (playback.getPlaying()) captionContext.markCaptionFetchesReady();
+			};
+			markReadyWhenPlaying();
+			return playback.subscribePlaying(markReadyWhenPlaying);
+		}, [playback, captionContext.markCaptionFetchesReady]);
 
 		const handleCaptionLanguageChange = (language: string) => {
+			if (language !== "off") captionContext.markCaptionFetchesReady();
 			captionContext.setSelectedLanguage(language as CaptionLanguage);
 		};
 
@@ -223,9 +241,13 @@ export const ShareVideo = forwardRef<
 			);
 		}, [trackUploadProgress]);
 
+		const shouldFetchTranscript =
+			!(areCaptionsDisabled ?? false) &&
+			(!captionsInitiallyOff || captionContext.captionFetchesReady);
 		const { data: transcriptContent, error: transcriptError } = useTranscript(
 			data.id,
 			data.transcriptionStatus,
+			{ enabled: shouldFetchTranscript },
 		);
 
 		// Captions straight from the in-progress live transcript, so the player
@@ -630,6 +652,7 @@ export const ShareVideo = forwardRef<
 							onSeek={handleSeek}
 							captionLanguage={captionContext.selectedLanguage}
 							onCaptionLanguageChange={handleCaptionLanguageChange}
+							onCaptionsShown={captionContext.markCaptionFetchesReady}
 							availableCaptions={captionContext.availableTranslations}
 							isCaptionLoading={captionContext.isTranslating}
 							hasCaptions={
@@ -668,6 +691,7 @@ export const ShareVideo = forwardRef<
 							}
 							captionLanguage={captionContext.selectedLanguage}
 							onCaptionLanguageChange={handleCaptionLanguageChange}
+							onCaptionsShown={captionContext.markCaptionFetchesReady}
 							availableCaptions={captionContext.availableTranslations}
 							isCaptionLoading={captionContext.isTranslating}
 							hasCaptions={

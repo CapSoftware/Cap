@@ -48,47 +48,65 @@ describe("share video preview startup", () => {
 			);
 		});
 
-	it("exposes the GIF in server HTML before the video is ready", () => {
-		const html = renderToStaticMarkup(
+	it("keeps the GIF out of server HTML until it can be shown", () => {
+		const hiddenHtml = renderToStaticMarkup(
 			createElement(VideoPreviewGif, {
 				videoId,
 				visible: false,
 				preload: true,
 			}),
 		);
-		expect(html).toContain("/api/video/preview?videoId=w941rez2vj5aq98");
-		expect(html).toContain('loading="eager"');
-		expect(html).toContain('fetchPriority="high"');
-		expect(html).toContain("opacity-0");
+		expect(hiddenHtml).not.toContain("/api/video/preview");
+
+		const visibleHtml = renderToStaticMarkup(
+			createElement(VideoPreviewGif, {
+				videoId,
+				visible: true,
+				preload: true,
+			}),
+		);
+		expect(visibleHtml).toContain("/api/video/preview?videoId=w941rez2vj5aq98");
+		expect(visibleHtml).toContain('loading="lazy"');
+		expect(visibleHtml).toContain('fetchPriority="low"');
+		expect(visibleHtml).toContain("opacity-0");
 	});
 
-	it("loads once while hidden and reveals the same image when playback is ready", async () => {
+	it("does not fetch while hidden, then reveals the low-priority image when ready", async () => {
 		await render();
+		expect(container.querySelector("img")).toBeNull();
+
+		await render({ visible: true });
 		const image = container.querySelector("img");
 		expect(image).not.toBeNull();
-		await act(async () => image?.dispatchEvent(new Event("load")));
+		expect(image?.getAttribute("loading")).toBe("lazy");
+		expect(image?.getAttribute("fetchPriority")).toBe("low");
 		expect(image?.className).toContain("opacity-0");
-		await render({ visible: true });
+
+		await act(async () => image?.dispatchEvent(new Event("load")));
 		expect(container.querySelector("img")).toBe(image);
 		expect(image?.className).toContain("opacity-100");
 	});
 
-	it("does not fetch a disabled preview and removes it after playback begins", async () => {
-		await render({ preload: false });
-		expect(container.querySelector("img")).toBeNull();
+	it("keeps a shown preloaded image mounted but removes a non-preloaded one", async () => {
 		await render({ visible: true });
-		expect(container.querySelector("img")).not.toBeNull();
-		await render({ preload: false });
+		const image = container.querySelector("img");
+		expect(image).not.toBeNull();
+
+		await render({ visible: false, preload: true });
+		expect(container.querySelector("img")).toBe(image);
+		expect(image?.className).toContain("opacity-0");
+
+		await render({ visible: false, preload: false });
 		expect(container.querySelector("img")).toBeNull();
 	});
 
 	it("keeps a missing GIF out of the player and retries for a different video", async () => {
-		await render();
+		await render({ visible: true });
 		await act(async () =>
 			container.querySelector("img")?.dispatchEvent(new Event("error")),
 		);
-		await render({ visible: true });
 		expect(container.querySelector("img")).toBeNull();
+
 		await render({
 			videoId: "another-video" as PreviewProps["videoId"],
 			visible: true,
