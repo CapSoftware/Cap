@@ -149,18 +149,9 @@ data class StudioProject(
     fun cutting(ranges: List<EditRange>): StudioProject {
         if (ranges.isEmpty()) return this
         val sorted = ranges.sortedBy { it.start }
-        val before = timeline
         val after = EditTimeline(recording.duration, clips.flatMap { subtract(it, sorted) })
         if (after.clips.isEmpty()) return this
-        return copy(
-            clips = after.clips,
-            zoomSegments =
-                zoomSegments.mapNotNull { zoom ->
-                    val start = before.remap(zoom.start, after)
-                    val end = before.remap(zoom.end, after)
-                    if (end - start < Studio.MIN_ZOOM) null else zoom.copy(start = start, end = end)
-                },
-        )
+        return editing(after)
     }
 
     private fun subtract(clip: EditRange, ranges: List<EditRange>): List<EditRange> {
