@@ -1,6 +1,7 @@
 package so.cap.mobile
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -95,10 +97,13 @@ class SettingsTest {
         return OkHttpClient().newCall(request).execute().use { JSONObject(it.body.string()) }
     }
 
-    private fun launch(session: String = richie) {
+    private fun launch(session: String = richie, link: String? = null) {
         scenario =
             ActivityScenario.launch(
                 Intent(app, MainActivity::class.java)
+                    .apply {
+                        if (link != null) setAction(Intent.ACTION_VIEW).setData(Uri.parse(link))
+                    }
                     .putExtra(LaunchArguments.API_BASE_URL, relay.origin)
                     .putExtra(LaunchArguments.DEBUG_SESSION, session)
             )
@@ -172,14 +177,14 @@ class SettingsTest {
     }
 
     @Test
-    fun aFreeAccountShowsFreeAndKeepsUpgradeReachable() {
+    fun aFreeAccountShowsFreeWhileWebUpgradeIsDisabled() {
         launch(session = empty)
         compose.onNode(hasContentDescription("Account and settings")).performClick()
 
         compose.onNode(hasText("Plan")).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("Free")).assertIsDisplayed()
         compose.onNode(hasText("Folders")).performScrollTo()
-        compose.onNode(hasText("Upgrade to Cap Pro")).assertIsDisplayed()
+        compose.onNode(hasText("Upgrade to Cap Pro")).assertDoesNotExist()
     }
 
     @Test
@@ -273,18 +278,6 @@ class SettingsTest {
     }
 
     @Test
-    fun theCameraDefaultIsScopedToScreenAndStudioRecordings() {
-        launch()
-        compose.onNode(hasContentDescription("Account and settings")).performClick()
-        row("Quality").scrollToAndClick()
-
-        compose
-            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
-            .performScrollTo()
-            .assertIsDisplayed()
-    }
-
-    @Test
     fun recordingDefaultsCanBeChangedAndStayAfterARelaunch() {
         launch()
         compose.onNode(hasContentDescription("Account and settings")).performClick()
@@ -293,9 +286,6 @@ class SettingsTest {
         compose.onNode(hasText("1440") and isSelectable()).performClick()
         compose.onNode(hasText("30") and isSelectable()).performClick()
         compose.onNode(hasText("10") and isSelectable()).performClick()
-        compose
-            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
-            .performClick()
         compose.onNode(hasContentDescription("Start with the microphone on")).performClick()
         await {
             kotlinx.coroutines.runBlocking {
@@ -303,7 +293,6 @@ class SettingsTest {
                 defaults.quality == 1440 &&
                     defaults.framesPerSecond == 30 &&
                     defaults.countdownSeconds == 10 &&
-                    !defaults.cameraOn &&
                     !defaults.microphoneOn
             }
         }
@@ -318,10 +307,20 @@ class SettingsTest {
         compose.onNode(hasText("1440") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("30") and isSelectable()).assertIsSelected()
         compose.onNode(hasText("10") and isSelectable()).assertIsSelected()
-        compose
-            .onNode(hasContentDescription("Start screen and studio recordings with the camera on"))
-            .assertIsOff()
         compose.onNode(hasContentDescription("Start with the microphone on")).assertIsOff()
+    }
+
+    @Test
+    fun noCameraDefaultIsOfferedWhileNoRecordingCanUseIt() {
+        launch()
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
+        compose.onNode(hasText("Microphone on")).assertExists()
+        compose.onNode(hasText("Camera on")).assertDoesNotExist()
+
+        row("Quality").scrollToAndClick()
+
+        compose.onNode(hasText("Start with the microphone on")).assertIsDisplayed()
+        compose.onNode(hasText("with the camera on", substring = true)).assertDoesNotExist()
     }
 
     @Test
@@ -338,6 +337,33 @@ class SettingsTest {
     }
 
     @Test
+    fun organisationAnalyticsOpensFromSettings() {
+        launch()
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
+
+        row("Analytics").scrollToAndClick()
+
+        compose.onNode(hasContentDescription("Last 7 days")).assertIsSelected()
+    }
+
+    @Test
+    fun theFoldersShortcutStartsANewFolderAfterACapWasOpen() {
+        launch(link = "cap://s/cap_london")
+        compose.waitUntil(10_000) {
+            compose
+                .onAllNodes(hasContentDescription("Playback speed 1×"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
+
+        row("Folders").scrollToAndClick()
+
+        compose.onNode(hasText("New folder") and isHeading()).assertIsDisplayed()
+    }
+
+    @Test
     fun theDesignOmittedFeaturesStayReachableAtTheEnd() {
         launch()
         compose.onNode(hasContentDescription("Account and settings")).performClick()
@@ -346,6 +372,7 @@ class SettingsTest {
                 "Plan",
                 "Folders",
                 "Import from Loom",
+                "Analytics",
                 "View the Cap dashboard",
                 "Help & Support",
                 "Privacy Policy",

@@ -35,6 +35,9 @@ class ScreenRecordingStops(
     var reason: ScreenRecordingStop? = null
         private set
 
+    var limit: Duration? = limit
+        private set
+
     private var remaining = limit
     private var since = time.markNow()
     private var limitTimer: Job? = limit?.let(::arm)
@@ -57,6 +60,7 @@ class ScreenRecordingStops(
         limitTimer?.cancel()
         limitTimer = null
         remaining = null
+        limit = null
     }
 
     private fun arm(after: Duration): Job = scope.launch {

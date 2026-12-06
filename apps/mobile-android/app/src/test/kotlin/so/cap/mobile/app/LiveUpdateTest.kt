@@ -77,6 +77,33 @@ class LiveUpdateTest {
     }
 
     @Test
+    fun aStalledUploadStillNamesItsFile() {
+        val state = LiveState(LivePhase.Uploading, 0.64, capId = "cap_up0", linkCopied = true)
+
+        assertEquals(
+            "Uploading Clip in the background.",
+            LiveCopy.body("Clip", LiveKind.Video, state, stale = true),
+        )
+        assertEquals(
+            "Importing Demo from Loom in the background.",
+            LiveCopy.body("Demo", LiveKind.Loom, LiveState(LivePhase.Importing, 0.3), stale = true),
+        )
+    }
+
+    @Test
+    fun aLoomImportNamesTheCapItIsImporting() {
+        assertEquals(
+            "Importing Demo from Loom.",
+            LiveCopy.body(
+                "Demo",
+                LiveKind.Loom,
+                LiveState(LivePhase.Importing, 0.3),
+                stale = false,
+            ),
+        )
+    }
+
+    @Test
     fun percentagesRoundAndStayInRange() {
         assertEquals(13, LiveState(LivePhase.Uploading, 0.125).percent)
         assertEquals(100, LiveState(LivePhase.Uploading, 1.4).percent)
