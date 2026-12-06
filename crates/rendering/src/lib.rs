@@ -45,6 +45,9 @@ mod cursor_interpolation;
 #[cfg(target_os = "windows")]
 pub mod d3d_texture;
 pub mod decoder;
+pub mod device_frame;
+#[cfg(test)]
+mod device_frame_render_tests;
 mod export_activity;
 pub mod frame_chrome;
 mod frame_pipeline;
@@ -515,6 +518,101 @@ pub async fn probe_software_adapter() -> Option<(bool, String)> {
 }
 
 pub const STANDARD_CURSOR_HEIGHT: f32 = 60.0;
+
+struct DeviceShadow {
+    shadow: f32,
+    size: f32,
+    opacity: f32,
+    blur: f32,
+}
+
+fn map_rect_into(
+    rect: device_frame::Rect,
+    from_origin: XY<f64>,
+    from_size: XY<f64>,
+    to: [f32; 4],
+) -> [f32; 4] {
+    let sx = (to[2] - to[0]) as f64 / from_size.x.max(1e-9);
+    let sy = (to[3] - to[1]) as f64 / from_size.y.max(1e-9);
+    [
+        (to[0] as f64 + (rect.x - from_origin.x) * sx) as f32,
+        (to[1] as f64 + (rect.y - from_origin.y) * sy) as f32,
+        (to[0] as f64 + (rect.right() - from_origin.x) * sx) as f32,
+        (to[1] as f64 + (rect.bottom() - from_origin.y) * sy) as f32,
+    ]
+}
+
+struct OuterPlacement {
+    origin: XY<f64>,
+    size: XY<f64>,
+    bounds: [f32; 4],
+}
+
+/// Places every part of a device frame by mapping its unzoomed layout rect
+/// through the same transform that takes the unzoomed outer card to its
+/// final (zoomed, split or takeover) bounds, so the parts move as one.
+fn device_chrome_uniforms(
+    (spec, finish, device_layout): (
+        &'static cap_project::DeviceSpec,
+        &'static cap_project::DeviceFinish,
+        &device_frame::DeviceLayout,
+    ),
+    outer: OuterPlacement,
+    base: &CompositeVideoFrameUniforms,
+    shadow: DeviceShadow,
+) -> frame_chrome::DeviceChromeUniforms {
+    let OuterPlacement {
+        origin: outer_origin,
+        size: outer_size,
+        bounds: outer_bounds,
+    } = outer;
+    let final_scale = (outer_bounds[2] - outer_bounds[0]) as f64 / outer_size.x.max(1e-9);
+    let part = |part: device_frame::DevicePart, rect: device_frame::Rect| {
+        let bounds = map_rect_into(rect, outer_origin, outer_size, outer_bounds);
+        let mut composite = *base;
+        composite.target_bounds = bounds;
+        composite.target_size = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+        composite.rounding_px = 0.0;
+        composite.corner_radii = [1.0; 4];
+        composite.shadow = 0.0;
+        composite.shadow_opacity = 0.0;
+        composite.border_enabled = 0.0;
+        frame_chrome::DevicePartUniforms {
+            part,
+            composite,
+            raster_size: XY::new(rect.w, rect.h),
+            px_per_unit: device_layout.scale,
+        }
+    };
+
+    let mut parts = Vec::with_capacity(5);
+    let mut body = part(device_frame::DevicePart::Body, device_layout.body);
+    let (radius, continuous) = device_frame::body_clip(spec, device_layout.body_radius);
+    body.composite.rounding_px = (radius * final_scale) as f32;
+    body.composite.rounding_type = rounding_type_value(if continuous {
+        CornerStyle::Squircle
+    } else {
+        CornerStyle::Rounded
+    });
+    body.composite.shadow = shadow.shadow;
+    body.composite.shadow_size = shadow.size;
+    body.composite.shadow_opacity = shadow.opacity;
+    body.composite.shadow_blur = shadow.blur;
+    parts.push(body);
+    for (edge, rect) in &device_layout.edges {
+        parts.push(part(device_frame::DevicePart::Edge(*edge), *rect));
+    }
+    if let Some(rect) = device_layout.cutout {
+        parts.push(part(device_frame::DevicePart::Cutout, rect));
+    }
+
+    frame_chrome::DeviceChromeUniforms {
+        spec,
+        finish,
+        landscape: device_layout.landscape,
+        parts,
+    }
+}
 
 fn rounding_type_value(style: CornerStyle) -> f32 {
     match style {
@@ -4526,7 +4624,10 @@ impl ProjectUniforms {
         {
             (base, box_size, base, box_size)
         } else {
-            let insets = frame_chrome::chrome_insets(style);
+            let insets = frame_chrome::frame_insets(
+                project.background.frame.as_ref(),
+                device_frame::is_landscape(aspect),
+            );
             // Insets are fractions of the content height; solve for the
             // largest content that keeps the outer card inside the box.
             let outer_w_per_h = aspect + insets.left + insets.right;
@@ -5465,9 +5566,33 @@ impl ProjectUniforms {
             });
             let final_min_axis = final_target_size[0].min(final_target_size[1]) as f64;
 
-            let display_rounding_px =
-                (project.background.rounding / 100.0 * 0.5 * final_min_axis) as f32 * split_fade
-                    + floating_rounding_px * floating_t;
+            let device_frame = frame_config
+                .as_ref()
+                .filter(|frame| frame.style == FrameStyle::Device)
+                .map(|frame| {
+                    let spec = frame.device.spec();
+                    let device_layout = device_frame::device_layout(
+                        spec,
+                        device_frame::Rect {
+                            x: layout.content_offset.x,
+                            y: layout.content_offset.y,
+                            w: layout.content_size.x,
+                            h: layout.content_size.y,
+                        },
+                    );
+                    (spec, frame.device.resolved_finish(), device_layout)
+                });
+            let device_screen_clip = device_frame.as_ref().map(|(spec, _, device_layout)| {
+                let zoom_px = final_target_size[1] as f64 / device_layout.content.h.max(1e-6);
+                device_frame::screen_clip(spec, device_layout.screen_radius * zoom_px)
+            });
+            let display_rounding_px = match device_screen_clip {
+                Some((radius, _)) => radius as f32 * split_fade + floating_rounding_px * floating_t,
+                None => {
+                    (project.background.rounding / 100.0 * 0.5 * final_min_axis) as f32 * split_fade
+                        + floating_rounding_px * floating_t
+                }
+            };
             // A split takeover styles the display as a floating card.
             let display_rounding_px =
                 lerp_f32(display_rounding_px, floating_rounding_px, takeover_card_t);
@@ -5541,8 +5666,7 @@ impl ProjectUniforms {
                 ];
                 let decorated = frame_chrome::style_uses_card_decoration(frame.style);
 
-                frame_chrome::FrameChromeUniforms {
-                    composite: CompositeVideoFrameUniforms {
+                let composite = CompositeVideoFrameUniforms {
                         output_size: [output_size.x as f32, output_size.y as f32],
                         // frame_size/crop_bounds are texture-dependent; the
                         // frame layer fills them once the texture exists.
@@ -5601,13 +5725,53 @@ impl ProjectUniforms {
                         grain_params: [0.0; 4],
                         enhance_region: [0.0; 4],
                         enhance_params: [0.0; 4],
-                    },
+                };
+
+                let device = device_frame.as_ref().map(|(spec, finish, device_layout)| {
+                    device_chrome_uniforms(
+                        (spec, finish, device_layout),
+                        OuterPlacement {
+                            origin: layout.outer_offset,
+                            size: layout.outer_size,
+                            bounds: chrome_bounds,
+                        },
+                        &composite,
+                        DeviceShadow {
+                            shadow: project.background.shadow
+                                * split_fade
+                                * camera3d_shadow_fade
+                                * takeover_accessory_fade,
+                            size: project
+                                .background
+                                .advanced_shadow
+                                .as_ref()
+                                .map_or(50.0, |s| s.size),
+                            opacity: project
+                                .background
+                                .advanced_shadow
+                                .as_ref()
+                                .map_or(18.0, |s| s.opacity)
+                                * split_fade
+                                * camera3d_shadow_fade
+                                * takeover_accessory_fade,
+                            blur: project
+                                .background
+                                .advanced_shadow
+                                .as_ref()
+                                .map_or(50.0, |s| s.blur),
+                        },
+                    )
+                });
+
+                frame_chrome::FrameChromeUniforms {
+                    composite,
                     style: frame.style,
                     theme: frame.theme,
                     url: frame.url,
                     title: frame.title,
                     raster_size: layout.outer_size,
                     content_height: layout.content_size.y,
+                    device,
                 }
             });
 
@@ -5687,7 +5851,11 @@ impl ProjectUniforms {
                     target_bounds: final_target_bounds,
                     target_size: final_target_size,
                     rounding_px: display_rounding_px,
-                    rounding_type: rounding_type_value(project.background.rounding_type),
+                    rounding_type: match device_screen_clip {
+                        Some((_, true)) => rounding_type_value(CornerStyle::Squircle),
+                        Some((_, false)) => rounding_type_value(CornerStyle::Rounded),
+                        None => rounding_type_value(project.background.rounding_type),
+                    },
                     mirror_x: 0.0,
                     motion_blur_vector: descriptor.movement_vector_uv,
                     motion_blur_zoom_center: descriptor.zoom_center_uv,
@@ -10533,6 +10701,11 @@ impl RendererLayers {
 
         if should_render_screen {
             self.display.render(passes.pass(content_view!(), load));
+        }
+
+        if should_render_screen && self.frame.has_overlay() {
+            self.frame
+                .render_overlay(passes.pass(content_view!(), load));
         }
 
         if should_render_cursor {

@@ -13,7 +13,7 @@
 //! height so the chrome keeps its proportions at any recording size.
 
 use crate::composite_frame::CompositeVideoFrameUniforms;
-use cap_project::{FrameStyle, FrameTheme, XY};
+use cap_project::{FrameConfiguration, FrameStyle, FrameTheme, XY};
 use std::sync::{Arc, OnceLock};
 
 /// Everything the frame layer needs to draw the chrome for one frame:
@@ -31,6 +31,26 @@ pub struct FrameChromeUniforms {
     pub raster_size: XY<f64>,
     /// Unzoomed video content height in output px (chrome proportions basis).
     pub content_height: f64,
+    /// Set for the device style, which draws in parts instead of one texture.
+    pub device: Option<DeviceChromeUniforms>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeviceChromeUniforms {
+    pub spec: &'static cap_project::DeviceSpec,
+    pub finish: &'static cap_project::DeviceFinish,
+    pub landscape: bool,
+    pub parts: Vec<DevicePartUniforms>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DevicePartUniforms {
+    pub part: crate::device_frame::DevicePart,
+    pub composite: CompositeVideoFrameUniforms,
+    /// Unzoomed size of the part in output px: the rasterization base size.
+    pub raster_size: XY<f64>,
+    /// Unzoomed output px per device unit.
+    pub px_per_unit: f64,
 }
 
 /// Content insets of a frame style, as fractions of the video content height.
@@ -63,9 +83,21 @@ const CHROME_SUPERSAMPLE: f64 = 2.0;
 /// Hard cap on either texture dimension.
 const CHROME_MAX_TEXTURE_DIM: f64 = 4096.0;
 
+/// Insets for a frame configuration. Device frames depend on the model and
+/// on which way the recording is turned.
+pub fn frame_insets(frame: Option<&FrameConfiguration>, landscape: bool) -> ChromeInsets {
+    match frame.filter(|frame| frame.is_active()) {
+        Some(frame) if frame.style == FrameStyle::Device => {
+            crate::device_frame::device_insets(frame.device.spec(), landscape)
+        }
+        Some(frame) => chrome_insets(frame.style),
+        None => ChromeInsets::default(),
+    }
+}
+
 pub fn chrome_insets(style: FrameStyle) -> ChromeInsets {
     match style {
-        FrameStyle::None => ChromeInsets::default(),
+        FrameStyle::None | FrameStyle::Device => ChromeInsets::default(),
         FrameStyle::MacOS => ChromeInsets {
             top: MACOS_BAR_FRAC,
             ..Default::default()
@@ -562,7 +594,7 @@ pub fn chrome_svg(
     content_h: f64,
 ) -> Option<String> {
     match style {
-        FrameStyle::None => None,
+        FrameStyle::None | FrameStyle::Device => None,
         FrameStyle::MacOS => Some(macos_svg(w, h, content_h * MACOS_BAR_FRAC, theme, title)),
         FrameStyle::Windows => Some(windows_svg(
             w,
@@ -609,12 +641,17 @@ pub fn rasterize_chrome(
         content_h_px,
     )?;
 
+    rasterize_svg(&svg, tex_w, tex_h)
+}
+
+/// Rasterize an SVG document to RGBA8 (non-premultiplied).
+pub fn rasterize_svg(svg: &str, tex_w: u32, tex_h: u32) -> Option<Vec<u8>> {
     let options = resvg::usvg::Options {
         fontdb: chrome_fontdb(),
         ..Default::default()
     };
 
-    let tree = match resvg::usvg::Tree::from_str(&svg, &options) {
+    let tree = match resvg::usvg::Tree::from_str(svg, &options) {
         Ok(tree) => tree,
         Err(error) => {
             tracing::warn!("Failed to parse frame chrome SVG: {error}");
