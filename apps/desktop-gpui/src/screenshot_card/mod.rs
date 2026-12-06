@@ -675,7 +675,8 @@ async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), S
 
 /// The link for the capture at `bundle`, which shows `shown` unless it has
 /// an edit: see [`share_turn`]. `None` when a newer request for the same
-/// capture took over; that one hands out the link. Every Get link of a
+/// capture took over (that one hands out the link), or when the plan has no
+/// links and the Pro dialog took over. Every Get link of a
 /// screenshot goes through here: the card's, the pin's and the editor's.
 pub(crate) async fn share_link(
     bundle: PathBuf,
@@ -695,9 +696,10 @@ pub(crate) async fn share_link(
             });
             Err(tr::editor::export::sign_in_required().to_string())
         }
+        // The Pro dialog says why; the card or editor just goes back to rest.
         Shared::Upgrade => {
             cx.update(crate::auth::offer_pro_for_links);
-            Err(tr::editor::export::upgrade_message().to_string())
+            Ok(None)
         }
         Shared::Gone | Shared::NoLink => {
             Err("The screenshot's record no longer exists.".to_string())
