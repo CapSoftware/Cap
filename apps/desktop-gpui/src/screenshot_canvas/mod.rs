@@ -10,6 +10,7 @@ mod harness;
 pub mod model;
 pub mod output;
 pub mod settings;
+pub mod stale_edit;
 #[cfg(target_os = "macos")]
 pub(crate) mod share_mac;
 pub mod turn;

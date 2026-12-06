@@ -196,6 +196,50 @@ pub fn read_png(png: &[u8]) -> ImageMeta {
     meta
 }
 
+/// `png` with a `tEXt` chunk (`keyword`, `text`) right after its IHDR,
+/// replacing one with the same keyword. Anything that is not a PNG comes back
+/// as it was.
+pub fn with_text(png: Vec<u8>, keyword: &str, text: &str) -> Vec<u8> {
+    if png.len() < PNG_HEAD || &png[12..16] != b"IHDR" {
+        return png;
+    }
+    let mut data = keyword.as_bytes().to_vec();
+    data.push(0);
+    data.extend_from_slice(text.as_bytes());
+    let mut chunk = Vec::new();
+    png_chunk(&mut chunk, b"tEXt", &data);
+    let replaced: Vec<std::ops::Range<usize>> = png_header_chunks(&png)
+        .into_iter()
+        .filter(|(kind, range)| {
+            kind == b"tEXt"
+                && png[range.clone()].split(|byte| *byte == 0).next() == Some(keyword.as_bytes())
+        })
+        .map(|(_, data)| data.start - 8..data.end + 4)
+        .collect();
+    let mut out = Vec::with_capacity(png.len() + chunk.len());
+    out.extend_from_slice(&png[..PNG_HEAD]);
+    out.extend_from_slice(&chunk);
+    let mut at = PNG_HEAD;
+    for range in replaced {
+        out.extend_from_slice(&png[at..range.start]);
+        at = range.end;
+    }
+    out.extend_from_slice(&png[at..]);
+    out
+}
+
+/// The text a PNG's `tEXt` chunk holds for `keyword`, before its image data.
+pub fn read_text(png: &[u8], keyword: &str) -> Option<String> {
+    png_header_chunks(png)
+        .into_iter()
+        .find_map(|(kind, range)| {
+            let data = &png[range];
+            let split = data.iter().position(|byte| *byte == 0)?;
+            (&kind == b"tEXt" && &data[..split] == keyword.as_bytes())
+                .then(|| String::from_utf8_lossy(&data[split + 1..]).into_owned())
+        })
+}
+
 /// Passes a PNG through to `inner`, adding `chunks` right after its IHDR, so
 /// an encoder can stream straight to a file.
 pub struct PngChunkWriter<W: Write> {
@@ -623,6 +667,27 @@ mod tests {
             u32::from_be_bytes(profile[..4].try_into().unwrap()) as usize,
             profile.len()
         );
+    }
+
+    #[test]
+    fn a_text_chunk_reads_back_survives_retagging_and_keeps_the_pixels() {
+        let plain = png(6, 3);
+        let marked = with_text(plain.clone(), "Cap render", "2");
+        assert_eq!(read_text(&marked, "Cap render").as_deref(), Some("2"));
+        assert_eq!(read_text(&plain, "Cap render"), None);
+        assert_eq!(idat(&marked), idat(&plain));
+        assert_eq!(decoded(&marked), decoded(&plain));
+        let retagged = tag_png(
+            marked.clone(),
+            &ImageMeta {
+                dpi: Some(144.),
+                colour: Colour::Srgb,
+            },
+        );
+        assert_eq!(read_text(&retagged, "Cap render").as_deref(), Some("2"));
+        let again = with_text(marked, "Cap render", "3");
+        assert_eq!(read_text(&again, "Cap render").as_deref(), Some("3"));
+        assert_eq!(again.len(), with_text(plain, "Cap render", "3").len());
     }
 
     #[test]

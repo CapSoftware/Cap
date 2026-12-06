@@ -1261,14 +1261,23 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
         .into_iter()
         .filter_map(|(bundle, png, sort_time_millis)| {
             let meta = RecordingMeta::load_for_project(&bundle).ok()?;
-            let thumbnail = crate::screenshot_canvas::output::edited_image(&bundle)
-                .unwrap_or_else(|| png.clone());
+            // An edit drawn before redactions followed the text shows no
+            // thumbnail until it is drawn again.
+            let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+                crate::screenshot_canvas::stale_edit::request(&bundle);
+                None
+            } else {
+                Some(
+                    crate::screenshot_canvas::output::edited_image(&bundle)
+                        .unwrap_or_else(|| png.clone()),
+                )
+            };
             Some(ScreenshotItem {
                 path: png,
                 pretty_name: meta.pretty_name,
                 sort_time_millis,
-                thumbnail_version: source_version(&thumbnail),
-                thumbnail: Some(thumbnail),
+                thumbnail_version: thumbnail.as_deref().and_then(source_version),
+                thumbnail,
                 bundle,
             })
         })

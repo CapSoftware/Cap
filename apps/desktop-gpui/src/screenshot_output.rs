@@ -351,6 +351,12 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
 }
 
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
+    // An edit drawn before redactions followed the text is drawn again
+    // first; if that fails, the project is rendered instead of handing it out.
+    if let Err(error) = crate::screenshot_canvas::stale_edit::refresh(bundle.clone()).await {
+        tracing::warn!(%error, "could not draw an older edit again; rendering the project");
+        return render_bundle_unedited(bundle).await;
+    }
     // The last Done edit is the capture as the user left it: what it blurs or
     // pixelates lives only in that image, so it is the source when it exists.
     if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {

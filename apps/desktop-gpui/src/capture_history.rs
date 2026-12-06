@@ -169,6 +169,12 @@ impl HistoryItem {
     /// Studio recording is a project, not a file another app can open.
     pub fn file(&self) -> Option<PathBuf> {
         match self.kind {
+            // An edit drawn before redactions followed the text: nothing
+            // until it is drawn again.
+            Kind::Screenshot if crate::screenshot_canvas::stale_edit::is_stale(&self.bundle) => {
+                crate::screenshot_canvas::stale_edit::request(&self.bundle);
+                None
+            }
             Kind::Screenshot => Some(
                 crate::screenshot_canvas::output::edited_image(&self.bundle)
                     .unwrap_or_else(|| self.path.clone()),

@@ -197,6 +197,16 @@ impl Card {
     fn content(&self) -> &Path {
         self.edited.as_deref().unwrap_or(&self.png)
     }
+
+    /// [`Card::content`] for handing to another app or window, or `None`
+    /// while an edit drawn before redactions followed the text is drawn again.
+    fn ready_content(&self) -> Option<&Path> {
+        if crate::screenshot_canvas::stale_edit::is_stale(&self.bundle) {
+            crate::screenshot_canvas::stale_edit::request(&self.bundle);
+            return None;
+        }
+        Some(self.content())
+    }
 }
 
 /// A control's tooltip with its shortcut in brackets: "Copy (⌘C)", or
@@ -870,6 +880,8 @@ struct AppShare(gpui::AsyncApp, Option<LinkOptions>);
 
 impl ShareOps for AppShare {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
+        let mut cx = self.0.clone();
+        crate::screenshot_canvas::stale_edit::ensure(bundle, &mut cx).await;
         let (bundle, shown) = (bundle.to_path_buf(), shown.to_path_buf());
         self.0
             .background_executor()
@@ -2984,12 +2996,19 @@ impl Stack {
         let bundle = card.bundle.clone();
         // Sized to the card as it is now; a bigger card size makes new ones.
         let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
-        let task = cx.background_executor().spawn(async move {
-            let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
-            write_thumbnails(&png, &dir, &drag_name, width)
-        });
         cx.spawn(async move |this, cx| {
-            let made = task.await;
+            // An edit drawn before redactions followed the text is drawn
+            // again before the thumbnails and the drag copy are made from it.
+            crate::screenshot_canvas::stale_edit::ensure(&bundle, cx).await;
+            let refreshed = png.clone();
+            let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
+                    write_thumbnails(&png, &dir, &drag_name, width)
+                })
+                .await;
             this.update(cx, |stack, cx| {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
@@ -3843,7 +3862,11 @@ impl Stack {
         let Some(card) = self.card_rect(id, placed.bounds) else {
             return;
         };
-        let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) else {
+        let Some(png) = self
+            .card(id)
+            .and_then(|card| card.ready_content())
+            .map(Path::to_path_buf)
+        else {
             return;
         };
         let side = self.prefs.side;
@@ -4121,16 +4144,21 @@ impl Stack {
     /// the capture itself.
     pub fn hand_off(&self, id: u64) -> Option<PathBuf> {
         let card = self.card(id)?;
+        let content = card.ready_content()?;
         Some(
             self.saved_file(id)
                 .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
-                .unwrap_or_else(|| card.content().to_path_buf()),
+                .unwrap_or_else(|| content.to_path_buf()),
         )
     }
 
     /// Pins the capture above other windows; the card stays.
     pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) {
+        if let Some(png) = self
+            .card(id)
+            .and_then(|card| card.ready_content())
+            .map(Path::to_path_buf)
+        {
             crate::pinned_screenshots::pin_screenshot(png, cx);
         }
     }
@@ -4250,11 +4278,12 @@ impl Stack {
             }
         }
         let card = &*card;
+        let content = card.ready_content()?.to_path_buf();
         let file = card
             .drag_file
             .clone()
             .filter(|file| file.exists())
-            .unwrap_or_else(|| card.content().to_path_buf());
+            .unwrap_or(content);
         let image = card.sharp.clone().unwrap_or_else(|| card.content().to_path_buf());
         let aspect = f64::from(card.aspect.unwrap_or(1. / settings::CARD_ASPECT).max(0.1));
         Some((file, image, (DRAG_WIDTH, (DRAG_WIDTH / aspect).round())))

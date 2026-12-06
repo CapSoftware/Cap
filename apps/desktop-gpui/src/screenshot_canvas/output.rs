@@ -88,6 +88,10 @@ pub fn edited_image(bundle: &Path) -> Option<PathBuf> {
 /// The image a card, history, pin or the editor's Get link shows for a
 /// capture: the last Done result, else the capture itself.
 pub fn display_image(bundle: &Path) -> Option<PathBuf> {
+    if super::stale_edit::is_stale(bundle) {
+        super::stale_edit::request(bundle);
+        return None;
+    }
     edited_image(bundle).or_else(|| crate::screenshot_editor::bundle_image_path(bundle))
 }
 
@@ -263,6 +267,25 @@ fn flatten_onto_white(image: &RgbaImage) -> image::RgbImage {
 pub fn file_meta(bundle: &Path) -> ImageMeta {
     let info = crate::screenshot_output::CaptureInfo::load(bundle);
     crate::screenshot_output::pixel_meta(Some(bundle), &info)
+}
+
+/// Writes `image` as the capture's edit (`edited.png`), with its resolution
+/// and profile and the marker that tells it from an edit drawn before
+/// redactions followed the text under them. Whole or not at all: a reader
+/// never sees half a file.
+pub fn write_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
+    let (width, height) = image.dimensions();
+    let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
+    let png = super::stale_edit::mark(image_meta::tag_png(png, &file_meta(bundle)));
+    let path = edited_path(bundle);
+    let part = bundle.join(".edited.png.part");
+    std::fs::write(&part, png)
+        .and_then(|()| std::fs::rename(&part, &path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&part);
+            error.to_string()
+        })?;
+    Ok(path)
 }
 
 pub fn write_image(
@@ -613,14 +636,10 @@ impl ScreenshotEditorWindow {
         self.canvas.output.writing = true;
         self.render_output_image(true, window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
-                let target = edited_path(&bundle);
                 let source = bundle.clone();
                 let written = cx
                     .background_executor()
-                    .spawn(async move {
-                        let meta = file_meta(&source);
-                        write_image(&image, SaveFormat::Png, &target, &meta).map(|()| target)
-                    })
+                    .spawn(async move { write_edit(&image, &source) })
                     .await;
                 this.update_in(cx, |this, window, cx| {
                     this.canvas.output.writing = false;

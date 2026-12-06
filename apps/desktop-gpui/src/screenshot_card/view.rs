@@ -560,7 +560,12 @@ impl CardView {
             MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
             MenuAction::ExtractText => {
                 let recognize = super::hooks(cx).extract_text;
-                let image = self.model.read(cx).card(id).map(|card| card.content().to_path_buf());
+                let image = self
+                    .model
+                    .read(cx)
+                    .card(id)
+                    .and_then(|card| card.ready_content())
+                    .map(std::path::Path::to_path_buf);
                 if let (Some(recognize), Some(image)) = (recognize, image) {
                     cx.defer(move |cx| recognize(image, cx));
                 }

@@ -1,0 +1,248 @@
+//! The edited image a capture keeps (`edited.png`) is what cards, history,
+//! pins, drags, copies, saves and links hand out. One written before
+//! redactions followed the text under them is drawn again from the project
+//! before any of those use it. Edits written from now on carry a marker.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
+
+use cap_gpui_kernels::image_meta;
+use cap_project::{AnnotationType, ProjectConfiguration};
+use gpui::App;
+
+const KEYWORD: &str = "Cap render";
+const VERSION: &str = "2";
+
+/// `png`, an edit's encoded image, with the marker.
+pub fn mark(png: Vec<u8>) -> Vec<u8> {
+    image_meta::with_text(png, KEYWORD, VERSION)
+}
+
+fn marked(edited: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(edited)
+        .and_then(|file| file.take(1 << 20).read_to_end(&mut head))
+        .is_ok()
+        && image_meta::read_text(&head, KEYWORD).as_deref() == Some(VERSION)
+}
+
+fn has_redaction(bundle: &Path) -> bool {
+    ProjectConfiguration::load(bundle).is_ok_and(|config| {
+        config.annotations.iter().any(|annotation| {
+            annotation.annotation_type == AnnotationType::Mask
+                && crate::screenshot_tools::kernel_redaction(annotation).is_some()
+        })
+    })
+}
+
+fn seen() -> &'static Mutex<HashMap<PathBuf, (SystemTime, bool)>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, (SystemTime, bool)>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+}
+
+/// The capture's edit predates the marker and covers a redaction, so handing
+/// it out would hand out a redaction drawn the old way. Remembered per edit
+/// file and modification time: history asks while it draws.
+pub fn is_stale(bundle: &Path) -> bool {
+    let edited = super::output::edited_path(bundle);
+    let Some(modified) = std::fs::metadata(&edited)
+        .and_then(|meta| meta.modified())
+        .ok()
+    else {
+        return false;
+    };
+    if let Some((at, stale)) = seen()
+        .lock()
+        .ok()
+        .and_then(|seen| seen.get(&edited).copied())
+        && at == modified
+    {
+        return stale;
+    }
+    let stale = !marked(&edited) && has_redaction(bundle);
+    if let Ok(mut seen) = seen().lock() {
+        seen.insert(edited, (modified, stale));
+    }
+    stale
+}
+
+/// Draws a stale edit again from the project and writes it in place, marked.
+/// `Ok(false)` when there was nothing to do. Runs on the Tokio runtime.
+pub async fn refresh(bundle: PathBuf) -> Result<bool, String> {
+    static BUSY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    // One redraw per capture at a time; a second asker waits for the first.
+    loop {
+        {
+            let mut busy = BUSY.lock().map_err(|error| error.to_string())?;
+            if !busy.contains(&bundle) {
+                busy.push(bundle.clone());
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let result = redraw(&bundle).await;
+    if let Ok(mut busy) = BUSY.lock() {
+        busy.retain(|other| *other != bundle);
+    }
+    result
+}
+
+async fn redraw(bundle: &Path) -> Result<bool, String> {
+    let check = bundle.to_path_buf();
+    if !tokio::task::spawn_blocking(move || is_stale(&check))
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
+    let started = Instant::now();
+    let image = crate::screenshot_output::render_bundle_unedited(bundle.to_path_buf()).await?;
+    let target = bundle.to_path_buf();
+    tokio::task::spawn_blocking(move || super::output::write_edit(&image, &target))
+        .await
+        .map_err(|error| error.to_string())??;
+    tracing::info!(
+        bundle = %bundle.display(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "older edit drawn again"
+    );
+    Ok(true)
+}
+
+/// Redraws `bundle`'s edit first if it is stale, from a task on the main
+/// thread's executor; a failure is logged and leaves the edit stale, which
+/// the hand-outs then refuse.
+pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) {
+    let check = bundle.to_path_buf();
+    if !cx
+        .background_executor()
+        .spawn(async move { is_stale(&check) })
+        .await
+    {
+        return;
+    }
+    let bundle = bundle.to_path_buf();
+    if let Ok(Err(error)) = gpui_tokio::Tokio::spawn(cx, refresh(bundle)).await {
+        tracing::warn!(%error, "could not draw an older edit again");
+    }
+}
+
+fn queue() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> {
+    static QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> = OnceLock::new();
+    &QUEUE
+}
+
+/// Asks the background worker to redraw `bundle`'s edit; for callers that
+/// cannot wait and hand out nothing meanwhile.
+pub fn request(bundle: &Path) {
+    if let Some(queue) = queue().get() {
+        let _ = queue.send(bundle.to_path_buf());
+    }
+}
+
+/// Starts the worker and queues every saved capture whose edit is stale.
+pub fn init(cx: &mut App) {
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
+    if queue().set(send.clone()).is_err() {
+        return;
+    }
+    gpui_tokio::Tokio::spawn(cx, async move {
+        let root = crate::library::screenshots_dir();
+        let found = tokio::task::spawn_blocking(move || {
+            std::fs::read_dir(&root)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|bundle| is_stale(bundle))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        if !found.is_empty() {
+            tracing::info!(count = found.len(), "older edits to draw again");
+        }
+        for bundle in found {
+            let _ = send.send(bundle);
+        }
+        while let Some(bundle) = receive.recv().await {
+            if let Err(error) = refresh(bundle.clone()).await {
+                tracing::warn!(bundle = %bundle.display(), %error, "could not draw an older edit again");
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle_with(dir: &Path, redaction: Option<cap_project::RedactStyle>, mark_it: bool) {
+        let mut config = crate::screenshot_output::capture_config();
+        if let Some(style) = redaction {
+            config.annotations.push(cap_project::Annotation {
+                id: "mask".into(),
+                annotation_type: AnnotationType::Mask,
+                x: 0.,
+                y: 0.,
+                width: 4.,
+                height: 4.,
+                stroke_color: "#000000".into(),
+                stroke_width: 0.,
+                fill_color: "transparent".into(),
+                opacity: 1.,
+                rotation: 0.,
+                text: None,
+                mask_type: Some(cap_project::MaskType::Pixelate),
+                mask_level: Some(4.),
+                points: None,
+                style: Some(cap_project::AnnotationStyle {
+                    redact_style: Some(style),
+                    ..Default::default()
+                }),
+            });
+        }
+        config.write(dir).unwrap();
+        let rgb = vec![200u8; 4 * 4 * 3];
+        let png =
+            cap_gpui_kernels::png::encode(&rgb, 4, 4, image::ExtendedColorType::Rgb8).unwrap();
+        let png = if mark_it { mark(png) } else { png };
+        std::fs::write(super::super::output::edited_path(dir), png).unwrap();
+    }
+
+    #[test]
+    fn only_an_unmarked_edit_over_a_redaction_is_stale() {
+        use cap_project::RedactStyle;
+        for (redaction, marked, stale) in [
+            (Some(RedactStyle::Pixelate), false, true),
+            (Some(RedactStyle::SmoothBlur), false, true),
+            (Some(RedactStyle::Pixelate), true, false),
+            (Some(RedactStyle::BlackOut), false, false),
+            (None, false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            bundle_with(dir.path(), redaction, marked);
+            assert_eq!(is_stale(dir.path()), stale, "{redaction:?} {marked}");
+        }
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!is_stale(empty.path()));
+    }
+
+    #[test]
+    fn a_rewritten_edit_is_checked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), false);
+        assert!(is_stale(dir.path()));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        super::super::output::write_edit(&image, dir.path()).unwrap();
+        assert!(!is_stale(dir.path()));
+    }
+}

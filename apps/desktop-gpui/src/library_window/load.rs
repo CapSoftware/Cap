@@ -245,7 +245,12 @@ pub fn scan(library: Option<Library>) -> Scan {
             shot.pretty_name.clone(),
             millis_to_utc(shot.sort_time_millis),
             ItemFacts {
-                thumbnail: shot.thumbnail.clone().or(Some(shot.path.clone())),
+                // Never the capture itself in place of an edit still being
+                // drawn again: that would show what the edit redacts.
+                thumbnail: shot.thumbnail.clone().or_else(|| {
+                    (!crate::screenshot_canvas::stale_edit::is_stale(&shot.bundle))
+                        .then(|| shot.path.clone())
+                }),
                 ..Default::default()
             },
         ));
