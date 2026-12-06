@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recorder_mode_instant">Instant Mode</string>
+    <string name="recorder_mode_instant_short">Instant</string>
+    <string name="recorder_mode_studio">Studio Mode</string>
+    <string name="recorder_mode_screenshot">Screenshot Mode</string>
+    <string name="recorder_mode_studio_short">Studio</string>
+    <string name="recorder_mode_screenshot_short">Screenshot</string>
+    <string name="recorder_microphone">Microphone</string>
+    <string name="recorder_pause">Pause recording</string>
+    <string name="recorder_resume">Resume recording</string>
+    <string name="recorder_mute_microphone">Mute microphone</string>
+    <string name="recorder_take_screenshot">Take a screenshot</string>
+    <string name="recorder_camera_preview_off">Camera preview. Tap to turn the camera off</string>
+    <string name="recorder_camera_preview_on">Camera is off. Tap to turn it on</string>
+    <string name="recorder_open_library">Open the library</string>
+    <string name="recorder_latest_cap">Latest Cap: %1$s</string>
+    <string name="recorder_instant_caption">Uploads while you record. The link is ready when you stop.</string>
+    <string name="recorder_countdown_caption">Tap the shutter to cancel.</string>
+    <string name="recorder_free_limit_caption">Recording stops automatically at 5:00.</string>
+    <string name="recorder_stopped_instant_caption">Stopped. Saving your recording.</string>
+    <string name="recorder_start">Start recording</string>
+    <string name="recorder_stop">Stop recording</string>
+    <string name="recorder_flip_to_back">Switch to back camera</string>
+    <string name="recorder_flip_to_front">Switch to front camera</string>
+    <string name="recorder_recording">Recording</string>
+    <string name="recorder_camera_unavailable">Camera unavailable</string>
+    <string name="recorder_camera_denied_title">Cap needs your camera</string>
+    <string name="recorder_camera_denied_message">Cap records the bubble in the corner. Nothing is filmed until you press the shutter.</string>
+    <string name="recorder_discard_title">Discard this recording?</string>
+    <string name="recorder_discard_message">It will be deleted and its link will stop working.</string>
+    <string name="recorder_discard">Discard</string>
+    <string name="recorder_keep">Keep recording</string>
+    <string name="recent_camera_recording">Camera recording</string>
+    <string name="recent_uploading">Uploading %1$d%%</string>
+    <string name="recent_uploading_copied">Uploading %1$d%% · Link copied</string>
+    <string name="recent_ready">Ready to share</string>
+    <string name="recent_ready_copied">Ready · Link copied</string>
+    <string name="recent_copy_link">Copy link</string>
+    <string name="recent_link_copied">Link copied</string>
+    <string name="recent_dismiss">Dismiss</string>
+    <string name="recent_open">open the recording</string>
+</resources>
