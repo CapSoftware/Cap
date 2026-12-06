@@ -4942,7 +4942,6 @@ extract_text = "Copy Text"
 open = "Change"
 at_least_one = "Pick at least one."
 copy = "Copy to clipboard"
-description = "Decide what should happen after taking a screenshot."
 open_editor = "Open the editor"
 pin = "Pin it"
 save = "Save"
@@ -5167,6 +5166,7 @@ keep_one_week = "1 week"
 keep_one_month = "1 month"
 other_title = "Other"
 reset_warnings = "Show every “Don't ask again” question again"
+reset_warnings_done = { text = "Done", context = "Shown with a check beside the reset button for two seconds after the questions are back." }
 
 [scrolling_capture]
 menu = "Scrolling Screenshot"
