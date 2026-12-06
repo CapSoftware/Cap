@@ -48,23 +48,18 @@ fn height(organizations: usize) -> f32 {
     base + GAP + 16. + 4. + ROW * rows as f32
 }
 
-/// Where the panel goes: above `near` when there is room, else below it,
-/// lined up with its side nearer the middle of `work_area`.
+/// Beside `near` on the side towards the middle of `work_area`, level with
+/// its middle, so it covers neither the card nor the notes above and below it.
 fn place(near: Bounds<Pixels>, work_area: Bounds<Pixels>, size: (f32, f32)) -> Bounds<Pixels> {
     let (width, height) = (px(size.0), px(size.1));
     let gap = px(GAP);
     let centre = work_area.origin.x + work_area.size.width / 2.;
     let x = if near.origin.x + near.size.width / 2. > centre {
-        near.origin.x + near.size.width - width
+        near.origin.x - gap - width
     } else {
-        near.origin.x
+        near.origin.x + near.size.width + gap
     };
-    let above = near.origin.y - gap - height;
-    let y = if above >= work_area.origin.y {
-        above
-    } else {
-        near.origin.y + near.size.height + gap
-    };
+    let y = near.origin.y + (near.size.height - height) / 2.;
     let max_x = work_area.origin.x + work_area.size.width - width;
     let max_y = work_area.origin.y + work_area.size.height - height;
     Bounds::new(
@@ -351,17 +346,17 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_sits_above_the_card_on_its_inner_side_and_stays_on_screen() {
+    fn the_panel_sits_beside_the_card_towards_the_middle_and_stays_on_screen() {
         let work = bounds(0., 25., 1920., 1055.);
         let right_card = bounds(1680., 880., 230., 190.);
         let placed = place(right_card, work, (WIDTH, 160.));
-        assert_eq!(placed.origin.x, px(1680. + 230. - WIDTH));
-        assert_eq!(placed.origin.y, px(880. - GAP - 160.));
+        assert_eq!(placed.origin.x, px(1680. - GAP - WIDTH));
+        assert_eq!(placed.origin.y, px(880. + 15.));
 
-        let left_card = bounds(10., 60., 230., 190.);
-        let placed = place(left_card, work, (WIDTH, 160.));
-        assert_eq!(placed.origin.x, px(10.));
-        assert_eq!(placed.origin.y, px(60. + 190. + GAP));
+        let left_card = bounds(10., 900., 230., 190.);
+        let placed = place(left_card, work, (WIDTH, 260.));
+        assert_eq!(placed.origin.x, px(10. + 230. + GAP));
+        assert_eq!(placed.origin.y, px(1080. - 260.));
     }
 
     #[test]
