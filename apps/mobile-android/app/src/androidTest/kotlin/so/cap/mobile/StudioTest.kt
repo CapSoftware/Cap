@@ -534,7 +534,7 @@ class StudioTest {
     fun aNewRecordingIsAnalysedForZoomsWhenTheEditorOpens() {
         record()
         compose.onNode(hasTestTag("studio-tool-zoom")).performClick()
-        val suggested = hasContentDescription(app.getString(R.string.zoom_keep_switch, ""), true)
+        val suggested = hasContentDescription(app.getString(R.string.zoom_use_switch, ""), true)
         val none = hasText(app.getString(R.string.zoom_none_found))
         val failed = app.getString(R.string.zoom_analysis_failed)
         compose.waitUntil(SAVE_MILLIS) {
