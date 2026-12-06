@@ -76,6 +76,10 @@ pub enum ScreenCaptureTarget {
     },
     CameraOnly,
     AudioOnly,
+    /// A phone or tablet attached over USB; `id` comes from the device list.
+    Device {
+        id: String,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -94,7 +98,8 @@ impl LinuxCaptureSource {
             ScreenCaptureTarget::Area { .. } => Self::Area,
             ScreenCaptureTarget::Display { .. }
             | ScreenCaptureTarget::CameraOnly
-            | ScreenCaptureTarget::AudioOnly => Self::Display,
+            | ScreenCaptureTarget::AudioOnly
+            | ScreenCaptureTarget::Device { .. } => Self::Display,
         }
     }
 }
@@ -104,12 +109,28 @@ impl ScreenCaptureTarget {
         matches!(self, Self::AudioOnly)
     }
 
+    pub fn device_id(&self) -> Option<&str> {
+        match self {
+            Self::Device { id } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The recording's picture comes from something other than this
+    /// computer's screen, so there is no cursor, display or window to track.
+    pub fn is_offscreen(&self) -> bool {
+        matches!(
+            self,
+            Self::CameraOnly | Self::AudioOnly | Self::Device { .. }
+        )
+    }
+
     pub fn display(&self) -> Option<Display> {
         match self {
             Self::Display { id } => Display::from_id(id),
             Self::Window { id } => Window::from_id(id).and_then(|w| w.display()),
             Self::Area { screen, .. } => Display::from_id(screen),
-            Self::CameraOnly | Self::AudioOnly => None,
+            Self::CameraOnly | Self::AudioOnly | Self::Device { .. } => None,
         }
     }
 
@@ -244,7 +265,7 @@ impl ScreenCaptureTarget {
                     return Some(CursorCropBounds::new_linux(bounds));
                 }
             }
-            Self::CameraOnly | Self::AudioOnly => None,
+            Self::CameraOnly | Self::AudioOnly | Self::Device { .. } => None,
         }
     }
 
@@ -278,7 +299,7 @@ impl ScreenCaptureTarget {
                     )
                 }
             }
-            Self::CameraOnly | Self::AudioOnly => None,
+            Self::CameraOnly | Self::AudioOnly | Self::Device { .. } => None,
         }
     }
 
@@ -289,6 +310,7 @@ impl ScreenCaptureTarget {
             Self::Area { screen, .. } => Display::from_id(screen).and_then(|d| d.name()),
             Self::CameraOnly => Some("Camera".to_string()),
             Self::AudioOnly => Some("Audio".to_string()),
+            Self::Device { .. } => Some("Device".to_string()),
         }
     }
 
@@ -299,6 +321,7 @@ impl ScreenCaptureTarget {
             ScreenCaptureTarget::Area { .. } => "Area",
             ScreenCaptureTarget::CameraOnly => "Camera",
             ScreenCaptureTarget::AudioOnly => "Audio",
+            ScreenCaptureTarget::Device { .. } => "Device",
         }
     }
 }

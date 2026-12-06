@@ -1,0 +1,982 @@
+//! A connected phone or tablet as a recording source.
+//!
+//! One feed lives for the whole recording; each Studio segment attaches its
+//! own queues and detaches when it ends, so pausing never restarts the
+//! device. Video and audio from the device carry the device's own clock, and
+//! both are mapped onto the host timeline through one [`DeviceClock`] so they
+//! stay aligned with each other and with the microphone.
+
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, anyhow, bail};
+use cap_device_capture::{
+    DeviceClock, DeviceDescriptor, DevicePlatform, android,
+    pcm::{PcmFormat, StereoF32},
+};
+use cap_media_info::{AudioInfo, VideoInfo};
+use cap_timestamp::Timestamp;
+use ffmpeg::format::Pixel;
+use futures::channel::mpsc;
+use tracing::{debug, info, warn};
+
+use crate::output_pipeline::{
+    AudioFrame, AudioSource, PipelineBuildScope, SetupCtx, VideoFrame, VideoSource,
+    spawn_capture_task,
+};
+use futures::{FutureExt, SinkExt, StreamExt, future::BoxFuture};
+
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(12);
+const KEYFRAME_WATCHDOG: Duration = Duration::from_secs(3);
+const KEYFRAME_GRACE: Duration = Duration::from_millis(400);
+const KEYFRAME_REQUEST_GAP: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct KeyframeState {
+    last_keyframe: Option<Instant>,
+    wanted_since: Option<Instant>,
+    last_request: Option<Instant>,
+}
+
+impl KeyframeState {
+    fn should_request(&self, now: Instant) -> bool {
+        if self
+            .last_request
+            .is_some_and(|at| now.saturating_duration_since(at) < KEYFRAME_REQUEST_GAP)
+        {
+            return false;
+        }
+        let stale = self
+            .last_keyframe
+            .is_none_or(|at| now.saturating_duration_since(at) > KEYFRAME_WATCHDOG);
+        let overdue = self
+            .wanted_since
+            .is_some_and(|at| now.saturating_duration_since(at) > KEYFRAME_GRACE);
+        stale || overdue
+    }
+}
+pub const DEVICE_AUDIO_RATE: u32 = 48_000;
+pub const DEVICE_FPS: u32 = 60;
+
+/// One H.264 access unit from a device encoder, in Annex B form.
+#[derive(Clone)]
+pub struct EncodedVideoPacket {
+    pub data: Arc<Vec<u8>>,
+    pub keyframe: bool,
+    pub timestamp: Timestamp,
+    /// A copy the pipeline made to hold a still picture until Stop. Encoded
+    /// data cannot be shown twice, so the muxer uses it only to stretch the
+    /// previous packet's duration.
+    pub tail: bool,
+}
+
+impl VideoFrame for EncodedVideoPacket {
+    fn timestamp(&self) -> Timestamp {
+        self.timestamp
+    }
+
+    fn duplicate(&self) -> Option<Self> {
+        Some(Self {
+            tail: true,
+            ..self.clone()
+        })
+    }
+}
+
+const GOP_MAX_BYTES: usize = 48 * 1024 * 1024;
+const GOP_MAX_PACKETS: usize = 900;
+
+/// The device's current group of pictures: the last keyframe and everything
+/// after it. A segment that starts mid-group gets it replayed, stamped at its
+/// first instant, so the decoder rebuilds the current picture at once instead
+/// of the segment waiting for the device's next keyframe.
+#[derive(Default)]
+struct GopBuffer {
+    packets: Vec<EncodedVideoPacket>,
+    bytes: usize,
+}
+
+impl GopBuffer {
+    /// Returns true when the group outgrew the buffer and was dropped, so a
+    /// fresh keyframe is needed before a new segment can start cleanly.
+    fn push(&mut self, packet: EncodedVideoPacket) -> bool {
+        if packet.keyframe {
+            self.packets.clear();
+            self.bytes = 0;
+        } else if self.packets.is_empty() {
+            return false;
+        }
+        if self.packets.len() >= GOP_MAX_PACKETS || self.bytes + packet.data.len() > GOP_MAX_BYTES {
+            self.packets.clear();
+            self.bytes = 0;
+            return true;
+        }
+        self.bytes += packet.data.len();
+        self.packets.push(packet);
+        false
+    }
+
+    fn replay_at(&self, at: Timestamp) -> Vec<EncodedVideoPacket> {
+        self.packets
+            .iter()
+            .map(|packet| EncodedVideoPacket {
+                data: packet.data.clone(),
+                keyframe: packet.keyframe,
+                timestamp: at,
+                tail: false,
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceVideoKind {
+    /// Decoded pixel buffers that Cap encodes (iPhone and iPad on macOS).
+    Native,
+    /// The device's own H.264 stream, written to disk as is.
+    H264,
+}
+
+#[derive(Default)]
+struct Sinks {
+    #[cfg(target_os = "macos")]
+    native: Option<flume::Sender<crate::output_pipeline::DeviceNativeFrame>>,
+    packets: Option<flume::Sender<EncodedVideoPacket>>,
+    awaiting_keyframe: bool,
+    attached_at: Option<Instant>,
+    start_gate: Option<crate::RecordingStartGate>,
+    audio: Option<mpsc::Sender<AudioFrame>>,
+}
+
+struct Shared {
+    sinks: Mutex<Sinks>,
+    clock: Mutex<DeviceClock>,
+    h264_config: Mutex<Option<Vec<u8>>>,
+    size: Mutex<Option<(u32, u32)>>,
+    keyframes: Mutex<KeyframeState>,
+    stopped: AtomicBool,
+    disconnected: AtomicBool,
+    video_frames: AtomicU64,
+    video_dropped: AtomicU64,
+    audio_frames: AtomicU64,
+    audio_dropped: AtomicU64,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            sinks: Mutex::new(Sinks::default()),
+            clock: Mutex::new(DeviceClock::new(Instant::now(), Duration::ZERO)),
+            h264_config: Mutex::new(None),
+            size: Mutex::new(None),
+            keyframes: Mutex::new(KeyframeState::default()),
+            stopped: AtomicBool::new(false),
+            disconnected: AtomicBool::new(false),
+            video_frames: AtomicU64::new(0),
+            video_dropped: AtomicU64::new(0),
+            audio_frames: AtomicU64::new(0),
+            audio_dropped: AtomicU64::new(0),
+        }
+    }
+
+    fn want_keyframe(&self) {
+        let mut keyframes = self.keyframes();
+        if keyframes.wanted_since.is_none() {
+            keyframes.wanted_since = Some(Instant::now());
+        }
+    }
+
+    fn keyframes(&self) -> std::sync::MutexGuard<'_, KeyframeState> {
+        self.keyframes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn sinks(&self) -> std::sync::MutexGuard<'_, Sinks> {
+        self.sinks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn send_audio(&self, audio: StereoF32, timestamp: Timestamp) {
+        if audio.frames() == 0 {
+            return;
+        }
+        let mut sinks = self.sinks();
+        let Some(tx) = sinks.audio.as_mut() else {
+            return;
+        };
+        let frame = stereo_frame(&audio);
+        match tx.try_send(AudioFrame::new(frame, timestamp)) {
+            Ok(()) => {
+                self.audio_frames.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(err) if err.is_disconnected() => sinks.audio = None,
+            Err(_) => {
+                self.audio_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+fn stereo_frame(audio: &StereoF32) -> ffmpeg::frame::Audio {
+    let mut frame = ffmpeg::frame::Audio::new(
+        ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+        audio.frames(),
+        ffmpeg::ChannelLayout::STEREO,
+    );
+    frame.set_rate(audio.sample_rate);
+    for (plane, samples) in [&audio.left, &audio.right].into_iter().enumerate() {
+        for (dst, sample) in frame.data_mut(plane).chunks_exact_mut(4).zip(samples) {
+            dst.copy_from_slice(&sample.to_ne_bytes());
+        }
+    }
+    frame
+}
+
+enum Backend {
+    #[cfg(target_os = "macos")]
+    Ios(cap_device_capture::ios::IosCaptureSession),
+    Android(android::AndroidSession),
+}
+
+pub struct DeviceFeed {
+    descriptor: DeviceDescriptor,
+    kind: DeviceVideoKind,
+    has_audio: bool,
+    shared: Arc<Shared>,
+    backend: Mutex<Option<Backend>>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for DeviceFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceFeed")
+            .field("id", &self.descriptor.id)
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+pub struct DeviceFeedOptions {
+    pub capture_audio: bool,
+    pub max_fps: u32,
+}
+
+impl DeviceFeed {
+    /// Starts capturing the device and waits for its first picture, so the
+    /// recording knows the size before any track is set up.
+    pub async fn open(id: &str, options: DeviceFeedOptions) -> anyhow::Result<Arc<Self>> {
+        let (platform, native_id) =
+            DeviceDescriptor::parse_id(id).ok_or_else(|| anyhow!("Not a device id: {id}"))?;
+        let native_id = native_id.to_string();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let descriptor = cap_device_capture::list_devices()
+                .into_iter()
+                .find(|d| d.id == id)
+                .ok_or_else(|| anyhow!("The device is not connected"))?;
+            if !descriptor.status.is_ready() {
+                bail!(
+                    "The device is not ready to record ({:?})",
+                    descriptor.status
+                );
+            }
+            match platform {
+                DevicePlatform::Android => Self::open_android(descriptor, &native_id, options),
+                DevicePlatform::Ios => Self::open_ios(descriptor, &native_id, options),
+            }
+        })
+        .await
+        .context("device open task")?
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_ios(
+        descriptor: DeviceDescriptor,
+        native_id: &str,
+        options: DeviceFeedOptions,
+    ) -> anyhow::Result<Arc<Self>> {
+        use cap_device_capture::ios;
+        use cap_timestamp::MachAbsoluteTimestamp;
+
+        let unique_id = ios::capture_unique_id(native_id)
+            .ok_or_else(|| anyhow!("The device's screen is not available yet"))?;
+        let shared = Arc::new(Shared::new());
+
+        let video_shared = shared.clone();
+        let host_timestamp = |host_time: Option<u64>| -> Timestamp {
+            let now = cidre::mach::abs_time();
+            match host_time {
+                Some(t) if t <= now && now - t < 2_000_000_000 => {
+                    Timestamp::MachAbsoluteTime(MachAbsoluteTimestamp::new(t))
+                }
+                _ => Timestamp::MachAbsoluteTime(MachAbsoluteTimestamp::new(now)),
+            }
+        };
+        let on_video = move |sample: ios::VideoSample| {
+            if video_shared.stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            *video_shared.size.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((sample.width, sample.height));
+            let timestamp = host_timestamp(sample.host_time);
+            let mut sinks = video_shared.sinks();
+            let Some(tx) = sinks.native.as_ref() else {
+                return;
+            };
+            let frame =
+                crate::output_pipeline::DeviceNativeFrame(crate::output_pipeline::NativeCameraFrame {
+                    sample_buf: sample.sample_buf,
+                    timestamp,
+                });
+            match tx.try_send(frame) {
+                Ok(()) => {
+                    video_shared.video_frames.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(flume::TrySendError::Disconnected(_)) => sinks.native = None,
+                Err(flume::TrySendError::Full(_)) => {
+                    video_shared.video_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        };
+
+        let on_audio: Option<Box<dyn FnMut(ios::AudioSample) + Send>> =
+            options.capture_audio.then(|| {
+                let audio_shared = shared.clone();
+                Box::new(move |sample: ios::AudioSample| {
+                    if audio_shared.stopped.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let timestamp = host_timestamp(sample.host_time);
+                    audio_shared.send_audio(sample.audio, timestamp);
+                }) as Box<dyn FnMut(ios::AudioSample) + Send>
+            });
+
+        let session = ios::IosCaptureSession::start(&unique_id, on_video, on_audio)
+            .map_err(|e| anyhow!("{e}"))?;
+
+        let feed = Arc::new(Self {
+            descriptor,
+            kind: DeviceVideoKind::Native,
+            has_audio: options.capture_audio,
+            shared,
+            backend: Mutex::new(Some(Backend::Ios(session))),
+            threads: Mutex::new(Vec::new()),
+        });
+        feed.wait_for_size()?;
+        Ok(feed)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open_ios(
+        _descriptor: DeviceDescriptor,
+        _native_id: &str,
+        _options: DeviceFeedOptions,
+    ) -> anyhow::Result<Arc<Self>> {
+        bail!("Recording an iPhone or iPad needs a Mac")
+    }
+
+    fn open_android(
+        descriptor: DeviceDescriptor,
+        serial: &str,
+        options: DeviceFeedOptions,
+    ) -> anyhow::Result<Arc<Self>> {
+        let mut session = android::start_session(
+            serial,
+            android::SessionOptions {
+                max_size: 0,
+                max_fps: options.max_fps.clamp(15, 60),
+                video_bit_rate: 16_000_000,
+                audio: options.capture_audio,
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        let video_rx = session
+            .video
+            .take()
+            .ok_or_else(|| anyhow!("Device video stream missing"))?;
+        let audio_rx = session.audio.take();
+        let has_audio = audio_rx.is_some();
+        let shared = Arc::new(Shared::new());
+
+        let mut threads = Vec::new();
+        let video_shared = shared.clone();
+        threads.push(
+            std::thread::Builder::new()
+                .name("cap-device-video".into())
+                .spawn(move || android_video_loop(video_rx, video_shared))
+                .context("device video thread")?,
+        );
+        if let Some(audio_rx) = audio_rx {
+            let audio_shared = shared.clone();
+            threads.push(
+                std::thread::Builder::new()
+                    .name("cap-device-audio".into())
+                    .spawn(move || android_audio_loop(audio_rx, audio_shared))
+                    .context("device audio thread")?,
+            );
+        }
+
+        let feed = Arc::new(Self {
+            descriptor,
+            kind: DeviceVideoKind::H264,
+            has_audio,
+            shared,
+            backend: Mutex::new(Some(Backend::Android(session))),
+            threads: Mutex::new(threads),
+        });
+        feed.wait_for_size()?;
+        let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+        while feed.h264_config().is_none() {
+            if Instant::now() > deadline || feed.shared.disconnected.load(Ordering::Relaxed) {
+                bail!("The device did not start sending video");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let watchdog = Arc::downgrade(&feed);
+        let spawned = std::thread::Builder::new()
+            .name("cap-device-keyframes".into())
+            .spawn(move || keyframe_watchdog(watchdog));
+        if let Err(err) = spawned {
+            warn!(%err, "device keyframe watchdog did not start");
+        }
+        Ok(feed)
+    }
+
+    fn wait_for_size(&self) -> anyhow::Result<()> {
+        let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+        loop {
+            if self.size().is_some() {
+                return Ok(());
+            }
+            if Instant::now() > deadline || self.shared.disconnected.load(Ordering::Relaxed) {
+                self.stop();
+                bail!("The device did not send a picture. Unlock it and try again.");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn descriptor(&self) -> &DeviceDescriptor {
+        &self.descriptor
+    }
+
+    /// What gets saved with the recording so the editor can frame it.
+    pub fn recorded_device(&self) -> cap_project::RecordedDevice {
+        let d = &self.descriptor;
+        cap_project::RecordedDevice {
+            platform: match d.platform {
+                DevicePlatform::Ios => "ios".to_string(),
+                DevicePlatform::Android => "android".to_string(),
+            },
+            name: d.name.clone(),
+            manufacturer: d.manufacturer.clone(),
+            model: d.model.clone(),
+            product_type: d.product_type.clone(),
+            screen_size: d.screen_size.or_else(|| self.size()),
+            tablet: d
+                .product_type
+                .as_deref()
+                .is_some_and(|t| t.starts_with("iPad"))
+                || d.model.as_deref().is_some_and(|m| m == "iPad"),
+        }
+    }
+
+    pub fn kind(&self) -> DeviceVideoKind {
+        self.kind
+    }
+
+    pub fn has_audio(&self) -> bool {
+        self.has_audio
+    }
+
+    pub fn size(&self) -> Option<(u32, u32)> {
+        *self.shared.size.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn h264_config(&self) -> Option<Vec<u8>> {
+        self.shared
+            .h264_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.shared.disconnected.load(Ordering::Relaxed)
+    }
+
+    pub fn video_info(&self) -> VideoInfo {
+        let (width, height) = self.size().unwrap_or((1080, 1920));
+        let pixel = match self.kind {
+            DeviceVideoKind::Native => Pixel::NV12,
+            DeviceVideoKind::H264 => Pixel::YUV420P,
+        };
+        VideoInfo::from_raw_ffmpeg(pixel, width, height, DEVICE_FPS)
+    }
+
+    pub fn audio_info(&self) -> AudioInfo {
+        AudioInfo::new_raw(
+            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+            DEVICE_AUDIO_RATE,
+            2,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn attach_native(&self) -> flume::Receiver<crate::output_pipeline::DeviceNativeFrame> {
+        let (tx, rx) = flume::bounded(120);
+        self.shared.sinks().native = Some(tx);
+        rx
+    }
+
+    /// A queue of the device's encoded video that starts at a keyframe. With
+    /// a start gate the device is asked for a fresh keyframe the moment the
+    /// gate opens, since everything before it is discarded.
+    pub fn attach_packets(
+        &self,
+        start_gate: Option<crate::RecordingStartGate>,
+    ) -> flume::Receiver<EncodedVideoPacket> {
+        let (tx, rx) = flume::bounded(240);
+        let gated = start_gate.as_ref().is_some_and(|gate| !gate.is_armed());
+        {
+            let mut sinks = self.shared.sinks();
+            sinks.packets = Some(tx);
+            sinks.awaiting_keyframe = true;
+            sinks.attached_at = Some(Instant::now());
+            sinks.start_gate = start_gate.filter(|_| gated);
+        }
+        rx
+    }
+
+    pub fn attach_audio(&self) -> mpsc::Receiver<AudioFrame> {
+        let (tx, rx) = mpsc::channel(256);
+        self.shared.sinks().audio = Some(tx);
+        rx
+    }
+
+    pub fn detach(&self) {
+        self.detach_video();
+        self.detach_audio();
+    }
+
+    pub fn detach_video(&self) {
+        let mut sinks = self.shared.sinks();
+        #[cfg(target_os = "macos")]
+        {
+            sinks.native = None;
+        }
+        sinks.packets = None;
+        sinks.start_gate = None;
+    }
+
+    pub fn detach_audio(&self) {
+        self.shared.sinks().audio = None;
+    }
+
+    fn request_keyframe(&self) {
+        debug!("requesting a device keyframe");
+        {
+            let mut keyframes = self.shared.keyframes();
+            keyframes.last_request = Some(Instant::now());
+        }
+        if let Some(Backend::Android(session)) = self
+            .backend
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            && let Err(err) = session.request_keyframe()
+        {
+            debug!(%err, "device keyframe request failed");
+        }
+    }
+
+    pub fn stop(&self) {
+        if self.shared.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.detach();
+        let backend = self
+            .backend
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match backend {
+            #[cfg(target_os = "macos")]
+            Some(Backend::Ios(session)) => session.stop(),
+            Some(Backend::Android(session)) => session.stop(),
+            None => {}
+        }
+        for handle in self
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
+            if handle.join().is_err() {
+                warn!("device capture thread panicked");
+            }
+        }
+        info!(
+            device = %self.descriptor.id,
+            video_frames = self.shared.video_frames.load(Ordering::Relaxed),
+            video_dropped = self.shared.video_dropped.load(Ordering::Relaxed),
+            audio_frames = self.shared.audio_frames.load(Ordering::Relaxed),
+            audio_dropped = self.shared.audio_dropped.load(Ordering::Relaxed),
+            "device capture stopped"
+        );
+    }
+}
+
+impl Drop for DeviceFeed {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub struct DeviceVideoSourceConfig<T> {
+    pub feed: Arc<DeviceFeed>,
+    pub info: VideoInfo,
+    pub rx: flume::Receiver<T>,
+    pub stop_mark: StopMark,
+}
+
+/// When a segment's device video was told to stop. The muxer holds the last
+/// picture until then, since a still phone screen sends no frames.
+pub type StopMark = Arc<std::sync::OnceLock<cap_timestamp::Timestamps>>;
+
+/// A segment's video from a device feed. Stopping it detaches the segment
+/// from the feed, so the track ends where the segment does instead of
+/// draining frames the device keeps sending.
+pub struct DeviceVideoSource<T> {
+    feed: Arc<DeviceFeed>,
+    info: VideoInfo,
+    stop_mark: StopMark,
+    _frame: std::marker::PhantomData<T>,
+}
+
+impl<T: VideoFrame> VideoSource for DeviceVideoSource<T> {
+    type Config = DeviceVideoSourceConfig<T>;
+    type Frame = T;
+
+    async fn setup(
+        config: Self::Config,
+        mut video_tx: mpsc::Sender<Self::Frame>,
+        _: &mut SetupCtx,
+    ) -> anyhow::Result<Self> {
+        let cancellation = PipelineBuildScope::current().map(|scope| scope.cancellation());
+        let rx = config.rx;
+        spawn_capture_task(async move {
+            let forward = async move {
+                while let Ok(frame) = rx.recv_async().await {
+                    if video_tx.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            match cancellation {
+                Some(cancellation) => {
+                    tokio::select! {
+                        _ = cancellation.cancelled() => {}
+                        _ = forward => {}
+                    }
+                }
+                None => forward.await,
+            }
+        });
+        Ok(Self {
+            feed: config.feed,
+            info: config.info,
+            stop_mark: config.stop_mark,
+            _frame: std::marker::PhantomData,
+        })
+    }
+
+    fn video_info(&self) -> VideoInfo {
+        self.info
+    }
+
+    fn stop(&mut self) -> BoxFuture<'_, anyhow::Result<()>> {
+        let _ = self.stop_mark.set(cap_timestamp::Timestamps::now());
+        self.feed.detach_video();
+        futures::future::ready(Ok(())).boxed()
+    }
+}
+
+pub struct DeviceAudioSourceConfig {
+    pub feed: Arc<DeviceFeed>,
+    pub rx: mpsc::Receiver<AudioFrame>,
+}
+
+pub struct DeviceAudioSource {
+    feed: Arc<DeviceFeed>,
+    info: AudioInfo,
+}
+
+impl AudioSource for DeviceAudioSource {
+    type Config = DeviceAudioSourceConfig;
+
+    fn setup(
+        config: Self::Config,
+        mut tx: mpsc::Sender<AudioFrame>,
+        _: &mut SetupCtx,
+    ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send + 'static {
+        let cancellation = PipelineBuildScope::current().map(|scope| scope.cancellation());
+        let mut rx = config.rx;
+        spawn_capture_task(async move {
+            let forward = async move {
+                while let Some(frame) = rx.next().await {
+                    if tx.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            match cancellation {
+                Some(cancellation) => {
+                    tokio::select! {
+                        _ = cancellation.cancelled() => {}
+                        _ = forward => {}
+                    }
+                }
+                None => forward.await,
+            }
+        });
+        let info = config.feed.audio_info();
+        let feed = config.feed;
+        async move { Ok(Self { feed, info }) }
+    }
+
+    fn audio_info(&self) -> AudioInfo {
+        self.info
+    }
+
+    fn stop(&mut self) -> impl std::future::Future<Output = anyhow::Result<()>> + Send {
+        self.feed.detach_audio();
+        async { Ok(()) }
+    }
+}
+
+fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared: Arc<Shared>) {
+    let mut config: Option<Vec<u8>> = None;
+    let mut gop = GopBuffer::default();
+    for event in rx {
+        if shared.stopped.load(Ordering::Relaxed) {
+            break;
+        }
+        match event {
+            android::VideoEvent::Session { width, height } => {
+                *shared.size.lock().unwrap_or_else(|e| e.into_inner()) = Some((width, height));
+            }
+            android::VideoEvent::Config { data } => {
+                *shared.h264_config.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.clone());
+                config = Some(data);
+            }
+            android::VideoEvent::Packet {
+                data,
+                pts_us,
+                keyframe,
+                arrival,
+            } => {
+                let mapped = shared
+                    .clock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .observe_and_map(pts_us, arrival);
+                if keyframe {
+                    let mut keyframes = shared.keyframes();
+                    keyframes.last_keyframe = Some(Instant::now());
+                    keyframes.wanted_since = None;
+                }
+                let data = if keyframe {
+                    match config.as_ref() {
+                        Some(config) if !data.starts_with(config) => {
+                            let mut with_config = Vec::with_capacity(config.len() + data.len());
+                            with_config.extend_from_slice(config);
+                            with_config.extend_from_slice(&data);
+                            with_config
+                        }
+                        _ => data,
+                    }
+                } else {
+                    data
+                };
+                let packet = EncodedVideoPacket {
+                    data: Arc::new(data),
+                    keyframe,
+                    timestamp: Timestamp::Instant(mapped),
+                    tail: false,
+                };
+                if gop.push(packet.clone()) {
+                    shared.want_keyframe();
+                }
+
+                let mut sinks = shared.sinks();
+                if sinks.packets.is_none() {
+                    continue;
+                }
+                if let Some(gate) = sinks.start_gate.as_ref() {
+                    if !gate.is_armed() {
+                        continue;
+                    }
+                    sinks.start_gate = None;
+                    sinks.awaiting_keyframe = true;
+                }
+                let batch = if sinks.awaiting_keyframe {
+                    let replay = gop.replay_at(packet.timestamp);
+                    if replay.is_empty() {
+                        shared.want_keyframe();
+                        continue;
+                    }
+                    sinks.awaiting_keyframe = false;
+                    debug!(
+                        replayed = replay.len(),
+                        waited_ms = sinks.attached_at.map(|at| at.elapsed().as_millis() as u64),
+                        "device video starts from the buffered picture"
+                    );
+                    replay
+                } else {
+                    vec![packet]
+                };
+                let Some(tx) = sinks.packets.clone() else {
+                    continue;
+                };
+                for packet in batch {
+                    match tx.try_send(packet) {
+                        Ok(()) => {
+                            shared.video_frames.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(flume::TrySendError::Disconnected(_)) => {
+                            sinks.packets = None;
+                            break;
+                        }
+                        Err(flume::TrySendError::Full(_)) => {
+                            shared.video_dropped.fetch_add(1, Ordering::Relaxed);
+                            sinks.awaiting_keyframe = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    shared.disconnected.store(true, Ordering::Release);
+    debug!("device video stream ended");
+}
+
+fn android_audio_loop(rx: std::sync::mpsc::Receiver<android::AudioPacket>, shared: Arc<Shared>) {
+    let format = PcmFormat::S16LE_STEREO_48K;
+    for packet in rx {
+        if shared.stopped.load(Ordering::Relaxed) {
+            break;
+        }
+        let mapped = shared
+            .clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe_and_map(packet.pts_us, packet.arrival);
+        if let Some(audio) = cap_device_capture::pcm::to_stereo_f32(&format, &[&packet.data]) {
+            shared.send_audio(audio, Timestamp::Instant(mapped));
+        }
+    }
+}
+
+fn keyframe_watchdog(feed: std::sync::Weak<DeviceFeed>) {
+    loop {
+        std::thread::sleep(Duration::from_millis(40));
+        let Some(feed) = feed.upgrade() else {
+            return;
+        };
+        if feed.shared.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        let attached = feed.shared.sinks().packets.is_some();
+        if attached && feed.shared.keyframes().should_request(Instant::now()) {
+            feed.request_keyframe();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyframe_requests_are_rare() {
+        let now = Instant::now();
+        let mut state = KeyframeState {
+            last_keyframe: Some(now),
+            ..Default::default()
+        };
+        assert!(!state.should_request(now + Duration::from_millis(900)));
+        assert!(state.should_request(now + Duration::from_millis(3100)));
+
+        state.wanted_since = Some(now);
+        assert!(!state.should_request(now + Duration::from_millis(300)));
+        assert!(state.should_request(now + Duration::from_millis(500)));
+
+        state.last_request = Some(now + Duration::from_millis(500));
+        assert!(!state.should_request(now + Duration::from_millis(1200)));
+        assert!(state.should_request(now + Duration::from_millis(1600)));
+    }
+
+    fn packet(keyframe: bool, size: usize) -> EncodedVideoPacket {
+        EncodedVideoPacket {
+            data: Arc::new(vec![0; size]),
+            keyframe,
+            timestamp: Timestamp::Instant(Instant::now()),
+            tail: false,
+        }
+    }
+
+    #[test]
+    fn gop_replays_from_the_last_keyframe() {
+        let mut gop = GopBuffer::default();
+        assert!(!gop.push(packet(false, 10)));
+        assert!(gop.replay_at(Timestamp::Instant(Instant::now())).is_empty());
+        gop.push(packet(true, 10));
+        gop.push(packet(false, 10));
+        gop.push(packet(true, 10));
+        gop.push(packet(false, 10));
+        gop.push(packet(false, 10));
+        let at = Instant::now();
+        let replay = gop.replay_at(Timestamp::Instant(at));
+        assert_eq!(replay.len(), 3);
+        assert!(replay[0].keyframe && !replay[1].keyframe);
+        assert!(
+            replay
+                .iter()
+                .all(|p| matches!(p.timestamp, Timestamp::Instant(t) if t == at))
+        );
+    }
+
+    #[test]
+    fn oversized_gop_is_dropped_and_asks_for_a_keyframe() {
+        let mut gop = GopBuffer::default();
+        gop.push(packet(true, 10));
+        let mut overflowed = false;
+        for _ in 0..GOP_MAX_PACKETS + 1 {
+            overflowed |= gop.push(packet(false, 10));
+        }
+        assert!(overflowed);
+        assert!(gop.replay_at(Timestamp::Instant(Instant::now())).is_empty());
+    }
+
+    #[test]
+    fn stereo_frames_keep_both_channels() {
+        let audio = StereoF32 {
+            sample_rate: 48_000,
+            left: vec![0.5, -0.25],
+            right: vec![-0.5, 0.25],
+        };
+        let frame = stereo_frame(&audio);
+        assert_eq!(frame.samples(), 2);
+        assert_eq!(frame.rate(), 48_000);
+        let left: Vec<f32> = frame.data(0)[..8]
+            .chunks_exact(4)
+            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(left, vec![0.5, -0.25]);
+    }
+}

@@ -28,6 +28,7 @@ cap-camera-ffmpeg = { path = "../camera-ffmpeg" }
 cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
 cap-frame-converter = { path = "../frame-converter" }
 cap-timestamp = { path = "../timestamp" }
+cap-device-capture = { path = "../device-capture" }
 cap-muxer-protocol = { path = "../cap-muxer-protocol" }
 scap-ffmpeg = { path = "../scap-ffmpeg" }
 

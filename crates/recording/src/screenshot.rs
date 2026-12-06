@@ -671,7 +671,9 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
             }
             unsafe { core_graphics::image::CGImage::from_ptr(image) }
         }
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+        ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly
+        | ScreenCaptureTarget::Device { .. } => {
             return None;
         }
     };
@@ -1078,9 +1080,9 @@ fn capture_screenshot_fallback(target: ScreenCaptureTarget) -> anyhow::Result<Rg
             debug!("Windows GDI area capture");
             Ok(image)
         }
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
-            Err(unsupported_error())
-        }
+        ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly
+        | ScreenCaptureTarget::Device { .. } => Err(unsupported_error()),
     }
 }
 
@@ -1121,7 +1123,9 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
             let display = scap_targets::Display::from_id(&screen)?;
             display.raw_handle().try_as_capture_item().ok()?
         }
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+        ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly
+        | ScreenCaptureTarget::Device { .. } => {
             return None;
         }
     };
@@ -1786,7 +1790,9 @@ fn wayland_screenshot_display_id(
         ScreenCaptureTarget::Window { .. } => Err(anyhow!(
             "Wayland screenshot portal cannot safely isolate the selected window"
         )),
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+        ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly
+        | ScreenCaptureTarget::Device { .. } => {
             Err(anyhow!("Screenshots need a screen, window or area"))
         }
     }
@@ -1959,7 +1965,9 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
                     )
                     .ok_or_else(|| anyhow!("Failed to get content filter"))?
             }
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+            ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly
+            | ScreenCaptureTarget::Device { .. } => {
                 return Err(anyhow!("Screenshots need a screen, window or area"));
             }
         };
@@ -1977,7 +1985,9 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
                 .and_then(|d| d.physical_size())
                 .map(|s| s.width())
                 .unwrap_or(1920.0),
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+            ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly
+            | ScreenCaptureTarget::Device { .. } => {
                 return Err(anyhow!("Screenshots need a screen, window or area"));
             }
         } as usize;
@@ -1995,7 +2005,9 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
                 .and_then(|d| d.physical_size())
                 .map(|s| s.height())
                 .unwrap_or(1080.0),
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+            ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly
+            | ScreenCaptureTarget::Device { .. } => {
                 return Err(anyhow!("Screenshots need a screen, window or area"));
             }
         } as usize;
@@ -2064,7 +2076,9 @@ pub async fn capture_screenshot(target: ScreenCaptureTarget) -> anyhow::Result<D
                     .try_as_capture_item()
                     .map_err(|e| anyhow!("Failed to get capture item: {e:?}"))
             }
-            ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+            ScreenCaptureTarget::CameraOnly
+            | ScreenCaptureTarget::AudioOnly
+            | ScreenCaptureTarget::Device { .. } => {
                 return Err(anyhow!("Screenshots need a screen, window or area"));
             }
         };
@@ -2717,7 +2731,9 @@ fn linux_capture_geometry(
             )?;
             Ok((display_name, x, y, width, height))
         }
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => {
+        ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly
+        | ScreenCaptureTarget::Device { .. } => {
             Err(anyhow!("Screenshots need a screen, window or area"))
         }
     }

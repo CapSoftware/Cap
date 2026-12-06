@@ -19,8 +19,9 @@ use crate::{
     feeds::{camera::CameraFeedLock, microphone::MicrophoneFeedLock},
     ffmpeg::{FragmentedAudioMuxer, FragmentedAudioMuxerConfig, OggMuxer, OggMuxerConfig},
     output_pipeline::{
-        AudioAnchor, AudioGapSummary, DoneFut, FinishedOutputPipeline, NoVideoFramesCaptured,
-        OutputPipeline, OutputPipelineStopOutcome, PipelineDoneError,
+        AudioAnchor, AudioGapSummary, DevicePassthroughConfig, DevicePassthroughMuxer, DoneFut,
+        FinishedOutputPipeline, NoVideoFramesCaptured, OutputPipeline, OutputPipelineStopOutcome,
+        PipelineDoneError,
     },
     screen_capture::ScreenCaptureConfig,
     sources::{self, screen_capture},
@@ -2830,6 +2831,7 @@ pub struct ActorBuilder {
     system_audio: bool,
     mic_feed: Option<Arc<MicrophoneFeedLock>>,
     camera_feed: Option<Arc<CameraFeedLock>>,
+    device_feed: Option<Arc<crate::feeds::device::DeviceFeed>>,
     custom_cursor: bool,
     keyboard_capture: bool,
     fragmented: bool,
@@ -2858,6 +2860,7 @@ impl ActorBuilder {
             system_audio: false,
             mic_feed: None,
             camera_feed: None,
+            device_feed: None,
             custom_cursor: false,
             keyboard_capture: true,
             fragmented: true,
@@ -2899,6 +2902,13 @@ impl ActorBuilder {
 
     pub fn with_camera_feed(mut self, camera_feed: Arc<CameraFeedLock>) -> Self {
         self.camera_feed = Some(camera_feed);
+        self
+    }
+
+    /// An already open device feed for a device target. Without one, `build`
+    /// opens the target's device itself.
+    pub fn with_device_feed(mut self, device_feed: Arc<crate::feeds::device::DeviceFeed>) -> Self {
+        self.device_feed = Some(device_feed);
         self
     }
 
@@ -2973,6 +2983,26 @@ impl ActorBuilder {
         if audio_only && self.mic_feed.is_none() && !self.system_audio {
             bail!("{AUDIO_ONLY_NEEDS_A_SOURCE}");
         }
+        let device_feed = match (self.capture_target.device_id(), self.device_feed.clone()) {
+            (Some(_), Some(feed)) => Some(feed),
+            (Some(id), None) => Some(
+                crate::feeds::device::DeviceFeed::open(
+                    id,
+                    crate::feeds::device::DeviceFeedOptions {
+                        capture_audio: self.system_audio,
+                        max_fps: self.max_fps,
+                    },
+                )
+                .await
+                .context("open device")?,
+            ),
+            (None, _) => None,
+        };
+        if let Some(feed) = device_feed.as_ref()
+            && let Err(error) = feed.recorded_device().save(&self.output_path)
+        {
+            warn!(%error, "Could not save the recorded device");
+        }
         let recording_dir = self.output_path.clone();
         #[cfg(target_os = "linux")]
         let lifecycle = self.lifetime.lifecycle.clone();
@@ -2989,6 +3019,7 @@ impl ActorBuilder {
             self.lifetime,
             self.output_path,
             RecordingBaseInputs {
+                device_feed,
                 capture_target: self.capture_target,
                 window_only: self.window_only,
                 capture_system_audio: self.system_audio,
@@ -4187,10 +4218,11 @@ async fn create_segment_pipeline(
     let pipeline_start_gate = start_gate.clone();
 
     let camera_active = base_inputs.camera_feed.is_some();
+    let device_target = base_inputs.capture_target.device_id().is_some();
     #[cfg(target_os = "macos")]
-    let segment_fragmented = fragmented && !camera_active;
+    let segment_fragmented = fragmented && !camera_active && !device_target;
     #[cfg(not(target_os = "macos"))]
-    let segment_fragmented = fragmented;
+    let segment_fragmented = fragmented && !device_target;
 
     let shared_pause_state = if segment_fragmented {
         Some(SharedPauseState::new(Arc::new(
@@ -4209,6 +4241,7 @@ async fn create_segment_pipeline(
     let custom_cursor_capture = custom_cursor_capture && !screen_capture::prefers_wayland_portal();
     #[cfg(target_os = "linux")]
     let mut start_time = start_time;
+    let mut device_audio = None;
 
     let (screen, system_audio, cursor_display, screen_frame_size) = if audio_only {
         let screen = OutputPipeline::builder(dir.join("display.mp4"))
@@ -4229,6 +4262,85 @@ async fn create_segment_pipeline(
             None
         };
         (screen, system_audio, None, None)
+    } else if device_target {
+        let device = base_inputs
+            .device_feed
+            .clone()
+            .ok_or_else(|| anyhow!("The device for this recording is not open"))?;
+        if device.is_disconnected() {
+            bail!("The device was disconnected");
+        }
+        let info = device.video_info();
+        let stop_mark = crate::feeds::device::StopMark::default();
+        let screen = match device.kind() {
+            crate::feeds::device::DeviceVideoKind::H264 => {
+                let extradata = device
+                    .h264_config()
+                    .ok_or_else(|| anyhow!("The device has not sent its video format"))?;
+                OutputPipeline::builder(screen_output_path.clone())
+                    .with_video::<crate::feeds::device::DeviceVideoSource<
+                        crate::feeds::device::EncodedVideoPacket,
+                    >>(crate::feeds::device::DeviceVideoSourceConfig {
+                        rx: device.attach_packets(start_gate.clone()),
+                        feed: device.clone(),
+                        info,
+                        stop_mark: stop_mark.clone(),
+                    })
+                    .with_timestamps(start_time)
+                    .with_start_gate(start_gate.clone())
+                    .build::<DevicePassthroughMuxer>(DevicePassthroughConfig {
+                        extradata,
+                        stop_mark: stop_mark.clone(),
+                    })
+                    .instrument(error_span!("screen-out"))
+                    .await
+                    .context("device screen pipeline setup")?
+            }
+            crate::feeds::device::DeviceVideoKind::Native => {
+                #[cfg(target_os = "macos")]
+                {
+                    OutputPipeline::builder(screen_output_path.clone())
+                        .with_video::<crate::feeds::device::DeviceVideoSource<
+                            crate::output_pipeline::DeviceNativeFrame,
+                        >>(
+                            crate::feeds::device::DeviceVideoSourceConfig {
+                                rx: device.attach_native(),
+                                feed: device.clone(),
+                                info,
+                                stop_mark: stop_mark.clone(),
+                            },
+                        )
+                        .with_timestamps(start_time)
+                        .with_start_gate(start_gate.clone())
+                        .build::<crate::output_pipeline::DeviceNativeMuxer>(
+                            crate::output_pipeline::DeviceNativeMuxerConfig {
+                                encoder: AVFoundationCameraMuxerConfig {
+                                    compatibility_quality: matches!(
+                                        quality,
+                                        crate::StudioQuality::Compatibility
+                                    ),
+                                    ..Default::default()
+                                },
+                                stop_mark: stop_mark.clone(),
+                            },
+                        )
+                        .instrument(error_span!("screen-out"))
+                        .await
+                        .context("device screen pipeline setup")?
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    bail!("This device can only be recorded on a Mac");
+                }
+            }
+        };
+        if base_inputs.capture_system_audio && device.has_audio() {
+            device_audio = Some(crate::feeds::device::DeviceAudioSourceConfig {
+                rx: device.attach_audio(),
+                feed: device.clone(),
+            });
+        }
+        (screen, None, None, Some((info.width, info.height)))
     } else if camera_only {
         #[cfg(target_os = "linux")]
         {
@@ -4578,7 +4690,25 @@ async fn create_segment_pipeline(
         None
     };
 
-    let cursor = if camera_only || audio_only {
+    let system_audio = match (system_audio, device_audio) {
+        (Some(pipeline), _) => Some(pipeline),
+        (None, Some(config)) => Some(
+            OutputPipeline::builder(dir.join("system_audio.ogg"))
+                .with_audio_source::<crate::feeds::device::DeviceAudioSource>(config)
+                .with_timestamps(start_time)
+                .with_start_gate(start_gate.clone())
+                .with_audio_anchor(AudioAnchor::PipelineEpoch)
+                .build::<OggMuxer>(OggMuxerConfig {
+                    write_behind: cfg!(target_os = "macos"),
+                })
+                .instrument(error_span!("device-audio-out"))
+                .await
+                .context("device audio pipeline setup")?,
+        ),
+        (None, None) => None,
+    };
+
+    let cursor = if camera_only || audio_only || device_target {
         None
     } else {
         (custom_cursor_capture || keyboard_capture)
@@ -5053,6 +5183,7 @@ mod tests {
                     root.join("content/segments"),
                     root.join("content/cursors"),
                     RecordingBaseInputs {
+                        device_feed: None,
                         capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                         window_only: false,
                         capture_system_audio: false,
@@ -5173,6 +5304,7 @@ mod tests {
             root.join("content/segments"),
             root.join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
                 capture_system_audio: false,
@@ -5257,6 +5389,7 @@ mod tests {
             path.join("content/segments"),
             path.join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: target.clone(),
                 window_only: false,
                 capture_system_audio: false,
@@ -5446,6 +5579,7 @@ mod tests {
             path.join("content/segments"),
             path.join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: target.clone(),
                 window_only: false,
                 capture_system_audio: false,
@@ -5637,6 +5771,7 @@ mod tests {
             path.join("content/segments"),
             path.join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: target.clone(),
                 window_only: false,
                 capture_system_audio: false,
@@ -5995,6 +6130,7 @@ mod tests {
             temp.path().join("content/segments"),
             temp.path().join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: screen_capture::ScreenCaptureTarget::Display {
                     id: scap_targets::Display::primary().id(),
                 },
@@ -6119,6 +6255,7 @@ mod tests {
             path.join("content/segments"),
             path.join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: target.clone(),
                 window_only: false,
                 capture_system_audio: false,
@@ -6235,6 +6372,7 @@ mod tests {
             dir.path().join("content/segments"),
             dir.path().join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
                 capture_system_audio: false,
@@ -6302,6 +6440,7 @@ mod tests {
                 path.join("content/segments"),
                 path.join("content/cursors"),
                 RecordingBaseInputs {
+                    device_feed: None,
                     capture_target: target.clone(),
                     window_only: false,
                     capture_system_audio: false,
@@ -6663,6 +6802,7 @@ mod tests {
                 path.join("content/segments"),
                 path.join("content/cursors"),
                 RecordingBaseInputs {
+                    device_feed: None,
                     capture_target: target.clone(),
                     window_only: false,
                     capture_system_audio: false,
@@ -8704,6 +8844,7 @@ mod tests {
             recording_dir.join("content/segments"),
             recording_dir.join("content/cursors"),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
                 capture_system_audio: false,
@@ -9078,6 +9219,7 @@ mod windows_cancel_tests {
             PathBuf::new(),
             PathBuf::new(),
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: screen_capture::ScreenCaptureTarget::CameraOnly,
                 window_only: false,
                 capture_system_audio: false,
