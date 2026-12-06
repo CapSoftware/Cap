@@ -342,7 +342,7 @@ empty_matching = "कोई मिलता-जुलता स्क्री�
 import = "इमेज इम्पोर्ट करें"
 load_more = "और लोड करें"
 open_folder = "फ़ोल्डर खोलें"
-save_as = "इस रूप में सेव करें"
+save_as = "एक्सपोर्ट करें…"
 title = "स्क्रीनशॉट"
 
 [settings.quality]
@@ -4895,7 +4895,7 @@ keys = "Space अभी कैप्चर · Esc रद्द करें"
 display_disconnected = "डिस्प्ले डिस्कनेक्ट हो गया। स्क्रीनशॉट रद्द हुआ।"
 
 [capture_overlay.settings]
-capture_title = "पिकर"
+capture_title = "चुनते समय"
 crosshair_title = "क्रॉसहेयर"
 timer_label = "टाइमर की अवधि"
 timer_value = "{seconds} सेकंड"
@@ -4931,7 +4931,7 @@ hide = "अभी के लिए छिपाएँ"
 open_editor = "एडिट करें"
 pin = "पिन करें"
 quick_look = "Quick Look"
-save_as = "इस रूप में सेव करें…"
+save_as = "एक्सपोर्ट करें…"
 show_in_explorer = "Explorer में दिखाएँ"
 show_in_finder = "Finder में दिखाएँ"
 show_in_folder = "फ़ोल्डर में दिखाएँ"
@@ -5010,6 +5010,8 @@ first_title = "आपका पहला स्क्रीनशॉट"
 first_body = "इसे किसी भी ऐप में ड्रैग करें, या और देखने के लिए उस पर पॉइंटर ले जाएँ।"
 got_it = "समझ गया"
 keys_preview = "प्रीव्यू"
+keys_copy = "कॉपी"
+keys_save = "सेव"
 keys_swipe = "छिपाने के लिए नीचे स्वाइप करें"
 
 [capture_output]
@@ -5036,7 +5038,7 @@ window_title = "विंडो स्क्रीनशॉट"
 with_wallpaper = "वॉलपेपर के साथ"
 
 [text_capture]
-overlay_pill = "टेक्स्ट"
+overlay_pill = "टेक्स्ट कॉपी करें"
 
 [text_capture.link]
 copy = "कॉपी करें"
@@ -5053,7 +5055,7 @@ detect_links_description = "जब टेक्स्ट सिर्फ़ ए�
 keep_line_breaks = "लाइन ब्रेक रखें"
 keep_line_breaks_description = "हर लाइन वैसे ही कॉपी करें जैसी दिखती है। बंद होने पर लाइनें पैराग्राफ़ में जुड़ जाती हैं।"
 language = "भाषा"
-title = "स्क्रीन से टेक्स्ट"
+title = "स्क्रीन से टेक्स्ट कॉपी करें"
 
 [text_capture.shortcuts]
 with_line_breaks = "टेक्स्ट कॉपी करें, लाइनें रखें"
@@ -5088,7 +5090,7 @@ copy = "कॉपी करें"
 extract_text = "टेक्स्ट कॉपी करें"
 lock = "क्लिक आर-पार"
 open_annotation_tool = "संपादित करें"
-save = "इस रूप में सेव करें…"
+save = "एक्सपोर्ट करें…"
 border = "बॉर्डर"
 opacity = "अपारदर्शिता"
 rounded_corners = "गोल कोने"
@@ -5118,7 +5120,7 @@ close_all = "सभी पिन बंद करें"
 hide_pins = "पिन छिपाएँ"
 pin_last = "आख़िरी स्क्रीनशॉट पिन करें"
 show_pins = "पिन दिखाएँ"
-unlock_pins = "पिन अनलॉक करें"
+unlock_pins = "क्लिक आर-पार बंद करें"
 
 [capture_history]
 all = "सभी"
@@ -5133,7 +5135,7 @@ dont_ask = "दोबारा न पूछें"
 get_link = "लिंक पाएँ"
 hours_ago = { one = "{count} घंटा पहले", other = "{count} घंटे पहले" }
 just_now = "अभी-अभी"
-keep_history = "कितने समय रखें"
+keep_history = "कैप्चर कितने समय रखें"
 minutes_ago = { one = "{count} मिनट पहले", other = "{count} मिनट पहले" }
 nothing_to_restore = "अभी कुछ नहीं। नए कैप्चर यहाँ दिखेंगे।"
 open_editor = "संपादित करें"
@@ -5203,7 +5205,7 @@ with_key = "{action} ({key})"
 not_available = "अभी उपलब्ध नहीं"
 record = "रिकॉर्ड"
 scrolling = "स्क्रॉलिंग स्क्रीनशॉट"
-text_capture = "टेक्स्ट कॉपी करें"
+text_capture = "स्क्रीन से टेक्स्ट कॉपी करें"
 timer = "टाइमर"
 window = "विंडो"
 
