@@ -41,7 +41,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import so.cap.kit.CaptionTrack
-import so.cap.kit.CutList
 import so.cap.kit.SpeechCatalogue
 import so.cap.kit.StudioProject
 import so.cap.kit.ZoomSegment
@@ -302,19 +301,7 @@ private fun StudioSession(
             val cutTimeline = model.timeline
             val cuts =
                 remember(analysis, cutTimeline.sourceDuration, cutTimeline.clips) {
-                    analysis?.let {
-                        CutList.build(
-                            cutTimeline,
-                            it.silences,
-                            it.transcript
-                                ?.takeIf { transcript ->
-                                    SpeechCatalogue.findsFillers(transcript.model)
-                                }
-                                ?.words
-                                .orEmpty(),
-                            removeFillers = true,
-                        )
-                    }
+                    analysis?.let { cleanupCuts(it, cutTimeline) }
                 }
             CleanupPanel(
                 cuts = cuts,

@@ -12,7 +12,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import so.cap.kit.Cut
+import so.cap.kit.CutList
+import so.cap.kit.EditTimeline
 import so.cap.kit.SpeechAnalysis
+import so.cap.kit.SpeechCatalogue
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.services.TranscriptionFailure
@@ -115,6 +119,14 @@ class StudioSpeech(
             else -> R.string.captions_failed
         }
 }
+
+fun cleanupCuts(analysis: SpeechAnalysis, timeline: EditTimeline): List<Cut> =
+    CutList.build(
+        timeline,
+        analysis.silences,
+        analysis.transcript?.takeIf { SpeechCatalogue.findsFillers(it.model) }?.words.orEmpty(),
+        removeFillers = false,
+    )
 
 fun timeLeft(resources: Resources, seconds: Long?): String =
     when {

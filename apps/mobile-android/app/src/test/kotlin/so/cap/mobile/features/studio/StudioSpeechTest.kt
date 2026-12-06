@@ -16,8 +16,12 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import so.cap.kit.CutKind
 import so.cap.kit.EditRange
+import so.cap.kit.EditTimeline
 import so.cap.kit.SpeechAnalysis
+import so.cap.kit.SpokenWord
+import so.cap.kit.Transcript
 import so.cap.mobile.R
 import so.cap.mobile.app.StudioProjects
 import so.cap.mobile.services.TranscriptionFailure
@@ -154,6 +158,30 @@ class StudioSpeechTest {
         show(work(WorkInfo.State.CANCELLED))
         assertEquals(more, speech.analysis)
         assertEquals(StudioSpeech.State.Idle, speech.state)
+    }
+
+    @Test
+    fun cleanUpOffersFillersSwitchedOffAndPausesSwitchedOn() {
+        val transcript =
+            Transcript(
+                "whisper.cpp",
+                "base.en-q5_1",
+                "en",
+                listOf(
+                    SpokenWord("So", 0.5, 0.8, 0.9),
+                    SpokenWord("um", 1.0, 1.4, 0.6),
+                    SpokenWord("this", 1.6, 1.9, 0.9),
+                ),
+            )
+
+        val cuts =
+            cleanupCuts(SpeechAnalysis(listOf(EditRange(4.0, 7.0)), transcript), EditTimeline(10.0))
+
+        assertEquals(
+            setOf(CutKind.SILENCE to true, CutKind.FILLER to false),
+            cuts.map { it.kind to it.remove }.toSet(),
+        )
+        assertEquals(2, cuts.size)
     }
 
     @Test
