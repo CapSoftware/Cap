@@ -15,6 +15,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundSource
@@ -25,6 +26,8 @@ import so.cap.mobile.features.studio.drawBackground
 
 @RunWith(AndroidJUnit4::class)
 class BackgroundRenderingTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     @Test
     fun skyUsesTheExactDesignStopsAndItsCloudLayoutDependsOnTheEditor() {
         val studio = render(Studio.SKY_WALLPAPER, SkyClouds.STUDIO)

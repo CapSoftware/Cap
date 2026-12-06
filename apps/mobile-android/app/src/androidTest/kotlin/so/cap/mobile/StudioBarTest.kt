@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.kit.BackgroundConfiguration
@@ -46,6 +47,8 @@ import so.cap.mobile.services.StudioAssembly
 @UnstableApi
 @RunWith(AndroidJUnit4::class)
 class StudioBarTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private val portrait = ScreenInsets(360, 800, 40, emptyList())
     private val phone = ScreenInsets(1080, 2400, 120, emptyList())
