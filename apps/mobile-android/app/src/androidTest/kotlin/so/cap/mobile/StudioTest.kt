@@ -473,6 +473,7 @@ class StudioTest {
                     projects.screen(project.id),
                     projects.camera(project.id),
                     quality = ExportQuality.HD,
+                    motionBlur = false,
                     out = projects.export(project),
                     scope = scope,
                     onProgress = {},
