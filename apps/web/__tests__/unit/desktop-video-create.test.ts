@@ -1131,7 +1131,7 @@ describe("GET /create", () => {
 			const fixture = recordingTransactionFixture(false);
 
 			const response = await app.request(
-				"https://cap.test/create?recordingMode=desktopSegments",
+				"https://cap.test/create?recordingMode=desktopMP4",
 				{ headers },
 			);
 
