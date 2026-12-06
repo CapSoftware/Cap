@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
@@ -21,6 +22,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -212,6 +214,20 @@ class RecorderTest {
                     Configuration.UI_MODE_NIGHT_YES
         }
         return dark
+    }
+
+    @Test
+    fun recordAnotherOnAResultShownOverTheLibraryReturnsToTheRecorder() {
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertIsDisplayed()
+        scenario.onActivity {
+            app.services.recordingCoordinator.cameraRecordingStopped(UUID.randomUUID().toString())
+        }
+
+        compose.onNode(hasTestTag("afterRecordAnother")).performClick()
+
+        awaitCamera()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).assertDoesNotExist()
     }
 
     @Test

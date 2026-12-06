@@ -434,6 +434,7 @@ fun MainShell(
                     backStack.add(Route.Cap(id))
                 },
                 onRecordAnother = {
+                    backStack.removeAll { it != Route.Main }
                     recordings.dismissAfter()
                     askForNotifications()
                 },
