@@ -84,9 +84,10 @@ screenshot_display = "डिस्प्ले का स्क्रीनश�
 screenshot_window = "विंडो का स्क्रीनशॉट लें"
 select_mode = "मोड चुनें"
 settings = "सेटिंग्स…"
+status_paused = "रुका हुआ"
+status_recording = "रिकॉर्डिंग जारी है"
 streaming_mode = "स्ट्रीमिंग मोड"
 take_screenshot = "स्क्रीनशॉट लें"
-tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
 upload_logs = "लॉग अपलोड करें"
 version = "Cap v{version}"
 

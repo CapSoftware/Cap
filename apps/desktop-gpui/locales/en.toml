@@ -84,9 +84,10 @@ screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
 settings = "Settings…"
+status_paused = { text = "Paused", context = "Tray icon hover text while a recording is paused, shown as Cap · Paused." }
+status_recording = { text = "Recording", context = "Tray icon hover text while a recording runs, shown as Cap · Recording." }
 streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
-tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
 
