@@ -237,10 +237,17 @@ fn drag_out_name(
     let stem = named
         .strip_suffix(&format!(".{}", settings.file_format.extension()))
         .unwrap_or(&named);
+    // Windows cannot create a file with these characters in its name, even
+    // when the setting keeps them for Save.
+    let stem = if cfg!(windows) {
+        naming::file_stem(stem, true)
+    } else {
+        stem.to_string()
+    };
     let stem = if stem.trim().is_empty() {
         "Screenshot"
     } else {
-        stem
+        &stem
     };
     format!("{stem}.{extension}")
 }

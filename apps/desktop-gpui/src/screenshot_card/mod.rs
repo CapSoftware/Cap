@@ -3887,9 +3887,21 @@ impl Stack {
         .detach();
     }
 
-    pub fn drag_file(&self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
+    pub fn drag_file(&mut self, id: u64) -> Option<(PathBuf, PathBuf, (f64, f64))> {
         const DRAG_WIDTH: f64 = 130.;
-        let card = self.card(id)?;
+        let card = self.card_mut(id)?;
+        // The name follows the File name template as it is now: a copy made
+        // before a change to it is renamed, not copied again.
+        if let Some(made) = card.drag_file.clone().filter(|file| file.exists()) {
+            let named = made.with_file_name(crate::screenshot_output::drag_out_file_name(
+                &card.bundle,
+                "png",
+            ));
+            if named != made && std::fs::rename(&made, &named).is_ok() {
+                card.drag_file = Some(named);
+            }
+        }
+        let card = &*card;
         let file = card
             .drag_file
             .clone()

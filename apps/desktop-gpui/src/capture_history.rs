@@ -888,15 +888,24 @@ fn sweep_drag_copies() {
     }
 }
 
-/// Which copy a drag would hand out: the file and when it last changed, so a
-/// later edit gets a fresh copy.
-type DragKey = (PathBuf, Option<SystemTime>);
+/// Which copy a drag would hand out: the file, when it last changed and the
+/// name it goes out under, so a later edit or File name template gets a
+/// fresh copy.
+type DragKey = (PathBuf, Option<SystemTime>, String);
 
-fn drag_key(file: &Path) -> DragKey {
+fn drag_key(bundle: &Path, file: &Path) -> DragKey {
     let modified = std::fs::metadata(file)
         .and_then(|meta| meta.modified())
         .ok();
-    (file.to_path_buf(), modified)
+    (file.to_path_buf(), modified, drag_out_name(bundle, file))
+}
+
+fn drag_out_name(bundle: &Path, file: &Path) -> String {
+    let extension = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("png");
+    crate::screenshot_output::drag_out_file_name(bundle, extension)
 }
 
 /// A screenshot's named copy, made ahead of a drag: a drag hands over a file
@@ -914,13 +923,7 @@ pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let dir = drag_dir().join(bundle_key);
-    let extension = file
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("png");
-    let named = dir.join(crate::screenshot_output::drag_out_file_name(
-        bundle, extension,
-    ));
+    let named = dir.join(drag_out_name(bundle, file));
     // Each writer copies to its own file and renames it into place, so the
     // named path only ever holds a whole image, even when a drag and the
     // background copy race.
@@ -1597,10 +1600,11 @@ impl HistoryView {
         let Some(file) = item.file() else {
             return;
         };
+        let bundle = item.bundle.clone();
         cx.spawn(async move |this, cx| {
             let key = cx
                 .background_executor()
-                .spawn(async move { drag_key(&file) })
+                .spawn(async move { drag_key(&bundle, &file) })
                 .await;
             let start = this
                 .update(cx, |view, _| {
@@ -1637,7 +1641,7 @@ impl HistoryView {
         if item.kind != Kind::Screenshot {
             return Some(file);
         }
-        let key = drag_key(&file);
+        let key = drag_key(&item.bundle, &file);
         if let Some(copy) = self.drag_copies.get(&key).filter(|copy| copy.is_file()) {
             return Some(copy.clone());
         }
