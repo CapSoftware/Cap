@@ -178,8 +178,6 @@
     <string name="notification_loom_importing_percent">Importing from Loom · %1$d%%</string>
     <string name="notification_loom_title">Loom import</string>
     <string name="notification_ready">Ready to share</string>
-    <string name="notification_uploading">Uploading · %1$d%%</string>
-    <string name="notification_uploading_photo">Uploading photo · %1$d%%</string>
     <string name="notifications_anonymous_views">Anonymous views</string>
     <string name="notifications_anonymous_views_detail">When an anonymous viewer watches one of your Caps.</string>
     <string name="notifications_comments">Comments</string>
