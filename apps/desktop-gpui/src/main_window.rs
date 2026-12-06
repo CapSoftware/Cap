@@ -7866,6 +7866,19 @@ impl MainWindow {
             cards.push(card.into_any_element());
         }
 
+
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(theme.gray_10)
+                .child(text)
+        };
+        let has_iphone = self
+            .phones
+            .iter()
+            .any(|phone| phone.platform == cap_device_capture::DevicePlatform::Ios)
+            && cfg!(target_os = "macos");
         div()
             .flex()
             .flex_col()
@@ -7884,6 +7897,12 @@ impl MainWindow {
                     })
                     .collect::<Vec<_>>(),
             )
+            .when(has_iphone, |section| {
+                section.child(note(tr::main::phone::iphone_note()))
+            })
+            .when(!devices::android_tools_available(), |section| {
+                section.child(note(tr::main::phone::needs_adb()))
+            })
             .into_any_element()
     }
 

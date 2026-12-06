@@ -174,6 +174,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::main::phone::locked(), "Unlock it to record"),
         (
+            tr::main::phone::iphone_note(),
+            "While Cap records it, your iPhone reconnects once, shows a simpler status bar and plays its sound on this Mac.",
+        ),
+        (
             tr::main::phone::hint(),
             "Plug in a phone or tablet with a cable to record its screen",
         ),

@@ -4088,6 +4088,9 @@ impl OverlayWindow {
         } else {
             tr::overlay::phone::sound_off()
         };
+        let iphone = phone
+            .as_ref()
+            .is_some_and(|phone| phone.platform == cap_device_capture::DevicePlatform::Ios);
         let glyph = div()
             .relative()
             .w(px(58.))
@@ -4184,7 +4187,17 @@ impl OverlayWindow {
                                     .text_color(card_ink(0.72))
                                     .child(caption),
                             ),
-                    ),
+                    )
+                    .when(iphone, |card| {
+                        card.child(
+                            div()
+                                .px(px(20.))
+                                .text_size(px(11.))
+                                .text_center()
+                                .text_color(card_ink(0.5))
+                                .child(tr::main::phone::iphone_note()),
+                        )
+                    }),
             )
             .child(self.render_controls_cluster(self.target(cx), false, cx))
     }
