@@ -3200,8 +3200,6 @@ impl PinView {
         }
     }
 
-    /// What a drag out of the pin hands over: a capture's image under the
-    /// name Save would give it, or a pinned file as it is.
     #[cfg(any(target_os = "macos", windows))]
     fn drag_out_file(&self) -> PathBuf {
         owning_bundle(&self.png)

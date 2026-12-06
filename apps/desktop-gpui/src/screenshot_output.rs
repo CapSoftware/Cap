@@ -217,14 +217,28 @@ pub fn template_stem(settings: &OutputSettings, info: &CaptureInfo) -> String {
         .to_string()
 }
 
-/// The name a capture's image carries when it is dragged out of Cap (the
-/// card, Recent Captures, a pin): the name Save would write, from the File
-/// name template or the name typed for it, with `extension` for the image
-/// the drag hands over. Blocking: reads the settings and the capture's info.
+/// Blocking: reads the settings and the capture's info.
 pub fn drag_out_file_name(bundle: &Path, extension: &str) -> String {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(bundle);
-    drag_out_name(&settings, &info, extension, &naming::random_characters())
+    drag_out_name(&settings, &info, extension, &stable_random(bundle))
+}
+
+/// A template's random characters stay the same for one capture, so every
+/// drag of it reuses one copy.
+fn stable_random(bundle: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    let mut value = hasher.finish();
+    (0..naming::RANDOM_LEN)
+        .map(|_| {
+            let picked = CHARS[(value % CHARS.len() as u64) as usize] as char;
+            value /= CHARS.len() as u64;
+            picked
+        })
+        .collect()
 }
 
 fn drag_out_name(
@@ -239,8 +253,11 @@ fn drag_out_name(
         .unwrap_or(&named);
     // Windows cannot create a file with these characters in its name, even
     // when the setting keeps them for Save.
-    let stem = if cfg!(windows) {
-        naming::file_stem(stem, true)
+    let stem: String = if cfg!(windows) {
+        stem.chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            .filter(|c| !c.is_control())
+            .collect()
     } else {
         stem.to_string()
     };

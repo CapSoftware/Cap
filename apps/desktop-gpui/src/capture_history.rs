@@ -915,8 +915,7 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
     named_drag_copy(&item.bundle, &item.file()?)
 }
 
-/// `file` of the capture at `bundle`, copied under the name Save would give
-/// it, for a drag out of Recent Captures or a pin. Blocking: copies the image.
+/// Blocking: copies the image.
 pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
     let bundle_key = bundle
         .file_name()
