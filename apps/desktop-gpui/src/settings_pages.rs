@@ -1255,7 +1255,7 @@ pub(crate) fn shortcut_label(action: &str) -> &'static str {
 /// capitalized for the description.
 #[derive(Clone, Copy)]
 struct ShortcutEffect {
-    /// Completes "Saved. Press ⌘⇧4 in any app to ...".
+    /// Completes "Saved. Press ⇧⌘4 in any app to ...".
     phrase: fn() -> &'static str,
     /// The row's description.
     sentence: fn() -> &'static str,
@@ -1573,13 +1573,11 @@ const NEEDS_MODIFIER: fn() -> &'static str = if cfg!(target_os = "macos") {
 
 const UNSUPPORTED_KEY: fn() -> &'static str = tr::settings::shortcuts::unsupported_key;
 
-/// `HotkeyText`'s key list: modifiers in ⌘⌃⌥⇧ order, then the main key.
-/// [`ui::kbd_symbol`] does the per-OS glyph mapping.
+/// `HotkeyText`'s key list: modifiers in the macOS menu order (⌃⌥⇧⌘, and
+/// Ctrl, Alt, Shift, Win or Super elsewhere), as the menu bar shows them,
+/// then the main key. [`ui::kbd_symbol`] does the per-OS glyph mapping.
 pub(crate) fn hotkey_display_keys(hotkey: &Hotkey) -> Vec<String> {
     let mut keys = Vec::new();
-    if hotkey.meta {
-        keys.push("meta".to_string());
-    }
     if hotkey.ctrl {
         keys.push("ctrl".to_string());
     }
@@ -1589,15 +1587,15 @@ pub(crate) fn hotkey_display_keys(hotkey: &Hotkey) -> Vec<String> {
     if hotkey.shift {
         keys.push("shift".to_string());
     }
+    if hotkey.meta {
+        keys.push("meta".to_string());
+    }
     keys.push(hotkey.code.clone());
     keys
 }
 
 fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     let mut keys = Vec::new();
-    if modifiers.platform {
-        keys.push("meta".to_string());
-    }
     if modifiers.control {
         keys.push("ctrl".to_string());
     }
@@ -1606,6 +1604,9 @@ fn held_modifier_keys(modifiers: gpui::Modifiers) -> Vec<String> {
     }
     if modifiers.shift {
         keys.push("shift".to_string());
+    }
+    if modifiers.platform {
+        keys.push("meta".to_string());
     }
     keys
 }
@@ -9507,11 +9508,15 @@ mod tests {
     fn combos_read_naturally_inside_a_sentence() {
         assert_eq!(
             hotkey_inline_text(&hotkey("Digit4", true, false, false, true)),
-            "⌘⇧4"
+            "⇧⌘4"
         );
         assert_eq!(
             hotkey_inline_text(&hotkey("KeyR", false, true, true, false)),
             "⌃⌥R"
+        );
+        assert_eq!(
+            hotkey_inline_text(&hotkey("Digit4", true, true, true, false)),
+            "⌃⌥⌘4"
         );
         assert_eq!(
             hotkey_inline_text(&hotkey("Slash", true, false, false, false)),
@@ -9624,7 +9629,7 @@ mod tests {
         };
         assert_eq!(
             hotkey_display_keys(&hotkey),
-            ["meta", "alt", "shift", "KeyS"]
+            ["alt", "shift", "meta", "KeyS"]
         );
     }
 
