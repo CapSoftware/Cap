@@ -1,16 +1,8 @@
-//! Images from outside Cap: a file the person opened with Cap (Open With,
-//! the Dock icon) or a file a `cap-desktop://` command names. The file is
-//! only read. Cap checks that it is a plain image file, reads it once into
-//! memory within a size cap, decodes it there within pixel limits, and
-//! writes the screenshot into Cap's own library. Nothing is written beside
-//! the file.
-
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use gpui::App;
 
-/// The file types Cap opens. HEIC decodes through the system on macOS only.
 #[cfg(target_os = "macos")]
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "heic", "heif", "webp", "tif", "tiff"];
 #[cfg(not(target_os = "macos"))]
@@ -22,7 +14,6 @@ pub const MAX_PIXELS: u64 = 100_000_000;
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
 const MAX_PATH_BYTES: usize = 4096;
 
-/// What happens to the image once it is in the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
     Edit,
@@ -81,8 +72,6 @@ impl std::fmt::Display for OpenError {
     }
 }
 
-/// The checks that need no disk access: a full local path, no `..`, an
-/// image file name.
 pub fn check_path(path: &Path) -> Result<(), OpenError> {
     let raw = path.as_os_str();
     if !path.is_absolute()
@@ -117,8 +106,6 @@ pub fn has_image_extension(path: &Path) -> bool {
         })
 }
 
-/// Opens the file itself, never what a link at that path points to, and
-/// only if it is a regular file.
 fn open_regular(path: &Path) -> Result<std::fs::File, OpenError> {
     let not_found = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::NotFound => OpenError::Missing,
@@ -166,7 +153,6 @@ fn open_regular(path: &Path) -> Result<std::fs::File, OpenError> {
     Ok(file)
 }
 
-/// The file's bytes, read once, at most `max` of them.
 pub fn read(path: &Path, max: u64) -> Result<Vec<u8>, OpenError> {
     check_path(path)?;
     let file = open_regular(path)?;
@@ -195,8 +181,6 @@ fn fits(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
-/// Decodes in memory. The format comes from the bytes, never the name, and
-/// the size is checked from the header before any pixels are decoded.
 pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, OpenError> {
     use image::ImageDecoder as _;
     let format = image::guess_format(bytes).ok();
@@ -241,7 +225,6 @@ fn decode_error(error: image::ImageError) -> OpenError {
     }
 }
 
-/// An ISO base media file whose brand is HEIC or HEIF.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_heif(bytes: &[u8]) -> bool {
     bytes.len() >= 12
@@ -252,8 +235,6 @@ fn is_heif(bytes: &[u8]) -> bool {
         )
 }
 
-/// HEIC through ImageIO, the system decoder Preview uses. The size comes
-/// from the file's properties before anything is decoded.
 #[cfg(target_os = "macos")]
 mod heif {
     use std::ffi::c_void;
@@ -489,8 +470,6 @@ mod heif {
     }
 }
 
-/// Reads, checks and decodes `path`, then writes it into the library as a
-/// new screenshot. Returns the new bundle.
 pub fn import(path: &Path) -> Result<PathBuf, OpenError> {
     let bytes = read(path, MAX_FILE_BYTES)?;
     let image = decode(&bytes)?;
@@ -498,9 +477,6 @@ pub fn import(path: &Path) -> Result<PathBuf, OpenError> {
     crate::import::write_image_bundle(path, image).map_err(OpenError::Unreadable)
 }
 
-/// The whole flow, off the main thread, then `then` on the new screenshot.
-/// A failure says why in Cap's import error dialog. `from_link`: another app
-/// asked for it, which Cap says once the image is open.
 pub fn open(path: PathBuf, then: Then, from_link: bool, cx: &mut App) {
     tracing::info!(
         then = then.name(),
@@ -558,8 +534,6 @@ mod tests {
         bytes
     }
 
-    /// A PNG whose header claims `width` x `height`, with an empty IDAT and
-    /// no pixel data.
     fn png_header(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         let mut ihdr = b"IHDR".to_vec();

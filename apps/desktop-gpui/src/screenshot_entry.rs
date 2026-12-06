@@ -187,12 +187,10 @@ pub enum AfterCapture {
     Save,
     Annotate,
     Pin,
-    /// A capture a `cap-desktop://` link started, with the step the link
-    /// names, if any. It never uploads by itself: Get link stays a click.
+    /// Never uploads by itself, whatever the after-capture settings say.
     Link(Option<LinkStep>),
 }
 
-/// The steps a link can name. Upload is not one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkStep {
     Copy,
@@ -620,12 +618,9 @@ pub fn picker_closed() {
     set_armed(None);
 }
 
-/// A link's capture, with the link's choice for it. A picker is opened
-/// first and armed after, as the "Capture Area & ..." shortcuts do, because
-/// opening one closes any picker already up and drops its choice. A capture
-/// with no picker is armed first, takes the choice as it starts, and leaves
-/// nothing armed for a later capture. A pin this build cannot do is refused
-/// before anything starts.
+/// Opening a picker closes any picker already up and drops its armed
+/// choice, so a picker is armed after it opens. A capture with no picker
+/// takes the choice as it starts, so it is armed before and cleared after.
 pub fn run_for_link(
     step: Option<LinkStep>,
     opens_picker: bool,
@@ -728,8 +723,6 @@ mod tests {
         assert!(!pin.pin && pin.show_card, "pinned once, by the pin hook");
     }
 
-    /// A link's capture keeps the person's other choices and adds its own
-    /// step, but never uploads, even when uploading after capture is on.
     #[test]
     fn a_link_capture_never_uploads_by_itself() {
         use crate::screenshot_card::settings::AfterCapture as Card;

@@ -1,26 +1,3 @@
-//! `cap-desktop://` commands with parameters, and the newer commands.
-//!
-//! The bare screenshot names (`cap-desktop://screenshot/area` and the rest)
-//! keep their own exact parser in [`crate::deeplink`]. This module takes a
-//! screenshot name with a query, the newer names, and `settings`:
-//!
-//! - `screenshot/area?x=&y=&width=&height=[&display=][&then=]`: that area
-//!   at once. Without a rect, `then=` alone opens the area picker.
-//! - `screenshot/window?then=`, `screenshot/fullscreen?[display=][&then=]`
-//! - `screenshot/scrolling?x=&y=&width=&height=[&display=][&start=true]`
-//! - `screenshot/text?lines=keep|paragraphs`
-//! - `screenshot/desktop-icons[?set=hide|show]`, `screenshot/bring-back`,
-//!   `screenshot/open-clipboard`
-//! - `screenshot/edit?file=`, `screenshot/pin?file=`, `screenshot/card?file=`
-//! - `settings[/<page>]`
-//!
-//! `then` is `copy`, `save`, `edit` or `pin`. Nothing a link starts uploads
-//! by itself. Rects are whole points from the display's top-left corner and
-//! must lie inside it; `display` counts from 1, the main display. Every key
-//! is checked: an unknown, repeated or empty one, or a value out of range,
-//! drops the command. Every command passes the same "Let another app control
-//! Cap?" gate as the bare names.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -33,7 +10,6 @@ use crate::image_open::Then as FileThen;
 use crate::screenshot_entry::{self, LinkStep, ShotAction};
 use crate::settings_window::Page;
 
-/// Largest number a coordinate or size may be.
 const MAX_COORDINATE: u32 = 100_000;
 const MAX_DISPLAY: u32 = 16;
 const MAX_URL_BYTES: usize = 8192;
@@ -110,7 +86,6 @@ fn params(url: &Url) -> Result<Params, Invalid> {
     Ok(params)
 }
 
-/// Only these keys, and at least one when `required`.
 fn only(params: &Params, allowed: &[&str], required: bool) -> Result<(), Invalid> {
     if params.keys().any(|key| !allowed.contains(&key.as_str())) || (required && params.is_empty())
     {
@@ -119,7 +94,6 @@ fn only(params: &Params, allowed: &[&str], required: bool) -> Result<(), Invalid
     Ok(())
 }
 
-/// Plain digits only: no sign, no fraction, no spaces.
 fn number(value: &str, max: u32) -> Result<u32, Invalid> {
     if value.is_empty() || value.len() > 6 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Invalid);
@@ -140,8 +114,6 @@ fn display(params: &Params) -> Result<Option<u32>, Invalid> {
         .transpose()
 }
 
-/// All four of x, y, width and height, or none of them. `display` only
-/// comes with a rect.
 fn rect(params: &Params) -> Result<Option<Rect>, Invalid> {
     let keys = ["x", "y", "width", "height"];
     let given = keys.iter().filter(|key| params.contains_key(**key)).count();
@@ -197,7 +169,6 @@ fn file(params: &Params) -> Result<PathBuf, Invalid> {
     Ok(path)
 }
 
-/// The one name after the host, with at most one trailing slash.
 fn name(url: &Url) -> Result<&str, Invalid> {
     if url.fragment().is_some()
         || !url.username().is_empty()
@@ -215,7 +186,6 @@ fn name(url: &Url) -> Result<&str, Invalid> {
     Ok(path)
 }
 
-/// `cap-desktop://screenshot/...` with a query or a newer name.
 pub fn parse_screenshot(url: &Url) -> Result<Command, Invalid> {
     let name = name(url)?;
     // A `?` with nothing after it is not a bare name, and not a command.
@@ -308,7 +278,6 @@ pub fn parse_screenshot(url: &Url) -> Result<Command, Invalid> {
     }
 }
 
-/// `cap-desktop://settings` or `cap-desktop://settings/<page>`.
 pub fn parse_settings(url: &Url) -> Result<Command, Invalid> {
     let name = name(url)?;
     if url.query().is_some() {
@@ -323,8 +292,6 @@ pub fn parse_settings(url: &Url) -> Result<Command, Invalid> {
 }
 
 impl Command {
-    /// The command as the consent prompt and the log show it, rebuilt from
-    /// what was parsed.
     pub fn url(&self) -> String {
         let (path, pairs): (String, Vec<(&str, String)>) = match self {
             Self::Area { rect, then } => {
@@ -516,7 +483,6 @@ fn display_number(number: u32) -> Option<scap_targets::Display> {
         .nth(index)
 }
 
-/// Whether `rect` lies inside a display `size` points across.
 pub fn fits(rect: Rect, size: (f64, f64)) -> bool {
     let (width, height) = size;
     width.is_finite()

@@ -87,6 +87,7 @@ static PICKER_ARMED: AtomicBool = AtomicBool::new(false);
 static FADE_CLOCK: Mutex<Option<FadeClock>> = Mutex::new(None);
 /// Set while a started session's dim replaces the picker's.
 static HANDING_OFF: AtomicBool = AtomicBool::new(false);
+static FROM_LINK: AtomicBool = AtomicBool::new(false);
 
 /// Linux needs panels the mouse goes through and a region the backdrop
 /// leaves open: X11 shapes, or on Wayland input regions, with the panels
@@ -145,6 +146,7 @@ enum FadeClock {
 }
 
 fn choose_area(cx: &mut App) {
+    FROM_LINK.store(false, Ordering::Release);
     tracing::info!("scrolling capture: choose the area");
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
     PICKER_ARMED.store(true, Ordering::Release);
@@ -220,12 +222,10 @@ fn target_scale(cx: &mut App) -> f64 {
 }
 
 pub fn begin(target: ScreenCaptureTarget, cx: &mut App) {
+    FROM_LINK.store(false, Ordering::Release);
     begin_in(target, Phase::Capturing, cx);
 }
 
-/// A link's scrolling capture of a given area: the bar comes up ready, and
-/// capturing starts when the person presses Start, unless the link asked
-/// for it to start at once.
 pub fn begin_for_link(target: ScreenCaptureTarget, start_now: bool, cx: &mut App) {
     if !supported() {
         tracing::info!("scrolling capture is not available on this platform");
@@ -236,7 +236,12 @@ pub fn begin_for_link(target: ScreenCaptureTarget, start_now: bool, cx: &mut App
     } else {
         Phase::Ready
     };
+    let running = cx.has_global::<SessionWindows>();
     begin_in(target, phase, cx);
+    FROM_LINK.store(
+        !running && cx.has_global::<SessionWindows>(),
+        Ordering::Release,
+    );
 }
 
 fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
@@ -2501,7 +2506,14 @@ fn done(cx: &mut App) {
         let image = task.await;
         cx.update(|cx| release_desktop_icons(cx));
         cx.update(|cx| match image {
-            Some(image) => crate::screenshot::save_captured(image, target, cx),
+            Some(image) => crate::screenshot::save_captured(
+                image,
+                target,
+                FROM_LINK
+                    .swap(false, Ordering::AcqRel)
+                    .then_some(crate::screenshot_entry::AfterCapture::Link(None)),
+                cx,
+            ),
             None => {
                 tracing::error!("scrolling capture produced no image");
                 app_windows::screenshot_finished(
