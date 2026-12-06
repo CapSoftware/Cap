@@ -48,6 +48,7 @@ import so.cap.mobile.features.auth.SignInModel
 
 @RunWith(AndroidJUnit4::class)
 class SignInTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()

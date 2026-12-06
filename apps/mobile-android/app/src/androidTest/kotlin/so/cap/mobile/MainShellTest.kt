@@ -21,6 +21,7 @@ import so.cap.kit.CredentialSnapshot
 
 @RunWith(AndroidJUnit4::class)
 class MainShellTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val vault = ApplicationProvider.getApplicationContext<CapApplication>().services.vault
