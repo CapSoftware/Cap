@@ -1045,6 +1045,110 @@ describe("GET /create", () => {
 		},
 	);
 
+	const APP_FEATURES = "googleDriveUpload,gpui";
+
+	it.each<{
+		label: string;
+		headers: Record<string, string>;
+		limit: "free" | "pro" | "error";
+		stamped: boolean;
+	}>([
+		{
+			label: "the 0.6.4 app on a free plan",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: true,
+		},
+		{
+			label: "the 0.6.4 app on Pro",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "pro",
+			stamped: true,
+		},
+		{
+			label: "the 0.6.4 app when its limit could not be read",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "error",
+			stamped: false,
+		},
+		{
+			label: "the 0.6.3 app",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.3",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: false,
+		},
+		{
+			label: "a 0.6.4 nightly",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4-nightly.202612060300",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: false,
+		},
+		{
+			label: "a 0.6.4 client without the app feature",
+			headers: { "X-Cap-Desktop-Version": "0.6.4" },
+			limit: "free",
+			stamped: false,
+		},
+	])(
+		"stamps whether $label stops at the free limit",
+		async ({ headers, limit, stamped }) => {
+			if (limit === "free")
+				freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
+			if (limit === "error")
+				freePlan.getFreePlanRecordingLimit.mockRejectedValue(
+					new Error("Injected limit lookup failure"),
+				);
+			mockGetCurrentUser.mockResolvedValue({
+				id: "fixture-user",
+				email: "fixture@example.com",
+				defaultOrgId: "fixture-org",
+				activeOrganizationId: "fixture-org",
+			});
+			mockDb.where
+				.mockResolvedValueOnce([
+					{
+						id: "fixture-org",
+						name: "Fixture organization",
+						createdAt: new Date("2026-01-01T00:00:00.000Z"),
+					},
+				])
+				.mockResolvedValueOnce([]);
+			const fixture = recordingTransactionFixture(false);
+
+			const response = await app.request(
+				"https://cap.test/create?recordingMode=desktopSegments",
+				{ headers },
+			);
+
+			expect(response.status).toBe(200);
+			const body = await response.json();
+			const metadata = fixture.committed.videos.get(body.id)?.metadata as
+				| { desktopClient?: unknown }
+				| undefined;
+			const desktopClient = metadata?.desktopClient;
+			expect(desktopClient).toEqual({
+				version: headers["X-Cap-Desktop-Version"],
+				gpui: headers["X-Cap-Desktop-Features"] === APP_FEATURES,
+				...(stamped ? { stopsAtFreeLimit: true } : {}),
+			});
+		},
+	);
+
 	it("stores no metadata for a request without a name or desktop version", async () => {
 		mockGetCurrentUser.mockResolvedValue({
 			id: "fixture-user",
