@@ -49,7 +49,7 @@ done
 "$py" -I "$probe/compare.py" "$out/dump-a" "$out/dump-reference" "$label a-vs-reference"
 "$py" -I "$probe/perdraw.py" "$out/padded-a" "$out/padded-reference" "$label a-vs-reference"
 if [ -d "$probe/m4/padded-a" ]; then
-  "$py" -I "$probe/arbx.py" "$label" "$out/padded-a:$probe/m4/padded-a:a-vs-M4a" "$out/padded-base:$probe/m4/padded-base:base-vs-M4base" "$out/padded-reference:$probe/m4/padded-reference:reference-vs-M4reference"
+  MSYS2_ARG_CONV_EXCL='*' "$py" -I "$probe/arbx.py" "$label" "$out/padded-a|$probe/m4/padded-a|a-vs-M4a" "$out/padded-base|$probe/m4/padded-base|base-vs-M4base" "$out/padded-reference|$probe/m4/padded-reference|reference-vs-M4reference"
 fi
 PROBE_REPEAT=300 run a probe_repeat --nocapture 2>&1 | grep '^REPEAT' | sed "s|^|$label a |"
 for v in base a; do

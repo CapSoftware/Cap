@@ -5,7 +5,7 @@ import collections, os, shlex, sys
 label = sys.argv[1]
 LIMIT = 8
 for spec in sys.argv[2:]:
-    d, m4_dir, name = spec.split(":")
+    d, m4_dir, name = spec.split("|") if "|" in spec else spec.split(":")
     rows = [shlex.split(l) for l in open(os.path.join(m4_dir, "index.txt")) if l.strip()]
     total = collections.defaultdict(lambda: [0, 0])
     for n, w, h, kind, ratio, pa, bx, by in rows:

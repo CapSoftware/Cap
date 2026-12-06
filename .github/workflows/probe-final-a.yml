@@ -9,9 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2022, shard: 1, triple: x86_64-pc-windows-msvc, loop: 15, rounds: 6, batch: "3,3" }
-          - { runner: windows-2022, shard: 2, triple: x86_64-pc-windows-msvc, loop: 15, rounds: 6, batch: "3,3" }
-          - { runner: blacksmith-6vcpu-macos-15, shard: 1, triple: aarch64-apple-darwin, loop: 0, rounds: 6, batch: "30,4" }
+          - { runner: windows-2022, shard: 1, triple: x86_64-pc-windows-msvc, loop: 0, rounds: 0, batch: "3,3" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
