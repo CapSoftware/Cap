@@ -38,6 +38,8 @@ import org.junit.runner.RunWith
 import so.cap.mobile.app.SessionHolder
 import so.cap.mobile.app.UploadPhase
 import so.cap.mobile.app.UploadSource
+import so.cap.mobile.services.CapDeletionWorker
+import so.cap.mobile.services.UploadActions
 import so.cap.mobile.services.UploadWorker
 
 @RunWith(AndroidJUnit4::class)
@@ -161,6 +163,53 @@ class UploadFlowTest {
         val record = app.services.pendingUploads.records.single { it.capId == capId }
         assertTrue(File(record.sourceFile).exists())
         picked.delete()
+    }
+
+    private fun startAStuckUpload(): String {
+        relay.storageStatus = 503
+        launch()
+        val uploads = app.services.uploadCenter
+        val picked = pickedPhoto()
+        checkNotNull(scenario).onActivity {
+            uploads.enqueue(Uri.fromFile(picked), UploadSource.Files, folderId = null)
+        }
+        await { uploads.visibleJob?.capId != null }
+        return checkNotNull(uploads.visibleJob?.capId)
+    }
+
+    private fun deletion(capId: String): WorkInfo? =
+        WorkManager.getInstance(app)
+            .getWorkInfosForUniqueWork(CapDeletionWorker.workName(capId))
+            .get()
+            .singleOrNull()
+
+    @Test
+    fun cancellingAnUploadDeletesItsCapInWorkThatOutlivesTheNotification() {
+        val capId = startAStuckUpload()
+
+        UploadActions.cancelUpload(app, capId).send()
+
+        await { deletion(capId)?.state == WorkInfo.State.SUCCEEDED }
+        assertTrue(relay.requests.toString(), "DELETE /api/mobile/caps/$capId" in relay.requests)
+        assertTrue(app.services.pendingUploads.records.none { it.capId == capId })
+    }
+
+    @Test
+    fun cancellingWhenTheQueueCannotBeSavedKeepsCapRunningAndTheDeletionQueued() {
+        val capId = startAStuckUpload()
+        val queue = app.services.pendingUploads.directory
+        queue.setWritable(false, false)
+        try {
+            UploadActions.cancelUpload(app, capId).send()
+
+            await { deletion(capId) != null }
+        } finally {
+            queue.setWritable(true, false)
+        }
+        WorkManager.getInstance(app)
+            .cancelUniqueWork(CapDeletionWorker.workName(capId))
+            .result
+            .get()
     }
 
     @Test
