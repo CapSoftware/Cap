@@ -358,6 +358,15 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::ratio::freeform(), "Freeform".into()),
         (tr::all_in_one::ratio::square(), "Square".into()),
         (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
+        (tr::pro_link::badge(), "Pro".into()),
+        (tr::pro_link::tooltip(), "Get link · Pro".into()),
+        (tr::pro_link::title(), "Get link is part of Cap Pro".into()),
+        (
+            tr::pro_link::message(),
+            "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.".into(),
+        ),
+        (tr::pro_link::upgrade(), "Upgrade".into()),
+        (tr::pro_link::not_now(), "Not Now".into()),
         (
             tr::all_in_one::settings::description(),
             "One shortcut opens an area selection with every capture mode next to it.".into(),
