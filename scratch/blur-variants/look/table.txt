@@ -1,0 +1,43 @@
+RESCORE rmini3-M4 0002 pill_mixed_path: T4 base vs M4 base: edge=410/14 rest=2725/15; T4 b9h vs M4 b9h: edge=446/13 rest=2812/16
+RESCORE rmini3-M4 0003 zoom blur: T4 base vs M4 base: edge=2107/49 rest=31120/53; T4 b9h vs M4 b9h: edge=2075/49 rest=31300/53
+RESCORE rmini3-M4 0008 path_move_padded: T4 base vs M4 base: edge=692/14 rest=3147/15; T4 b9h vs M4 b9h: edge=720/13 rest=3256/16
+RESCORE rmini3-M4 0009 path_move_padded_border: T4 base vs M4 base: edge=366/35 rest=3105/34; T4 b9h vs M4 b9h: edge=324/13 rest=3192/16
+RESCORE rmini3-M4 0010 zoom blur: T4 base vs M4 base: edge=1272/44 rest=35757/64; T4 b9h vs M4 b9h: edge=1265/37 rest=36015/64
+RESCORE rmini3-M4 0011 zoom blur: T4 base vs M4 base: edge=1006/36 rest=26969/50; T4 b9h vs M4 b9h: edge=998/33 rest=27301/50
+RESCORE rmini3-M4 0013 framed_r0_path: T4 base vs M4 base: edge=794/14 rest=3297/16; T4 b9h vs M4 b9h: edge=836/13 rest=3432/16
+RESCORE rmini3-M4 TOTAL T4 base vs M4 base (card region): edge px_over_8=6647 max=49; rest px_over_8=106120 max=64
+RESCORE rmini3-M4 TOTAL T4 b9h vs M4 b9h (card region): edge px_over_8=6664 max=49; rest px_over_8=107308 max=64
+LOOK m4 table: draw kind | OLD vs REFERENCE over2/max | A vs REFERENCE over2/max | A vs OLD over2/max
+LOOK m4 0000 pill_square_top | 0/0 | 0/1 | 0/1
+LOOK m4 0001 pill_half_top_squircle | 0/0 | 0/0 | 0/0
+LOOK m4 0002 pill_mixed_path | 0/0 | 251/5 | 251/5
+LOOK m4 0003 zoom blur | 0/0 | 3569/11 | 3569/11
+LOOK m4 0004 still_padded | 0/0 | 0/0 | 0/0
+LOOK m4 0005 still_padded_border | 0/0 | 0/0 | 0/0
+LOOK m4 0006 move_padded | 0/0 | 0/0 | 0/0
+LOOK m4 0007 move_padded_border | 63/33 | 0/0 | 63/33
+LOOK m4 0008 path_move_padded | 0/0 | 352/4 | 352/4
+LOOK m4 0009 path_move_padded_border | 66/35 | 287/4 | 338/35
+LOOK m4 0010 zoom blur | 362/33 | 3882/10 | 4130/33
+LOOK m4 0011 zoom blur | 195/36 | 1705/6 | 1920/36
+LOOK m4 0012 framed_r0 | 0/0 | 0/0 | 0/0
+LOOK m4 0013 framed_r0_path | 0/0 | 442/4 | 442/4
+LOOK m4 0014 square_top_40 | 0/0 | 0/0 | 0/0
+LOOK m4 0015 square_top_full | 0/0 | 0/1 | 0/1
+LOOK m4 0016 square_top_past_half | 0/0 | 0/0 | 0/0
+LOOK m4 point 0003 zoom (1262,379) A-vs-REFERENCE 11: {'OLD': [82, 82, 82, 157], 'REFERENCE': [82, 82, 82, 157], 'A': [89, 89, 89, 168]}
+LOOK m4 point 0010 zoom (1265,459) A-vs-REFERENCE 10: {'OLD': [67, 67, 67, 126], 'REFERENCE': [67, 67, 67, 126], 'A': [74, 74, 74, 136]}
+LOOK m4 point 0011 zoom (1268,416) A-vs-REFERENCE 6: {'OLD': [56, 56, 56, 124], 'REFERENCE': [56, 56, 56, 124], 'A': [60, 60, 60, 130]}
+LOOK m4 point 0002 path (670,536) A-vs-REFERENCE 5: {'OLD': [17, 17, 17, 59], 'REFERENCE': [17, 17, 17, 59], 'A': [18, 18, 18, 64]}
+LOOK t4d3d12 table: draw kind | OLD vs REFERENCE over2/max | A vs REFERENCE over2/max | A vs OLD over2/max
+LOOK t4d3d12 0002 path | 0/0 | 193/7 | 193/7
+LOOK t4d3d12 0003 zoom blur | 0/0 | 3569/12 | 3569/12
+LOOK t4d3d12 0008 path | 0/0 | 300/4 | 300/4
+LOOK t4d3d12 0009 path | 20/4 | 239/4 | 223/4
+LOOK t4d3d12 0010 zoom blur | 365/7 | 3909/11 | 3546/11
+LOOK t4d3d12 0011 zoom blur | 71/6 | 1612/6 | 1542/6
+LOOK t4d3d12 0013 path | 0/0 | 402/4 | 402/4
+LOOK t4d3d12 point 0003 zoom (1257,538) A-vs-REFERENCE 12: {'OLD': [72, 72, 72, 146], 'REFERENCE': [72, 72, 72, 146], 'A': [66, 66, 66, 134]}
+LOOK t4d3d12 point 0010 zoom (1261,569) A-vs-REFERENCE 11: {'OLD': [92, 92, 92, 166], 'REFERENCE': [92, 92, 92, 166], 'A': [101, 101, 101, 177]}
+LOOK t4d3d12 point 0011 zoom (1275,506) A-vs-REFERENCE 6: {'OLD': [25, 25, 25, 66], 'REFERENCE': [25, 25, 25, 66], 'A': [29, 29, 29, 72]}
+LOOK t4d3d12 point 0002 path (1216,539) A-vs-REFERENCE 7: {'OLD': [136, 136, 136, 234], 'REFERENCE': [136, 136, 136, 234], 'A': [142, 142, 142, 241]}
