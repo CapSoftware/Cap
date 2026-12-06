@@ -21,6 +21,7 @@ import so.cap.mobile.features.permissions.RuntimeAppPermission
 
 @RunWith(AndroidJUnit4::class)
 class FirstRunTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<DebugCapApplication>()
