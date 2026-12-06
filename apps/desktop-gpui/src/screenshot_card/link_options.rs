@@ -23,7 +23,6 @@ const ROW: f32 = 28.;
 const MAX_ROWS: usize = 4;
 const GAP: f32 = 8.;
 
-/// What the panel starts from.
 pub struct Request {
     /// The name Save would give the capture.
     pub name: String,

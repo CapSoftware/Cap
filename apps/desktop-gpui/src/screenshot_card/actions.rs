@@ -5,7 +5,6 @@
 
 use std::path::Path;
 
-/// What the system offers for a capture on this platform.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Offered {
     /// macOS: a submenu of apps. Windows: the system's own chooser.
