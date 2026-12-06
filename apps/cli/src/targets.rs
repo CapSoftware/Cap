@@ -271,10 +271,12 @@ pub struct DeviceTarget {
     pub status: cap_device_capture::DeviceStatus,
 }
 
-fn any_connecting(devices: &[cap_device_capture::DeviceDescriptor]) -> bool {
+fn settling(devices: &[cap_device_capture::DeviceDescriptor], adb_starting: bool) -> bool {
     devices
         .iter()
         .any(|d| d.status == cap_device_capture::DeviceStatus::Connecting)
+        || (adb_starting && !cap_device_capture::android::server_running())
+        || !cap_device_capture::android::probes_settled()
 }
 
 /// Phones and tablets attached over USB. On a Mac this turns on iPhone screen
@@ -282,9 +284,11 @@ fn any_connecting(devices: &[cap_device_capture::DeviceDescriptor]) -> bool {
 pub fn devices() -> Vec<DeviceTarget> {
     #[cfg(target_os = "macos")]
     cap_device_capture::ios::enable_screen_capture_devices();
+    let adb_starting = !cap_device_capture::android::server_running()
+        && cap_device_capture::android::find_adb().is_some();
     let mut listed = cap_device_capture::list_devices();
-    for _ in 0..16 {
-        if !any_connecting(&listed) {
+    for _ in 0..24 {
+        if !settling(&listed, adb_starting) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
