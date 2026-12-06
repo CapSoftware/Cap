@@ -92,14 +92,29 @@ class RecorderHomeOverlapTest {
     }
 
     @Test
-    fun aPermissionNoticeInAShortLandscapeWindowKeepsItsButtons() {
+    fun aPermissionNoticeInA480DpLandscapeWindowKeepsItsButtonsClearOfTheDial() {
+        assertShortLandscapeNotice(height = 480)
+    }
+
+    @Test
+    fun aPermissionNoticeInA540DpLandscapeWindowKeepsItsButtonsClearOfTheDial() {
+        assertShortLandscapeNotice(height = 540)
+    }
+
+    private fun assertShortLandscapeNotice(height: Int) {
         notice = cameraNotice
-        showRecorderHome(width = 600, height = 480, fontScale = 1f, darkTheme = true)
+        showRecorderHome(width = 600, height = height, fontScale = 1f, darkTheme = true)
         compose.waitForIdle()
 
         compose.onNodeWithTag("recorder-permission").assertIsDisplayed()
-        compose.onNode(hasText("Allow camera")).performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText("Use screen")).performScrollTo().assertIsDisplayed()
+        listOf("Allow camera", "Use screen").forEach { action ->
+            compose.onNode(hasText(action)).performScrollTo().assertIsDisplayed()
+            assertClearOfDial("recorder-permission", aboveTheCrown = false)
+            assertFalse(
+                "recorder-permission crosses recorder-dial-accessory",
+                bounds("recorder-permission").intersects(bounds("recorder-dial-accessory")),
+            )
+        }
     }
 
     private var phase by mutableStateOf(RecorderVisualPhase.Idle)
