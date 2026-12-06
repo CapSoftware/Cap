@@ -4777,6 +4777,9 @@ shortcuts = "关闭 macOS 截图快捷键"
 
 [shot_entry.onboarding]
 description = "用 ⇧⌘3 和 ⇧⌘4 进行 Cap 截图，代替 macOS 自带截图。"
+done = "现在 ⇧⌘4 选择区域，⇧⌘3 截取整个显示器。"
+print_screen_description = "Print Screen 会打开 Cap 的区域选择，而不是截图工具。"
+print_screen_done = "现在 Print Screen 会用 Cap 选择区域。"
 set_up = "设置"
 title = "使用 Cap 截图吗？"
 

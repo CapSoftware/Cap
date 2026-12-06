@@ -4779,6 +4779,9 @@ shortcuts = "Turn off the macOS screenshot shortcuts"
 
 [shot_entry.onboarding]
 description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
+done = "⇧⌘4 now picks an area and ⇧⌘3 takes the whole display."
+print_screen_description = "Print Screen opens Cap's area picker instead of the Snipping Tool."
+print_screen_done = "Print Screen now picks an area with Cap."
 set_up = { text = "Set up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
 title = "Use Cap for screenshots?"
 

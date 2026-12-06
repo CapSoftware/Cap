@@ -838,6 +838,62 @@ fn surface_visible(window: &Window) -> bool {
     }
 }
 
+/// The system screenshot keys Cap can take over on this OS, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotKeys {
+    /// ⇧⌘3 and ⇧⌘4, once the macOS shortcuts are off.
+    Mac,
+    /// Print Screen, once Windows stops opening the Snipping Tool with it.
+    PrintScreen,
+}
+
+impl ScreenshotKeys {
+    fn here() -> Option<Self> {
+        if crate::screenshot_shortcuts::SUPPORTED {
+            Some(Self::Mac)
+        } else if crate::print_screen::SUPPORTED {
+            Some(Self::PrintScreen)
+        } else {
+            None
+        }
+    }
+
+    fn taken(self, bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
+        match self {
+            Self::Mac => crate::screenshot_shortcuts::holds_system_defaults(bindings),
+            Self::PrintScreen => crate::print_screen::holds_key(bindings),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::title(),
+            Self::PrintScreen => tr::print_screen::title(),
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::description(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_description(),
+        }
+    }
+
+    fn done(self) -> &'static str {
+        match self {
+            Self::Mac => tr::shot_entry::onboarding::done(),
+            Self::PrintScreen => tr::shot_entry::onboarding::print_screen_done(),
+        }
+    }
+
+    fn run(self, cx: &mut gpui::App) {
+        match self {
+            Self::Mac => crate::screenshot_shortcuts::run(false, cx).detach(),
+            Self::PrintScreen => crate::print_screen::run(cx).detach(),
+        }
+    }
+}
+
 fn copy(text: impl Into<SharedString>, size: f32, color: impl Into<Hsla>) -> Div {
     div()
         .text_size(px(size))
@@ -1663,19 +1719,31 @@ impl OnboardingWindow {
                         }),
                     ),
             )
-            .when(crate::screenshot_shortcuts::SUPPORTED, |el| {
-                el.child(self.render_screenshot_tool_card(cx))
+            .when_some(ScreenshotKeys::here(), |el, keys| {
+                el.child(self.render_screenshot_tool_card(keys, cx))
             })
             .child(copy(tr::onboarding::customize::footer(), 12., theme.gray_9))
             .into_any_element()
     }
 
-    /// "Set Cap as your screenshot tool?": the same flow as Settings ›
-    /// Shortcuts › Use System Default Shortcuts...
-    fn render_screenshot_tool_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// "Use Cap for screenshots?": the same flow as the Shortcuts page's
+    /// system keys button (⇧⌘3 and ⇧⌘4 on macOS, Print Screen on Windows).
+    /// Nothing is bound until Set up is clicked; once the keys are Cap's the
+    /// button gives way to a check.
+    fn render_screenshot_tool_card(
+        &self,
+        keys: ScreenshotKeys,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let (ink, track) = (paper.ink, paper.track);
+        let taken = keys.taken(&store::hotkeys_raw());
+        let description = if taken {
+            keys.done()
+        } else {
+            keys.description()
+        };
         self.paper_card()
             .w_full()
             .max_w(px(420.))
@@ -1694,15 +1762,21 @@ impl OnboardingWindow {
                     .min_w_0()
                     .gap(px(4.))
                     .child(
-                        copy(tr::shot_entry::onboarding::title(), 13., theme.gray_12)
-                            .font_weight(FontWeight::MEDIUM),
+                        copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM),
                     )
-                    .child(
-                        copy(tr::shot_entry::onboarding::description(), 11., theme.gray_10)
-                            .line_height(px(15.)),
-                    ),
+                    .child(copy(description, 11., theme.gray_10).line_height(px(15.))),
             )
-            .child(
+            .child(if taken {
+                div()
+                    .id("onboarding-screenshot-tool-done")
+                    .flex_shrink_0()
+                    .size(px(30.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph("icons/circle-check.svg", 18., ink))
+                    .into_any_element()
+            } else {
                 div()
                     .id("onboarding-screenshot-tool")
                     .flex_shrink_0()
@@ -1716,10 +1790,9 @@ impl OnboardingWindow {
                     .cursor_pointer()
                     .hover(move |el| el.bg(track))
                     .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        crate::screenshot_shortcuts::run(false, cx).detach();
-                    })),
-            )
+                    .on_click(cx.listener(move |_, _, _, cx| keys.run(cx)))
+                    .into_any_element()
+            })
             .into_any_element()
     }
 

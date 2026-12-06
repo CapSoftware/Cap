@@ -27,6 +27,14 @@ pub fn hotkey() -> Hotkey {
     }
 }
 
+/// Whether Screenshot area is on Print Screen.
+pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    bindings
+        .get(ShotAction::Area.store_key())
+        .and_then(crate::store::hotkey_from_value)
+        == Some(hotkey())
+}
+
 pub fn system_owns_key(value: Option<u32>, build: Option<u32>) -> bool {
     match value {
         Some(value) => value != 0,
@@ -287,6 +295,17 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_screen_counts_only_on_screenshot_area() {
+        let key = serde_json::to_value(hotkey()).unwrap();
+        let mut bindings = serde_json::Map::new();
+        assert!(!holds_key(&bindings));
+        bindings.insert(ShotAction::Window.store_key().into(), key.clone());
+        assert!(!holds_key(&bindings));
+        bindings.insert(ShotAction::Area.store_key().into(), key);
+        assert!(holds_key(&bindings));
+    }
 
     #[test]
     fn a_set_value_decides() {

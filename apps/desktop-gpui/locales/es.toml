@@ -4777,6 +4777,9 @@ shortcuts = "Desactivar los atajos de captura de macOS"
 
 [shot_entry.onboarding]
 description = "Usa ⇧⌘3 y ⇧⌘4 para las capturas de Cap en lugar de las de macOS."
+done = "⇧⌘4 ahora selecciona un área y ⇧⌘3 captura toda la pantalla."
+print_screen_description = "Impr Pant abre el selector de área de Cap en lugar de la Herramienta Recortes."
+print_screen_done = "Impr Pant ahora selecciona un área con Cap."
 set_up = "Configurar"
 title = "¿Usar Cap para capturas de pantalla?"
 

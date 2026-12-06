@@ -4777,6 +4777,9 @@ shortcuts = "macOSのスクリーンショットのショートカットをオ�
 
 [shot_entry.onboarding]
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
+done = "⇧⌘4で範囲を選択し、⇧⌘3でディスプレイ全体を撮影できるようになりました。"
+print_screen_description = "Print Screen で Snipping Tool の代わりに Cap の範囲選択が開きます。"
+print_screen_done = "Print Screen で Cap の範囲選択が開くようになりました。"
 set_up = "設定する"
 title = "スクリーンショットにCapを使いますか？"
 
