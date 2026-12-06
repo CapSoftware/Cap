@@ -10,11 +10,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -30,7 +32,10 @@ sealed interface RecordingUploadEvent {
 
     data class Failed(val job: RecordingJob, val message: String) : RecordingUploadEvent
 
-    data class Discarded(val jobId: String) : RecordingUploadEvent
+    data class Discarded(val job: RecordingJob) : RecordingUploadEvent {
+        val jobId: String
+            get() = job.id
+    }
 }
 
 class RecordingUploads(
@@ -60,7 +65,11 @@ class RecordingUploads(
 
     private val revision = MutableStateFlow(0L)
 
+    private val queued = Channel<RecordingUploadEvent>(Channel.UNLIMITED)
+
     val events: Flow<RecordingUploadEvent> = shared
+
+    val feed: Flow<RecordingUploadEvent> = queued.receiveAsFlow()
 
     init {
         root.mkdirs()
@@ -112,7 +121,7 @@ class RecordingUploads(
             }
         transfer?.cancel()
         synchronized(persistLock) { File(root, jobId).deleteRecursively() }
-        if (job != null) send(RecordingUploadEvent.Discarded(jobId))
+        if (job != null) send(RecordingUploadEvent.Discarded(job))
         return job?.capId
     }
 
@@ -135,16 +144,28 @@ class RecordingUploads(
     }
 
     fun retry(jobId: String) {
-        synchronized(lock) {
-            val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.FAILED } ?: return
-            failures[jobId] = 0
-            val segments =
-                job.segments.map {
-                    if (it.state == RecordedSegment.State.UPLOADED) it else it.copy(attempts = 0)
-                }
-            saved[jobId] =
-                job.copy(phase = RecordingJob.Phase.UPLOADING, failure = null, segments = segments)
-        }
+        val abandoned =
+            synchronized(lock) {
+                val job = saved[jobId]?.takeIf { it.phase == RecordingJob.Phase.FAILED } ?: return
+                failures[jobId] = 0
+                inFlight.remove(jobId)
+                val segments =
+                    job.segments.map {
+                        if (it.state == RecordedSegment.State.UPLOADED) {
+                            it
+                        } else {
+                            it.copy(state = RecordedSegment.State.PENDING, attempts = 0)
+                        }
+                    }
+                saved[jobId] =
+                    job.copy(
+                        phase = RecordingJob.Phase.UPLOADING,
+                        failure = null,
+                        segments = segments,
+                    )
+                transfers.remove(jobId)
+            }
+        abandoned?.cancel()
         persistNow(jobId)
         scope.launch { pump(jobId) }
     }
@@ -161,6 +182,7 @@ class RecordingUploads(
 
     private fun send(event: RecordingUploadEvent) {
         shared.tryEmit(event)
+        queued.trySend(event)
         revision.update { it + 1 }
     }
 

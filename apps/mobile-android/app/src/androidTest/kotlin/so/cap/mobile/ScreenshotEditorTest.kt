@@ -45,6 +45,7 @@ import so.cap.kit.BackgroundSource
 import so.cap.kit.Rgb
 import so.cap.kit.ScreenshotProject
 import so.cap.kit.Screenshots
+import so.cap.kit.Studio
 import so.cap.mobile.features.screenshot.ScreenshotEditorModel
 import so.cap.mobile.features.screenshot.ScreenshotEditorScreen
 import so.cap.mobile.features.screenshot.ScreenshotImages
@@ -223,6 +224,31 @@ class ScreenshotEditorTest {
             compose.runOnIdle {
                 assertEquals(
                     BackgroundSource.Wallpaper("design/sand"),
+                    model.project.background.source,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun theColourSwatchesStayLargeEnoughToChooseOnANarrowPhone() {
+        val model = editorModel("colour-size")
+        withEditor(model, widthDp = 360) {
+            compose.onNode(hasTestTag("screenshot-tool-style")).performScrollTo().performClick()
+            compose.onNode(hasText("Colour")).performClick()
+            val density =
+                InstrumentationRegistry.getInstrumentation()
+                    .targetContext
+                    .resources
+                    .displayMetrics
+                    .density
+
+            val first = compose.onNode(hasContentDescription("Colour 1")).fetchSemanticsNode()
+            assertTrue("${first.size.width}", first.size.width >= 48f * density - 1f)
+            compose.onNode(hasContentDescription("Colour 16")).performScrollTo().performClick()
+            compose.runOnIdle {
+                assertEquals(
+                    BackgroundSource.Color(Studio.COLORS.last()),
                     model.project.background.source,
                 )
             }
