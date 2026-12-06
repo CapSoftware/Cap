@@ -842,3 +842,7 @@ fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
 pub fn show_link_notice(notice: LinkNotice, cx: &mut App) {
     toast::show(toast::Kind::Link(notice), None, cx);
 }
+
+pub fn show_image_open_failed(reason: String, cx: &mut App) {
+    toast::show(toast::Kind::ImageOpenFailed(reason), None, cx);
+}
