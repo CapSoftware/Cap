@@ -113,8 +113,6 @@ impl DeviceClock {
     }
 }
 
-/// Keeps one stream's mapped instants from going backwards when the clock's
-/// offset is corrected downwards.
 #[derive(Debug, Default)]
 pub struct StreamOrder {
     last: Option<Instant>,

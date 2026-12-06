@@ -41,8 +41,6 @@ struct LastPicture {
     latest_sent: Duration,
 }
 
-/// The camera encoder, fed with device pictures. A still phone screen sends
-/// nothing, so at Stop the last picture is shown again at the stop instant.
 pub struct DeviceNativeMuxer {
     inner: AVFoundationCameraMuxer,
     stop_mark: crate::feeds::device::StopMark,

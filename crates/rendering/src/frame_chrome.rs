@@ -31,7 +31,6 @@ pub struct FrameChromeUniforms {
     pub raster_size: XY<f64>,
     /// Unzoomed video content height in output px (chrome proportions basis).
     pub content_height: f64,
-    /// Set for the device style, which draws in parts instead of one texture.
     pub device: Option<DeviceChromeUniforms>,
 }
 
@@ -83,8 +82,6 @@ const CHROME_SUPERSAMPLE: f64 = 2.0;
 /// Hard cap on either texture dimension.
 const CHROME_MAX_TEXTURE_DIM: f64 = 4096.0;
 
-/// Insets for a frame configuration. Device frames depend on the model and
-/// on which way the recording is turned.
 pub fn frame_insets(frame: Option<&FrameConfiguration>, landscape: bool) -> ChromeInsets {
     match frame.filter(|frame| frame.is_active()) {
         Some(frame) if frame.style == FrameStyle::Device => {

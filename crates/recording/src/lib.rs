@@ -103,7 +103,6 @@ pub struct RecordingBaseInputs {
     pub capture_system_audio: bool,
     pub mic_feed: Option<Arc<MicrophoneFeedLock>>,
     pub camera_feed: Option<Arc<CameraFeedLock>>,
-    /// The phone or tablet a device recording captures.
     pub device_feed: Option<Arc<feeds::device::DeviceFeed>>,
     #[cfg(target_os = "macos")]
     pub shareable_content: Option<SendableShareableContent>,

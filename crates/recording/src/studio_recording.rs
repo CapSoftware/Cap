@@ -2905,8 +2905,6 @@ impl ActorBuilder {
         self
     }
 
-    /// An already open device feed for a device target. Without one, `build`
-    /// opens the target's device itself.
     pub fn with_device_feed(mut self, device_feed: Arc<crate::feeds::device::DeviceFeed>) -> Self {
         self.device_feed = Some(device_feed);
         self

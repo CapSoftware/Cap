@@ -44,8 +44,6 @@ fn copy_until(input_path: &Path, output_path: &Path, keep: usize) -> Result<(), 
     Ok(())
 }
 
-/// Packets that read cleanly up to the last keyframe before the first read
-/// error, or `None` when the whole file reads cleanly.
 fn complete_prefix(path: &Path) -> Option<usize> {
     let mut input = ffmpeg::format::input(&path).ok()?;
     let video_index = input.streams().best(ffmpeg::media::Type::Video)?.index();

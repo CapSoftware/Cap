@@ -33,7 +33,6 @@ enum ChromeCacheKey {
     },
 }
 
-/// One rasterized texture drawn through the shared composite pipeline.
 struct ChromeTexture {
     uniforms_buffer: CompositeUniformsBuffer,
     texture: Option<wgpu::Texture>,

@@ -53,7 +53,6 @@ const FRAME_STYLES: [(FrameStyle, Text, Text, &str); 6] = [
 
 const DEFAULT_DEVICE_MODEL: &str = "iphone-17-pro";
 
-/// Catalog groups in the model list, in the order they are shown.
 const DEVICE_GROUPS: [cap_project::DeviceFamily; 4] = [
     cap_project::DeviceFamily::Iphone,
     cap_project::DeviceFamily::Ipad,
@@ -440,7 +439,6 @@ impl EditorWindow {
         }
     }
 
-    /// The catalog model of the device this project was recorded on.
     fn recorded_device_model(&self) -> Option<&'static str> {
         cap_project::RecordedDevice::load(&self.project_path)
             .map(|device| device.frame_spec(None).id)

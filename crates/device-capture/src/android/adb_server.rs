@@ -45,14 +45,10 @@ fn candidates() -> Vec<PathBuf> {
     out
 }
 
-/// The adb executable this machine has, if any.
 pub fn find_adb() -> Option<PathBuf> {
     candidates().into_iter().find(|path| path.is_file())
 }
 
-/// Starts the adb server with an installed adb when none is answering, at
-/// most once per [`RETRY_AFTER`]. Returns without waiting: the next device
-/// poll sees the server once it is up.
 pub fn ensure_started() {
     {
         let mut last = LAST_ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());

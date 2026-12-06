@@ -64,7 +64,6 @@ fn muxed_devices() -> arc::R<ns::Array<av::CaptureDevice>> {
     })
 }
 
-/// Connected iOS devices that can be captured right now.
 pub fn list_capture_devices() -> Vec<CaptureDeviceInfo> {
     if !screen_capture_devices_enabled() {
         return Vec::new();
@@ -218,8 +217,6 @@ fn audio_from_sample_buf(sample_buf: &cm::SampleBuf) -> Option<StereoF32> {
     to_stereo_f32(&format, &planes)
 }
 
-/// A running capture of one iOS device's screen and sound. Dropping it stops
-/// the capture and detaches every delegate.
 pub struct IosCaptureSession {
     session: arc::R<av::CaptureSession>,
     input: arc::R<av::CaptureDeviceInput>,

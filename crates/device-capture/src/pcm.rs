@@ -32,7 +32,6 @@ impl PcmFormat {
     }
 }
 
-/// Planar stereo f32, the layout the recording pipeline's audio tracks use.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StereoF32 {
     pub sample_rate: u32,
@@ -62,9 +61,6 @@ fn read_sample(bytes: &[u8], format: &PcmFormat) -> f32 {
     }
 }
 
-/// Converts device PCM to planar stereo. Mono is copied to both sides and
-/// extra channels beyond the first two are dropped. `planes` holds one buffer
-/// for interleaved audio, or one per channel otherwise.
 pub fn to_stereo_f32(format: &PcmFormat, planes: &[&[u8]]) -> Option<StereoF32> {
     if !format.supported() || planes.is_empty() {
         return None;

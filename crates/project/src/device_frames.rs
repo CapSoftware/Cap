@@ -27,12 +27,9 @@ impl DeviceFrameConfiguration {
 
 pub const RECORDED_DEVICE_FILE_NAME: &str = "device.json";
 
-/// The phone or tablet a device recording captured, saved next to the
-/// recording's media so the editor can draw the matching frame.
 #[derive(Type, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RecordedDevice {
-    /// "ios" or "android".
     pub platform: String,
     pub name: String,
     pub manufacturer: Option<String>,
@@ -62,8 +59,6 @@ impl RecordedDevice {
         std::fs::write(path, serde_json::to_vec_pretty(self)?)
     }
 
-    /// The catalog frame for this device: its exact model when known, then
-    /// the newest model with the same panel, then a generic frame.
     pub fn frame_spec(&self, recorded_px: Option<(u32, u32)>) -> &'static DeviceSpec {
         if self.platform == "ios" {
             if let Some(spec) = self
@@ -1308,9 +1303,6 @@ fn portrait(size: (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// The newest catalog device of `family` whose native panel is `screen_px`
-/// (either orientation), or whose panel has the same proportions within 0.1%
-/// when the capture was scaled.
 pub fn device_for_screen(
     family: DeviceFamily,
     screen_px: (u32, u32),
@@ -1330,8 +1322,6 @@ pub fn device_for_screen(
     })
 }
 
-/// Picks a catalog device for an Android phone from its build properties,
-/// falling back to the closest panel shape and then the generic frame.
 pub fn device_for_android(
     product_device: Option<&str>,
     model: Option<&str>,

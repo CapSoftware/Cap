@@ -48,8 +48,6 @@ async fn constants(screen: XY<u32>) -> RenderVideoConstants {
     }
 }
 
-/// A stand-in phone screen: a soft gradient with a few cards, so the frame's
-/// fit around real-looking content can be judged by eye.
 fn phone_screen(w: u32, h: u32) -> Vec<u8> {
     let mut data = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {

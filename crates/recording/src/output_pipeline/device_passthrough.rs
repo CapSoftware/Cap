@@ -17,7 +17,6 @@ const TIME_BASE: i32 = 90_000;
 const FALLBACK_FPS: i64 = 60;
 
 pub struct DevicePassthroughConfig {
-    /// SPS and PPS in Annex B form, as the device's encoder sent them.
     pub extradata: Vec<u8>,
     pub stop_mark: crate::feeds::device::StopMark,
 }
@@ -88,8 +87,6 @@ impl DevicePassthroughMuxer {
         (den / (num * FALLBACK_FPS)).max(1)
     }
 
-    /// How long the last picture stays on screen: up to the stop request,
-    /// or to the pipeline's own held-picture marker if that reached further.
     fn last_duration(&self, held: &HeldPacket) -> i64 {
         let from_tail = self
             .tail_end

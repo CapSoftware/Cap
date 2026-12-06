@@ -4062,8 +4062,6 @@ impl OverlayWindow {
             .child(self.render_controls_cluster(self.target(cx), false, cx))
     }
 
-    /// A phone or tablet: its name over a drawing of the device, with a line
-    /// saying whether its sound is recorded, then the usual start controls.
     fn render_device_variant(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let main = cx.global::<app_windows::AppWindows>().main;
         let (phone, system_audio) = main

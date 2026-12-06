@@ -72,9 +72,6 @@ pub(crate) fn server_command(scid: u32, args: &[String]) -> String {
     )
 }
 
-/// The server a session pushed to the phone. Dropping it removes the file, so
-/// nothing Cap put there stays behind, whether the session ran or failed to
-/// start.
 pub(crate) struct PushedServer {
     serial: String,
     scid: u32,

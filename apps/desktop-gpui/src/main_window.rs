@@ -644,7 +644,6 @@ pub enum TargetType {
     Area,
     CameraOnly,
     AudioOnly,
-    /// A phone or tablet, chosen from the Display picker.
     Device,
 }
 
@@ -1511,12 +1510,8 @@ pub struct MainWindow {
     /// Which display/window is selected for each split target.
     selected_display: Option<DisplayOption>,
     selected_window: Option<WindowOption>,
-    /// Phones and tablets attached over USB, listed while the Display picker
-    /// is open.
     phones: Vec<cap_device_capture::DeviceDescriptor>,
     selected_phone: Option<cap_device_capture::DeviceDescriptor>,
-    /// A phone the user picked while it was still connecting; it is chosen
-    /// as soon as it is ready.
     pending_phone: Option<(String, std::time::Instant)>,
     pub(crate) panel: Option<Panel>,
     mode_info_opened_at: std::time::Instant,
@@ -2191,8 +2186,6 @@ impl MainWindow {
         }
     }
 
-    /// The tile name for the chosen phone: its catalog model when Cap knows
-    /// it, the generic word otherwise.
     fn phone_tile_label(&self) -> &'static str {
         self.selected_phone
             .as_ref()
@@ -7786,8 +7779,6 @@ impl MainWindow {
         .children(phones)
     }
 
-    /// Phones and tablets under the displays: each one with what it needs
-    /// before it can record, and a hint when none is attached.
     fn render_phone_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
         let phones: Vec<_> = self
@@ -9362,7 +9353,6 @@ impl MainWindow {
         }))
     }
 
-    /// The Display tile also stands for a chosen phone or tablet.
     fn tile_selected(&self, target: TargetType) -> bool {
         self.target == Some(target)
             || (target == TargetType::Display && self.target == Some(TargetType::Device))

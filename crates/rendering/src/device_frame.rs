@@ -42,8 +42,6 @@ impl Rect {
     }
 }
 
-/// Where each part of the frame sits, in the same units as the content rect
-/// it was computed from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceLayout {
     pub landscape: bool,
@@ -245,8 +243,6 @@ fn cutout_rect(spec: &DeviceSpec, content: Rect, scale: f64, landscape: bool) ->
     })
 }
 
-/// Corner radius and style for the composite shader's rounded-rect clip of
-/// the video, so the recording takes the shape of the device's panel.
 pub fn screen_clip(spec: &DeviceSpec, screen_radius: f64) -> (f64, bool) {
     if apple_corners(spec) {
         (screen_radius * SCREEN_RADIUS_SQUIRCLE_SCALE, true)
@@ -467,8 +463,6 @@ pub fn rounded_rect_path(x: f64, y: f64, w: f64, h: f64, r: f64, continuous: boo
     d
 }
 
-/// Wraps portrait-space drawing so it lands in a landscape texture turned a
-/// quarter counter-clockwise (the device's top edge on the left).
 fn oriented(svg_w: f64, svg_h: f64, landscape: bool, defs: &str, body: &str) -> String {
     let group = if landscape {
         format!(r#"<g transform="translate(0 {svg_h}) rotate(-90)">{body}</g>"#)
@@ -678,8 +672,6 @@ fn bezel_details(spec: &DeviceSpec, pw: f64, ph: f64, scale: f64) -> String {
     out
 }
 
-/// Buttons on one edge, drawn into a strip `w`×`h` texture pixels that spans
-/// the body's full length along that edge.
 pub fn edge_svg(
     spec: &DeviceSpec,
     finish: &DeviceFinish,
@@ -754,8 +746,6 @@ pub fn edge_svg(
     )
 }
 
-/// The camera cutout over the top of the screen, drawn into a `w`×`h`
-/// texture that covers the cutout's rect from [`device_layout`].
 pub fn cutout_svg(
     spec: &DeviceSpec,
     landscape: bool,

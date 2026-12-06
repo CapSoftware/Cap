@@ -1164,7 +1164,6 @@ pub fn phone_status_text(
     }
 }
 
-/// The model name Cap draws a frame for, when it recognises the device.
 pub fn phone_model_name(phone: &cap_device_capture::DeviceDescriptor) -> Option<&'static str> {
     match phone.platform {
         cap_device_capture::DevicePlatform::Ios => phone

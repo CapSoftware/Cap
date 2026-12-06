@@ -2171,9 +2171,6 @@ fn preparing_presentation_for(
 /// Style a new recording with the default preset, as the Tauri app's
 /// `project_config_from_recording` did. The file was just written by
 /// `cap-recording` with this build's types, so a typed round trip drops nothing.
-/// A phone or tablet recording opens framed as the device it came from, on
-/// a 16:9 canvas with room around it, unless a preset already chose the
-/// canvas and spacing.
 fn apply_device_frame_to_project_config(project_dir: &std::path::Path) {
     let Some(device) = cap_project::RecordedDevice::load(project_dir) else {
         return;

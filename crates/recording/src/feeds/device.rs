@@ -63,7 +63,6 @@ impl KeyframeState {
 pub const DEVICE_AUDIO_RATE: u32 = 48_000;
 pub const DEVICE_FPS: u32 = 60;
 
-/// One H.264 access unit from a device encoder, in Annex B form.
 #[derive(Clone)]
 pub struct EncodedVideoPacket {
     pub data: Arc<Vec<u8>>,
@@ -102,8 +101,6 @@ struct GopBuffer {
 }
 
 impl GopBuffer {
-    /// Returns true when the group outgrew the buffer and was dropped, so a
-    /// fresh keyframe is needed before a new segment can start cleanly.
     fn push(&mut self, packet: EncodedVideoPacket) -> bool {
         if packet.keyframe {
             self.packets.clear();
@@ -136,9 +133,7 @@ impl GopBuffer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceVideoKind {
-    /// Decoded pixel buffers that Cap encodes (iPhone and iPad on macOS).
     Native,
-    /// The device's own H.264 stream, written to disk as is.
     H264,
 }
 
@@ -154,12 +149,9 @@ struct Sinks {
     /// device captured before it is older than what was already sent.
     #[cfg(target_os = "macos")]
     native_floor: Option<u64>,
-    /// Mach time of the newest picture sent to the current segment.
     #[cfg(target_os = "macos")]
     native_sent: Option<u64>,
     packets: Option<flume::Sender<EncodedVideoPacket>>,
-    /// The pictures since the device's last keyframe. A still screen sends
-    /// nothing, so a segment starts from these.
     gop: GopBuffer,
     /// The instant a segment was started from its buffered pictures; packets
     /// captured before it are stamped no earlier, so the track never goes
@@ -519,7 +511,6 @@ impl DeviceFeed {
         &self.descriptor
     }
 
-    /// What gets saved with the recording so the editor can frame it.
     pub fn recorded_device(&self) -> cap_project::RecordedDevice {
         let d = &self.descriptor;
         cap_project::RecordedDevice {
@@ -628,9 +619,6 @@ impl DeviceFeed {
         rx
     }
 
-    /// A queue of the device's encoded video that starts at a keyframe. With
-    /// a start gate the device is asked for a fresh keyframe the moment the
-    /// gate opens, since everything before it is discarded.
     pub fn attach_packets(
         &self,
         start_gate: Option<crate::RecordingStartGate>,
@@ -885,9 +873,6 @@ impl AudioSource for DeviceAudioSource {
     }
 }
 
-/// Waits until a segment starts and returns when it did: the instant its start
-/// gate opened, or now once the gate's failsafe passes. None when the device
-/// stopped first.
 fn wait_for_start(
     shared: &Shared,
     start_gate: Option<&crate::RecordingStartGate>,

@@ -55,9 +55,6 @@ fn friendly_name(info: &usbmux::LockdownInfo) -> String {
         .unwrap_or_else(|| "iPhone".to_string())
 }
 
-/// Every iOS device attached over USB. On macOS a device is `Ready` once it
-/// is trusted and its screen capture interface is up; on Windows and Linux
-/// iPhone recording isn't available, so attached devices report `NeedsMac`.
 pub fn list_devices() -> Vec<DeviceDescriptor> {
     let usb_devices = match usbmux::list_devices() {
         Ok(devices) => devices.into_iter().filter(|d| d.usb).collect::<Vec<_>>(),
@@ -135,7 +132,6 @@ pub fn list_devices() -> Vec<DeviceDescriptor> {
     out
 }
 
-/// The AVFoundation unique id for an iOS device id from [`list_devices`].
 #[cfg(target_os = "macos")]
 pub fn capture_unique_id(native_id: &str) -> Option<String> {
     let key = usbmux::normalize_udid(native_id);

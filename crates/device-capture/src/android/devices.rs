@@ -43,14 +43,10 @@ enum Probe {
 
 static PROBES: LazyLock<Mutex<HashMap<String, Probe>>> = LazyLock::new(Default::default);
 
-/// Whether an adb server answers, so a caller that just asked for one to be
-/// started knows when listing is meaningful.
 pub fn server_running() -> bool {
     adb::host_query("host:version", Duration::from_millis(300)).is_ok()
 }
 
-/// Whether every ready device has its details, so a one-shot listing can
-/// wait for them instead of printing the bare serial.
 pub fn probes_settled() -> bool {
     let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
     !probes.values().any(|probe| matches!(probe, Probe::Pending))

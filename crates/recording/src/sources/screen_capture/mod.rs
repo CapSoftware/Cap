@@ -76,7 +76,6 @@ pub enum ScreenCaptureTarget {
     },
     CameraOnly,
     AudioOnly,
-    /// A phone or tablet attached over USB; `id` comes from the device list.
     Device {
         id: String,
     },
