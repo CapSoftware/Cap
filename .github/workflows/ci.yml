@@ -365,7 +365,9 @@ jobs:
           target: ${{ matrix.settings.target }}
           prefix-key: v1-rust-gpui
           save-cache: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: apps/desktop-gpui -> target
+          workspaces: |
+            apps/desktop-gpui -> target
+            . -> target
 
       - name: Run setup
         shell: bash
@@ -397,6 +399,7 @@ jobs:
       - name: Test GPUI desktop
         shell: bash
         run: |
+          export CAP_VERIFY_FIXTURE_DIR="$RUNNER_TEMP/verify-fixtures"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
             export PATH="$debug_path:$PATH"
