@@ -742,6 +742,39 @@ class StudioTest {
     }
 
     @Test
+    fun theCameraStillAnExportHoldsIsRemovedWithTheProjects() {
+        val project = record()
+        scenario.close()
+        val projects = app.services.studioProjects
+        val scope = MainScope()
+        var held = emptyList<File>()
+        var left = emptyList<File>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val export =
+                startStudioExport(
+                    app,
+                    project,
+                    projects.screen(project.id),
+                    projects.camera(project.id),
+                    ExportQuality.HD,
+                    projects.export(project),
+                    scope,
+                    onProgress = {},
+                    onFinished = {},
+                )
+            held = app.cacheDir.walk().filter { it.name.startsWith("camera-hold") }.toList()
+            projects.removeAll()
+            left = held.filter { it.exists() }
+            export.cancel()
+        }
+        scope.cancel()
+
+        assertNotNull(project.recording.camera)
+        assertEquals(1, held.size)
+        assertEquals(emptyList<File>(), left)
+    }
+
+    @Test
     fun aFailedExportSaysSoAndKeepsTheRecording() {
         val recorded = record()
         scenario.close()

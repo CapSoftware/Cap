@@ -202,7 +202,12 @@ private fun ScreenshotSession(
     )
 }
 
-fun importScreenshot(resolver: ContentResolver, projects: ScreenshotProjects, uri: Uri): String? {
+fun importScreenshot(
+    resolver: ContentResolver,
+    projects: ScreenshotProjects,
+    uri: Uri,
+    session: Int,
+): String? {
     val bitmap =
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _
@@ -222,7 +227,7 @@ fun importScreenshot(resolver: ContentResolver, projects: ScreenshotProjects, ur
         }
     return try {
         projects
-            .create(bitmap.width, bitmap.height) {
+            .create(bitmap.width, bitmap.height, session = session) {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
             .id

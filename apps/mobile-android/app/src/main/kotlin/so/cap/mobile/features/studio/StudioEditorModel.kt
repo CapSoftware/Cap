@@ -261,7 +261,7 @@ class StudioEditorModel(
     }
 
     override fun ended() {
-        isPlaying = false
+        pause()
         outputTime = timeline.outputDuration
     }
 

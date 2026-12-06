@@ -57,6 +57,11 @@ fun MutableList<NavKey>.openFromLibrary(from: NavKey, route: NavKey, twoPane: Bo
     if (top == from) add(library.size, route)
 }
 
+fun MutableList<NavKey>.closeLibrary() {
+    val library = indexOf(Route.Caps)
+    if (library >= 0) subList(library, size).clear()
+}
+
 fun MutableList<NavKey>.openCap(route: Route.Cap, twoPane: Boolean) {
     if (twoPane) subList(CapsPath(this).library.size, size).clear()
     add(route)
