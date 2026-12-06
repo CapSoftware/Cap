@@ -5450,6 +5450,13 @@ idle = "ドラッグで範囲 · クリックでウインドウ"
 keys_mac = "⌃を押したままでコピー · ⇧で背景なし · 矢印キーで1 ptずつ移動"
 keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キーで1 ptずつ移動"
 
+[capture_overlay.mode]
+timer_label = "タイマー"
+text_label = "テキストをコピー"
+timer_help = "ドラッグで範囲 · クリックでウインドウ · {seconds}秒後にキャプチャ"
+text_help = "テキストの上をドラッグするか、ウインドウをクリックしてコピー"
+text_keys = "矢印キーで1 ptずつ移動 · Escでキャンセル"
+
 [capture_overlay.magnifier]
 hex_hint = "{hex} · Cでコピー"
 hex_copied = "{hex}をコピーしました"

@@ -5452,6 +5452,13 @@ idle = "Drag for an area · click a window"
 keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
 keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
 
+[capture_overlay.mode]
+timer_label = { text = "Timer", context = "Small badge on the screenshot picker's bar while a timer screenshot is being picked." }
+text_label = { text = "Copy text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
+timer_help = { text = "Drag for an area · click a window · captured after {seconds} s", context = "{seconds} is the timer length, a whole number from 1 to 99. The countdown starts once an area or window is picked." }
+text_help = "Drag over text or click a window to copy its text"
+text_keys = "Arrows nudge 1 pt · Esc cancels"
+
 [capture_overlay.magnifier]
 hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
 hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }
