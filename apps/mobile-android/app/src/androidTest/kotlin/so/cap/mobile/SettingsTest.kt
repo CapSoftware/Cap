@@ -345,7 +345,7 @@ class SettingsTest {
     @Test
     fun organisationAnalyticsOpensFromSettings() {
         launch()
-        tab("Settings").performClick()
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
 
         row("Analytics").scrollToAndClick()
 
@@ -353,7 +353,7 @@ class SettingsTest {
     }
 
     @Test
-    fun theFoldersShortcutStartsANewFolderWhileACapIsOpen() {
+    fun theFoldersShortcutStartsANewFolderAfterACapWasOpen() {
         launch(link = "cap://s/cap_london")
         compose.waitUntil(10_000) {
             compose
@@ -361,7 +361,8 @@ class SettingsTest {
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        tab("Settings").performClick()
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.onNode(hasContentDescription("Account and settings")).performClick()
 
         row("Folders").scrollToAndClick()
 
