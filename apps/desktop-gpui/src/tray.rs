@@ -591,8 +591,8 @@ pub fn build_menu(mode: Mode, version: &str) -> Vec<Entry> {
             "screenshot",
         ));
     }
-    // One way into everything Cap keeps, opened on what this mode makes. The
-    // screenshot block lands right above it, so it closes the Recent section.
+    // The screenshot block lands right above this row, which closes its
+    // Recent section.
     entries.push(Entry::icon_item(
         tr::tray::library(),
         if mode == Mode::Screenshot {
@@ -844,8 +844,6 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
     }
 }
 
-/// The Library row: the Library window when it is on, otherwise the main
-/// window's library list on `kind`.
 fn open_library(kind: LibraryKind, cx: &mut App) {
     if crate::library_window::enabled() {
         crate::library_window::open(cx);
