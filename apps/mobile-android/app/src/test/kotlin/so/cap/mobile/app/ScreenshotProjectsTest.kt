@@ -1,6 +1,7 @@
 package so.cap.mobile.app
 
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -10,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -32,6 +34,20 @@ class ScreenshotProjectsTest {
 
         assertEquals(ScreenshotProject(created.id, 1080, 2340), projects.load(created.id))
         assertEquals(listOf<Byte>(1, 2, 3), projects.source(created.id).readBytes().toList())
+    }
+
+    @Test
+    fun anImportBegunBeforeSignOutIsRefusedAfterIt() {
+        val root = folder.newFolder("shots")
+        val projects = ScreenshotProjects(root, folder.newFolder("exports"))
+        val session = projects.session()
+
+        projects.removeAll()
+
+        assertThrows(IOException::class.java) {
+            projects.create(10, 10, session) { it.write(0) }
+        }
+        assertEquals(emptyList<String>(), root.list().orEmpty().toList())
     }
 
     @Test

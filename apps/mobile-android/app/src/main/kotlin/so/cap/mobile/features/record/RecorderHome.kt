@@ -27,14 +27,17 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -211,10 +214,7 @@ fun RecorderHome(
             DialRings(dialRotation, dialLabelStep, centerX, centerY)
             Crown(microphoneOn, centerX, centerY)
             Box(
-                Modifier.offset(
-                        x = centerX,
-                        y = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale,
-                    )
+                Modifier.offset(x = centerX, y = centerY - (CrownRadius + 30.dp))
                     .size(1.dp)
                     .testTag("recorder-dial-clearance")
             )
@@ -260,6 +260,7 @@ fun RecorderHome(
                     RecorderNoticeContent(
                         notice,
                         width = upperContentWidth(width, fontScale, 328.dp),
+                        maxHeight = (upperMaxBottom - upperMinTop).coerceAtLeast(0.dp),
                     )
                 preparing -> CircularProgressIndicator(color = colors.text)
                 else ->
@@ -277,6 +278,7 @@ fun RecorderHome(
         AccountButton(
             name = accountName,
             imageUrl = accountImageUrl,
+            enabled = open,
             onClick = onSettings,
             modifier =
                 Modifier.align(Alignment.TopEnd)
@@ -354,6 +356,7 @@ fun RecorderHome(
         RecorderLibraryTile(
             latest = latestCap,
             saved = saved,
+            enabled = open,
             onClick = onLibrary,
             modifier = Modifier.offset(x = centerX - 144.dp, y = accessoriesTop).alpha(dialAlpha),
         )
@@ -569,11 +572,15 @@ private fun TimerReadout(
 }
 
 @Composable
-private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp) {
+private fun RecorderNoticeContent(notice: RecorderNotice, width: Dp, maxHeight: Dp) {
     val colors = CapTheme.colors
     val fontScale = LocalDensity.current.fontScale
     Column(
-        modifier = Modifier.width(width).testTag("recorder-permission"),
+        modifier =
+            Modifier.width(width)
+                .heightIn(max = maxHeight)
+                .testTag("recorder-permission")
+                .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -797,6 +804,7 @@ private fun DialLabels(
 private fun AccountButton(
     name: String,
     imageUrl: String?,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -806,6 +814,7 @@ private fun AccountButton(
             .size(44.dp)
             .clip(CircleShape)
             .clickable(
+                enabled = enabled,
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.recorder_open_settings),
                 onClick = onClick,

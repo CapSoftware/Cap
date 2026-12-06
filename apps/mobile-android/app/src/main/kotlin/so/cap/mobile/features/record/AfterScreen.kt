@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -79,7 +82,11 @@ fun AfterScreen(
             }
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.padding(8.dp).align(Alignment.TopStart),
+                modifier =
+                    Modifier.align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(8.dp)
+                        .testTag("afterClose"),
             ) {
                 Icon(
                     painterResource(R.drawable.ic_close),
@@ -101,7 +108,10 @@ private fun Content(
     val context = LocalContext.current
     var renaming by rememberSaveable { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.height(72.dp))
@@ -164,6 +174,7 @@ private fun Content(
                         },
                         modifier = Modifier.weight(1f).testTag("afterShare"),
                         height = 52.dp,
+                        enabled = item.shareUrl != null,
                     ) {
                         Text(stringResource(R.string.after_share))
                     }
@@ -171,6 +182,7 @@ private fun Content(
                         onClick = { coordinator.copyLink(item) },
                         modifier = Modifier.weight(1f).testTag("afterCopy"),
                         height = 52.dp,
+                        enabled = item.shareUrl != null,
                     ) {
                         Text(
                             stringResource(
@@ -187,15 +199,16 @@ private fun Content(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(28.dp),
         ) {
+            val openable = item.capId != null && item.status !is RecentStatus.Failed
             IconButton(
                 onClick = { item.capId?.let(onOpenCap) },
-                enabled = item.capId != null,
+                enabled = openable,
                 modifier = Modifier.size(52.dp).testTag("afterOpenCap"),
             ) {
                 Icon(
                     painterResource(R.drawable.ic_play_arrow),
                     contentDescription = stringResource(R.string.after_open_cap),
-                    tint = if (item.capId != null) colors.text else colors.textSecondary,
+                    tint = if (openable) colors.text else colors.textSecondary,
                 )
             }
             Box(
@@ -267,7 +280,14 @@ private fun RenameDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
 private fun copy(item: RecentRecording): String =
     when (val status = item.status) {
         is RecentStatus.Uploading ->
-            stringResource(R.string.after_uploading_copy, formatDuration(item.durationSeconds))
+            stringResource(
+                when {
+                    item.linkCopied -> R.string.after_uploading_copy
+                    item.shareUrl == null -> R.string.after_uploading_waiting
+                    else -> R.string.after_uploading_link
+                },
+                formatDuration(item.durationSeconds),
+            )
         is RecentStatus.Ready -> stringResource(R.string.after_ready_copy)
         is RecentStatus.Failed -> status.message
     }

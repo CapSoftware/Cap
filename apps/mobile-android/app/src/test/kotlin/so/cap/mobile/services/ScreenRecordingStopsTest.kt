@@ -38,10 +38,36 @@ import so.cap.mobile.app.ApiServer
 import so.cap.mobile.app.RecordedRequest
 import so.cap.mobile.app.Reply
 import so.cap.mobile.app.Samples
+import so.cap.mobile.features.record.appliedLimit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ScreenRecordingStopsTest {
     @get:Rule val folder = TemporaryFolder()
+
+    @Test
+    fun aScreenRecordingShowsTheLimitItsServiceAppliedNotTheSavedPlan() {
+        val lifted = ScreenRecordingState.Recording(startedAt = 0, limit = null)
+        val limited =
+            ScreenRecordingState.Recording(startedAt = 0, limit = ScreenRecordingStops.FREE_LIMIT)
+
+        assertNull(appliedLimit(false, lifted, ScreenRecordingStops.FREE_LIMIT))
+        assertEquals(ScreenRecordingStops.FREE_LIMIT, appliedLimit(false, limited, null))
+        assertEquals(
+            ScreenRecordingStops.FREE_LIMIT,
+            appliedLimit(true, null, ScreenRecordingStops.FREE_LIMIT),
+        )
+        assertNull(appliedLimit(false, null, ScreenRecordingStops.FREE_LIMIT))
+    }
+
+    @Test
+    fun liftingTheLimitStopsReportingIt() = runTest {
+        val stops = ScreenRecordingStops(backgroundScope, ScreenRecordingStops.FREE_LIMIT) {}
+        assertEquals(ScreenRecordingStops.FREE_LIMIT, stops.limit)
+
+        stops.lift()
+
+        assertNull(stops.limit)
+    }
 
     @Test
     fun theFirstStopEndsTheRecordingAndLaterOnesAreIgnored() = runTest {

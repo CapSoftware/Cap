@@ -256,6 +256,7 @@
     <string name="recorder_open_settings">Account and settings</string>
     <string name="settings_account_fallback">Your account</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_analytics">Analytics</string>
     <string name="settings_dashboard">View the Cap dashboard</string>
     <string name="settings_delete_account">Delete account</string>
     <string name="settings_help">Help &amp; Support</string>
@@ -345,6 +346,8 @@
     <string name="after_ready">Ready</string>
     <string name="after_failed">Upload failed</string>
     <string name="after_uploading_copy">Uploading %1$s. The link is already copied, so paste it anywhere now.</string>
+    <string name="after_uploading_waiting">Uploading %1$s. The link appears here as soon as it is ready.</string>
+    <string name="after_uploading_link">Uploading %1$s. Share the link or copy it below.</string>
     <string name="after_ready_copy">Ready. Anyone with the link can watch.</string>
     <string name="after_share">Share</string>
     <string name="after_copy_again">Copy again</string>
@@ -366,8 +369,6 @@
     <string name="first_run_microphone_detail">Your voice, with the screen.</string>
     <string name="first_run_notifications">Notifications</string>
     <string name="first_run_notifications_detail">Upload progress and new comments.</string>
-    <string name="first_run_overlay">Show over other apps</string>
-    <string name="first_run_overlay_detail">The stop pill and the camera bubble.</string>
     <string name="first_run_screen_capture">Screen capture</string>
     <string name="first_run_screen_capture_detail">Android asks each time you record.</string>
     <string name="first_run_title">Allow what you\'ll use.</string>

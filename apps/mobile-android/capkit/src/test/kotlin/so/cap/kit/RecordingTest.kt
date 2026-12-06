@@ -850,6 +850,26 @@ class RecordingUploadTest {
     }
 
     @Test
+    fun tryingAgainAfterAMissingSegmentUploadsItOnceTheFileIsBack() = runTest {
+        world().use { world ->
+            val uploads = world.uploads(backgroundScope)
+            val recording = recording(hasAudio = false)
+            uploads.begin(recording)
+            uploads.add(video(0), recording.id)
+            uploads.events.first { it is RecordingUploadEvent.Failed }
+
+            File(uploads.directory(recording.id), video(0).fileName).writeBytes(ByteArray(32) { 7 })
+            uploads.retry(recording.id)
+            assertEquals(
+                listOf(RecordedSegment.State.PENDING),
+                uploads.job(recording.id)?.segments?.map { it.state },
+            )
+            uploads.awaitUploaded(recording.id, 32)
+            assertEquals(1, world.storage.requests.size)
+        }
+    }
+
+    @Test
     fun discardingWhileTheCapIsBeingCreatedDeletesIt() = runTest {
         world().use { world ->
             val arrived = CompletableDeferred<Unit>()
@@ -998,6 +1018,7 @@ class RecordingUploadTest {
             val uploads = world.uploads(backgroundScope, userId = null)
             val recording = recording(hasAudio = true)
             uploads.begin(recording)
+            val saved = uploads.job(recording.id)
             val collected = mutableListOf<RecordingUploadEvent>()
             backgroundScope.launch { uploads.events.collect { collected += it } }
             val waiting = async { uploads.awaitNoUnfinishedJobs() }
@@ -1008,7 +1029,7 @@ class RecordingUploadTest {
             waiting.await()
 
             testScheduler.advanceUntilIdle()
-            assertEquals(listOf(RecordingUploadEvent.Discarded(recording.id)), collected)
+            assertEquals(listOf(RecordingUploadEvent.Discarded(checkNotNull(saved))), collected)
         }
     }
 
