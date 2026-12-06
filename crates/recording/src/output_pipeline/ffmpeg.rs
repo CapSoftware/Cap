@@ -699,6 +699,7 @@ impl SegmentedVideoMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            d3d11_device: None,
             ..Default::default()
         };
 

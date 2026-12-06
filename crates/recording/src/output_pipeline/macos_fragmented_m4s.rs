@@ -560,6 +560,7 @@ impl MacOSFragmentedM4SMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: true,
+            d3d11_device: None,
             video_encoder: self.video_encoder,
         };
 
@@ -1067,6 +1068,7 @@ impl MacOSFragmentedM4SCameraMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            d3d11_device: None,
             ..Default::default()
         };
 
