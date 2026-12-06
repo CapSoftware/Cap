@@ -4794,6 +4794,7 @@ set_up = "设置"
 title = "使用 Cap 截图吗？"
 
 [url_api.notice]
+first_images = "Cap 打开了前 {number} 张图片"
 image = "另一个应用在 Cap 中打开了图片"
 open_failed = "无法打开该图片：{error}"
 opening = "另一个应用请求 Cap 打开“{name}”"

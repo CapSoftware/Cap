@@ -88,6 +88,7 @@ unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
         return;
     }
     let mut files = Vec::new();
+    let mut skipped = 0;
     unsafe {
         let items: *mut AnyObject = msg_send![pasteboard, pasteboardItems];
         let count: usize = if items.is_null() {
@@ -95,6 +96,7 @@ unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
         } else {
             msg_send![items, count]
         };
+        skipped = count.saturating_sub(MAX_ITEMS);
         let file_url = NSString::from_str("public.file-url");
         for index in 0..count.min(MAX_ITEMS) {
             let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
@@ -110,6 +112,9 @@ unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
     if !files.is_empty() {
         for path in files {
             crate::deeplink::submit_service(ServiceItem::File(path), then);
+        }
+        if skipped > 0 {
+            crate::deeplink::submit_service(ServiceItem::Skipped(MAX_ITEMS), then);
         }
         return;
     }

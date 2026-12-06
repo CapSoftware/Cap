@@ -4794,6 +4794,7 @@ set_up = "सेट अप करें"
 title = "स्क्रीनशॉट के लिए Cap इस्तेमाल करें?"
 
 [url_api.notice]
+first_images = "Cap ने पहली {number} इमेज खोलीं"
 image = "किसी दूसरे ऐप ने Cap में एक इमेज खोली"
 open_failed = "यह इमेज नहीं खुल सकी: {error}"
 opening = "किसी दूसरे ऐप ने Cap से “{name}” खोलने को कहा"

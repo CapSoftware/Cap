@@ -372,6 +372,11 @@ impl QueuedAction {
                 crate::image_open::open_data(bytes, then, cx);
                 Ok(())
             }
+            #[cfg(target_os = "macos")]
+            Self::Service(ServiceItem::Skipped(opened), _) => {
+                crate::text_capture::show_services_limit(opened, cx);
+                Ok(())
+            }
             Self::ImageOpen(path) => {
                 crate::image_open::open(path, crate::image_open::Then::Edit, false, cx);
                 Ok(())
@@ -460,6 +465,8 @@ fn file_open(url: &Url) -> Option<QueuedAction> {
 pub(crate) enum ServiceItem {
     File(PathBuf),
     Data(Vec<u8>),
+    /// More images were selected than Cap takes at once; this many opened.
+    Skipped(usize),
 }
 
 #[cfg(target_os = "macos")]

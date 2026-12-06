@@ -4794,6 +4794,7 @@ set_up = "Einrichten"
 title = "Cap für Bildschirmfotos verwenden?"
 
 [url_api.notice]
+first_images = "Cap hat die ersten {number} Bilder geöffnet"
 image = "Eine andere App hat ein Bild in Cap geöffnet"
 open_failed = "Bild konnte nicht geöffnet werden: {error}"
 opening = "Eine andere App möchte, dass Cap „{name}“ öffnet"
