@@ -295,7 +295,7 @@ impl ScreenshotToolWindow {
         set_level(window, crate::platform::MAIN_WINDOW_LEVEL + 1);
         window.activate_window();
         cx.activate(true);
-        let answered = screenshot_shortcuts::ask_all_in_one();
+        let answered = screenshot_shortcuts::ask_all_in_one(Some(&*window));
         cx.spawn_in(window, async move |this, cx| {
             let yes = answered.recv_async().await.unwrap_or(false);
             this.update_in(cx, |this, window, cx| {
