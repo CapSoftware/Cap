@@ -1515,7 +1515,9 @@ pub fn show_after_capture(hold: CaptureHold, cx: &mut gpui::App) {
 }
 
 /// A scrolling capture takes its frames from the screen for as long as its
-/// worker runs, so the bar stays away from its start until the last frame.
+/// worker runs, so the bar stays away from its start (`true`) until its last
+/// frame (`false`). Each session's start and end pair up: one whose worker
+/// finishes late leaves a newer session's hold in place.
 pub fn hold_for_scrolling(held: bool, cx: &mut gpui::App) {
     #[cfg(target_os = "linux")]
     capture_hold::scrolling(held, cx);
@@ -1539,14 +1541,23 @@ mod capture_hold {
         next: u64,
         /// The hold a picker's freeze grab took.
         picker: Option<u64>,
-        scrolling: bool,
+        /// Scrolling captures whose worker is still taking frames.
+        scrolling: u32,
     }
 
     impl gpui::Global for Holds {}
 
     impl Holds {
         fn active(&self) -> bool {
-            !self.holds.is_empty() || self.scrolling
+            !self.holds.is_empty() || self.scrolling > 0
+        }
+
+        fn scrolling(&mut self, held: bool) {
+            self.scrolling = if held {
+                self.scrolling + 1
+            } else {
+                self.scrolling.saturating_sub(1)
+            };
         }
 
         fn take(&mut self, picker: bool) -> u64 {
@@ -1592,7 +1603,7 @@ mod capture_hold {
     }
 
     pub(super) fn scrolling(held: bool, cx: &mut App) {
-        cx.default_global::<Holds>().scrolling = held;
+        cx.default_global::<Holds>().scrolling(held);
         sync(cx);
     }
 
@@ -1659,12 +1670,27 @@ mod capture_hold {
         #[test]
         fn a_scrolling_capture_holds_the_bar_until_it_ends() {
             let mut holds = Holds::default();
-            holds.scrolling = true;
+            holds.scrolling(true);
             let shot = holds.take(false);
             holds.end(shot);
             assert!(holds.active());
-            holds.scrolling = false;
+            holds.scrolling(false);
             assert!(!holds.active());
+        }
+
+        #[test]
+        fn an_old_scrolling_worker_ending_late_leaves_the_new_session_holding() {
+            let mut holds = Holds::default();
+            holds.scrolling(true);
+            // Done: the panels close; a new session starts before the old
+            // worker has its last frame.
+            holds.scrolling(true);
+            holds.scrolling(false);
+            assert!(holds.active(), "the new session still holds the bar");
+            holds.scrolling(false);
+            assert!(!holds.active());
+            holds.scrolling(false);
+            assert!(!holds.active(), "an extra end does not wrap around");
         }
     }
 }
