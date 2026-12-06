@@ -680,11 +680,13 @@ pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_heigh
     level.max(floor * weight)
 }
 
-/// Floor levels per pixel of text height, measured with on-device text
-/// recognition over 11 to 40 pt text at 1x and 2x, both polarities.
-pub const REDACT_FLOOR_PIXELATE: f64 = 0.45;
-pub const REDACT_FLOOR_SECURE_BLUR: f64 = 0.8;
-pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.6;
+/// Floor levels per pixel of text height. Text recognition over 11 to 40 pt
+/// text at 1x and 2x, dark on light and light on dark, read nothing from
+/// 0.40 (pixelate), 0.75 (secure blur) and 1.52 (smooth blur) up; these keep
+/// a margin over that.
+pub const REDACT_FLOOR_PIXELATE: f64 = 0.5;
+pub const REDACT_FLOOR_SECURE_BLUR: f64 = 0.9;
+pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.8;
 /// The chosen level at which the floor doubles.
 pub const REDACT_FLOOR_SPAN: f64 = 50.;
 
