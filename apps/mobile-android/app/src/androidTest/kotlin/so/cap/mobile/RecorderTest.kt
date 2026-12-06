@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,6 +26,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.app.LibraryModel
+import so.cap.mobile.app.SessionHolder
 
 @RunWith(AndroidJUnit4::class)
 class RecorderTest {
@@ -161,6 +164,47 @@ class RecorderTest {
                     Configuration.UI_MODE_NIGHT_YES
         }
         return dark
+    }
+
+    @Test
+    fun aRecordingAfterLeavingAFolderGoesToTheLibraryRoot() {
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        compose.onNode(hasContentDescription("Launch folder, 4 Caps")).performClick()
+        compose.onNode(hasContentDescription("Add")).performClick()
+        compose.onNode(hasText("Record")).performClick()
+        awaitCamera()
+        compose.onNode(hasContentDescription("Open the library")).performClick()
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        awaitCamera()
+
+        compose.onNode(hasContentDescription("Start recording")).performClick()
+        val started = runBlocking {
+            withTimeoutOrNull(10_000) {
+                while (app.services.recordingUploads.jobs.isEmpty()) {
+                    kotlinx.coroutines.yield()
+                }
+                app.services.recordingUploads.jobs.firstOrNull()
+            }
+        }
+        runBlocking { app.services.discardUnfinishedRecordings() }
+
+        assertEquals(null, checkNotNull(started).folderId)
+    }
+
+    @Test
+    fun theLatestCapKeepsUpdatingWhenCapReturnsFromTheBackground() {
+        lateinit var library: LibraryModel
+        scenario.onActivity {
+            val session = checkNotNull(ViewModelProvider(it)[SessionHolder::class.java].session)
+            library = session.library(checkNotNull(session.currentLibraryKey))
+        }
+        compose.waitUntil(5_000) { library.isPolling }
+
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.waitUntil(5_000) { !library.isPolling }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+
+        compose.waitUntil(5_000) { library.isPolling }
     }
 
     @Test

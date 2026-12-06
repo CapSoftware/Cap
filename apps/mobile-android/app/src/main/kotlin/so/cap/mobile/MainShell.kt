@@ -226,12 +226,14 @@ fun MainShell(
                             firstRun = firstRun,
                             onOpenSettings = {
                                 if (backStack.lastOrNull() == Route.Main) {
+                                    recorderFolderId = null
                                     backStack.add(Route.Settings)
                                 }
                             },
                             onOpenLibrary = {
                                 leaveHome()
                                 if (backStack.lastOrNull() == Route.Main) {
+                                    recorderFolderId = null
                                     backStack.add(Route.Caps)
                                 }
                             },
