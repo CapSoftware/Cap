@@ -349,7 +349,7 @@ empty_matching = "Aucune capture d'écran correspondante"
 import = "Importer une image"
 load_more = "Afficher plus"
 open_folder = "Ouvrir le dossier"
-save_as = "Enregistrer sous"
+save_as = "Exporter…"
 title = "Captures d'écran"
 
 [settings.quality]
@@ -4911,7 +4911,7 @@ keys = "Espace capture maintenant · Échap annule"
 display_disconnected = "Écran déconnecté. Capture d'écran annulée."
 
 [capture_overlay.settings]
-capture_title = "Sélecteur"
+capture_title = "Pendant la sélection"
 crosshair_title = "Réticule"
 timer_label = "Durée du minuteur"
 timer_value = "{seconds} secondes"
@@ -4953,7 +4953,7 @@ hide = "Masquer pour l’instant"
 open_editor = "Modifier"
 pin = "Épingler"
 quick_look = "Coup d’œil"
-save_as = "Enregistrer sous…"
+save_as = "Exporter…"
 show_in_explorer = "Afficher dans l’Explorateur"
 show_in_finder = "Afficher dans le Finder"
 show_in_folder = "Afficher dans le dossier"
@@ -5054,6 +5054,8 @@ first_title = "Votre première capture d’écran"
 first_body = "Faites-la glisser dans n’importe quelle app, ou survolez-la pour en voir plus."
 got_it = "Compris"
 keys_preview = "aperçu"
+keys_copy = "copier"
+keys_save = "enregistrer"
 keys_swipe = "balayez vers le bas pour masquer"
 
 [capture_output]
@@ -5080,7 +5082,7 @@ window_title = "Captures de fenêtres"
 with_wallpaper = "Avec fond d'écran"
 
 [text_capture]
-overlay_pill = "Texte"
+overlay_pill = "Copier le texte"
 
 [text_capture.link]
 copy = "Copier"
@@ -5097,7 +5099,7 @@ detect_links_description = "Si le texte est un seul lien, il est copié comme li
 keep_line_breaks = "Conserver les retours à la ligne"
 keep_line_breaks_description = "Copie chaque ligne telle qu'elle apparaît. Désactivé, les lignes sont réunies en paragraphes."
 language = "Langue"
-title = "Texte de l'écran"
+title = "Copier le texte de l’écran"
 
 [text_capture.shortcuts]
 with_line_breaks = "Copier le texte, garder les lignes"
@@ -5132,7 +5134,7 @@ copy = "Copier"
 extract_text = "Copier le texte"
 lock = "Clic traversant"
 open_annotation_tool = "Modifier"
-save = "Enregistrer sous…"
+save = "Exporter…"
 border = "Bordure"
 opacity = "Opacité"
 rounded_corners = "Coins arrondis"
@@ -5162,7 +5164,7 @@ close_all = "Fermer toutes les épingles"
 hide_pins = "Masquer les épingles"
 pin_last = "Épingler la dernière capture"
 show_pins = "Afficher les épingles"
-unlock_pins = "Déverrouiller les épingles"
+unlock_pins = "Désactiver le clic traversant"
 
 [capture_history]
 all = "Tout"
@@ -5177,7 +5179,7 @@ dont_ask = "Ne plus demander"
 get_link = "Obtenir le lien"
 hours_ago = { one = "il y a {count} heure", many = "il y a {count} d'heures", other = "il y a {count} heures" }
 just_now = "À l'instant"
-keep_history = "Conserver"
+keep_history = "Conserver les captures"
 minutes_ago = { one = "il y a {count} minute", many = "il y a {count} de minutes", other = "il y a {count} minutes" }
 nothing_to_restore = "Rien pour l'instant. Les nouvelles captures apparaissent ici."
 open_editor = "Modifier"
@@ -5249,7 +5251,7 @@ with_key = "{action} ({key})"
 not_available = "Pas encore disponible"
 record = "Enregistrer"
 scrolling = "Capture d'écran défilante"
-text_capture = "Copier le texte"
+text_capture = "Copier le texte de l’écran"
 timer = "Minuteur"
 window = "Fenêtre"
 

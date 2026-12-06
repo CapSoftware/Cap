@@ -3722,32 +3722,36 @@ impl SettingsWindow {
         )
     }
 
-    /// The macOS-only App section: `hideDockIcon`, `enableNotifications`.
+    /// The App section: the Dock row where there is a Dock, Open at login
+    /// where Cap can register for it, and `enableNotifications`.
     fn render_app_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows = vec![
-            self.setting_row(
-                tr::settings::general::app::dock_icon::label(),
-                Some(tr::settings::general::app::dock_icon::description()),
-                // The row is the *inverse* of the stored key.
-                self.toggle(
-                    "hide-dock-icon",
+        let mut rows = Vec::new();
+        if shows_dock_row() {
+            rows.push(
+                self.setting_row(
                     tr::settings::general::app::dock_icon::label(),
-                    !self.settings.hide_dock_icon,
-                    cx,
-                    |this, cx| {
-                        this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
-                        let value = this.settings.hide_dock_icon;
-                        this.write_bool("hideDockIcon", value, cx);
-                        // `GeneralSettingsStore::set` -> the store
-                        // listener -> `schedule_macos_dock_visibility_sync`.
-                        // Deferred past the debounced write, which is
-                        // what the sync then reads back.
-                        cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
-                    },
-                )
-                .into_any_element(),
-            ),
-        ];
+                    Some(tr::settings::general::app::dock_icon::description()),
+                    // The row is the *inverse* of the stored key.
+                    self.toggle(
+                        "hide-dock-icon",
+                        tr::settings::general::app::dock_icon::label(),
+                        !self.settings.hide_dock_icon,
+                        cx,
+                        |this, cx| {
+                            this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
+                            let value = this.settings.hide_dock_icon;
+                            this.write_bool("hideDockIcon", value, cx);
+                            // `GeneralSettingsStore::set` -> the store
+                            // listener -> `schedule_macos_dock_visibility_sync`.
+                            // Deferred past the debounced write, which is
+                            // what the sync then reads back.
+                            cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            );
+        }
         rows.extend(self.render_open_at_login(cx));
         rows.push(
             self.setting_row(
@@ -5848,6 +5852,12 @@ fn format_project_name(template: &str) -> String {
         .replace("{time}", "09:41 AM")
 }
 
+/// Only macOS has a Dock to show Cap in: elsewhere the activation policy
+/// is a no-op, so the toggle would change nothing.
+fn shows_dock_row() -> bool {
+    cfg!(target_os = "macos")
+}
+
 mod screenshot_output_page;
 mod annotate_page;
 #[cfg(test)]
@@ -5874,6 +5884,13 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_row_shows_only_where_it_does_something() {
+        assert_eq!(shows_dock_row(), cfg!(target_os = "macos"));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!crate::platform::set_activation_policy(true));
+    }
 
     fn offered(ceiling: FrameRateCeiling) -> Vec<StudioFrameRate> {
         frame_rate_options(ceiling).map(|(rate, _)| *rate).collect()

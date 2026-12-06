@@ -97,7 +97,7 @@ pub fn bounds_for(pointer: Point<Pixels>, work_area: Bounds<Pixels>) -> Bounds<P
 /// How wide the key row's window is: room for the longest translation. The
 /// window is clear and lets the pointer through, so the room it does not use
 /// costs nothing.
-const KEY_ROW_WIDTH: f32 = 460.;
+const KEY_ROW_WIDTH: f32 = 580.;
 const KEY_ROW_HEIGHT: f32 = 32.;
 /// Between the card and the key row.
 const KEY_ROW_GAP: f32 = 10.;
@@ -194,8 +194,10 @@ impl Render for KeyRow {
             .child(tr::screenshot_card::tips::keys_preview())
             .child(dot())
             .child(chip(Key::Copy.chips()))
+            .child(tr::screenshot_card::tips::keys_copy())
             .child(dot())
             .child(chip(Key::Save.chips()))
+            .child(tr::screenshot_card::tips::keys_save())
             .when(cfg!(target_os = "macos"), |row| {
                 row.child(dot()).child(tr::screenshot_card::tips::keys_swipe())
             })

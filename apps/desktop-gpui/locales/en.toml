@@ -351,7 +351,7 @@ empty_matching = "No matching screenshots"
 import = "Import image"
 load_more = "Load more"
 open_folder = "Open folder"
-save_as = "Save as"
+save_as = "Export…"
 title = "Screenshots"
 
 [settings.quality]
@@ -455,7 +455,7 @@ recording_description = "Start a recording without opening Cap first."
 recording_hint = "Press the keys you want to use. Esc cancels, Delete removes it."
 recording_title = "Recording"
 replace = { text = "Replace", context = "Button: moves the keys just pressed from the other shortcut to this one." }
-saved = { text = "Saved. Press {keys} in any app to {effect}.", context = "{keys} is the shortcut, such as ⌘⇧4. {effect} is one of the settings.shortcuts.effect messages and completes the sentence." }
+saved = { text = "Saved. Press {keys} in any app to {effect}.", context = "{keys} is the shortcut, such as ⇧⌘4. {effect} is one of the settings.shortcuts.effect messages and completes the sentence." }
 saved_moved = { text = "Saved. Press {keys} in any app to {effect}. Removed from {shortcut}.", context = "Like settings.shortcuts.saved; {shortcut} is the label of the shortcut that used these keys before, such as Record an area." }
 screenshots_description = "Shortcuts work from any app. Click one to change it."
 screenshots_title = "Screenshots"
@@ -1229,7 +1229,7 @@ no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
 notes = { text = "Notes", max_px = 84, size = 12 }
-read_text = { text = "Text", max_px = 100, size = 12 }
+read_text = { text = "Copy Text", max_px = 100, size = 12 }
 scrolling = { text = "Scrolling", max_px = 100, size = 12 }
 timer = { text = "Timer", max_px = 100, size = 12 }
 window = { text = "Window", max_px = 82, size = 12 }
@@ -4913,7 +4913,7 @@ keys = "Space capture now · Esc cancel"
 display_disconnected = "Display disconnected. Screenshot cancelled."
 
 [capture_overlay.settings]
-capture_title = "Picker"
+capture_title = "While you select"
 crosshair_title = "Crosshair"
 timer_label = "Timer length"
 timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
@@ -4955,7 +4955,7 @@ hide = "Hide for Now"
 open_editor = "Edit"
 pin = "Pin"
 quick_look = "Quick Look"
-save_as = "Save As…"
+save_as = "Export…"
 show_in_explorer = "Show in Explorer"
 show_in_finder = "Show in Finder"
 show_in_folder = "Show in Folder"
@@ -5056,6 +5056,8 @@ first_title = "Your first screenshot"
 first_body = "Drag it into any app, or hover for more."
 got_it = "Got it"
 keys_preview = { text = "preview", context = "After the Space key chip in the row of keys beside a hovered screenshot card: what Space does." }
+keys_copy = { text = "copy", context = "After the ⌘C chip in the row of keys beside a hovered screenshot card: what the keys do." }
+keys_save = { text = "save", context = "After the ⌘S chip in the row of keys beside a hovered screenshot card: what the keys do." }
 keys_swipe = { text = "swipe down to hide", context = "Last item in the row of keys beside a hovered screenshot card (macOS trackpad)." }
 
 [capture_output]
@@ -5082,7 +5084,7 @@ window_title = "Window screenshots"
 with_wallpaper = "With wallpaper"
 
 [text_capture]
-overlay_pill = "Text"
+overlay_pill = "Copy Text"
 
 [text_capture.link]
 copy = "Copy"
@@ -5099,7 +5101,7 @@ detect_links_description = "When the text is a single link, copy it as a link."
 keep_line_breaks = "Keep line breaks"
 keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
 language = "Language"
-title = "Text from screen"
+title = "Copy text from screen"
 
 [text_capture.shortcuts]
 with_line_breaks = "Copy text, keep lines"
@@ -5132,9 +5134,9 @@ tooltip_lock = "Click-through"
 close = "Close"
 copy = "Copy"
 extract_text = "Copy Text"
-lock = "Click-Through"
+lock = "Click-through"
 open_annotation_tool = "Edit"
-save = "Save As…"
+save = "Export…"
 border = "Border"
 opacity = "Opacity"
 rounded_corners = "Rounded Corners"
@@ -5164,7 +5166,7 @@ close_all = "Close All Pins"
 hide_pins = "Hide Pins"
 pin_last = "Pin Last Screenshot"
 show_pins = "Show Pins"
-unlock_pins = "Unlock Pins"
+unlock_pins = "Turn Off Click-through"
 
 [capture_history]
 all = "All"
@@ -5179,7 +5181,7 @@ dont_ask = { text = "Don't ask again", max_px = 202, size = 12 }
 get_link = "Get Link"
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
-keep_history = "Keep For"
+keep_history = "Keep Captures For"
 minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
 nothing_to_restore = "Nothing yet. New captures show up here."
 open_editor = "Edit"
@@ -5239,7 +5241,7 @@ area = "Area"
 fullscreen = "Display"
 record = "Record"
 scrolling = "Scrolling"
-text_capture = "Text"
+text_capture = { text = "Copy Text", context = "Quick Capture mode button, 64px wide: Copy Text from Screen. Keep it short.", max_px = 64, size = 11.5 }
 timer = "Timer"
 window = "Window"
 
@@ -5251,7 +5253,7 @@ with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode but
 not_available = "Not available yet"
 record = "Record"
 scrolling = "Scrolling screenshot"
-text_capture = "Copy text"
+text_capture = "Copy text from screen"
 timer = "Timer"
 window = "Window"
 
@@ -5516,7 +5518,7 @@ keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
 
 [capture_overlay.mode]
 timer_label = { text = "Timer", context = "Small badge on the screenshot picker's bar while a timer screenshot is being picked." }
-text_label = { text = "Copy text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
+text_label = { text = "Copy Text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
 timer_help = { text = "Drag for an area · click a window · captured after {seconds} s", context = "{seconds} is the timer length, a whole number from 1 to 99. The countdown starts once an area or window is picked." }
 text_help = "Drag over text or click a window to copy its text"
 text_keys = "Arrows nudge 1 pt · Esc cancels"

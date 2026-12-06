@@ -151,7 +151,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::settings::screenshots::load_more(), "Load more"),
         (tr::settings::screenshots::copy(), "Copy to clipboard"),
-        (tr::settings::screenshots::save_as(), "Save as"),
+        (tr::settings::screenshots::save_as(), "Export…"),
         (tr::settings::screenshots::open_folder(), "Open folder"),
         (tr::settings::screenshots::delete(), "Delete"),
         (
@@ -1609,7 +1609,7 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
         format!("Installing v{version}…")
     );
 
-    let keys = "⌘⇧4".to_string();
+    let keys = "⇧⌘4".to_string();
     let effect = tr::settings::shortcuts::effect::screenshot_area_copy();
     let mut moved = format!("Saved. Press {} in any app to {effect}.", keys);
     assert_eq!(tr::settings::shortcuts::saved(&keys, effect), moved);
