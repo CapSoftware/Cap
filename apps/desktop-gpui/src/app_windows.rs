@@ -8788,6 +8788,11 @@ fn open_controls(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
+            // A desktop that decorates windows itself (KWin) would frame the
+            // bar with a title bar, and keep drawing it while the bar is off
+            // screen for a screenshot.
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui::WindowDecorations::Client),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             // No titlebar at all: with one, the panel still draws standard
