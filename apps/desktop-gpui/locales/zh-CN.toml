@@ -5366,6 +5366,7 @@ show_more = "展开更多"
 copy = "复制"
 drag_me = "拖动"
 pin = "置顶"
+save = "保存"
 share = "共享"
 upload = "获取链接"
 
@@ -5476,3 +5477,11 @@ declined = "截图快捷键未获批准，可能无法在所有应用中使用�
 pending = "桌面询问时，请批准 Cap 的截图快捷键。"
 ready = "截图快捷键可在所有应用中使用。可在桌面的键盘设置中更改。"
 unavailable = "此桌面不允许应用添加全局快捷键，截图快捷键可能无法在所有应用中使用。"
+
+[pro_link]
+badge = "Pro"
+message = "获取链接会上传截图，并复制一个任何人都能打开的链接。复制、保存、编辑和固定仍然免费。"
+not_now = "以后再说"
+title = "获取链接是 Cap Pro 功能"
+tooltip = "获取链接 · Pro"
+upgrade = "升级"

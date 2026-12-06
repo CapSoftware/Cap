@@ -37,6 +37,7 @@ pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarTip {
     Copy,
+    Save,
     Upload,
 }
 
@@ -94,6 +95,7 @@ impl ScreenshotEditorWindow {
         div()
             .id(match tip {
                 BarTip::Copy => "screenshot-canvas-copy-tip",
+                BarTip::Save => "screenshot-canvas-save-tip",
                 BarTip::Upload => "screenshot-canvas-upload-tip",
             })
             .relative()
@@ -357,20 +359,99 @@ impl ScreenshotEditorWindow {
             ExportStatus::Idle => tr::screenshot_canvas::bottom::upload().into(),
             _ => upload_tooltip.clone(),
         };
-        buttons.push(self.with_bar_tip(
-            BarTip::Upload,
-            upload_tooltip,
-            ui::Button::plain(&theme, "screenshot-canvas-upload", ui::ButtonVariant::Blue, ui::ButtonSize::Sm)
-                .label(upload_label)
-                .height(px(28.))
-                .disabled(busy)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.upload_output(window, cx);
-                }))
-                .into_any_element(),
-            cx,
-        ));
+        if crate::store::auth_snapshot().is_upgraded() {
+            buttons.push(
+                self.with_bar_tip(
+                    BarTip::Upload,
+                    upload_tooltip,
+                    ui::Button::plain(
+                        &theme,
+                        "screenshot-canvas-upload",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Sm,
+                    )
+                    .label(upload_label)
+                    .height(px(28.))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.upload_output(window, cx);
+                    }))
+                    .into_any_element(),
+                    cx,
+                ),
+            );
+        } else {
+            // Without links on the plan, Save is the main action and Get
+            // link says it is Pro; a click explains it in the app.
+            let save_tooltip: gpui::SharedString = if cfg!(target_os = "macos") {
+                format!(
+                    "{} (\u{2325}\u{21e7}\u{2318}S)",
+                    tr::screenshot_canvas::bottom::save()
+                )
+                .into()
+            } else {
+                tr::screenshot_canvas::bottom::save().into()
+            };
+            buttons.push(
+                self.with_bar_tip(
+                    BarTip::Save,
+                    save_tooltip,
+                    ui::Button::plain(
+                        &theme,
+                        "screenshot-canvas-save",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Sm,
+                    )
+                    .label(tr::screenshot_canvas::bottom::save())
+                    .height(px(28.))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.save_as_quick(super::output::SaveFormat::Png, window, cx);
+                    }))
+                    .into_any_element(),
+                    cx,
+                ),
+            );
+            buttons.push(
+                self.with_bar_tip(
+                    BarTip::Upload,
+                    tr::pro_link::tooltip().into(),
+                    super::pill(
+                        &theme,
+                        div()
+                            .id("screenshot-canvas-upload")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(8.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.gray_12)
+                            .hover(|style| style.bg(theme.gray_4))
+                            .child(upload_label)
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .rounded(px(4.))
+                                    .bg(theme.blue_4)
+                                    .text_color(theme.blue_11)
+                                    .text_size(px(10.))
+                                    .child(tr::pro_link::badge()),
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.defer(crate::auth::offer_pro_for_links);
+                            })),
+                    ),
+                    cx,
+                ),
+            );
+        }
         if !more_actions(cx).is_empty() {
             let cell = self.canvas.anchor(CanvasAnchor::More);
             buttons.push(super::anchored(
