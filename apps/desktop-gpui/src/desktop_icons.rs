@@ -395,7 +395,7 @@ fn level_over_desktop(icons: i64, normal: i64, widgets: &[i64]) -> i64 {
 #[cfg(target_os = "macos")]
 fn widget_levels() -> Vec<i64> {
     use core_foundation::array::{CFArray, CFArrayRef};
-    use core_foundation::base::CFType;
+    use core_foundation::base::{CFType, TCFType as _};
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
