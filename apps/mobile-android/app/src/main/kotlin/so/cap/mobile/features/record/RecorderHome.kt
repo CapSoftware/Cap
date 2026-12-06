@@ -89,6 +89,7 @@ private val DialFaceRadius = 252.dp
 private val DialLabelRadius = 214.dp
 private val CrownRadius = 288.dp
 private val NoticeMinimumHeight = 72.dp
+private val DialAccessoryHeight = 48.dp
 private val LabelHeight = 46.dp
 private val AccountTop = 34.dp
 
@@ -227,30 +228,45 @@ fun RecorderHome(
                 )
             }
         }
-        Box(Modifier.fillMaxSize().alpha(dialAlpha)) {
-            DialLabels(
-                modes,
-                selected,
-                dialRotation,
-                centerX,
-                centerY,
-                visualDialScale,
-                dialLabelStep,
-                dialLabels,
-                open,
-                onMode,
-            )
-        }
-
         val cameraAffordanceVisible = cameraVisible && (cameraOn || notice == null)
         val cameraObstructionTop = if (cameraAffordanceVisible) centerY - 358.dp else centerY
         val crownObstructionTop = centerY - (CrownRadius + 30.dp) * dialAccessibilityScale
         val upperMaxBottom = minOf(cameraObstructionTop, crownObstructionTop) - 12.dp
-        val labelObstructionTop = centerY - DialLabelRadius * visualDialScale - LabelHeight / 2
-        val noticeMaxBottom = minOf(cameraObstructionTop, labelObstructionTop) - 12.dp
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val topShift = (statusBarTop - AccountTop).coerceAtLeast(0.dp)
         val upperMinTop = topShift + if (accessory != null && accessoryVisible) 146.dp else 92.dp
+        val labelObstructionTop = centerY - DialLabelRadius * visualDialScale - LabelHeight / 2
+        val noticeAboveLabels = minOf(cameraObstructionTop, labelObstructionTop) - 12.dp
+        val labelsMakeRoom = notice != null && noticeAboveLabels - upperMinTop < NoticeMinimumHeight
+        val shutterObstructionTop =
+            if (dialAccessory != null && accessoryVisible) {
+                centerY - 76.dp * dialAccessibilityScale - DialAccessoryHeight
+            } else {
+                centerY - 48.dp
+            }
+        val noticeMaxBottom =
+            if (labelsMakeRoom) {
+                minOf(cameraObstructionTop, shutterObstructionTop) - 12.dp
+            } else {
+                noticeAboveLabels
+            }
+        if (!labelsMakeRoom) {
+            Box(Modifier.fillMaxSize().alpha(dialAlpha)) {
+                DialLabels(
+                    modes,
+                    selected,
+                    dialRotation,
+                    centerX,
+                    centerY,
+                    visualDialScale,
+                    dialLabelStep,
+                    dialLabels,
+                    open,
+                    onMode,
+                )
+            }
+        }
+
         val upperPreferredTop = if (height < 700.dp) height * 0.18f else 196.dp
         UpperContent(
             minimumTop = upperMinTop,
@@ -262,8 +278,7 @@ fun RecorderHome(
                     RecorderNoticeContent(
                         notice,
                         width = upperContentWidth(width, fontScale, 328.dp),
-                        maxHeight =
-                            (noticeMaxBottom - upperMinTop).coerceAtLeast(NoticeMinimumHeight),
+                        maxHeight = (noticeMaxBottom - upperMinTop).coerceAtLeast(0.dp),
                     )
                 preparing -> CircularProgressIndicator(color = colors.text)
                 else ->
