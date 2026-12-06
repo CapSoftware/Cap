@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_save">Save</string>
+    <string name="cap_action_add_password">Add password</string>
+    <string name="cap_action_analytics">Analytics</string>
+    <string name="cap_action_block_owner">Block owner</string>
+    <string name="cap_action_change_password">Change password</string>
+    <string name="cap_action_copy_link_at">Copy link at %1$s</string>
+    <string name="cap_action_edit">Edit</string>
+    <string name="cap_action_rename">Rename</string>
+    <string name="cap_action_report">Report Cap</string>
+    <string name="cap_block_confirm">Block</string>
+    <string name="cap_block_message">You won\'t see their Caps or comments in Cap for Android.</string>
+    <string name="cap_block_someone">this user</string>
+    <string name="cap_block_title">Block %1$s?</string>
+    <string name="cap_link_at_copied">Link at %1$s copied</string>
+    <string name="cap_password_footer">Viewers will need this password to watch. You and your organization can still open it in Cap.</string>
+    <string name="cap_password_new">New password</string>
+    <plurals name="cap_password_too_long">
+        <item quantity="one">Passwords can be up to %1$d character.</item>
+        <item quantity="other">Passwords can be up to %1$d characters.</item>
+    </plurals>
+    <string name="cap_password_remove">Remove password</string>
+    <string name="cap_password_sheet_title">Password</string>
+    <string name="cap_rename_field">Title</string>
+    <string name="cap_rename_title">Rename Cap</string>
+    <string name="cap_report_title">Why are you reporting this Cap?</string>
+    <string name="cap_audience_anyone">Anyone with the link</string>
+    <string name="cap_audience_organization">Only people in your organization</string>
+    <string name="cap_audience_private">Only you and your team</string>
+    <string name="cap_audience_load_failed">Sharing choices couldn\'t be loaded.</string>
+    <string name="cap_retry">Retry</string>
+    <string name="cap_share_who_can_watch">Who can watch</string>
+    <string name="cap_action_share_link">Share link</string>
+    <string name="cap_action_download_to_phone">Download to this phone</string>
+    <string name="cap_action_delete_this_cap">Delete this Cap</string>
+    <string name="cap_done">Done</string>
+</resources>
