@@ -3714,8 +3714,10 @@ impl Stack {
     /// The name Save would give the capture, to start its link's name from.
     pub fn link_name(&self, id: u64) -> Option<String> {
         let card = self.card(id)?;
-        let name = crate::screenshot_output::drag_out_file_name(&card.bundle, "png");
-        Some(name.strip_suffix(".png").unwrap_or(&name).to_string())
+        Some(crate::screenshot_output::template_stem(
+            &crate::screenshot_output::OutputSettings::load(),
+            &crate::screenshot_output::CaptureInfo::load(&card.bundle),
+        ))
     }
 
     /// Uploads the card, and copies the link when `copy_link`. Only an
