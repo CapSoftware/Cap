@@ -338,6 +338,10 @@ fn english_matches_the_literals_it_replaced() {
             tr::all_in_one::help(),
             "Drag for an area · click a window · R records · Esc".into(),
         ),
+        (
+            tr::all_in_one::help_selected(),
+            "⏎ capture · drag the edges to adjust · Esc".into(),
+        ),
         (tr::all_in_one::capture(), "Capture".into()),
         (tr::all_in_one::mode::area(), "Area".into()),
         (tr::all_in_one::mode::fullscreen(), "Display".into()),
@@ -348,7 +352,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::mode::window(), "Window".into()),
         (tr::all_in_one::hint::area(), "Area".into()),
         (tr::all_in_one::hint::fullscreen(), "Whole display".into()),
-        (tr::all_in_one::hint::toggle_fullscreen(), "Whole display".into()),
+        (tr::all_in_one::hint::toggle_fullscreen(), "Fill the display".into()),
         (tr::all_in_one::hint::not_available(), "Not available yet".into()),
         (tr::all_in_one::hint::record(), "Record".into()),
         (tr::all_in_one::hint::scrolling(), "Scrolling screenshot".into()),
@@ -358,6 +362,15 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::ratio::freeform(), "Freeform".into()),
         (tr::all_in_one::ratio::square(), "Square".into()),
         (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
+        (tr::pro_link::badge(), "Pro".into()),
+        (tr::pro_link::tooltip(), "Get link · Pro".into()),
+        (tr::pro_link::title(), "Get link is part of Cap Pro".into()),
+        (
+            tr::pro_link::message(),
+            "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.".into(),
+        ),
+        (tr::pro_link::upgrade(), "Upgrade".into()),
+        (tr::pro_link::not_now(), "Not Now".into()),
         (
             tr::all_in_one::settings::description(),
             "One shortcut opens an area selection with every capture mode next to it.".into(),
@@ -618,6 +631,8 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("screenshot_tools.")
                 && !key.starts_with("screenshot_canvas.")
                 && !key.starts_with("url_api.")
+                && !key.starts_with("login_item.")
+                && !key.starts_with("settings.general.app.open_at_login.")
                 && !key.starts_with("print_screen.")
                 && !key.starts_with("wayland_shortcuts.")
         })

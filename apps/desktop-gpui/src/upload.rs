@@ -2828,7 +2828,7 @@ pub async fn upload_rendered_screenshot(
     video_id: Option<String>,
     organization_id: Option<String>,
 ) -> Result<ScreenshotShareOutcome, String> {
-    rendered_screenshot(image_bytes, content_type, video_id, organization_id, false)
+    rendered_screenshot(image_bytes, content_type, video_id, organization_id, None, false)
         .await?
         .ok_or_else(|| "The screenshot's record no longer exists.".to_string())
 }
@@ -2929,7 +2929,26 @@ pub async fn update_rendered_screenshot(
     content_type: &str,
     video_id: String,
 ) -> Result<Option<ScreenshotShareOutcome>, String> {
-    rendered_screenshot(image_bytes, content_type, Some(video_id), None, true).await
+    rendered_screenshot(image_bytes, content_type, Some(video_id), None, None, true).await
+}
+
+/// A new shared screenshot with the name and organization the person chose
+/// for its link.
+pub async fn upload_named_screenshot(
+    image_bytes: Vec<u8>,
+    content_type: &str,
+    organization_id: Option<String>,
+    name: Option<String>,
+) -> Result<Option<ScreenshotShareOutcome>, String> {
+    rendered_screenshot(
+        image_bytes,
+        content_type,
+        None,
+        organization_id,
+        name,
+        false,
+    )
+    .await
 }
 
 async fn rendered_screenshot(
@@ -2937,6 +2956,7 @@ async fn rendered_screenshot(
     content_type: &str,
     video_id: Option<String>,
     organization_id: Option<String>,
+    name: Option<String>,
     require_existing: bool,
 ) -> Result<Option<ScreenshotShareOutcome>, String> {
     let auth = crate::store::auth_snapshot();
@@ -2954,6 +2974,7 @@ async fn rendered_screenshot(
         content_type,
         video_id,
         organization_id,
+        name,
         require_existing,
     )
     .await
@@ -2974,12 +2995,13 @@ async fn upload_screenshot_bytes(
     content_type: &str,
     video_id: Option<String>,
     organization_id: Option<String>,
+    name: Option<String>,
     require_existing: bool,
 ) -> Result<Option<UploadedItem>, AuthApiError> {
     let created = create_or_get_video_with_mode(
         true,
         video_id,
-        None,
+        name,
         None,
         organization_id,
         "desktopMP4",

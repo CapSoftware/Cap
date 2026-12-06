@@ -225,11 +225,14 @@ clipboard-rs = "0.2.4"
 # Windows.Media.Ocr for Capture Text. The recording crates already build this
 # `windows`; only the OCR, imaging and stream features are new.
 windows = { version = "0.60", features = [
+    # The card's Share (`screenshot_card/actions.rs`).
+    "ApplicationModel_DataTransfer",
     "Foundation",
     "Foundation_Collections",
     "Globalization",
     "Graphics_Imaging",
     "Media_Ocr",
+    "Storage",
     "Storage_Streams",
     # File drags out of cards, pins and history (`platform/windows/file_drag.rs`).
     "Win32_Foundation",
