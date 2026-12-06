@@ -124,6 +124,26 @@ pub fn word_speaker(label: &SpeakerLabel, self_name: Option<&str>) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub speaker: String,
+    pub start_ms: u64,
+    pub text: String,
+}
+
+pub fn transcript_lines(meta: &DocMeta, transcript: &Transcript) -> Vec<Line> {
+    let self_name = self_name(meta);
+    transcript
+        .turns()
+        .iter()
+        .map(|turn| Line {
+            speaker: speaker_label(transcript, turn, self_name.as_deref()),
+            start_ms: turn.start_ms,
+            text: turn.text.clone(),
+        })
+        .collect()
+}
+
 pub fn compose(parts: &Parts<'_>) -> String {
     let meta = parts.meta;
     let mut out = format!("# {}\n\n", display_title(meta));
@@ -164,16 +184,14 @@ pub fn compose(parts: &Parts<'_>) -> String {
     if let Some(transcript) = parts.transcript
         && !transcript.is_empty()
     {
-        let self_name = self_name(meta);
-        let lines: Vec<String> = transcript
-            .turns()
-            .iter()
-            .map(|turn| {
+        let lines: Vec<String> = transcript_lines(meta, transcript)
+            .into_iter()
+            .map(|line| {
                 format!(
                     "**{}** [{}]: {}",
-                    speaker_label(transcript, turn, self_name.as_deref()),
-                    cap_meetings::transcript::format_timestamp(turn.start_ms),
-                    turn.text
+                    line.speaker,
+                    cap_meetings::transcript::format_timestamp(line.start_ms),
+                    line.text
                 )
             })
             .collect();
