@@ -375,6 +375,14 @@ fn classify_depth(raw: &str, depth: u8) -> Option<MeetingLink> {
         "http" | "https" => {}
         "zoommtg" | "zoomus" => return zoom_app_link(&url),
         "msteams" => {
+            if let Some(host) = url.host_str()
+                && TEAMS_HOSTS
+                    .iter()
+                    .any(|name| host.eq_ignore_ascii_case(name))
+            {
+                let path = &url[url::Position::BeforePath..];
+                return classify_depth(&format!("https://{host}{path}"), depth + 1);
+            }
             let rest = with_scheme.split_once(':')?.1.trim_start_matches('/');
             return classify_depth(&format!("https://teams.microsoft.com/{rest}"), depth + 1);
         }
