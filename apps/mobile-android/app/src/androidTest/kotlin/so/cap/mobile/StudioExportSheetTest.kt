@@ -25,6 +25,7 @@ import so.cap.mobile.features.studio.StudioExportModel
 
 @RunWith(AndroidJUnit4::class)
 class StudioExportSheetTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
     private val editor = StudioEditorModel(sampleStudioProject(), MainScope()) {}

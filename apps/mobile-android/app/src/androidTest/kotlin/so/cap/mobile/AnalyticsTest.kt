@@ -27,6 +27,7 @@ import so.cap.mobile.features.analytics.AnalyticsScreen
 
 @RunWith(AndroidJUnit4::class)
 class AnalyticsTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()

@@ -90,6 +90,12 @@ class CapturePreferences(file: File) {
         }
     }
 
+    suspend fun reset() {
+        try {
+            store.edit { it.clear() }
+        } catch (_: IOException) {}
+    }
+
     private suspend fun read(): Preferences = data.first()
 
     private companion object {

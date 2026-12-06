@@ -35,6 +35,7 @@ import so.cap.mobile.services.StudioRecordingService
 @UnstableApi
 @RunWith(AndroidJUnit4::class)
 class StudioPreviewTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()

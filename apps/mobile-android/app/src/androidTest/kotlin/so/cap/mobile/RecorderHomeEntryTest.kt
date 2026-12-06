@@ -29,6 +29,7 @@ import so.cap.mobile.features.record.RecorderHome
 import so.cap.mobile.features.record.RecorderVisualPhase
 
 class RecorderHomeEntryTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     @Test

@@ -28,10 +28,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,6 +43,7 @@ import so.cap.mobile.app.SessionModel
 
 @RunWith(AndroidJUnit4::class)
 class SettingsTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()
@@ -84,30 +83,8 @@ class SettingsTest {
         compose.unregisterIdlingResource(keyboard)
         scenario.close()
         relay.close()
-        resetNotifications()
         app.services.vault.clear()
         runBlocking { app.services.cache.removeAll() }
-    }
-
-    private fun resetNotifications() {
-        val body =
-            JSONObject(
-                    mapOf(
-                        "comments" to true,
-                        "replies" to true,
-                        "views" to true,
-                        "anonymousViews" to true,
-                        "reactions" to true,
-                    )
-                )
-                .toString()
-        val request =
-            Request.Builder()
-                .url("$fixture/api/mobile/user/notification-preferences")
-                .header("Authorization", "Bearer $richieKey")
-                .patch(body.toRequestBody("application/json".toMediaType()))
-                .build()
-        OkHttpClient().newCall(request).execute().close()
     }
 
     private fun serverNotifications(): JSONObject {
