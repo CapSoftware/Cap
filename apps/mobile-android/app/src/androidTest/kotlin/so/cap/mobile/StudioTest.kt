@@ -732,6 +732,16 @@ class StudioTest {
     }
 
     @Test
+    fun aRecordingCutOffAfterATurnKeepsTheTurnedStretch() {
+        var cutOff: StudioProject? = null
+        val project = record(turn = true) { id -> cutOff = app.services.studioProjects.draft(id) }
+        val recovered = checkNotNull(cutOff).recording.insets.map { it.copy(barColor = null) }
+        val saved = project.recording.insets.map { it.copy(barColor = null) }
+        assertTrue(recovered.toString(), recovered.any { it.insets.width > it.insets.height })
+        assertEquals(saved.take(recovered.size), recovered)
+    }
+
+    @Test
     fun aFailedExportSaysSoAndKeepsTheRecording() {
         val recorded = record()
         scenario.close()
@@ -801,6 +811,11 @@ class StudioTest {
         awaitRecording()
         val id = checkNotNull(projects.directory("").listFiles()).single().name
         awaitSegments(projects.directory(id), screen = 3, camera = 2)
+        compose.waitUntil(WAIT_MILLIS) {
+            projects.screenSegments(id).list().orEmpty().count {
+                it.startsWith("video_") && it.endsWith(".m4s")
+            } >= 2
+        }
 
         assertEquals(listOf(id), projects.unfinished())
         assertNull(StudioAssembly.finishUnfinished(projects))
@@ -836,6 +851,9 @@ class StudioTest {
         assertEquals(listOf(EditRange(0.0, kept)), recovered.clips)
         assertNotNull(recovered.recording.camera)
         assertTrue(checkNotNull(recovered.recording.cameraDuration) > 0.0)
+        val saved = checkNotNull(projects.load(id)).recording.cameraOffset
+        assertNotEquals(0.0, saved, 0.0)
+        assertEquals(saved, recovered.recording.cameraOffset, 1e-6)
         assertFalse(projects.screenSegments(cutOff).exists())
         assertEquals(emptyList<String>(), projects.unfinished())
     }
@@ -945,7 +963,7 @@ class StudioTest {
         assertEquals(1.0, kept, 0.05)
     }
 
-    private fun record(turn: Boolean = false): StudioProject {
+    private fun record(turn: Boolean = false, beforeStop: (String) -> Unit = {}): StudioProject {
         compose.onNode(hasContentDescription("Start recording")).performClick()
         acceptCaptureConsent()
         awaitRecording()
@@ -968,6 +986,7 @@ class StudioTest {
             val backAt = segments("screen")
             compose.waitUntil(WAIT_MILLIS) { segments("screen") >= backAt + 1 }
         }
+        beforeStop(recording.name)
         compose.onNode(hasContentDescription("Stop recording")).performClick()
         compose.waitUntil(SAVE_MILLIS) {
             compose.onAllNodes(hasTestTag("studio-export")).fetchSemanticsNodes().isNotEmpty()
