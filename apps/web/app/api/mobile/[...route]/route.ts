@@ -107,6 +107,7 @@ import { acceptsClientEvents, sendClientEvents } from "@/lib/server-analytics";
 import { isVideoOverShareableLinkLimit } from "@/lib/shareable-link-quota";
 import { playbackUrlValidity } from "@/lib/signed-url-validity";
 import { canViewSpaceAnalytics } from "@/lib/space-analytics-access";
+import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 import { shouldRefuseTorExit, type TorExitSurface } from "@/lib/tor-exit-gate";
 import { userPreferencesObject } from "@/lib/user-preferences-sql";
@@ -164,6 +165,7 @@ type MobileOrganization = (typeof Mobile.MobileOrganization)["Type"];
 type MobileSpace = (typeof Mobile.MobileSpace)["Type"];
 type MobileFolderCreateInput = (typeof Mobile.MobileFolderCreateInput)["Type"];
 type MobileUploadCreateInput = (typeof Mobile.MobileUploadCreateInput)["Type"];
+type MobileUploadTargetInput = (typeof Mobile.MobileUploadTargetInput)["Type"];
 type MobileRecordingCreateInput =
 	(typeof Mobile.MobileRecordingCreateInput)["Type"];
 type MobileRecordingCompleteInput =
@@ -3527,6 +3529,68 @@ const createUpload = Effect.fn("Mobile.createUpload")(function* (
 	};
 });
 
+const mobileRawUploadPattern = /^raw-upload\.[a-z0-9]+$/;
+
+const createUploadTarget = Effect.fn("Mobile.createUploadTarget")(function* (
+	videoId: Video.VideoId,
+	input: MobileUploadTargetInput,
+) {
+	const user = yield* CurrentUser;
+	const database = yield* Database;
+	const [row] = yield* database.use((db) =>
+		db
+			.select({
+				isScreenshot: Db.videos.isScreenshot,
+				uploadVideoId: Db.videoUploads.videoId,
+			})
+			.from(Db.videos)
+			.leftJoin(Db.videoUploads, eq(Db.videoUploads.videoId, Db.videos.id))
+			.where(and(eq(Db.videos.id, videoId), eq(Db.videos.ownerId, user.id))),
+	);
+	if (!row) return yield* Effect.fail(new HttpApiError.NotFound());
+
+	const video = yield* getOwnedRecording(videoId);
+	if (video.source.type !== "webMP4") {
+		return yield* Effect.fail(new HttpApiError.BadRequest());
+	}
+
+	const prefix = `${user.id}/${videoId}/`;
+	const objectName = input.rawFileKey.startsWith(prefix)
+		? input.rawFileKey.slice(prefix.length)
+		: null;
+	const screenshotExtension = getScreenshotExtension(input.contentType);
+	const contentType = row.isScreenshot
+		? screenshotExtension &&
+			objectName === `screenshot/screen-capture.${screenshotExtension}` &&
+			(screenshotExtension === "png" ? "image/png" : "image/jpeg")
+		: row.uploadVideoId !== null &&
+			input.contentType.startsWith("video/") &&
+			objectName !== null &&
+			mobileRawUploadPattern.test(objectName) &&
+			toStoredUploadContentType(input.contentType);
+	if (!contentType) return yield* Effect.fail(new HttpApiError.BadRequest());
+
+	const storage = yield* Storage;
+	const [bucket] = yield* storage.getAccessForVideo(video);
+	if (row.isScreenshot) {
+		const landed = yield* bucket.headObject(input.rawFileKey).pipe(
+			Effect.as(true),
+			Effect.catchIf(isStorageObjectNotFound, () => Effect.succeed(false)),
+		);
+		if (landed) return yield* Effect.fail(new HttpApiError.BadRequest());
+	}
+	const upload = yield* bucket.createUploadTarget(input.rawFileKey, {
+		contentType,
+		method: "put",
+		fields: {
+			"Content-Type": contentType,
+			"x-amz-meta-userid": user.id,
+			"x-amz-meta-source": "cap-mobile-ios",
+		},
+	});
+	return { upload };
+});
+
 const mobileRecordingSegmentPattern =
 	/^segments\/(?:video|audio)\/(?:init\.mp4|segment_[0-9]{3,6}\.m4s)$/;
 
@@ -4311,6 +4375,9 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 						withMappedErrors(
 							createUpload(payload, getMobilePublicOrigin(request)),
 						),
+					)
+					.handle("createUploadTarget", ({ path, payload }) =>
+						withMappedErrors(createUploadTarget(path.id, payload)),
 					)
 					.handle("updateUploadProgress", ({ path, payload }) =>
 						withMappedErrors(
