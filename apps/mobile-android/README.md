@@ -1,0 +1,117 @@
+# Cap for Android
+
+Native Android app for Cap, written in Kotlin and Jetpack Compose. So far it holds `capkit`, the client core the screens will be built on, and an app with the design system, sign-in and the tab shell, whose pages are still placeholders apart from a first Settings page. [PLAN.md](PLAN.md) holds the audit of the iOS app and the plan for the rest.
+
+## Layout
+
+- `capkit/` is a plain Kotlin module on the JVM with no Android imports, the counterpart of the Foundation-only CapKit Swift package. It holds the server environment and its URL rules, the share-link, deep-link and sign-in callback parsers, the JSON models with their lenient decoding, the error model, the API client with every mobile endpoint, and the text formatting helpers. It has no UI, and the only thing it stores is the snapshot cache: JSON files, one directory per user, under a directory the app hands it.
+- `app/` is the Android application, `so.cap.mobile`. With no saved session it opens on the sign-in screen, under `features/auth/`: an emailed code, or Google through the browser, which returns to the app at `cap://auth`. With one it opens on the tab shell: Caps and Analytics pages, which are placeholders for now, a Settings page under `features/settings/` that so far holds the version and Sign out, and a Record action that opens a placeholder full-screen page. `designsystem/` holds the theme and the shared components, and `app/src/debug` adds a gallery activity that shows every one of them.
+- `gradle/libs.versions.toml` is the one place versions are pinned. The Gradle wrapper is checked in with its distribution checksum.
+
+The directory has no `package.json`, so it is not a Bun workspace member and has no Turbo task. Gradle is the only build tool here.
+
+## Develop
+
+You need JDK 17 and an Android SDK with the API 37.2 platform (`platforms;android-37.2`). The Android Gradle plugin downloads its default Build Tools, 36.0.0, into the SDK on the first build if the SDK licences have been accepted.
+
+```sh
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=$HOME/Library/Android/sdk
+```
+
+Run the checks from this directory. This is also what CI runs, apart from the debug build:
+
+```sh
+./gradlew spotlessCheck :capkit:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+```
+
+- `:app:testDebugUnitTest` runs the app's JVM unit tests: the toast timing, the image request rules, the thumbnail, the credential vault, the app phases, the sign-in model, the session and library models, the Cap detail model, the player controls, the media request rules, the playback preferences, the backup rules and, for the debug build, the launch arguments.
+- `spotlessCheck` checks Kotlin sources and Gradle scripts against ktfmt in the kotlinlang style. `./gradlew spotlessApply` rewrites them.
+- Kotlin warnings fail the build in both modules.
+- Android Lint treats warnings as errors. `app/lint-baseline.xml` is empty and should stay empty.
+
+## capkit tests
+
+`./gradlew :capkit:test` runs on the JVM, with no emulator and no network beyond loopback.
+
+- The client tests send real requests with OkHttp to an HTTP server from the JDK bound to 127.0.0.1, and check the method, path, query, headers and body that arrive. There are no mocks and no sleeps.
+- The decoding tests read the five JSON fixtures of the iOS tests in place, from `apps/mobile-ios/CapKit/Tests/CapKitTests/Fixtures`, which `capkit/build.gradle.kts` adds as a test resource directory. The files are not copied, so a change to a fixture reaches both clients, and CI runs the Android job when that directory changes.
+- `capkit/src/test/resources/relative-dates.txt` is relative-date text recorded from Swift's formatter for the en_US locale. The formatting tests compare against it, because the JVM has no formatter that produces the same wording.
+
+Any decision about where an HTTP request may go, or which URL may carry the API key, is made with OkHttp's own URL parser, the one that sends the request. Load a URL with OkHttp, or load the form `SafeUrl.media` returns, so that the loader and the check read the same host.
+
+## Run on an emulator
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n so.cap.mobile.debug/so.cap.mobile.MainActivity
+```
+
+Debug builds read two launch extras, the Android form of the iOS app's `CAP_API_BASE_URL` and `CAP_DEBUG_SESSION`, so the app can be driven against the fixture server of the iOS app with no real account:
+
+```sh
+python3 ../mobile-ios/Fixtures/server.py 4310
+adb reverse tcp:4310 tcp:4310
+adb shell am start -S -n so.cap.mobile.debug/so.cap.mobile.MainActivity \
+  --es capApiBaseUrl http://localhost:4310 \
+  --es capDebugSession 0f3a5c2e-6b4d-4a7f-9e1c-2d3b4a5c6d7e:user_richie
+```
+
+- `capApiBaseUrl` points the app at another server until the process ends: any https origin, or http on a local development host. It is read when `MainActivity` is created, so pass `-S` to start from a stopped app.
+- `capDebugSession` is `<API key>:<user id>` and saves that session before the first screen, only when the server is a local development host. Leave it out to reach the sign-in screen; on the fixture any email signs in with the code 123456.
+- Both are read by code in `app/src/debug` only. A release build ignores them.
+
+Debug builds also carry a component gallery. `section` is optional and takes one of `foundations`, `controls`, `panels`, `buttons`, `text`, `badges`, `toasts`, `images`, `thumbnails`, `emptystates` or `skeletons`; `theme` takes `light` or `dark` and `fontScale` a number, and both default to the system setting. The gallery loads its sample images through the real image pipeline from a small HTTP server it runs on the device's loopback address.
+
+```sh
+adb shell am start -n so.cap.mobile.debug/so.cap.mobile.GalleryActivity --es section thumbnails --es theme dark --ef fontScale 2.0
+```
+
+The instrumented tests need a running emulator or device. They render every gallery component in light, in dark and at font scale 2.0 and fail if any text is clipped or truncated, they drive the tab shell, and they drive sign-in, sign-out and a rejected session against the fixture server. For those the fixture has to be running and reachable from the device at `http://localhost:4310`, which is what the two commands at the top of this section set up.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest
+```
+
+If the fixture listens somewhere else, say where:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.capFixtureUrl=http://localhost:4314
+```
+
+## Debug and release builds
+
+- Debug builds install as `so.cap.mobile.debug`, so a debug and a release build can sit on one device.
+- Only debug builds allow HTTP, and only to `localhost` and `127.0.0.1`, through `app/src/debug/res/xml/network_security_config.xml`. Release builds carry no network security config.
+- Release builds are unsigned and not shrunk yet.
+- minSdk is 29 and targetSdk is 37. compileSdk is 37.2 because Compose 1.13.0 only compiles against API 37.1 or later.
+- Backup is switched off (`allowBackup="false"`) and both backup rule files exclude every domain, for cloud backup and for device transfer. The saved session is a file in the no-backup directory, sealed with a key that stays in the Android Keystore, so it is neither copied off the device nor readable on it.
+
+## Dependencies and licences
+
+Read from each artefact's published POM on 30 November 2026, and AndroidX Browser's, Media3's and DataStore's on 1 December 2026.
+
+| Scope | Dependency | Licence |
+|---|---|---|
+| Shipped in the app | Jetpack Compose (BOM 2026.11.01, Material 3 1.5.0), AndroidX Activity Compose 1.13.0, AndroidX Browser 1.10.0, Navigation 3 1.2.2, kotlinx.coroutines 1.11.0, Coil 3.6.3 (`coil-compose-core`, `coil-network-okhttp`), OkHttp 5.5.1, Media3 1.11.1 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-datasource-okhttp`, `media3-ui-compose`, `media3-session`), DataStore Preferences core 1.3.0, `capkit` and what they bring in: 180 artefacts on the release runtime classpath. They are AndroidX, Kotlin, kotlinx, Compose Multiplatform, Coil, OkHttp and Okio libraries, plus Accompanist Drawable Painter, JSpecify, JetBrains annotations and Guava | Apache 2.0 for 179 of them; 176 state it in their own POM; Guava 33.3.1-android, `failureaccess` 1.0.2 and the empty `listenablefuture` state none and inherit it from `guava-parent`. `androidx.datastore:datastore-preferences-external-protobuf`, DataStore's repackaged copy of Protocol Buffers, is BSD 3-Clause |
+| Shipped in the app | The Cap logo and wordmark on the sign-in screen, converted without loss to WebP from the iOS app's `CapLogoLarge` and `CapWordmark` images | Cap's own artwork, from this repository |
+| Shipped in the app | The Google mark on "Continue with Google", the iOS app's `GoogleLogo` image as a vector drawable | From this repository; the mark is a trademark of Google |
+| Shipped in the app | Material Symbols icons (Rounded), copied from [google/material-design-icons](https://github.com/google/material-design-icons) as vector drawables in `app/src/main/res/drawable` | Apache 2.0, from that repository's LICENSE file |
+| Shipped in the app | Inter 4.1 Regular, Medium and SemiBold, copied unmodified from [rsms/inter](https://github.com/rsms/inter) into `app/src/main/res/font`; its licence is bundled in `app/src/main/assets/fonts/INTER_LICENSE.txt` | SIL Open Font License 1.1, from the release's LICENSE.txt |
+| `capkit` | kotlinx.serialization JSON 1.13.0 and the kotlinx-serialization-core it brings in | Apache 2.0 |
+| `capkit` | OkHttp 5.5.1 and the Okio 3.18.1 it brings in | Apache 2.0 |
+| `capkit` | kotlinx.coroutines core 1.11.0 and the JetBrains annotations 23.0.0 it brings in | Apache 2.0 |
+| Tests only | kotlinx.coroutines test 1.11.0 | Apache 2.0 |
+| Tests only | JUnit 4.13.2 | Eclipse Public License 1.0 |
+| Tests only | Hamcrest core 1.3, brought in by JUnit | New BSD, stated in `hamcrest-parent` |
+| Tests only | Compose UI test (`ui-test-junit4` from the BOM), AndroidX Test ext JUnit 1.3.0, runner 1.7.0 and Espresso core 3.7.0, and what they bring in: 15 artefacts that are not in the app, among them JSR 305, Error Prone annotations and `javax.inject` | Apache 2.0 for all 15 |
+| Tests only | Hamcrest library 1.3, brought in by Espresso | New BSD, stated in `hamcrest-parent` |
+| Build | Android Gradle plugin 9.5.3 | Apache 2.0 |
+| Build | Kotlin Gradle plugin, Compose compiler plugin and serialization plugin 2.4.21 | Apache 2.0 |
+| Build | Spotless Gradle plugin 8.12.0, ktfmt 0.64 | Apache 2.0 |
+
+The build plugins' own dependencies were not surveyed; they run on the build machine and are not part of the app. To list what ships:
+
+```sh
+./gradlew -q :app:dependencies --configuration releaseRuntimeClasspath
+```
