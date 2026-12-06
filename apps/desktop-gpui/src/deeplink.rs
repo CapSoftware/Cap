@@ -253,8 +253,18 @@ impl ScreenshotUrlAction {
         format!("cap-desktop://screenshot/{}", self.name())
     }
 
+    fn captures_at_once(self) -> bool {
+        matches!(
+            self,
+            Self::Shot(ShotAction::Fullscreen | ShotAction::PreviousArea)
+        )
+    }
+
     fn execute(self, cx: &mut App) {
         match self {
+            Self::Shot(action) if self.captures_at_once() => {
+                crate::screenshot_entry::run_from_link(action, cx)
+            }
             Self::Shot(action) => crate::screenshot_entry::run(action, cx),
             Self::PinLast => crate::pinned_screenshots::pin_last_screenshot(cx),
         }
@@ -1053,6 +1063,16 @@ mod tests {
             assert_eq!(action.name(), name);
             assert_eq!(action.url(), format!("cap-desktop://screenshot/{name}"));
         }
+    }
+
+    #[test]
+    fn only_bare_links_that_capture_at_once_are_link_captures() {
+        let at_once: Vec<_> = SCREENSHOT_URL_ACTIONS
+            .iter()
+            .filter(|(_, action)| action.captures_at_once())
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(at_once, ["fullscreen", "previous"]);
     }
 
     #[test]

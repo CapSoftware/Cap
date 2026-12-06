@@ -546,8 +546,18 @@ pub fn active(action: ShotAction, cx: &App) -> bool {
 }
 
 pub fn run(action: ShotAction, cx: &mut App) {
+    run_armed(action, None, cx);
+}
+
+/// A bare link that captures with no picker (Display, Previous Area) follows
+/// the link rules: no upload by itself, and the notice.
+pub fn run_from_link(action: ShotAction, cx: &mut App) {
+    run_armed(action, Some(AfterCapture::Link(None)), cx);
+}
+
+fn run_armed(action: ShotAction, armed: Option<AfterCapture>, cx: &mut App) {
     tracing::info!(?action, "screenshot entry");
-    set_armed(None);
+    set_armed(armed);
     if let Some(hook) = hook(action, cx) {
         (hook.run)(cx);
         return;
@@ -743,7 +753,10 @@ mod tests {
             }
         );
         for (step, check) in [
-            (LinkStep::Copy, (|after: Card| after.copy) as fn(Card) -> bool),
+            (
+                LinkStep::Copy,
+                (|after: Card| after.copy) as fn(Card) -> bool,
+            ),
             (LinkStep::Save, |after| after.save),
             (LinkStep::Annotate, |after| after.open_editor),
             (LinkStep::Pin, |after| !after.pin),
@@ -755,7 +768,10 @@ mod tests {
         assert!(AfterCapture::Link(Some(LinkStep::Pin)).pins());
         assert!(AfterCapture::Pin.pins());
         assert!(!AfterCapture::Link(None).pins());
-        assert!(AfterCapture::Copy.card_actions(settings).upload, "shortcuts unchanged");
+        assert!(
+            AfterCapture::Copy.card_actions(settings).upload,
+            "shortcuts unchanged"
+        );
     }
 
     #[test]
@@ -945,8 +961,8 @@ mod tests {
 
     /// One test owns the shared slot, so these steps cannot interleave with
     /// another test's.
-    #[test]
-    fn an_armed_choice_goes_to_one_capture_only() {
+    #[gpui::test]
+    fn an_armed_choice_goes_to_one_capture_only(cx: &mut gpui::TestAppContext) {
         set_armed(Some(AfterCapture::Copy));
         picker_closed();
         assert_eq!(take_armed().0, None, "a cancelled picker leaves nothing");
@@ -981,6 +997,20 @@ mod tests {
             take_armed().0,
             Some(AfterCapture::Save),
             "a late reply never replaces a newer choice"
+        );
+
+        cx.update(|cx| run_from_link(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            Some(AfterCapture::Link(None)),
+            "a bare link capture is a link capture"
+        );
+        set_armed(Some(AfterCapture::Copy));
+        cx.update(|cx| run(ShotAction::PreviousArea, cx));
+        assert_eq!(
+            take_armed().0,
+            None,
+            "a shortcut or menu entry arms nothing"
         );
     }
 
