@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -92,6 +93,14 @@ class LiveUpdateShadeTest {
         }
     }
 
+    private fun posted(tag: String): StatusBarNotification {
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        // NotificationManager.notify only queues the post on the notification service's own
+        // thread, so the notification can be missing from activeNotifications straight after it.
+        await { notifications.activeNotifications.any { it.tag == tag } }
+        return notifications.activeNotifications.single { it.tag == tag }
+    }
+
     @Test
     fun aFinishedUploadSaysReadyToShareInTheShade() {
         scenario =
@@ -112,10 +121,7 @@ class LiveUpdateShadeTest {
         await { uploads.visibleJob?.phase is UploadPhase.Done }
 
         val capId = checkNotNull(uploads.visibleJob?.capId)
-        val posted =
-            app.getSystemService(NotificationManager::class.java).activeNotifications.single {
-                it.tag == capId
-            }
+        val posted = posted(capId)
         val extras = posted.notification.extras
         assertEquals("Whiteboard", extras.getString(Notification.EXTRA_TITLE))
         assertEquals("Ready to share", extras.getCharSequence(Notification.EXTRA_TEXT).toString())
@@ -143,10 +149,7 @@ class LiveUpdateShadeTest {
             ),
         )
 
-        val posted =
-            app.getSystemService(NotificationManager::class.java).activeNotifications.single {
-                it.tag == capId
-            }
+        val posted = posted(capId)
         assertEquals("64%", posted.notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals(
             "Uploading Checkout bug repro. The link is already copied.",
