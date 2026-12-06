@@ -4,10 +4,11 @@ import type { ImageUpload, Video } from "@cap/web-domain";
 import clsx from "clsx";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
-import { forwardRef, Suspense, useState } from "react";
+import { forwardRef, Suspense, useCallback, useMemo, useState } from "react";
 import type { OrganizationSettings } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { VideoData } from "../types";
+import { mergeVisibleComments, ResolveComments } from "./resolve-comments";
 import { Activity } from "./tabs/Activity";
 import type { SummaryEditingState } from "./tabs/SummaryEditor";
 
@@ -46,11 +47,16 @@ type AiGenerationStatus =
 interface SidebarProps {
 	sidebarId?: string;
 	data: VideoData;
-	commentsData: CommentType[];
-	optimisticComments: CommentType[];
+	comments: MaybePromise<CommentType[]>;
+	addedComments: CommentType[];
+	optimisticAddedComments: CommentType[];
+	deletedCommentIds: CommentType["id"][];
+	onCommentsChange: (
+		initialComments: CommentType[],
+		update: React.SetStateAction<CommentType[]>,
+	) => void;
 	handleCommentSuccess: (comment: CommentType) => void;
 	setOptimisticComments: (newComment: CommentType) => void;
-	setCommentsData: React.Dispatch<React.SetStateAction<CommentType[]>>;
 	views: MaybePromise<number>;
 	onSeek?: (time: number) => void;
 	videoSettings?: OrganizationSettings | null;
@@ -97,14 +103,76 @@ const tabTransition = {
 	opacity: { duration: 0.2 },
 } as const;
 
+type ActivityCommentsProps = Omit<
+	React.ComponentProps<typeof Activity>,
+	"comments" | "optimisticComments" | "setComments"
+> & {
+	initialComments: CommentType[];
+	addedComments: CommentType[];
+	optimisticAddedComments: CommentType[];
+	deletedCommentIds: CommentType["id"][];
+	onCommentsChange: (
+		initialComments: CommentType[],
+		update: React.SetStateAction<CommentType[]>,
+	) => void;
+};
+
+const ActivityComments = forwardRef<
+	{ scrollToBottom: () => void },
+	ActivityCommentsProps
+>((props, ref) => {
+	const {
+		initialComments,
+		addedComments,
+		optimisticAddedComments,
+		deletedCommentIds,
+		onCommentsChange,
+		...activityProps
+	} = props;
+	const settledComments = useMemo(
+		() =>
+			mergeVisibleComments(initialComments, addedComments, deletedCommentIds),
+		[initialComments, addedComments, deletedCommentIds],
+	);
+	const optimisticComments = useMemo(
+		() =>
+			mergeVisibleComments(
+				initialComments,
+				optimisticAddedComments,
+				deletedCommentIds,
+			),
+		[initialComments, optimisticAddedComments, deletedCommentIds],
+	);
+	// The parent applies the update to its latest state, so overlapping
+	// deletes never work from a stale list.
+	const setComments = useCallback<
+		React.Dispatch<React.SetStateAction<CommentType[]>>
+	>(
+		(update) => onCommentsChange(initialComments, update),
+		[initialComments, onCommentsChange],
+	);
+
+	return (
+		<Activity
+			ref={ref}
+			{...activityProps}
+			comments={settledComments}
+			optimisticComments={optimisticComments}
+			setComments={setComments}
+		/>
+	);
+});
+
 export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 	(
 		{
 			sidebarId,
 			data,
-			commentsData,
-			setCommentsData,
-			optimisticComments,
+			comments,
+			addedComments,
+			optimisticAddedComments,
+			deletedCommentIds,
+			onCommentsChange,
 			handleCommentSuccess,
 			setOptimisticComments,
 			views,
@@ -200,24 +268,31 @@ export const Sidebar = forwardRef<{ scrollToBottom: () => void }, SidebarProps>(
 						<Suspense
 							fallback={<Activity.Skeleton isOwnerOrMember={isOwnerOrMember} />}
 						>
-							<Activity
-								ref={ref}
-								views={views}
-								comments={commentsData}
-								commentsDisabled={
-									videoSettings?.disableComments ??
-									data.orgSettings?.disableComments ??
-									false
-								}
-								setComments={setCommentsData}
-								optimisticComments={optimisticComments}
-								setOptimisticComments={setOptimisticComments}
-								handleCommentSuccess={handleCommentSuccess}
-								isOwnerOrMember={isOwnerOrMember}
-								onSeek={onSeek}
-								videoId={data.id}
-								ownerName={data.owner.name}
-								canRecordMedia={canRecordMedia && !isScreenshot}
+							<ResolveComments
+								comments={comments}
+								render={(initialComments) => (
+									<ActivityComments
+										ref={ref}
+										views={views}
+										initialComments={initialComments}
+										addedComments={addedComments}
+										optimisticAddedComments={optimisticAddedComments}
+										deletedCommentIds={deletedCommentIds}
+										onCommentsChange={onCommentsChange}
+										commentsDisabled={
+											videoSettings?.disableComments ??
+											data.orgSettings?.disableComments ??
+											false
+										}
+										setOptimisticComments={setOptimisticComments}
+										handleCommentSuccess={handleCommentSuccess}
+										isOwnerOrMember={isOwnerOrMember}
+										onSeek={onSeek}
+										videoId={data.id}
+										ownerName={data.owner.name}
+										canRecordMedia={canRecordMedia && !isScreenshot}
+									/>
+								)}
 							/>
 						</Suspense>
 					);
