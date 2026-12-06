@@ -45,6 +45,7 @@ jobs:
               - '.cargo/**'
               - '.github/actions/install-desktop-deps/**'
               - '.github/actions/setup-rust-cache/**'
+              - '.github/actions/setup-sccache/**'
               - '.github/workflows/ci.yml'
               - 'apps/cli/**'
               - 'crates/**'
@@ -58,6 +59,7 @@ jobs:
               - '.cargo/**'
               - '.github/actions/install-desktop-deps/**'
               - '.github/actions/setup-rust-cache/**'
+              - '.github/actions/setup-sccache/**'
               - '.github/workflows/ci.yml'
               - 'crates/**'
               - 'vendor/**'
@@ -269,6 +271,9 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     timeout-minutes: 60
     runs-on: blacksmith-8vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      id-token: write
     env:
       RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
       LD_LIBRARY_PATH: ${{ github.workspace }}/target/native-deps/lib:${{ github.workspace }}/target/debug
@@ -287,6 +292,12 @@ jobs:
           target: x86_64-unknown-linux-gnu
           prefix-key: v1-rust-tests
           save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: ./.github/actions/setup-sccache
+        with:
+          bucket: ${{ secrets.SCCACHE_BUCKET }}
+          rw-role: ${{ secrets.SCCACHE_RW_ROLE }}
+          ro-role: ${{ secrets.SCCACHE_RO_ROLE }}
 
       - name: Test native dependency setup
         run: node --test scripts/setup.test.mjs
@@ -336,6 +347,9 @@ jobs:
         # The Intel macOS build runs only in nightly and release builds
         # (desktop-release.yml), not in CI.
     runs-on: ${{ matrix.settings.runner }}
+    permissions:
+      contents: read
+      id-token: write
     env:
       # Full debuginfo for the opt-level 2 dependency tree is most of the
       # target dir and the link time, and nothing in CI reads it.
@@ -366,6 +380,12 @@ jobs:
           prefix-key: v1-rust-gpui
           save-cache: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/desktop-gpui -> target
+
+      - uses: ./.github/actions/setup-sccache
+        with:
+          bucket: ${{ secrets.SCCACHE_BUCKET }}
+          rw-role: ${{ secrets.SCCACHE_RW_ROLE }}
+          ro-role: ${{ secrets.SCCACHE_RO_ROLE }}
 
       - name: Run setup
         shell: bash
