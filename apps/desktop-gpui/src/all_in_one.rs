@@ -869,11 +869,16 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         if settle {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        let meta = crate::screenshot_output::target_meta(&target);
         let image = crate::screenshot::capture_screen(target).await?;
         tokio::task::spawn_blocking(move || {
-            image
-                .save_with_format(&written, image::ImageFormat::Png)
-                .map_err(anyhow::Error::from)
+            use std::io::Write as _;
+            let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
+            let file = std::io::BufWriter::new(std::fs::File::create(&written)?);
+            let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
+            image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
+            out.flush()?;
+            anyhow::Ok(())
         })
         .await??;
         anyhow::Ok(())

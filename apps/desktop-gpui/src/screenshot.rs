@@ -566,7 +566,8 @@ async fn write_bundle(
         .write(&bundle)
         .map_err(|e| anyhow!("saving screenshot project config: {e}"))?;
 
-    write_image_and_sidecar(&bundle, image, bare_window).await
+    let meta = crate::screenshot_output::capture_meta(&capture_info);
+    write_image_and_sidecar(&bundle, image, bare_window, meta).await
 }
 
 /// Writes the screenshot and, for a window capture, the bare window beside
@@ -577,13 +578,14 @@ async fn write_image_and_sidecar(
     bundle: &std::path::Path,
     image: image::DynamicImage,
     bare_window: Option<crate::window_shot::Sidecar>,
+    meta: cap_gpui_kernels::image_meta::ImageMeta,
 ) -> anyhow::Result<PathBuf> {
     let sidecar = bare_window.map(|sidecar| {
         let bundle = bundle.to_path_buf();
         tokio::task::spawn_blocking(move || crate::window_shot::write_sidecar(&bundle, sidecar))
     });
     let png = bundle.join("original.png");
-    write_png(png.clone(), image).await?;
+    write_png(png.clone(), image, meta).await?;
     if let Some(sidecar) = sidecar {
         match sidecar.await {
             Ok(Some(wallpaper)) => {
@@ -599,7 +601,12 @@ async fn write_image_and_sidecar(
 /// The Tauri encode settings (`recording.rs:2987-3016`): RGB stays RGB, a
 /// capture past 8MP trades compression for speed, adaptive filtering either
 /// way. Blocking work, so off the runtime workers.
-async fn write_png(path: PathBuf, image: image::DynamicImage) -> anyhow::Result<()> {
+/// The file carries the capture's resolution and colour profile.
+async fn write_png(
+    path: PathBuf,
+    image: image::DynamicImage,
+    meta: cap_gpui_kernels::image_meta::ImageMeta,
+) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
         let width = image.width();
         let height = image.height();
@@ -616,8 +623,11 @@ async fn write_png(path: PathBuf, image: image::DynamicImage) -> anyhow::Result<
 
         let file =
             std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-        cap_gpui_kernels::codec::write_png_file(
-            file,
+        cap_gpui_kernels::codec::write_png(
+            cap_gpui_kernels::image_meta::PngChunkWriter::new(
+                std::io::BufWriter::new(file),
+                cap_gpui_kernels::image_meta::png_chunks(&meta),
+            ),
             &data,
             width,
             height,
@@ -658,7 +668,7 @@ mod write_tests {
             meta: placement.clone(),
             wallpaper: None,
         };
-        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar))
+        let png = write_image_and_sidecar(dir.path(), shot, Some(sidecar), Default::default())
             .await
             .unwrap();
 

@@ -1,7 +1,11 @@
 //! Pixels to a saved file: the optional 1x scale, sRGB conversion and 1px
-//! border, then the encode in the chosen format (PNG, JPEG or WebP). Pure CPU work; callers run
-//! it off the main thread.
+//! border, then the encode in the chosen format (PNG, JPEG or WebP) with the
+//! file's resolution and colour profile. Pure CPU work; callers run it off the
+//! main thread.
 
+use std::sync::Arc;
+
+use cap_gpui_kernels::image_meta::{self, ImageMeta};
 use image::RgbaImage;
 
 use super::settings::FileFormat;
@@ -58,7 +62,7 @@ pub fn is_rgb8_png(png: &[u8]) -> bool {
 
 /// The clipboard's image flavour: RGB when every pixel is opaque (the same
 /// picture in three quarters of the bytes), RGBA otherwise.
-pub fn clipboard_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
+pub fn clipboard_png(image: &RgbaImage, meta: &ImageMeta) -> Result<Vec<u8>, String> {
     let (width, height) = image.dimensions();
     if is_opaque(image) {
         let rgb = cap_gpui_kernels::codec::rgba_to_rgb(image.as_raw());
@@ -66,6 +70,7 @@ pub fn clipboard_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     } else {
         cap_gpui_kernels::codec::encode_png_rgba(image.as_raw(), width, height)
     }
+    .map(|png| image_meta::tag_png(png, meta))
     .map_err(|error| error.to_string())
 }
 
@@ -73,7 +78,7 @@ pub fn encode(
     image: &RgbaImage,
     format: FileFormat,
     jpeg_quality: u8,
-    tag_srgb: bool,
+    meta: &ImageMeta,
 ) -> Result<Vec<u8>, String> {
     let (width, height) = image.dimensions();
     match format {
@@ -108,11 +113,12 @@ pub fn encode(
                 cap_gpui_kernels::codec::encode_png_rgba(image.as_raw(), width, height)
                     .map_err(|error| error.to_string())?
             };
-            Ok(if tag_srgb { with_srgb_chunk(png) } else { png })
+            Ok(image_meta::tag_png(png, meta))
         }
         FileFormat::Jpeg => {
             let rgb = cap_gpui_kernels::codec::flatten_rgba_to_rgb_over_white(image.as_raw());
             cap_gpui_kernels::codec::encode_jpeg_rgb(&rgb, width, height, jpeg_quality)
+                .map(|jpeg| image_meta::tag_jpeg(jpeg, meta))
                 .map_err(|error| error.to_string())
         }
         FileFormat::WebP => {
@@ -137,7 +143,7 @@ pub fn encode(
                 )
             }
             .map_err(|error| error.to_string())?;
-            Ok(bytes)
+            Ok(image_meta::tag_webp(bytes, meta))
         }
     }
 }
@@ -151,44 +157,23 @@ fn compression_for(width: u32, height: u32) -> image::codecs::png::CompressionTy
     }
 }
 
-/// Inserts an `sRGB` chunk (perceptual intent) right after `IHDR`, marking the
-/// pixels as sRGB for viewers that colour-manage. Returns the input as it was
-/// if it does not look like a PNG.
-pub fn with_srgb_chunk(png: Vec<u8>) -> Vec<u8> {
-    const SIGNATURE: usize = 8;
-    const IHDR_CHUNK: usize = 4 + 4 + 13 + 4;
-    let header_end = SIGNATURE + IHDR_CHUNK;
-    if png.len() < header_end || &png[12..16] != b"IHDR" {
-        return png;
-    }
-    let mut chunk = Vec::with_capacity(13);
-    chunk.extend_from_slice(&1u32.to_be_bytes());
-    chunk.extend_from_slice(b"sRGB");
-    chunk.push(0);
-    let crc = crc32(&chunk[4..]);
-    chunk.extend_from_slice(&crc.to_be_bytes());
-
-    let mut out = Vec::with_capacity(png.len() + chunk.len());
-    out.extend_from_slice(&png[..header_end]);
-    out.extend_from_slice(&chunk);
-    out.extend_from_slice(&png[header_end..]);
-    out
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 pub fn srgb_conversion_available() -> bool {
     cfg!(target_os = "macos")
+}
+
+/// The colour profile of the display `display_id` names, as an ICC profile:
+/// what a capture's pixels are in until the sRGB option converts them. `None`
+/// off macOS, where captures are sRGB already, or when the display is gone.
+pub fn display_profile(display_id: Option<&str>) -> Option<Arc<[u8]>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::display_profile(display_id?.parse().ok()?).map(Arc::from)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display_id;
+        None
+    }
 }
 
 /// Converts pixels from the capturing display's colour profile to sRGB.
@@ -250,6 +235,7 @@ mod mac {
     unsafe extern "C" {
         fn CGMainDisplayID() -> u32;
         fn CGDisplayCopyColorSpace(display: u32) -> CFTypeRef;
+        fn CGColorSpaceCopyICCData(space: CFTypeRef) -> CFTypeRef;
         fn CGColorSpaceCreateWithName(name: CFTypeRef) -> CFTypeRef;
         static kCGColorSpaceSRGB: CFTypeRef;
         fn CGDataProviderCreateWithData(
@@ -286,6 +272,8 @@ mod mac {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(cf: CFTypeRef);
+        fn CFDataGetLength(data: CFTypeRef) -> isize;
+        fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
     }
 
     struct Owned(CFTypeRef);
@@ -328,6 +316,17 @@ mod mac {
                 false,
                 0,
             ))
+        }
+    }
+
+    pub fn display_profile(display: u32) -> Option<Vec<u8>> {
+        unsafe {
+            let space = Owned::new(CGDisplayCopyColorSpace(display))?;
+            let data = Owned::new(CGColorSpaceCopyICCData(space.0))?;
+            let length = usize::try_from(CFDataGetLength(data.0)).ok()?;
+            let bytes = CFDataGetBytePtr(data.0);
+            (length > 0 && !bytes.is_null())
+                .then(|| std::slice::from_raw_parts(bytes, length).to_vec())
         }
     }
 
@@ -433,7 +432,7 @@ mod tests {
     #[test]
     fn png_round_trips_and_stays_rgb_when_opaque() {
         let image = checker(8, 6, 255);
-        let bytes = encode(&image, FileFormat::Png, 90, false).unwrap();
+        let bytes = encode(&image, FileFormat::Png, 90, &ImageMeta::default()).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!(decoded.color(), image::ColorType::Rgb8);
         assert_eq!(decoded.to_rgba8(), image);
@@ -442,7 +441,7 @@ mod tests {
     #[test]
     fn png_keeps_alpha() {
         let image = checker(8, 6, 128);
-        let bytes = encode(&image, FileFormat::Png, 90, false).unwrap();
+        let bytes = encode(&image, FileFormat::Png, 90, &ImageMeta::default()).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(decoded, image);
     }
@@ -450,17 +449,38 @@ mod tests {
     #[test]
     fn srgb_chunk_lands_after_ihdr_and_still_decodes() {
         let image = checker(8, 6, 255);
-        let bytes = encode(&image, FileFormat::Png, 90, true).unwrap();
+        let srgb = ImageMeta {
+            dpi: None,
+            colour: image_meta::Colour::Srgb,
+        };
+        let bytes = encode(&image, FileFormat::Png, 90, &srgb).unwrap();
         assert_eq!(&bytes[37..41], b"sRGB");
+        // The sRGB chunk the option has always written, CRC included.
+        assert_eq!(&bytes[33..46], b"\0\0\0\x01sRGB\0\xAE\xCE\x1C\xE9");
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(decoded, image);
-        assert_eq!(with_srgb_chunk(vec![1, 2, 3]), vec![1, 2, 3]);
     }
 
     #[test]
-    fn crc32_matches_the_png_reference() {
-        assert_eq!(crc32(b"IEND"), 0xAE42_6082);
-        assert_eq!(crc32(b"sRGB\0"), 0xAECE_1CE9);
+    fn every_format_carries_the_resolution_and_profile_over_the_same_pixels() {
+        let image = checker(12, 8, 255);
+        let meta = ImageMeta {
+            dpi: Some(144.),
+            colour: image_meta::Colour::Profile(vec![7u8; 500].into()),
+        };
+        for format in [FileFormat::Png, FileFormat::Jpeg, FileFormat::WebP] {
+            let plain = encode(&image, format, 90, &ImageMeta::default()).unwrap();
+            let tagged = encode(&image, format, 90, &meta).unwrap();
+            assert!(tagged.len() > plain.len(), "{format:?}");
+            assert_eq!(
+                image::load_from_memory(&tagged).unwrap().to_rgba8(),
+                image::load_from_memory(&plain).unwrap().to_rgba8(),
+                "{format:?}"
+            );
+        }
+        let png = encode(&image, FileFormat::Png, 90, &meta).unwrap();
+        assert_eq!(image_meta::read_png(&png).colour, meta.colour);
+        assert_eq!(clipboard_png(&image, &meta).unwrap(), png);
     }
 
     #[test]
@@ -468,14 +488,14 @@ mod tests {
         let image = RgbaImage::from_fn(64, 64, |x, y| {
             image::Rgba([(x * 4) as u8, (y * 4) as u8, ((x ^ y) * 4) as u8, 255])
         });
-        let high = encode(&image, FileFormat::Jpeg, 95, false).unwrap();
-        let low = encode(&image, FileFormat::Jpeg, 20, false).unwrap();
+        let high = encode(&image, FileFormat::Jpeg, 95, &ImageMeta::default()).unwrap();
+        let low = encode(&image, FileFormat::Jpeg, 20, &ImageMeta::default()).unwrap();
         assert_eq!(&high[..2], &[0xFF, 0xD8]);
         assert!(low.len() < high.len());
         let decoded = image::load_from_memory(&high).unwrap();
         assert_eq!(decoded.width(), 64);
         let transparent = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 0]));
-        let flat = encode(&transparent, FileFormat::Jpeg, 90, false).unwrap();
+        let flat = encode(&transparent, FileFormat::Jpeg, 90, &ImageMeta::default()).unwrap();
         let pixel = image::load_from_memory(&flat).unwrap().to_rgb8();
         assert!(pixel.get_pixel(1, 1).0.iter().all(|c| *c > 240));
     }
@@ -484,7 +504,7 @@ mod tests {
     fn webp_is_lossless() {
         for alpha in [255, 100] {
             let image = checker(9, 7, alpha);
-            let bytes = encode(&image, FileFormat::WebP, 90, false).unwrap();
+            let bytes = encode(&image, FileFormat::WebP, 90, &ImageMeta::default()).unwrap();
             assert_eq!(&bytes[..4], b"RIFF");
             assert_eq!(&bytes[8..12], b"WEBP");
             let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
