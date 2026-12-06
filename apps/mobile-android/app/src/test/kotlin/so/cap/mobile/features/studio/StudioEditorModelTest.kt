@@ -309,7 +309,7 @@ class StudioEditorModelTest {
 
         assertEquals(listOf("play", "pause"), calls)
         assertFalse(model.isPlaying)
-        assertEquals(42.0, model.outputTime, 0.0)
+        assertEquals(model.timeline.outputDuration, model.outputTime, 0.0)
     }
 
     @Test
