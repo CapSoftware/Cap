@@ -252,6 +252,7 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             open(region, target, phase, first, cx);
             if cx.has_global::<SessionWindows>() {
                 hold_desktop_icons(cx);
+                crate::controls_window::hold_for_scrolling(true, cx);
             }
             if !cx.has_global::<SessionWindows>() {
                 HANDING_OFF.store(false, Ordering::Release);
@@ -2435,6 +2436,7 @@ fn cancel(cx: &mut App) {
         return;
     };
     release_desktop_icons(cx);
+    crate::controls_window::hold_for_scrolling(false, cx);
     session.update(cx, |session, _| {
         session.shared.stop.store(true, Ordering::Release);
         session.worker.take();
@@ -2483,7 +2485,10 @@ fn done(cx: &mut App) {
             close_windows(cx);
         });
         let image = task.await;
-        cx.update(|cx| release_desktop_icons(cx));
+        cx.update(|cx| {
+            release_desktop_icons(cx);
+            crate::controls_window::hold_for_scrolling(false, cx);
+        });
         cx.update(|cx| match image {
             Some(image) => crate::screenshot::save_captured(image, target, cx),
             None => {
