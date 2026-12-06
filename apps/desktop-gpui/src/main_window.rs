@@ -89,6 +89,8 @@ const TILE_SHORTCUT_TEXT: f32 = 9.5;
 
 /// Room for a tile's shortcut text between its icon and the tile's right
 /// edge, or the chevron on a split tile.
+/// A split tile's chip sits in the tile's corner like the others, over the
+/// top of the chevron column, so it measures from the tile's edge.
 fn tile_shortcut_room(split: bool) -> f32 {
     let tile = (MAIN_WINDOW_WIDTH - 26. - 16.) / 3.;
     let face = if split {
@@ -97,8 +99,7 @@ fn tile_shortcut_room(split: bool) -> f32 {
         tile
     };
     let icon_right = face / 2. + 10.;
-    let edge = if split { 4. } else { 5. };
-    face - edge - icon_right - 3.
+    tile - 5. - icon_right - 3.
 }
 
 fn ui_text_width(text: &str, size: f32, window: &Window) -> f32 {
@@ -8827,7 +8828,7 @@ impl MainWindow {
             )
     }
 
-    fn render_tile_shortcut(&self, tile: SourceTile, split: bool) -> Option<gpui::Div> {
+    fn render_tile_shortcut(&self, tile: SourceTile) -> Option<gpui::Div> {
         let index = match tile {
             SourceTile::Display => 0,
             SourceTile::Window => 1,
@@ -8841,7 +8842,7 @@ impl MainWindow {
             return None;
         }
         let hotkey = self.screenshot_hotkeys[index].as_ref()?;
-        Some(self.shortcut_chip(hotkey, if split { TILE_CHEVRON_WIDTH + 4. } else { 5. }))
+        Some(self.shortcut_chip(hotkey, 5.))
     }
 
     fn shortcut_chip(&self, hotkey: &crate::store::Hotkey, right: f32) -> gpui::Div {
@@ -8912,6 +8913,8 @@ impl MainWindow {
         let theme = self.theme;
         let selected = self.target == Some(target);
         let dropdown_id = SharedString::from(format!("{}-dropdown", target.label()));
+        let chip = self.render_tile_shortcut(tile);
+        let has_chip = chip.is_some();
 
         div()
             .relative()
@@ -8942,7 +8945,7 @@ impl MainWindow {
                         div()
                             .absolute()
                             .left_0()
-                            .top(px(10.))
+                            .top(px(if has_chip { 18. } else { 10. }))
                             .bottom(px(10.))
                             .w(px(1.))
                             .bg(if selected {
@@ -8987,7 +8990,7 @@ impl MainWindow {
                     })),
             )
             .child(self.render_tile_number(tile, selected))
-            .children(self.render_tile_shortcut(tile, true))
+            .children(chip)
     }
 
     /// Area and Audio are plain tiles with their own border.
@@ -9010,7 +9013,7 @@ impl MainWindow {
             .map(|this| glass_button(this, theme, selected))
             .child(self.target_button_inner(target, false, cx))
             .child(self.render_tile_number(tile, selected))
-            .children(self.render_tile_shortcut(tile, false))
+            .children(self.render_tile_shortcut(tile))
     }
 
     fn render_notes_tile(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -9117,8 +9120,27 @@ impl MainWindow {
             },
         )
         .on_click(cx.listener(move |this, _, _window, cx| {
-            this.toggle_target(target, cx);
+            if !this.shoot_display(target, cx) {
+                this.toggle_target(target, cx);
+            }
         }))
+    }
+
+    /// Screenshot mode: the Display tile captures the display under the
+    /// pointer at once, as the shortcut and the menu do. A display armed from
+    /// the chevron's list keeps its own Take Screenshot, so a click on the
+    /// armed tile still cancels it.
+    fn shoot_display(&mut self, target: TargetType, cx: &mut Context<Self>) -> bool {
+        let shoots = target == TargetType::Display
+            && self.target != Some(TargetType::Display)
+            && screenshot_mode_hooks(cx).is_some()
+            && self.effective_mode(cx) == Mode::Screenshot;
+        if shoots {
+            cx.defer(|cx| {
+                crate::screenshot_entry::run(crate::screenshot_entry::ShotAction::Fullscreen, cx)
+            });
+        }
+        shoots
     }
 
     /// A tile click. `toggleTargetMode`: clicking the armed tile again is a
@@ -9159,7 +9181,11 @@ impl MainWindow {
             return;
         }
         match tile.target() {
-            Some(target) => self.toggle_target(target, cx),
+            Some(target) => {
+                if !self.shoot_display(target, cx) {
+                    self.toggle_target(target, cx);
+                }
+            }
             None => Self::open_notes(cx),
         }
     }
@@ -10414,10 +10440,12 @@ mod after_screenshot_tests {
     fn tile_shortcuts_fit_beside_the_icon_only_when_short() {
         let split = tile_shortcut_room(true);
         let plain = tile_shortcut_room(false);
-        assert!(split > 20. && split < plain, "{split} {plain}");
+        // A four-glyph macOS chord such as ⌃⌥⌘3 is about 32px at the tile text
+        // size: it fits on every tile, Display and Window included.
+        assert!(plain > 32. && split > plain, "{split} {plain}");
         // "Alt+Shift+1" at the tile text size is about 50px: wider than either
         // room, so Windows and Linux move it to the tooltip.
-        assert!(plain < 50.);
+        assert!(split < 50.);
     }
 
     #[test]
