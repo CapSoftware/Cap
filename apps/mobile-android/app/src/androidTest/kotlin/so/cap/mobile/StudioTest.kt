@@ -526,6 +526,11 @@ class StudioTest {
         awaitRecording()
         val id = checkNotNull(projects.directory("").listFiles()).single().name
         awaitSegments(projects.directory(id), screen = 3, camera = 2)
+        compose.waitUntil(WAIT_MILLIS) {
+            projects.screenSegments(id).list().orEmpty().count {
+                it.startsWith("video_") && it.endsWith(".m4s")
+            } >= 2
+        }
 
         assertEquals(listOf(id), projects.unfinished())
         assertNull(StudioAssembly.finishUnfinished(projects))
@@ -561,6 +566,9 @@ class StudioTest {
         assertEquals(listOf(EditRange(0.0, kept)), recovered.clips)
         assertNotNull(recovered.recording.camera)
         assertTrue(checkNotNull(recovered.recording.cameraDuration) > 0.0)
+        val saved = checkNotNull(projects.load(id)).recording.cameraOffset
+        assertNotEquals(0.0, saved, 0.0)
+        assertEquals(saved, recovered.recording.cameraOffset, 1e-6)
         assertFalse(projects.screenSegments(cutOff).exists())
         assertEquals(emptyList<String>(), projects.unfinished())
     }
