@@ -8,6 +8,7 @@ const PIXELATE_MODE: u32 = 0;
 const HIGHLIGHT_MODE: u32 = 1;
 const BLUR_HORIZONTAL_MODE: u32 = 2;
 const BLUR_VERTICAL_MODE: u32 = 3;
+const SOLID_MODE: u32 = 4;
 
 pub struct MaskLayer {
     sampler: wgpu::Sampler,
@@ -101,6 +102,20 @@ impl MaskLayer {
             }
             MaskRenderMode::Highlight => {
                 self.render_single_pass(device, queue, session, encoder, mask, HIGHLIGHT_MODE);
+            }
+            MaskRenderMode::Solid => {
+                self.render_pass(
+                    device,
+                    queue,
+                    encoder,
+                    MaskPass {
+                        source_texture_view: session.other_texture_view(),
+                        target_texture_view: session.current_texture_view(),
+                        blur_composite: true,
+                        load: wgpu::LoadOp::Load,
+                        uniforms: MaskUniforms::from_mask(mask, SOLID_MODE),
+                    },
+                );
             }
         }
     }
@@ -231,7 +246,7 @@ impl MaskUniforms {
     fn blur_scissor(&self) -> Option<[u32; 4]> {
         let padding = match self.mode {
             BLUR_HORIZONTAL_MODE => [2.0, self.effect_size.max(1.0) + 2.0],
-            BLUR_VERTICAL_MODE => [1.0, 1.0],
+            BLUR_VERTICAL_MODE | SOLID_MODE => [1.0, 1.0],
             _ => return None,
         };
         if !self

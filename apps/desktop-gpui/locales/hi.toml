@@ -2190,6 +2190,7 @@ outside_darkness = "बाहरी अंधेरा"
 pixel_size = "पिक्सल आकार"
 pixelate = "पिक्सलेट"
 sensitive = "संवेदनशील"
+solid = "ठोस"
 title = "मास्क {number}"
 
 [editor.panel.scene]

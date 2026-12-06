@@ -19,6 +19,7 @@ const MODE_PIXELATE: u32 = 0u;
 const MODE_HIGHLIGHT: u32 = 1u;
 const MODE_BLUR_HORIZONTAL: u32 = 2u;
 const MODE_BLUR_VERTICAL: u32 = 3u;
+const MODE_SOLID: u32 = 4u;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -118,6 +119,13 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         }
         let blurred = blur_sample(uv, vec2<f32>(0.0, 1.0));
         return vec4<f32>(blurred.rgb, mask);
+    }
+
+    if uniforms.mode == MODE_SOLID {
+        if mask <= 0.0 {
+            discard;
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, mask);
     }
 
     if uniforms.mode == MODE_HIGHLIGHT {

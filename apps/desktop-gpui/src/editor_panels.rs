@@ -2668,6 +2668,7 @@ pub fn flip_segment(segment: &mut Camera3DSegment, horizontal: bool) {
 pub enum MaskEffect {
     Blur,
     Pixelate,
+    Solid,
 }
 
 /// `normalizeMaskEffectAmount` (`masks.ts:52-62`).
@@ -2687,12 +2688,18 @@ pub fn encode_mask_effect(effect: MaskEffect, amount: f64) -> f64 {
     match effect {
         MaskEffect::Blur => mask_effect_contract().blur_encoding_offset + amount,
         MaskEffect::Pixelate => amount,
+        // Keeps the amount, so a build without the solid style reads it as
+        // its strongest blur.
+        MaskEffect::Solid => mask_effect_contract().solid_encoding_offset + amount,
     }
 }
 
 /// `getMaskEffect` (`masks.ts:72-73`).
 pub fn mask_effect(segment: &MaskSegment) -> MaskEffect {
-    if segment.pixelation >= mask_effect_contract().blur_encoding_offset {
+    let contract = mask_effect_contract();
+    if segment.pixelation >= contract.solid_encoding_offset {
+        MaskEffect::Solid
+    } else if segment.pixelation >= contract.blur_encoding_offset {
         MaskEffect::Blur
     } else {
         MaskEffect::Pixelate
@@ -2710,6 +2717,7 @@ pub fn mask_effect_amount(segment: &MaskSegment) -> f64 {
     let decoded = match mask_effect(segment) {
         MaskEffect::Blur => stored - contract.blur_encoding_offset,
         MaskEffect::Pixelate => stored,
+        MaskEffect::Solid => stored - contract.solid_encoding_offset,
     };
     normalize_mask_amount(decoded)
 }
@@ -6409,12 +6417,16 @@ impl EditorWindow {
                                     tr::editor::panel::mask::pixelate(),
                                     effect == MaskEffect::Pixelate,
                                 ),
+                                (
+                                    tr::editor::panel::mask::solid(),
+                                    effect == MaskEffect::Solid,
+                                ),
                             ],
                             cx.listener(move |this, choice: &usize, window, cx| {
-                                let next = if *choice == 0 {
-                                    MaskEffect::Blur
-                                } else {
-                                    MaskEffect::Pixelate
+                                let next = match *choice {
+                                    0 => MaskEffect::Blur,
+                                    1 => MaskEffect::Pixelate,
+                                    _ => MaskEffect::Solid,
                                 };
                                 this.edit_mask_segment(
                                     "mask-effect",
@@ -6433,16 +6445,18 @@ impl EditorWindow {
                         ),
                     ),
                 )
-                .child(self.slider_field(
-                    if effect == MaskEffect::Blur {
-                        tr::editor::panel::mask::blur()
-                    } else {
-                        tr::editor::panel::mask::pixel_size()
-                    },
-                    SliderKey::Panel(PanelSlider::MaskAmount, index),
-                    "px",
-                    cx,
-                ));
+                .when(effect != MaskEffect::Solid, |panel| {
+                    panel.child(self.slider_field(
+                        if effect == MaskEffect::Blur {
+                            tr::editor::panel::mask::blur()
+                        } else {
+                            tr::editor::panel::mask::pixel_size()
+                        },
+                        SliderKey::Panel(PanelSlider::MaskAmount, index),
+                        "px",
+                        cx,
+                    ))
+                });
         } else {
             panel = panel
                 .child(self.slider_field(
@@ -8811,9 +8825,18 @@ mod tests {
         assert_eq!(mask_effect(&segment), MaskEffect::Pixelate);
         assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
 
+        segment.pixelation = encode_mask_effect(MaskEffect::Solid, 12.);
+        assert_eq!(mask_effect(&segment), MaskEffect::Solid);
+        assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
+        segment.pixelation = encode_mask_effect(MaskEffect::Blur, mask_effect_amount(&segment));
+        assert_eq!(mask_effect(&segment), MaskEffect::Blur);
+        assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
+
         // Out-of-range amounts clamp to the contract rather than escaping.
         let clamped = encode_mask_effect(MaskEffect::Pixelate, 9999.);
         assert!((clamped - contract.max_amount).abs() < 1e-9);
+        let solid = encode_mask_effect(MaskEffect::Solid, 9999.);
+        assert!((solid - contract.solid_encoding_offset - contract.max_amount).abs() < 1e-9);
     }
 
     fn mask(pixelation: f64) -> MaskSegment {

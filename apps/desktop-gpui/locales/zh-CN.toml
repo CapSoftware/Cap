@@ -2190,6 +2190,7 @@ outside_darkness = "外部暗度"
 pixel_size = "像素大小"
 pixelate = "像素化"
 sensitive = "敏感内容"
+solid = "纯色"
 title = "遮罩 {number}"
 
 [editor.panel.scene]

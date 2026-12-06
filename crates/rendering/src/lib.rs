@@ -533,6 +533,7 @@ pub enum MaskRenderMode {
     Pixelate,
     Highlight,
     Blur,
+    Solid,
 }
 
 #[derive(Debug, Clone)]
