@@ -71,9 +71,8 @@ discord = "Discordコミュニティに参加"
 
 [tray]
 import_media = "メディアを読み込む…"
-no_recent_items = "最近の録画はありません"
+library = "ライブラリ…"
 open_main_window = "メインウィンドウを開く"
-previous = "最近の録画"
 recording_mode = "録画モード"
 quit = "Capを終了"
 record_area = "範囲を録画"
@@ -90,8 +89,6 @@ take_screenshot = "スクリーンショットを撮る"
 tooltip_recording = "Cap - 録画を停止"
 upload_logs = "ログをアップロード"
 version = "Cap v{version}"
-view_all_recordings = "すべての録画を表示"
-view_all_screenshots = "すべてのスクリーンショットを表示"
 
 [streaming_mode]
 meeting = "会議"
@@ -106,6 +103,11 @@ instant = "Instant"
 screenshot = "スクリーンショット"
 studio = "Studio"
 
+[tray.recent]
+recording = "録画"
+row = "{kind} · {when}"
+screenshot = "スクリーンショット"
+
 [tray.row]
 area = "範囲"
 display = "ディスプレイ"
@@ -114,6 +116,7 @@ window = "ウインドウ"
 
 [tray.section]
 more = "その他"
+pins = "固定"
 recent = "最近"
 record = "収録"
 screenshot = "スクリーンショット"

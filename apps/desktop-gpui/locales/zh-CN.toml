@@ -71,9 +71,8 @@ discord = "加入 Discord 社区"
 
 [tray]
 import_media = "导入媒体…"
-no_recent_items = "没有最近的录制"
+library = "资料库…"
 open_main_window = "打开主窗口"
-previous = "最近的录制"
 recording_mode = "录制模式"
 quit = "退出 Cap"
 record_area = "录制区域"
@@ -90,8 +89,6 @@ take_screenshot = "截图"
 tooltip_recording = "Cap - 停止录制"
 upload_logs = "上传日志"
 version = "Cap v{version}"
-view_all_recordings = "查看所有录制"
-view_all_screenshots = "查看所有截图"
 
 [streaming_mode]
 meeting = "会议"
@@ -106,6 +103,11 @@ instant = "Instant"
 screenshot = "截图"
 studio = "Studio"
 
+[tray.recent]
+recording = "录制"
+row = "{kind} · {when}"
+screenshot = "截图"
+
 [tray.row]
 area = "区域"
 display = "显示器"
@@ -114,6 +116,7 @@ window = "窗口"
 
 [tray.section]
 more = "更多"
+pins = "固定"
 recent = "最近"
 record = "录制"
 screenshot = "截图"

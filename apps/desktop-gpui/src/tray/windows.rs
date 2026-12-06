@@ -50,7 +50,7 @@ pub fn init(cx: &mut App) {
     }
 
     let mode = Mode::from_store();
-    let entries = current_menu_entries(cx, mode, &[]);
+    let entries = current_menu_entries(cx, mode);
     let tray = match create_tray(mode, &entries) {
         Ok(tray) => tray,
         Err(error) => {
@@ -332,7 +332,7 @@ pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
         return Vec::new();
     }
     let tray = cx.global::<Tray>();
-    current_menu_entries(cx, tray.mode, &tray.previous)
+    current_menu_entries(cx, tray.mode)
 }
 
 pub fn refresh_menu(cx: &mut App) {

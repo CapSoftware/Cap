@@ -71,9 +71,8 @@ discord = "Discord-Community beitreten"
 
 [tray]
 import_media = "Medien importieren…"
-no_recent_items = "Keine letzten Videoaufnahmen"
+library = "Bibliothek…"
 open_main_window = "Hauptfenster öffnen"
-previous = "Letzte Videoaufnahmen"
 recording_mode = "Aufnahmemodus"
 quit = "Cap beenden"
 record_area = "Bereich aufnehmen"
@@ -90,8 +89,6 @@ take_screenshot = "Bildschirmfoto aufnehmen"
 tooltip_recording = "Cap - Aufnahme beenden"
 upload_logs = "Protokolle hochladen"
 version = "Cap v{version}"
-view_all_recordings = "Alle Aufnahmen anzeigen"
-view_all_screenshots = "Alle Bildschirmfotos anzeigen"
 
 [streaming_mode]
 meeting = "Besprechung"
@@ -106,6 +103,11 @@ instant = "Instant"
 screenshot = "Bildschirmfoto"
 studio = "Studio"
 
+[tray.recent]
+recording = "Aufnahme"
+row = "{kind} · {when}"
+screenshot = "Bildschirmfoto"
+
 [tray.row]
 area = "Bereich"
 display = "Bildschirm"
@@ -114,6 +116,7 @@ window = "Fenster"
 
 [tray.section]
 more = "Mehr"
+pins = "Angeheftet"
 recent = "Zuletzt"
 record = "Aufnehmen"
 screenshot = "Bildschirmfoto"
