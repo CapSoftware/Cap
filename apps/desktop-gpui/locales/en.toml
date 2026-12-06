@@ -5247,11 +5247,11 @@ yellow = "Yellow"
 
 [screenshot_tools.control]
 arrow_style = "Arrow style"
-color = "Color"
 counter_style = "Counter style"
 dim = "Dim"
 intensity = "Intensity"
 lock_canvas = "Lock canvas"
+more_colors = { text = "More colors", context = "Tooltip on the + after the color swatches in the screenshot editor: opens custom and saved colors." }
 none = "Pick a tool or select a shape to change how it looks."
 points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
 redact_style = "Redaction style"

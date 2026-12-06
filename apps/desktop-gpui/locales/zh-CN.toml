@@ -5245,11 +5245,11 @@ yellow = "黄色"
 
 [screenshot_tools.control]
 arrow_style = "箭头样式"
-color = "颜色"
 counter_style = "计数器样式"
 dim = "暗度"
 intensity = "强度"
 lock_canvas = "锁定画布"
+more_colors = "更多颜色"
 none = "选择工具或选中形状即可更改外观。"
 points = "{size} pt"
 redact_style = "遮盖样式"

@@ -5245,11 +5245,11 @@ yellow = "Gelb"
 
 [screenshot_tools.control]
 arrow_style = "Pfeilstil"
-color = "Farbe"
 counter_style = "Zählerstil"
 dim = "Abdunkeln"
 intensity = "Stärke"
 lock_canvas = "Leinwand sperren"
+more_colors = "Weitere Farben"
 none = "Wählen Sie ein Werkzeug oder eine Form, um ihr Aussehen zu ändern."
 points = "{size} pt"
 redact_style = "Schwärzungsstil"

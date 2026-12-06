@@ -1068,6 +1068,43 @@ impl ScreenshotEditorWindow {
         )
     }
 
+    /// The "+" at the end of the swatch strip: custom and saved colors.
+    fn more_colors_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let open = self.annotation_state.tool_popover == Some(ToolPopover::Color);
+        let tooltip = tr::screenshot_tools::control::more_colors();
+        self.tool_anchor(
+            Control::Color,
+            div()
+                .id("screenshot-tool-color")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(INLINE_SWATCH))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(if open { theme.gray_5 } else { theme.gray_3 })
+                .hover(|style| style.bg(theme.gray_4))
+                .child(
+                    svg()
+                        .path("icons/plus.svg")
+                        .size(px(12.))
+                        .text_color(theme.gray_11),
+                )
+                .when(!open && !self.tooltips_quiet(), |this| {
+                    this.tooltip_show_delay(tools::TOOL_TOOLTIP_DELAY)
+                        .tooltip(move |_window, cx| ToolTooltip::view(tooltip, theme, cx))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_tool_popover(ToolPopover::Color, window, cx);
+                    }),
+                ),
+        )
+    }
+
     fn toggle_tool_popover(
         &mut self,
         popover: ToolPopover,
@@ -1119,22 +1156,7 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let settings = &self.annotation_state.tools;
         let element = match control {
-            Control::Color => {
-                let color = self.current_color();
-                self.control_button(
-                    "screenshot-tool-color",
-                    ToolPopover::Color,
-                    tr::screenshot_tools::control::color(),
-                    div()
-                        .size(px(14.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(gpui::white().opacity(0.85))
-                        .bg(hex_hsla(&color))
-                        .into_any_element(),
-                    cx,
-                )
-            }
+            Control::Color => self.more_colors_button(cx),
             Control::Size => self.control_button(
                 "screenshot-tool-size",
                 ToolPopover::Size,
@@ -1444,6 +1466,38 @@ impl ScreenshotEditorWindow {
                         this.fade_out_tool_popover(cx);
                         this.set_tool_color(hex_owned.clone(), window, cx);
                     })),
+            );
+        }
+        // A color picked from "+" stays visible in the strip, selected.
+        if !tools::PALETTE
+            .iter()
+            .any(|(hex, _)| current.eq_ignore_ascii_case(hex))
+        {
+            let color = hex_hsla(&current);
+            swatches = swatches.child(
+                div()
+                    .id("screenshot-row-swatch-custom")
+                    .relative()
+                    .size(px(INLINE_SWATCH))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-3.))
+                            .top(px(-3.))
+                            .size(px(INLINE_SWATCH + 6.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(color.opacity(0.55)),
+                    )
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(gpui::black().opacity(0.25))
+                            .bg(color),
+                    ),
             );
         }
         swatches.into_any_element()

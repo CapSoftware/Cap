@@ -5245,11 +5245,11 @@ yellow = "黄"
 
 [screenshot_tools.control]
 arrow_style = "矢印のスタイル"
-color = "色"
 counter_style = "カウンターのスタイル"
 dim = "暗さ"
 intensity = "強さ"
 lock_canvas = "キャンバスをロック"
+more_colors = "その他の色"
 none = "ツールを選ぶか、図形を選択して見た目を変更します。"
 points = "{size} pt"
 redact_style = "墨消しのスタイル"

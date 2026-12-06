@@ -5245,11 +5245,11 @@ yellow = "Jaune"
 
 [screenshot_tools.control]
 arrow_style = "Style de flèche"
-color = "Couleur"
 counter_style = "Style du compteur"
 dim = "Assombrir"
 intensity = "Intensité"
 lock_canvas = "Verrouiller le canevas"
+more_colors = "Plus de couleurs"
 none = "Choisissez un outil ou sélectionnez une forme pour modifier son apparence."
 points = "{size} pt"
 redact_style = "Style de masquage"
