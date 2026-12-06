@@ -322,7 +322,7 @@ class RecordingCoordinatorTest {
             coordinator.recordings.add(segment, job.id)
         }
         coordinator.recordings.finish(job.id, 2.0)
-        runBlocking { coordinator.updates().first { it.state.phase == LivePhase.Done } }
+        runBlocking { coordinator.updates().first { it.state?.phase == LivePhase.Done } }
 
         coordinator.screenRecordingStopped(job.id)
 
