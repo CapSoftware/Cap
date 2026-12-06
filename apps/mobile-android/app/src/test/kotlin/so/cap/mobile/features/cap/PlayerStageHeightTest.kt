@@ -12,7 +12,25 @@ class PlayerStageHeightTest {
 
     @Test
     fun aShortWindowLeavesRoomForThePlaybackControlsAndTitle() {
-        assertEquals(98.dp, capPlayerStageHeight(860.dp, 286.dp, showsPlaybackChrome = true))
+        assertEquals(62.dp, capPlayerStageHeight(860.dp, 286.dp, showsPlaybackChrome = true))
+    }
+
+    @Test
+    fun aShortPortraitWindowLeavesRoomForTheMarkersControlsAndComments() {
+        assertEquals(156.dp, capPlayerStageHeight(360.dp, 380.dp, showsPlaybackChrome = true))
+    }
+
+    @Test
+    fun thePinnedTranscriptSearchLeavesRoomForTranscriptLines() {
+        assertEquals(
+            100.dp,
+            capPlayerStageHeight(
+                360.dp,
+                380.dp,
+                showsPlaybackChrome = true,
+                pinsTranscriptSearch = true,
+            ),
+        )
     }
 
     @Test
@@ -23,7 +41,7 @@ class PlayerStageHeightTest {
     @Test
     fun aScrollingColumnDoesNotReserveDetailHeightBelowThePlayer() {
         assertEquals(
-            194.dp,
+            158.dp,
             capPlayerStageHeight(
                 860.dp,
                 286.dp,

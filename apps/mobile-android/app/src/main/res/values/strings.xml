@@ -249,6 +249,7 @@
     <string name="recorder_close">Close</string>
     <string name="settings_account_fallback">Your account</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_analytics">Analytics</string>
     <string name="settings_dashboard">View the Cap dashboard</string>
     <string name="settings_delete_account">Delete account</string>
     <string name="settings_help">Help &amp; Support</string>

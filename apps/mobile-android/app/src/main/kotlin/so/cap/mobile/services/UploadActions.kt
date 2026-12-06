@@ -5,11 +5,10 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import so.cap.kit.CapApiException
-import so.cap.kit.CapId
 import so.cap.mobile.CapApplication
 import so.cap.mobile.app.preparingTag
 
@@ -54,12 +53,10 @@ class UploadActionReceiver : BroadcastReceiver() {
                 val record = services.pendingUploads.records.firstOrNull { it.capId == capId }
                 if (record != null) {
                     services.workManager.cancelUniqueWork(UploadWorker.workName(capId)).result.get()
-                    services.pendingUploads.remove(capId)
-                    CapId.parse(capId)?.let { id ->
-                        try {
-                            services.api.deleteCap(id)
-                        } catch (_: CapApiException) {}
-                    }
+                    try {
+                        services.pendingUploads.remove(capId)
+                    } catch (_: IOException) {}
+                    CapDeletionWorker.enqueue(services.workManager, capId)
                 }
                 val manager = context.getSystemService(NotificationManager::class.java)
                 manager.cancel(capId, 1)
