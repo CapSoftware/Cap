@@ -73,11 +73,6 @@
 				<string>org.webmproject.webp</string>
 				<string>public.tiff</string>
 			</array>
-			<key>NSSendTypes</key>
-			<array>
-				<string>public.png</string>
-				<string>public.tiff</string>
-			</array>
 		</dict>
 		<dict>
 			<key>NSMenuItem</key>
@@ -98,11 +93,6 @@
 				<string>public.heic</string>
 				<string>public.heif</string>
 				<string>org.webmproject.webp</string>
-				<string>public.tiff</string>
-			</array>
-			<key>NSSendTypes</key>
-			<array>
-				<string>public.png</string>
 				<string>public.tiff</string>
 			</array>
 		</dict>

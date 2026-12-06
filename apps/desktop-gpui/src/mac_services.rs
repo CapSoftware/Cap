@@ -69,27 +69,6 @@ unsafe fn string(object: *mut AnyObject) -> Option<String> {
     })
 }
 
-enum Data {
-    Bytes(Vec<u8>),
-    TooLarge,
-}
-
-unsafe fn data(object: *mut AnyObject) -> Option<Data> {
-    if object.is_null() {
-        return None;
-    }
-    let length: usize = unsafe { msg_send![object, length] };
-    if length == 0 {
-        return None;
-    }
-    if length as u64 > crate::image_open::MAX_FILE_BYTES {
-        return Some(Data::TooLarge);
-    }
-    let bytes: *const u8 = unsafe { msg_send![object, bytes] };
-    (!bytes.is_null())
-        .then(|| Data::Bytes(unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()))
-}
-
 /// Finder sends file reference URLs (`file:///.file/id=...`), which only
 /// name the file once resolved to its path.
 unsafe fn file_path(raw: *mut AnyObject) -> Option<std::path::PathBuf> {
@@ -110,23 +89,20 @@ unsafe fn file_path(raw: *mut AnyObject) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Files first (Finder sends each selected file), else the image itself (an
-/// app such as Preview sends its selection as PNG or TIFF data).
+/// Finder sends each selected file; Cap takes up to [`MAX_ITEMS`] of them.
 unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
     if pasteboard.is_null() {
         return;
     }
-    let mut files = Vec::new();
-    let mut skipped = 0;
-    unsafe {
+    let (files, selected) = unsafe {
         let items: *mut AnyObject = msg_send![pasteboard, pasteboardItems];
         let count: usize = if items.is_null() {
             0
         } else {
             msg_send![items, count]
         };
-        skipped = count.saturating_sub(MAX_ITEMS);
         let file_url = NSString::from_str("public.file-url");
+        let mut files = Vec::new();
         for index in 0..count.min(MAX_ITEMS) {
             let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
             let raw: *mut AnyObject = msg_send![item, stringForType: &*file_url];
@@ -134,35 +110,16 @@ unsafe fn take(pasteboard: *mut AnyObject, then: Then) {
                 files.push(path);
             }
         }
-    }
-    if !files.is_empty() {
-        for path in files {
-            crate::deeplink::submit_service(ServiceItem::File(path), then);
-        }
-        if skipped > 0 {
-            crate::deeplink::submit_service(ServiceItem::Skipped(MAX_ITEMS), then);
-        }
+        (files, count)
+    };
+    if files.is_empty() {
+        tracing::info!("the Services menu sent no image Cap can open");
         return;
     }
-    let mut too_large = false;
-    for kind in ["public.png", "public.tiff"] {
-        let found = unsafe {
-            let kind = NSString::from_str(kind);
-            let object: *mut AnyObject = msg_send![pasteboard, dataForType: &*kind];
-            data(object)
-        };
-        match found {
-            Some(Data::Bytes(bytes)) => {
-                crate::deeplink::submit_service(ServiceItem::Data(bytes), then);
-                return;
-            }
-            Some(Data::TooLarge) => too_large = true,
-            None => {}
-        }
+    for path in files {
+        crate::deeplink::submit_service(ServiceItem::File(path), then);
     }
-    if too_large {
-        crate::deeplink::submit_service(ServiceItem::TooLarge, then);
-        return;
+    if selected > MAX_ITEMS {
+        crate::deeplink::submit_service(ServiceItem::Skipped(MAX_ITEMS), then);
     }
-    tracing::info!("the Services menu sent no image Cap can open");
 }

@@ -515,40 +515,14 @@ pub fn open(path: PathBuf, then: Then, from_link: bool, cx: &mut App) {
             .unwrap_or_default();
         crate::text_capture::show_link_opening(name, cx);
     }
-    run(move || import(&path), then, from_link, asks_first, cx);
-}
-
-/// Image data handed over without a file (a selection sent from another
-/// app), held to the same limits as a file.
-pub fn open_data(bytes: Vec<u8>, then: Then, cx: &mut App) {
-    tracing::info!(
-        then = then.name(),
-        bytes = bytes.len(),
-        "opening image data from outside Cap"
-    );
-    run(move || import_data(&bytes), then, false, false, cx);
-}
-
-fn import_data(bytes: &[u8]) -> Result<PathBuf, OpenError> {
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(OpenError::TooLarge);
-    }
-    let image = decode(bytes)?;
-    crate::import::write_image_bundle(Path::new("Image.png"), image).map_err(OpenError::Unreadable)
-}
-
-fn run(
-    job: impl FnOnce() -> Result<PathBuf, OpenError> + Send + 'static,
-    then: Then,
-    from_link: bool,
-    lead: bool,
-    cx: &mut App,
-) {
     cx.spawn(async move |cx| {
-        if lead {
+        if asks_first {
             cx.background_executor().timer(FOLDER_NOTICE_LEAD).await;
         }
-        let imported = cx.background_executor().spawn(async move { job() }).await;
+        let imported = cx
+            .background_executor()
+            .spawn(async move { import(&path) })
+            .await;
         match imported {
             Ok(bundle) => cx.update(|cx| {
                 finish(bundle, then, cx);
@@ -721,19 +695,6 @@ mod tests {
             decode(&png_header(100, 100)),
             Err(OpenError::Undecodable(_))
         ));
-    }
-
-    #[test]
-    fn image_data_is_held_to_the_file_limits() {
-        assert_eq!(
-            import_data(&vec![0; MAX_FILE_BYTES as usize + 1]),
-            Err(OpenError::TooLarge)
-        );
-        assert_eq!(import_data(b"not an image"), Err(OpenError::NotAnImage));
-        assert_eq!(
-            import_data(&png_header(20_000, 20_000)),
-            Err(OpenError::TooManyPixels)
-        );
     }
 
     #[test]
