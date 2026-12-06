@@ -54,6 +54,7 @@ class RecordingCoordinatorTest {
 
     private fun coordinator(
         sequentialCaps: Boolean = false,
+        running: Boolean = true,
         completion: () -> Reply = { json("{}", status = 403) },
     ): RecordingCoordinator {
         val created = java.util.concurrent.atomic.AtomicInteger(0)
@@ -95,7 +96,7 @@ class RecordingCoordinatorTest {
             )
         coordinator.session =
             SessionModel(api, SnapshotCache(folder.newFolder("cache")), Samples.richie, clock.scope)
-        coordinator.start()
+        if (running) coordinator.start()
         return coordinator
     }
 
@@ -178,21 +179,65 @@ class RecordingCoordinatorTest {
                 .updates()
                 .transformWhile {
                     emit(it)
-                    it.state.isActive
+                    it.state?.isActive == true
                 }
                 .toList()
         }
 
         assertTrue(updates.all { it.capId == "cap_rec" && it.title == "Cap Recording" })
-        assertEquals(LivePhase.Uploading, updates.first().state.phase)
+        assertEquals(LivePhase.Uploading, updates.first().state?.phase)
         val message =
             "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
-        assertEquals(LivePhase.Failed, updates.last().state.phase)
-        assertEquals(message, updates.last().state.message)
-        assertEquals("cap_rec", updates.last().state.capId)
+        assertEquals(LivePhase.Failed, updates.last().state?.phase)
+        assertEquals(message, updates.last().state?.message)
+        assertEquals("cap_rec", updates.last().state?.capId)
 
         coordinator.dismissAfter()
 
+        assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
+    }
+
+    @Test
+    fun cancellingAnUploadingRecordingClearsItsRowPageAndNotification() {
+        val coordinator = coordinator()
+        val job = job()
+        coordinator.recordings.begin(job)
+        coordinator.cameraRecordingStopped(job.id)
+        runBlocking { copied.await() }
+
+        coordinator.recordings.discard(job.id)
+
+        val ended = runBlocking {
+            withTimeout(10_000) { coordinator.updates().first { it.state == null } }
+        }
+        assertEquals("cap_rec", ended.capId)
+        assertTrue(coordinator.recent.isEmpty())
+        assertEquals(null, coordinator.afterItem())
+    }
+
+    @Test
+    fun aFailureBeforeTheCoordinatorStartsIsStillShownAndCleanedUp() {
+        val coordinator = coordinator(running = false)
+        val job = job()
+        coordinator.recordings.begin(job)
+        for (segment in
+            listOf(
+                RecordedSegment(RecordingTrack.VIDEO, 0, 0.0, 8),
+                RecordedSegment(RecordingTrack.VIDEO, 1, 2.0, 8),
+            )) {
+            File(coordinator.recordings.directory(job.id), segment.fileName)
+                .writeBytes(ByteArray(8))
+            coordinator.recordings.add(segment, job.id)
+        }
+        coordinator.recordings.finish(job.id, 2.0)
+        runBlocking { withTimeout(10_000) { coordinator.recordings.awaitNoUnfinishedJobs() } }
+
+        coordinator.start()
+
+        awaitPhase(coordinator, LivePhase.Failed)
+        val message =
+            "Recordings on the free plan can be up to 5 minutes. Upgrade to Cap Pro for longer ones."
+        assertEquals(message, coordinator.session?.toasts?.current?.value?.message)
         assertEquals("/api/mobile/caps/cap_rec", runBlocking { deleted.await() })
     }
 
@@ -320,7 +365,7 @@ class RecordingCoordinatorTest {
             withTimeout(10_000) {
                 coordinator
                     .updates()
-                    .filter { it.state.phase == LivePhase.Done }
+                    .filter { it.state?.phase == LivePhase.Done }
                     .take(jobs.size)
                     .toList()
             }
@@ -338,7 +383,7 @@ class RecordingCoordinatorTest {
 
     private fun awaitPhase(coordinator: RecordingCoordinator, phase: LivePhase) {
         runBlocking {
-            withTimeout(10_000) { coordinator.updates().first { it.state.phase == phase } }
+            withTimeout(10_000) { coordinator.updates().first { it.state?.phase == phase } }
         }
     }
 }
