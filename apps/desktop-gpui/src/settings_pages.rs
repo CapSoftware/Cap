@@ -2367,7 +2367,6 @@ impl SettingsWindow {
             .when(
                 crate::screenshot_shortcuts::SUPPORTED || crate::print_screen::SUPPORTED,
                 |row| {
-                    // Once Cap holds the system keys, the same place offers them back.
                     let holds = if crate::print_screen::SUPPORTED {
                         crate::print_screen::holds_key(&self.pages.hotkeys)
                     } else {
@@ -2463,7 +2462,6 @@ impl SettingsWindow {
             .update(cx, |input, cx| input.set_text(text, cx));
     }
 
-    /// The system keys button: take them, or with `give_back`, return them.
     pub(crate) fn use_system_default_shortcuts(&mut self, give_back: bool, cx: &mut Context<Self>) {
         if self.pages.system_defaults_running {
             return;

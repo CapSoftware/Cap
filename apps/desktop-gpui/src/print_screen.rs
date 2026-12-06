@@ -27,7 +27,6 @@ pub fn hotkey() -> Hotkey {
     }
 }
 
-/// Whether Screenshot area is on Print Screen.
 pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool {
     bindings
         .get(ShotAction::Area.store_key())
@@ -35,15 +34,12 @@ pub fn holds_key(bindings: &serde_json::Map<String, serde_json::Value>) -> bool 
         == Some(hotkey())
 }
 
-/// Takes Print Screen off every Cap shortcut. Returns whether any had it.
 pub fn release_binding(bindings: &mut serde_json::Map<String, serde_json::Value>) -> bool {
     let before = bindings.len();
     bindings.retain(|_, value| crate::store::hotkey_from_value(value) != Some(hotkey()));
     bindings.len() != before
 }
 
-/// "Give Print Screen back": after a confirmation, Cap lets go of the key
-/// and Windows' own switch goes back to its default.
 pub fn give_back(cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         // The dialog runs its own modal loop: keep it out of any gpui borrow.

@@ -249,9 +249,8 @@ pub fn refresh_macos_owned(cx: &mut App) -> Task<()> {
     })
 }
 
-/// Whether Cap's screenshot shortcuts sit on ⇧⌘3 and ⇧⌘4. Cap only binds
-/// them once macOS has let go of them, so this is what shows the setup as
-/// done.
+/// Cap binds these only once macOS has let go of them, so holding both means
+/// the setup is done.
 pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
     system_defaults().iter().all(|(action, hotkey)| {
         bindings
@@ -262,7 +261,6 @@ pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
     })
 }
 
-/// ⇧⌘3, ⇧⌘4 and ⇧⌘5: the keys the system default flow can give Cap.
 fn system_keys() -> [Hotkey; 3] {
     [
         shift_cmd("Digit3"),
@@ -271,7 +269,6 @@ fn system_keys() -> [Hotkey; 3] {
     ]
 }
 
-/// Whether any of Cap's shortcuts sits on ⇧⌘3, ⇧⌘4 or ⇧⌘5.
 pub fn holds_any_system_key(bindings: &Map<String, Value>) -> bool {
     let keys = system_keys();
     bindings
@@ -280,8 +277,6 @@ pub fn holds_any_system_key(bindings: &Map<String, Value>) -> bool {
         .any(|hotkey| keys.contains(&hotkey))
 }
 
-/// Takes ⇧⌘3, ⇧⌘4 and ⇧⌘5 off every Cap shortcut. Returns whether any was
-/// bound.
 pub fn release_system_keys(bindings: &mut Map<String, Value>) -> bool {
     let keys = system_keys();
     let before = bindings.len();
@@ -291,9 +286,8 @@ pub fn release_system_keys(bindings: &mut Map<String, Value>) -> bool {
     bindings.len() != before
 }
 
-/// "Give the keys back": after a confirmation, Cap lets go of ⇧⌘3, ⇧⌘4 and
-/// ⇧⌘5 and opens the keyboard shortcuts pane, where the macOS ones can be
-/// turned on again. Cap never changes the macOS setting itself.
+/// Cap never changes the macOS setting itself: it opens the keyboard
+/// shortcuts pane so the person can turn the macOS ones back on.
 pub fn give_back(cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         // The dialog runs its own modal loop: keep it out of any gpui borrow.
