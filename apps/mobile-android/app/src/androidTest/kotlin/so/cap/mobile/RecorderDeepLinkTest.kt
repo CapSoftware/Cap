@@ -22,6 +22,7 @@ import so.cap.mobile.app.RecorderSurfaceCenter
 
 @RunWith(AndroidJUnit4::class)
 class RecorderDeepLinkTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private val app = ApplicationProvider.getApplicationContext<CapApplication>()

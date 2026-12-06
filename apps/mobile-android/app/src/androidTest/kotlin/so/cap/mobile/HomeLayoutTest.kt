@@ -27,6 +27,7 @@ import so.cap.mobile.features.home.CapRow
 import so.cap.mobile.features.home.ScopeBarContent
 
 class HomeLayoutTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createAndroidComposeRule<DesignSystemTestActivity>()
 
     private val capOrganization = Organization("org_cap", "Cap", null, MemberRole.OWNER)
