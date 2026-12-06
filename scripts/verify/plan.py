@@ -54,7 +54,6 @@ ENGINE_CRATES = [
     "crates/media/**",
     "crates/media-info/**",
     "crates/frame-converter/**",
-    "crates/gpu-converters/**",
     "crates/cursor-capture/**",
     "crates/timestamp/**",
     "crates/cap-muxer/**",
