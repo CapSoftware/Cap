@@ -17,7 +17,6 @@ cap-fail = { path = "../fail" }
 cap-project = { path = "../project" }
 cap-media = { path = "../media" }
 cap-rendering = { path = "../rendering" }
-cap-flags = { path = "../flags" }
 cap-utils = { path = "../utils" }
 scap-targets = { path = "../scap-targets" }
 cap-cursor-capture = { path = "../cursor-capture" }
@@ -54,13 +53,11 @@ tokio-util = "0.7.15"
 blake3 = "1.8.2"
 sha2 = "0.10.9"
 hex = "0.4.3"
-ringbuf = "0.4.8"
 cpal.workspace = true
 indexmap = "2.10.0"
 kameo = "0.17.2"
 inquire = "0.7.5"
 replace_with = "0.1.8"
-retry = "2.1.0"
 sysinfo = "0.35"
 parking_lot = "0.12"
 dhat = { version = "0.3", optional = true }
