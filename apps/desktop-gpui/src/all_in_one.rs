@@ -654,17 +654,12 @@ pub fn help_shown(cx: &App) -> bool {
         .is_some_and(|session| session.help)
 }
 
-/// The help line under the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HelpLine {
-    /// How to pick a target.
     Start,
-    /// How to finish the selection on screen.
     Selected,
 }
 
-/// Which help line shows: none while a drag runs, and once a selection
-/// exists, how to finish it instead of how to start.
 pub fn help_line(dragging: bool, selected: bool) -> Option<HelpLine> {
     match (dragging, selected) {
         (true, _) => None,
@@ -673,9 +668,6 @@ pub fn help_line(dragging: bool, selected: bool) -> Option<HelpLine> {
     }
 }
 
-/// Whether the hovered window's outline shows. A selection is the target
-/// once it exists, so the outline clears for it; a click on a window still
-/// takes the window.
 pub fn shows_window_outline(
     dragging: bool,
     selected: bool,

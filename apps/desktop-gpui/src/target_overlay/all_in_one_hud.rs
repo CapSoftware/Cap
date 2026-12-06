@@ -6,7 +6,6 @@ const BUTTON_HEIGHT: f32 = 48.;
 const PILL_PADDING: f32 = 3.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
 const PILL_RADIUS: f32 = 16.;
-/// The bar's fill, opaque so nothing behind it shows through.
 const PILL_FILL: u32 = 0x28292b;
 const PILL_GAP: f32 = 12.;
 const DIVIDER_WIDTH: f32 = 2.;
@@ -698,7 +697,6 @@ impl OverlayWindow {
 
     /// A solid pill rather than glass over the desktop still: the still
     /// painted around a glass pane shows as a lighter box on light pages.
-    /// The edge is the one dark glass panes draw.
     fn hud_pill(&self) -> gpui::Div {
         div()
             .relative()
