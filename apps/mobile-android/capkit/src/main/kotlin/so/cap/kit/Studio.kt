@@ -138,14 +138,11 @@ data class StudioProject(
     }
 
     fun editing(timeline: EditTimeline): StudioProject {
-        val length = timeline.outputDuration
+        val before = this.timeline
+        if (before.playsSame(timeline)) return copy(clips = timeline.clips)
         return copy(
             clips = timeline.clips,
-            zoomSegments =
-                zoomSegments.mapNotNull { zoom ->
-                    if (zoom.start >= length - Studio.MIN_ZOOM) null
-                    else zoom.copy(end = minOf(zoom.end, length))
-                },
+            zoomSegments = zoomSegments.mapNotNull { it.following(before, timeline) },
         )
     }
 
@@ -245,6 +242,37 @@ data class StudioProject(
         copy(zoomSegments = zoomSegments.filterIndexed { position, _ -> position != index })
 }
 
+private fun ZoomSegment.following(before: EditTimeline, after: EditTimeline): ZoomSegment? {
+    val pieces = mutableListOf<EditRange>()
+    before.clips.zip(before.outputStarts).forEach { (clip, clipStart) ->
+        val from = maxOf(start, clipStart)
+        val to = minOf(end, clipStart + clip.duration)
+        if (to <= from) return@forEach
+        val sourceFrom = clip.start + from - clipStart
+        val sourceTo = clip.start + to - clipStart
+        after.clips.zip(after.outputStarts).forEach { (kept, keptStart) ->
+            val keptFrom = maxOf(sourceFrom, kept.start)
+            val keptTo = minOf(sourceTo, kept.end)
+            if (keptTo > keptFrom) {
+                pieces +=
+                    EditRange(keptStart + keptFrom - kept.start, keptStart + keptTo - kept.start)
+            }
+        }
+    }
+    val runs = mutableListOf<EditRange>()
+    for (piece in pieces.sortedBy { it.start }) {
+        val last = runs.lastOrNull()
+        if (last != null && piece.start - last.end < Studio.JOIN_TOLERANCE) {
+            runs[runs.lastIndex] = EditRange(last.start, maxOf(last.end, piece.end))
+        } else {
+            runs += piece
+        }
+    }
+    val run = runs.maxByOrNull { it.duration } ?: return null
+    if (run.duration < Studio.MIN_ZOOM) return null
+    return copy(start = run.start, end = run.end)
+}
+
 object Studio {
     const val DEFAULT_PADDING = 8.0
     const val DEFAULT_ROUNDING = 12.0
@@ -257,6 +285,7 @@ object Studio {
     const val MAX_ZOOM_AMOUNT = 4.5
     const val NEW_ZOOM_LENGTH = 2.0
     const val MIN_ZOOM = 0.5
+    internal const val JOIN_TOLERANCE = 1e-6
 
     val GRADIENT_PRESETS: List<BackgroundSource.Gradient> =
         listOf(

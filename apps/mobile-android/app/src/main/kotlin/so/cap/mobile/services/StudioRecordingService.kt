@@ -38,7 +38,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import so.cap.kit.InsetSpan
 import so.cap.kit.RecordingClock
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
@@ -97,6 +96,7 @@ class StudioRecordingService : Service() {
         val stops: ScreenRecordingStops,
         val statusBar: AppStatusBar,
         var insets: List<MeasuredInsets>,
+        var pauses: List<CapturePause> = emptyList(),
     )
 
     private val services
@@ -426,11 +426,14 @@ class StudioRecordingService : Service() {
         val nowUs = CaptureClock.nowUs()
         if (clock.isPaused) {
             clock.resume(now)
+            current.pauses =
+                current.pauses.map { if (it.endUs == null) it.copy(endUs = nowUs) else it }
             current.writer.resume(nowUs)
             current.camera?.writer?.resume(nowUs)
             current.stops.resume()
         } else {
             clock.pause(now)
+            current.pauses = current.pauses + CapturePause(nowUs)
             current.writer.pause(nowUs)
             current.camera?.writer?.pause(nowUs)
             current.stops.pause()
@@ -649,13 +652,7 @@ class StudioRecordingService : Service() {
                         } else {
                             0.0
                         },
-                    insets =
-                        current.insets.mapIndexed { index, measured ->
-                            val start =
-                                if (index == 0 || screenOrigin == null) 0.0
-                                else maxOf(0.0, (measured.timeUs - screenOrigin) / MICROS)
-                            InsetSpan(start, measured.insets)
-                        },
+                    insets = ScreenInsetsProbe.spans(current.insets, screenOrigin, current.pauses),
                     cameraDuration = cameraDuration,
                 ),
         )

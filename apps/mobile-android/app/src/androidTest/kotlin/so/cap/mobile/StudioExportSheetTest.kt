@@ -3,6 +3,7 @@ package so.cap.mobile
 import android.content.Intent
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -17,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.studio.ExportFormat
 import so.cap.mobile.features.studio.ExportQuality
 import so.cap.mobile.features.studio.StudioBatch
 import so.cap.mobile.features.studio.StudioEditorModel
@@ -31,13 +33,13 @@ class StudioExportSheetTest {
     private val editor = StudioEditorModel(sampleStudioProject(), MainScope()) {}
     private val exports = StudioExportModel(editor) { true }
 
-    private fun showing(test: () -> Unit) {
+    private fun showing(onExport: () -> Unit = {}, test: () -> Unit) {
         ActivityScenario.launch<GalleryActivity>(Intent(app, GalleryActivity::class.java)).use {
             scenario ->
             scenario.onActivity {
                 it.setContent {
                     CapTheme(darkTheme = true) {
-                        StudioExportContent(exports, "0:42", {}, {}, {}, {})
+                        StudioExportContent(exports, "0:42", onExport, {}, {}, {})
                     }
                 }
             }
@@ -49,7 +51,7 @@ class StudioExportSheetTest {
     fun choicesUseTheLargeQualityPickerAndExactExportAction() {
         exports.open()
         var begun = 0
-        showing {
+        showing(onExport = { begun++ }) {
             compose.onNodeWithTag("export-quality-full_hd").assertIsSelected()
             compose.onNodeWithTag("export-quality-hd").performClick().assertIsSelected()
             compose
@@ -59,6 +61,7 @@ class StudioExportSheetTest {
             compose.runOnIdle {
                 assertEquals(ExportQuality.HD, exports.quality)
                 assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage)
+                assertEquals(1, begun)
             }
         }
     }
@@ -74,6 +77,19 @@ class StudioExportSheetTest {
             compose.onNodeWithTag("export-progress").assertExists()
             compose.onNodeWithText("Cancel").performClick()
             compose.runOnIdle { assertEquals(StudioExportModel.Stage.CHOOSING, exports.stage) }
+        }
+    }
+
+    @Test
+    fun exportingAllThreeShowsWhereEachFileIs() {
+        exports.open()
+        exports.choose(ExportFormat.ALL)
+        exports.start { StudioBatch(emptyList()) }
+        exports.progressed(1, 0.4f)
+        showing {
+            compose.onNodeWithTag("export-file-0").assertTextEquals("9:16", "Done")
+            compose.onNodeWithTag("export-file-1").assertTextEquals("1:1", "40%")
+            compose.onNodeWithTag("export-file-2").assertTextEquals("16:9", "Waiting")
         }
     }
 

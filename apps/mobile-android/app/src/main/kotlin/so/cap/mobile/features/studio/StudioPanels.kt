@@ -830,13 +830,13 @@ fun ZoomPanel(model: StudioEditorModel, onSuggest: () -> Unit, modifier: Modifie
                     zoom = zoom,
                     selected = index == selectedIndex,
                     onSelect = { model.selectZoom(if (index == selectedIndex) null else index) },
-                    onKeep = { keep ->
+                    onKeep = {
                         model.selectZoom(index)
-                        if (keep) {
-                            if (zoom.suggested) model.keepZoom()
-                        } else {
-                            model.deleteZoom()
-                        }
+                        model.keepZoom()
+                    },
+                    onRemove = {
+                        model.selectZoom(index)
+                        model.deleteZoom()
                     },
                 )
             }
@@ -994,9 +994,11 @@ internal fun ZoomRow(
     zoom: ZoomSegment,
     selected: Boolean,
     onSelect: () -> Unit,
-    onKeep: (Boolean) -> Unit,
+    onKeep: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val hairline = CapTheme.colors.editorHairline
+    val time = so.cap.kit.CapFormat.timestamp(zoom.start)
     val foreground = CapTheme.colors.editorText
     Row(
         Modifier.fillMaxWidth()
@@ -1008,7 +1010,7 @@ internal fun ZoomRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            so.cap.kit.CapFormat.timestamp(zoom.start),
+            time,
             color = if (selected) CapTheme.colors.blue else foreground,
             style = CapType.bodyStrong.monospacedDigit(),
         )
@@ -1024,14 +1026,18 @@ internal fun ZoomRow(
             color = foreground,
             style = CapType.bodyStrong.monospacedDigit(),
         )
+        if (zoom.suggested) {
+            val keep = stringResource(R.string.zoom_keep_suggestion, time)
+            PanelTextButton(
+                text = stringResource(R.string.zoom_keep),
+                onClick = onKeep,
+                modifier = Modifier.semantics { contentDescription = keep },
+            )
+        }
         CapSwitch(
             checked = true,
-            onCheckedChange = onKeep,
-            contentDescription =
-                stringResource(
-                    R.string.zoom_keep_switch,
-                    so.cap.kit.CapFormat.timestamp(zoom.start),
-                ),
+            onCheckedChange = { if (!it) onRemove() },
+            contentDescription = stringResource(R.string.zoom_use_switch, time),
         )
     }
 }
