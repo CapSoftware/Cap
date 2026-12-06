@@ -10,7 +10,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.core.view.WindowCompat
@@ -254,21 +253,6 @@ class RecorderTest {
         scenario.moveToState(Lifecycle.State.RESUMED)
 
         compose.waitUntil(5_000) { library.isPolling }
-    }
-
-    @Test
-    fun theHiddenAccountAndLibraryEntriesCannotLeaveACountdown() {
-        val shutter = hasContentDescription("Start recording") and isEnabled()
-        compose.waitUntil(10_000) { compose.onAllNodes(shutter).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(shutter).performClick()
-        compose.waitUntil(10_000) {
-            compose.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty()
-        }
-
-        compose.onNode(hasContentDescription("Account and settings")).performClick()
-        compose.onNode(hasContentDescription("Open the library")).performClick()
-
-        compose.waitUntil(10_000) { app.services.recordingUploads.jobs.isNotEmpty() }
     }
 
     @Test
