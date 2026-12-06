@@ -1,102 +1,106 @@
-import { db } from "@cap/database";
-import { organizations, sharedVideos, videos } from "@cap/database/schema";
-import { Video } from "@cap/web-domain";
-import { eq } from "drizzle-orm";
-import type { NextRequest } from "next/server";
+import { organizations } from "@cap/database/schema";
+import { Database, provideOptionalAuth, Videos } from "@cap/web-backend";
+import { CurrentUser, Video } from "@cap/web-domain";
+import {
+	HttpApi,
+	HttpApiBuilder,
+	HttpApiEndpoint,
+	HttpApiGroup,
+	HttpServerResponse,
+} from "@effect/platform";
+import { and, eq, isNull } from "drizzle-orm";
+import { Effect, Layer, Option, Schema } from "effect";
+import { apiToHandler } from "@/lib/server";
 
-export async function GET(request: NextRequest) {
-	const { searchParams } = request.nextUrl;
-	const videoId = searchParams.get("videoId");
+const privateHeaders = { "Cache-Control": "private, no-store" };
 
-	if (!videoId) {
-		return Response.json({ error: "Video ID is required" }, { status: 400 });
-	}
+class Api extends HttpApi.make("VideoDomainInfo").add(
+	HttpApiGroup.make("video").add(
+		HttpApiEndpoint.get("domainInfo")`/api/video/domain-info`.setUrlParams(
+			Schema.Struct({ videoId: Schema.optional(Schema.String) }),
+		),
+	),
+) {}
 
-	try {
-		// First, get the video to find the owner or shared space
-		const [video] = await db()
-			.select({
-				id: videos.id,
-				ownerId: videos.ownerId,
-			})
-			.from(videos)
-			.where(eq(videos.id, Video.VideoId.make(videoId)))
-			.limit(1);
-
-		if (!video) {
-			return Response.json({ error: "Video not found" }, { status: 404 });
+const getDomainInfo = (videoId: string | undefined) =>
+	Effect.gen(function* () {
+		if (!videoId) {
+			return HttpServerResponse.unsafeJson(
+				{ error: "Video ID is required" },
+				{ status: 400, headers: privateHeaders },
+			);
 		}
 
-		if (!video.ownerId) {
-			return Response.json({ error: "Invalid video data" }, { status: 500 });
+		const videos = yield* Videos;
+		const viewable = yield* videos
+			.getByIdForViewing(Video.VideoId.make(videoId))
+			.pipe(
+				Effect.catchTags({
+					PolicyDenied: () => Effect.succeedNone,
+					VerifyVideoPasswordError: () => Effect.succeedNone,
+				}),
+			);
+		if (Option.isNone(viewable)) {
+			return HttpServerResponse.unsafeJson(
+				{ error: "Video not found" },
+				{ status: 404, headers: privateHeaders },
+			);
 		}
 
-		// Check if the video is shared with a space
-		const sharedVideo = await db()
-			.select({
-				organizationId: sharedVideos.organizationId,
-			})
-			.from(sharedVideos)
-			.where(eq(sharedVideos.videoId, Video.VideoId.make(videoId)))
-			.limit(1);
+		const [video] = viewable.value;
+		const viewer = yield* Effect.serviceOption(CurrentUser);
+		if (Option.exists(viewer, (user) => user.id === video.ownerId)) {
+			const database = yield* Database;
+			const [organization] = yield* database.use((db) =>
+				db
+					.select({
+						customDomain: organizations.customDomain,
+						domainVerified: organizations.domainVerified,
+					})
+					.from(organizations)
+					.where(
+						and(
+							eq(organizations.id, video.orgId),
+							isNull(organizations.tombstoneAt),
+						),
+					)
+					.limit(1),
+			);
 
-		let organizationId = null;
-		if (
-			sharedVideo.length > 0 &&
-			sharedVideo[0] &&
-			sharedVideo[0].organizationId
-		) {
-			organizationId = sharedVideo[0].organizationId;
-		}
-
-		if (organizationId) {
-			const organization = await db()
-				.select({
-					customDomain: organizations.customDomain,
-					domainVerified: organizations.domainVerified,
-				})
-				.from(organizations)
-				.where(eq(organizations.id, organizationId))
-				.limit(1);
-
-			if (
-				organization.length > 0 &&
-				organization[0] &&
-				organization[0].customDomain
-			) {
-				return Response.json({
-					customDomain: organization[0].customDomain,
-					domainVerified: organization[0].domainVerified || false,
-				});
+			if (organization?.customDomain && organization.domainVerified) {
+				return HttpServerResponse.unsafeJson(
+					{ customDomain: organization.customDomain, domainVerified: true },
+					{ headers: privateHeaders },
+				);
 			}
 		}
 
-		const ownerOrganizations = await db()
-			.select({
-				customDomain: organizations.customDomain,
-				domainVerified: organizations.domainVerified,
-			})
-			.from(organizations)
-			.where(eq(organizations.ownerId, video.ownerId))
-			.limit(1);
+		return HttpServerResponse.unsafeJson(
+			{ customDomain: null, domainVerified: false },
+			{ headers: privateHeaders },
+		);
+	}).pipe(
+		provideOptionalAuth,
+		Effect.catchAll((error) =>
+			Effect.logError("Failed to resolve video domain", error).pipe(
+				Effect.as(
+					HttpServerResponse.unsafeJson(
+						{ error: "Internal server error" },
+						{ status: 500, headers: privateHeaders },
+					),
+				),
+			),
+		),
+	);
 
-		if (
-			ownerOrganizations.length > 0 &&
-			ownerOrganizations[0] &&
-			ownerOrganizations[0].customDomain
-		) {
-			return Response.json({
-				customDomain: ownerOrganizations[0].customDomain,
-				domainVerified: ownerOrganizations[0].domainVerified || false,
-			});
-		}
+const ApiLive = HttpApiBuilder.api(Api).pipe(
+	Layer.provide(
+		HttpApiBuilder.group(Api, "video", (handlers) =>
+			handlers.handle("domainInfo", ({ urlParams }) =>
+				getDomainInfo(urlParams.videoId),
+			),
+		),
+	),
+);
 
-		return Response.json({
-			customDomain: null,
-			domainVerified: false,
-		});
-	} catch (error) {
-		console.error("Error fetching domain info:", error);
-		return Response.json({ error: "Internal server error" }, { status: 500 });
-	}
-}
+export const GET = apiToHandler(ApiLive);
