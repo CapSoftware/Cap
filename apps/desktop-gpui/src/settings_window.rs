@@ -910,6 +910,9 @@ pub struct SettingsWindow {
     pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
     pub(crate) screenshot_shortcuts_scroll_request: bool,
     has_cap_pro: bool,
+    /// Whether the system opens Cap at login, read when the window opens and
+    /// after every change Cap makes.
+    pub(crate) open_at_login: bool,
     pub(crate) plan_refresh_pending: bool,
     pub(crate) plan_refresh_failed: bool,
     pub(crate) tool_key_listening: Option<crate::screenshot_tools::KeySlot>,
@@ -1095,6 +1098,7 @@ impl SettingsWindow {
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
+            open_at_login: crate::login_item::supported() && crate::login_item::enabled(),
             plan_refresh_pending: false,
             plan_refresh_failed: false,
             tool_key_listening: None,
@@ -3708,58 +3712,94 @@ impl SettingsWindow {
 
     /// The macOS-only App section: `hideDockIcon`, `enableNotifications`.
     fn render_app_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = vec![
+            self.setting_row(
+                tr::settings::general::app::dock_icon::label(),
+                Some(tr::settings::general::app::dock_icon::description()),
+                // The row is the *inverse* of the stored key.
+                self.toggle(
+                    "hide-dock-icon",
+                    tr::settings::general::app::dock_icon::label(),
+                    !self.settings.hide_dock_icon,
+                    cx,
+                    |this, cx| {
+                        this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
+                        let value = this.settings.hide_dock_icon;
+                        this.write_bool("hideDockIcon", value, cx);
+                        // `GeneralSettingsStore::set` -> the store
+                        // listener -> `schedule_macos_dock_visibility_sync`.
+                        // Deferred past the debounced write, which is
+                        // what the sync then reads back.
+                        cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
+                    },
+                )
+                .into_any_element(),
+            ),
+        ];
+        rows.extend(self.render_open_at_login(cx));
+        rows.push(
+            self.setting_row(
+                tr::settings::general::app::notifications::label(),
+                Some(tr::settings::general::app::notifications::description()),
+                self.toggle(
+                    "enable-notifications",
+                    tr::settings::general::app::notifications::label(),
+                    self.settings.enable_notifications,
+                    cx,
+                    |this, cx| {
+                        // The Tauri handler asks for the notification
+                        // permission before enabling; nothing here
+                        // posts notifications yet, so there is nothing
+                        // to ask for.
+                        this.settings.enable_notifications = !this.settings.enable_notifications;
+                        let value = this.settings.enable_notifications;
+                        this.write_bool("enableNotifications", value, cx);
+                    },
+                )
+                .into_any_element(),
+            ),
+        );
         self.section(
             tr::settings::general::app::title(),
             Some(tr::settings::general::app::description()),
             None,
-            vec![
-                self.rows(vec![
-                    self.setting_row(
-                        tr::settings::general::app::dock_icon::label(),
-                        Some(tr::settings::general::app::dock_icon::description()),
-                        // The row is the *inverse* of the stored key.
-                        self.toggle(
-                            "hide-dock-icon",
-                            tr::settings::general::app::dock_icon::label(),
-                            !self.settings.hide_dock_icon,
-                            cx,
-                            |this, cx| {
-                                this.settings.hide_dock_icon = !this.settings.hide_dock_icon;
-                                let value = this.settings.hide_dock_icon;
-                                this.write_bool("hideDockIcon", value, cx);
-                                // `GeneralSettingsStore::set` -> the store
-                                // listener -> `schedule_macos_dock_visibility_sync`.
-                                // Deferred past the debounced write, which is
-                                // what the sync then reads back.
-                                cx.defer(|cx: &mut gpui::App| crate::menus::schedule_dock_sync(cx));
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::app::notifications::label(),
-                        Some(tr::settings::general::app::notifications::description()),
-                        self.toggle(
-                            "enable-notifications",
-                            tr::settings::general::app::notifications::label(),
-                            self.settings.enable_notifications,
-                            cx,
-                            |this, cx| {
-                                // The Tauri handler asks for the notification
-                                // permission before enabling; nothing here
-                                // posts notifications yet, so there is nothing
-                                // to ask for.
-                                this.settings.enable_notifications =
-                                    !this.settings.enable_notifications;
-                                let value = this.settings.enable_notifications;
-                                this.write_bool("enableNotifications", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                ])
+            vec![self.rows(rows).into_any_element()],
+        )
+    }
+
+    /// "Open at login", where the system has a login item for Cap. The
+    /// system holds the answer; a refusal leaves the switch as it was.
+    fn render_open_at_login(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !crate::login_item::supported() {
+            return None;
+        }
+        Some(
+            self.setting_row(
+                tr::settings::general::app::open_at_login::label(),
+                Some(tr::settings::general::app::open_at_login::description()),
+                self.toggle(
+                    "open-at-login",
+                    tr::settings::general::app::open_at_login::label(),
+                    self.open_at_login,
+                    cx,
+                    |this, cx| {
+                        let want = !this.open_at_login;
+                        let changed = crate::login_item::set(want).is_ok();
+                        this.open_at_login = crate::login_item::enabled();
+                        cx.notify();
+                        if !changed {
+                            cx.spawn(async move |_, _| {
+                                crate::platform::alert_dialog(
+                                    tr::login_item::failed_title(),
+                                    tr::login_item::failed_message(),
+                                );
+                            })
+                            .detach();
+                        }
+                    },
+                )
                 .into_any_element(),
-            ],
+            ),
         )
     }
 

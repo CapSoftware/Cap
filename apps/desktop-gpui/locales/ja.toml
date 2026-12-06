@@ -159,6 +159,10 @@ label = "Dockアイコンを常に表示"
 description = "クリップボードへのコピーやファイルの保存などを通知します。システムの通知設定でCapを許可する必要がある場合があります。"
 label = "システム通知"
 
+[settings.general.app.open_at_login]
+description = "ログイン時にCapをバックグラウンドで起動し、ショートカットをすぐに使えるようにします。"
+label = "ログイン時に開く"
+
 [settings.general.recording]
 description = "録画中と録画停止後の動作。"
 title = "録画"
@@ -5430,6 +5434,14 @@ title = "ウインドウ"
 
 [screenshot_canvas.zoom]
 fit = "フィット"
+
+[login_item]
+failed_message = "システムで許可されませんでした。ログイン項目またはスタートアップでCapを確認してから、設定の「一般」でもう一度お試しください。"
+failed_title = "ログイン時にCapを開けません"
+offer_accept = "ログイン時に開く"
+offer_cancel = "今はしない"
+offer_message = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびにバックグラウンドで起動できます。設定の「一般」でいつでも変更できます。"
+offer_title = "ログイン時にCapを開きますか？"
 
 [print_screen]
 accept = "Print Screen を使用"

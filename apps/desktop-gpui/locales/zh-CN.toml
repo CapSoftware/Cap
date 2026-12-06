@@ -159,6 +159,10 @@ label = "始终显示程序坞图标"
 description = "在复制到剪贴板、保存文件等操作后显示通知。你可能需要在系统的通知设置中允许 Cap。"
 label = "系统通知"
 
+[settings.general.app.open_at_login]
+description = "登录时在后台启动 Cap，让快捷键立即可用。"
+label = "登录时打开"
+
 [settings.general.recording]
 description = "录制期间及停止录制后的行为。"
 title = "录制"
@@ -5430,6 +5434,14 @@ title = "窗口"
 
 [screenshot_canvas.zoom]
 fit = "适合"
+
+[login_item]
+failed_message = "系统未允许此操作。请在登录项或启动项中检查 Cap，然后在设置的“通用”中重试。"
+failed_title = "Cap 无法在登录时打开"
+offer_accept = "登录时打开"
+offer_cancel = "暂不"
+offer_message = "截图快捷键只在 Cap 运行时有效。Cap 可以在每次登录时于后台启动。你可以在设置的“通用”中更改。"
+offer_title = "登录时打开 Cap？"
 
 [print_screen]
 accept = "使用 Print Screen"

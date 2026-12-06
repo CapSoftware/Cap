@@ -453,8 +453,8 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
     flume::bounded(1).1
 }
 
-/// The keys were already free (onboarding): take them and ask about ⇧⌘5,
-/// dropping `closed` once the flow is over.
+/// The keys were already free (onboarding): take them, ask about ⇧⌘5 and
+/// offer to open Cap at login, dropping `closed` once the flow is over.
 fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     let offer = assign_system_defaults(cx);
     let answered = offer.then(ask_all_in_one);
@@ -464,7 +464,10 @@ fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
         {
             cx.update(assign_all_in_one);
         }
-        cx.update(|cx| cx.refresh_windows());
+        cx.update(|cx| {
+            cx.refresh_windows();
+            crate::login_item::offer_after_keys(cx);
+        });
         drop(closed);
     })
     .detach();

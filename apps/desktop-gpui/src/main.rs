@@ -86,6 +86,7 @@ mod linux_portal_id;
 mod linux_wallpaper;
 mod live_draw;
 mod local_page;
+mod login_item;
 mod looks;
 mod main_window;
 mod media_access;
@@ -585,6 +586,13 @@ fn main() {
         let first_run = cfg!(not(target_os = "linux"))
             && (!crate::store::has_completed_startup()
                 || !crate::store::has_completed_onboarding());
+        // Opened by the login item: start in the background like a menu bar
+        // app, so the screenshot keys work without a window in the way.
+        // Linux keeps showing it for the same visibility reason as above.
+        let login_launch = cfg!(not(target_os = "linux")) && login_item::launched_at_login();
+        if login_launch {
+            tracing::info!("launched at login; main window starts hidden");
+        }
         let window_handle = cx
             .open_window(
                 WindowOptions {
@@ -630,8 +638,8 @@ fn main() {
                     },
                     is_resizable: false,
                     is_minimizable: cfg!(target_os = "windows"),
-                    focus: !first_run,
-                    show: !first_run,
+                    focus: !first_run && !login_launch,
+                    show: !first_run && !login_launch,
                     ..Default::default()
                 },
                 {

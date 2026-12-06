@@ -159,6 +159,10 @@ label = "Dock-Symbol immer anzeigen"
 description = "Mitteilungen für Kopien in die Zwischenablage, gespeicherte Dateien und mehr anzeigen. Eventuell müssen Sie Cap in den Mitteilungseinstellungen Ihres Systems erlauben."
 label = "Systemmitteilungen"
 
+[settings.general.app.open_at_login]
+description = "Cap beim Anmelden im Hintergrund starten, damit Ihre Kurzbefehle sofort funktionieren."
+label = "Beim Anmelden öffnen"
+
 [settings.general.recording]
 description = "Verhalten während und nach der Aufnahme."
 title = "Aufnahme"
@@ -5430,6 +5434,14 @@ title = "Fenster"
 
 [screenshot_canvas.zoom]
 fit = "Einpassen"
+
+[login_item]
+failed_message = "Ihr System hat es nicht erlaubt. Prüfen Sie Cap in Ihren Anmelde- oder Autostart-Objekten und versuchen Sie es dann in den Einstellungen unter Allgemein erneut."
+failed_title = "Cap kann nicht beim Anmelden öffnen"
+offer_accept = "Beim Anmelden öffnen"
+offer_cancel = "Nicht jetzt"
+offer_message = "Ihre Bildschirmfoto-Tasten funktionieren nur, solange Cap läuft. Cap kann bei jeder Anmeldung im Hintergrund starten. Sie können das in den Einstellungen unter Allgemein ändern."
+offer_title = "Cap beim Anmelden öffnen?"
 
 [print_screen]
 accept = "Druck-Taste verwenden"

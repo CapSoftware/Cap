@@ -49,6 +49,7 @@ pub fn run(cx: &mut App) -> Task<()> {
                         owned_after = imp::system_owns_key_now(),
                         "print screen takeover done"
                     );
+                    cx.update(crate::login_item::offer_after_keys);
                     return;
                 }
                 // Another app holds Print Screen: leave Windows and Cap's

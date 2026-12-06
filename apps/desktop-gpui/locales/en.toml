@@ -161,6 +161,10 @@ label = "Always show dock icon"
 description = "Show notifications for clipboard copies, saved files, and more. You may need to allow Cap in your system's notification settings."
 label = "System notifications"
 
+[settings.general.app.open_at_login]
+description = "Start Cap in the background when you log in, so your shortcuts work right away."
+label = "Open at login"
+
 [settings.general.recording]
 description = "Behavior while you record and after you stop."
 title = "Recording"
@@ -5432,6 +5436,14 @@ title = "Window"
 
 [screenshot_canvas.zoom]
 fit = "Fit"
+
+[login_item]
+failed_message = "Your system didn't allow it. Check Cap in your login or startup items, then try again in Settings, General."
+failed_title = "Cap can't open at login"
+offer_accept = "Open at Login"
+offer_cancel = "Not Now"
+offer_message = "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General."
+offer_title = "Open Cap at login?"
 
 [print_screen]
 accept = "Use Print Screen"
