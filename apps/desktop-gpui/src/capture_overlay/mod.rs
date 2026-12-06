@@ -1990,14 +1990,66 @@ pub fn key_hint_bottom(display_height: f32, usable_bottom: f32) -> f32 {
     covered + 16.
 }
 
-/// The keys the Area picker answers to, one line just above the bottom of
-/// the display's usable area, text only.
-pub fn key_hint_strip(display: (f32, f32), usable_bottom: f32) -> impl IntoElement {
-    let keys = if cfg!(target_os = "macos") {
-        tr::capture_overlay::hints::keys_mac()
-    } else {
-        tr::capture_overlay::hints::keys()
-    };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerMode {
+    Area,
+    Timer(u32),
+    Text,
+}
+
+impl PickerMode {
+    pub fn current(cx: &App) -> Self {
+        Self::of(crate::text_capture::is_pending(), armed_timer(cx))
+    }
+
+    /// Text wins over an armed timer: the countdown still runs, but what
+    /// comes out is the text.
+    pub fn of(text_pending: bool, timer: Option<u32>) -> Self {
+        match (text_pending, timer) {
+            (true, _) => Self::Text,
+            (false, Some(seconds)) => Self::Timer(seconds),
+            (false, None) => Self::Area,
+        }
+    }
+
+    pub fn help(self) -> String {
+        match self {
+            Self::Area => tr::capture_overlay::picker::idle().to_string(),
+            Self::Timer(seconds) => tr::capture_overlay::mode::timer_help(seconds),
+            Self::Text => tr::capture_overlay::mode::text_help().to_string(),
+        }
+    }
+
+    /// Text recognition takes no screenshot options, so ⌃ and ⇧ do nothing
+    /// there.
+    pub fn keys(self, mac: bool) -> &'static str {
+        match (self, mac) {
+            (Self::Text, _) => tr::capture_overlay::mode::text_keys(),
+            (_, true) => tr::capture_overlay::hints::keys_mac(),
+            (_, false) => tr::capture_overlay::hints::keys(),
+        }
+    }
+
+    pub fn badge(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Area => None,
+            Self::Timer(_) => Some(("icons/timer.svg", tr::capture_overlay::mode::timer_label())),
+            Self::Text => Some((
+                "icons/scan-text.svg",
+                tr::capture_overlay::mode::text_label(),
+            )),
+        }
+    }
+}
+
+/// The keys the screenshot picker answers to in `mode`, one line just above
+/// the bottom of the display's usable area, text only.
+pub fn key_hint_strip(
+    display: (f32, f32),
+    usable_bottom: f32,
+    mode: PickerMode,
+) -> impl IntoElement {
+    let keys = mode.keys(cfg!(target_os = "macos"));
     div()
         .absolute()
         .left_0()

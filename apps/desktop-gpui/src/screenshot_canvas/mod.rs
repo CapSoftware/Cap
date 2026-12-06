@@ -1,5 +1,5 @@
 
-mod apply;
+pub(crate) mod apply;
 pub mod background;
 mod background_panel;
 mod bottom_bar;
@@ -11,7 +11,8 @@ pub mod model;
 pub mod output;
 pub mod settings;
 #[cfg(target_os = "macos")]
-mod share_mac;
+pub(crate) mod share_mac;
+pub mod turn;
 pub mod window;
 pub mod window_shot;
 mod zoom;

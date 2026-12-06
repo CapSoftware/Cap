@@ -159,6 +159,10 @@ label = "Dockアイコンを常に表示"
 description = "クリップボードへのコピーやファイルの保存などを通知します。システムの通知設定でCapを許可する必要がある場合があります。"
 label = "システム通知"
 
+[settings.general.app.open_at_login]
+description = "ログイン時にCapをバックグラウンドで起動し、ショートカットをすぐに使えるようにします。"
+label = "ログイン時に開く"
+
 [settings.general.recording]
 description = "録画中と録画停止後の動作。"
 title = "録画"
@@ -4741,6 +4745,12 @@ pin = "固定したスクリーンショット"
 scrolling = "スクロールスクリーンショット"
 
 [shot_entry.shortcuts]
+give_back = "⇧⌘3と⇧⌘4をmacOSに戻す…"
+give_back_confirm = "戻す"
+give_back_failed_message = "Capはショートカットを保存できなかったため、何も変わっていません。もう一度お試しください。"
+give_back_failed_title = "Capはまだこのキーを使っています"
+give_back_message = "Capは⇧⌘3、⇧⌘4、⇧⌘5を使わなくなります。開いたウインドウで、macOSのスクリーンショットのショートカットをオンに戻してください。"
+give_back_title = "スクリーンショットのキーをmacOSに戻しますか？"
 no_results = "一致するショートカットはありません。"
 not_disabled = "macOSがまだ⇧⌘3と⇧⌘4を使っています。Capで使うには、macOSのスクリーンショットのショートカットをオフにしてください。"
 options_title = "オプション"
@@ -4777,6 +4787,9 @@ shortcuts = "macOSのスクリーンショットのショートカットをオ�
 
 [shot_entry.onboarding]
 description = "macOSの代わりに、⇧⌘3と⇧⌘4でCapのスクリーンショットを撮ります。"
+done = "⇧⌘4で範囲を選択し、⇧⌘3でディスプレイ全体を撮影できるようになりました。"
+print_screen_description = "Print Screen で Snipping Tool の代わりに Cap の範囲選択が開きます。"
+print_screen_done = "Print Screen で Cap の範囲選択が開くようになりました。"
 set_up = "設定する"
 title = "スクリーンショットにCapを使いますか？"
 
@@ -4931,6 +4944,12 @@ nothing_to_restore_body = "最近閉じたキャプチャが見つかりませ�
 sign_in_to_upload = "スクリーンショットをアップロードするにはサインインしてください"
 editor_busy = "エディタの処理が終わってから、もう一度お試しください。"
 link_update_failed = "共有リンクを更新できませんでした。Cap が再試行します。"
+change_failed = "画像を変更できませんでした"
+moved_to_trash = "ゴミ箱に入れました"
+moved_to_recycle_bin = "ごみ箱に移動しました"
+trash_failed = "ゴミ箱に入れられませんでした"
+no_recycle_bin = "このドライブにはごみ箱がないため、何も削除していません。"
+undo = "取り消す"
 
 [screenshot_card.menu]
 close = "閉じる"
@@ -4944,12 +4963,34 @@ show_in_finder = "Finderに表示"
 show_in_folder = "フォルダに表示"
 upload = "リンクを取得"
 extract_text = "テキストをコピー"
+turn = "回転と反転"
+turn_left = "左に回転"
+turn_right = "右に回転"
+flip_horizontal = "左右に反転"
+flip_vertical = "上下に反転"
+resize = "サイズを変更"
+resize_other = "ほかのサイズ…"
+open_with = "このアプリで開く"
+open_with_choose = "プログラムから開く…"
+share = "共有…"
+email = "メール"
+print = "プリント…"
+move_to_trash = "ゴミ箱に入れる"
+move_to_recycle_bin = "削除"
+upload_with_options = "オプションを指定してリンクを取得…"
+
+[screenshot_card.link_options]
+title = "新しいリンク"
+name = "名前"
+name_placeholder = "スクリーンショットの名前"
+organization = "組織"
+default_organization = "デフォルト"
+cancel = "キャンセル"
 
 [screenshot_card.after_capture]
 open = "変更"
 at_least_one = "1つ以上選んでください。"
 copy = "クリップボードにコピー"
-description = "スクリーンショットを撮ったあとに何をするかを決めます。"
 open_editor = "エディタを開く"
 pin = "ピン留めする"
 save = "保存"
@@ -5172,6 +5213,7 @@ keep_one_week = "1週間"
 keep_one_month = "1か月"
 other_title = "その他"
 reset_warnings = "「今後確認しない」にした質問をすべて再表示"
+reset_warnings_done = "完了"
 
 [scrolling_capture]
 menu = "スクロールスクリーンショット"
@@ -5192,6 +5234,7 @@ grab_failed = "現在この範囲をキャプチャできません。「完了�
 [all_in_one]
 capture = "キャプチャ"
 help = "ドラッグで範囲 · クリックでウィンドウ · R で録画 · Esc"
+help_selected = "⏎ でキャプチャ · 端をドラッグして調整 · Esc"
 
 [all_in_one.mode]
 area = "範囲"
@@ -5205,7 +5248,7 @@ window = "ウィンドウ"
 [all_in_one.hint]
 area = "範囲"
 fullscreen = "ディスプレイ全体"
-toggle_fullscreen = "ディスプレイ全体"
+toggle_fullscreen = "ディスプレイ全体に広げる"
 with_key = "{action}（{key}）"
 not_available = "まだ利用できません"
 record = "録画"
@@ -5252,11 +5295,11 @@ yellow = "黄"
 
 [screenshot_tools.control]
 arrow_style = "矢印のスタイル"
-color = "色"
 counter_style = "カウンターのスタイル"
 dim = "暗さ"
 intensity = "強さ"
 lock_canvas = "キャンバスをロック"
+more_colors = "その他の色"
 none = "ツールを選ぶか、図形を選択して見た目を変更します。"
 points = "{size} pt"
 redact_style = "墨消しのスタイル"
@@ -5373,6 +5416,7 @@ show_more = "さらに表示"
 copy = "コピー"
 drag_me = "ドラッグ"
 pin = "ピン留め"
+save = "保存"
 share = "共有"
 upload = "リンクを取得"
 
@@ -5438,11 +5482,26 @@ title = "ウインドウ"
 [screenshot_canvas.zoom]
 fit = "フィット"
 
+[login_item]
+failed_message = "システムで許可されませんでした。ログイン項目またはスタートアップでCapを確認してから、設定の「一般」でもう一度お試しください。"
+failed_title = "ログイン時にCapを開けません"
+offer_accept = "ログイン時に開く"
+offer_cancel = "今はしない"
+offer_message = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびにバックグラウンドで起動できます。設定の「一般」でいつでも変更できます。"
+offer_title = "ログイン時にCapを開きますか？"
+with_keys = "ログイン時にもCapを開き、再起動後もキーが使えるようにする"
+
 [print_screen]
 accept = "Print Screen を使用"
 cancel = "今はしない"
 failed_message = "Cap は Windows の設定を変更できませんでした。設定 > アクセシビリティ > キーボードで、Print Screen キーで画面キャプチャを開くオプションをオフにしてから、もう一度お試しください。"
 failed_title = "Print Screen で引き続き Snipping Tool が開きます"
+give_back = "Print Screen を Windows に戻す..."
+give_back_confirm = "戻す"
+give_back_message = "Cap は Print Screen を使わなくなり、Windows の設定を既定に戻します。"
+give_back_settings_message = "Cap は Print Screen を使わなくなりましたが、Windows の設定を変更できませんでした。Windows の設定でオンに戻してください。"
+give_back_settings_title = "Windows が Print Screen を戻しませんでした"
+give_back_title = "Print Screen を Windows に戻しますか？"
 in_use_message = "別のアプリがすでに Print Screen を使用しています。Cap はショートカットと Windows の設定を変更していません。"
 in_use_title = "Print Screen は使用中です"
 message = "Print Screen を押すと Windows は Snipping Tool を開きます。Cap はこれをオフにして、Print Screen を「範囲のスクリーンショット」のショートカットに使用できます。Windows の設定でいつでも元に戻せます。"
@@ -5456,6 +5515,13 @@ idle = "ドラッグで範囲 · クリックでウインドウ"
 [capture_overlay.hints]
 keys_mac = "⌃を押したままでコピー · ⇧で背景なし · 矢印キーで1 ptずつ移動"
 keys = "Ctrlを押したままでコピー · Shiftで背景なし · 矢印キーで1 ptずつ移動"
+
+[capture_overlay.mode]
+timer_label = "タイマー"
+text_label = "テキストをコピー"
+timer_help = "ドラッグで範囲 · クリックでウインドウ · {seconds}秒後にキャプチャ"
+text_help = "テキストの上をドラッグするか、ウインドウをクリックしてコピー"
+text_keys = "矢印キーで1 ptずつ移動 · Escでキャンセル"
 
 [capture_overlay.magnifier]
 hex_hint = "{hex} · Cでコピー"
@@ -5483,3 +5549,15 @@ declined = "スクリーンショットのショートカットが承認され�
 pending = "デスクトップから確認されたら、Capのスクリーンショットのショートカットを承認してください。"
 ready = "スクリーンショットのショートカットはすべてのアプリで使えます。変更はデスクトップのキーボード設定で行えます。"
 unavailable = "このデスクトップではアプリがグローバルショートカットを追加できないため、スクリーンショットのショートカットは一部のアプリで動作しない場合があります。"
+
+[pro_link]
+badge = "Pro"
+message = "リンクを取得すると、スクリーンショットをアップロードして誰でも開けるリンクをコピーします。コピー、保存、編集、固定は無料のままです。"
+not_now = "今はしない"
+title = "リンクの取得は Cap Pro の機能です"
+tooltip = "リンクを取得 · Pro"
+upgrade = "アップグレード"
+
+[screenshot_output.notch_crop]
+label = "ノッチ横の帯を除く"
+description = "フルスクリーン表示のアプリをディスプレイごと撮るとき、カメラのノッチ横の黒い帯を除きます。"
