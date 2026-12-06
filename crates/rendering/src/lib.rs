@@ -13161,6 +13161,7 @@ mod per_frame_cache_tests {
 
         let mut first_cursor_bind_group = None;
         let mut first_background_generation = None;
+        let mut first_mask_passes = 0;
         for frame_number in 0..frame_count {
             let time = frame_number as f32 / 30.0;
             let frames = DecodedSegmentFrames {
@@ -13197,6 +13198,8 @@ mod per_frame_cache_tests {
             if frame_number == 0 {
                 first_cursor_bind_group = Some(bind_group);
                 first_background_generation = generation;
+                first_mask_passes = layers.mask.uniform_buffer_count();
+                assert!(first_mask_passes >= 2);
                 std::fs::remove_file(&wallpaper).expect("remove wallpaper");
             } else {
                 assert_eq!(Some(bind_group), first_cursor_bind_group);
@@ -13204,8 +13207,10 @@ mod per_frame_cache_tests {
             }
         }
 
-        assert_eq!(layers.mask.uniform_buffer_count(), 3);
-        assert!(layers.mask.bind_groups_created() <= 6);
+        // The second mask's passes read the session's other texture on every
+        // second frame, hence at most two bind groups per pass.
+        assert_eq!(layers.mask.uniform_buffer_count(), first_mask_passes);
+        assert!(layers.mask.bind_groups_created() <= 2 * first_mask_passes);
         assert!(layers.background_color_grade.bind_groups_created() <= 2);
     }
 }

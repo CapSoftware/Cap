@@ -20,6 +20,8 @@ const MODE_HIGHLIGHT: u32 = 1u;
 const MODE_BLUR_HORIZONTAL: u32 = 2u;
 const MODE_BLUR_VERTICAL: u32 = 3u;
 const MODE_SOLID: u32 = 4u;
+const MODE_REDUCE: u32 = 5u;
+const MODE_BLUR_COMPOSITE: u32 = 6u;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -52,23 +54,43 @@ fn rect_mask(uv: vec2<f32>) -> f32 {
     return clamp(smoothstep(0.0, edge, -sdf), 0.0, 1.0);
 }
 
-fn pixelate_sample(uv: vec2<f32>) -> vec4<f32> {
-    let px_size = max(uniforms.effect_size, 1.0);
-    let cell = px_size / uniforms.output_size;
-    let snapped = floor(uv / cell) * cell + cell * 0.5;
-    let texture_size = textureDimensions(source_texture);
-    let max_coord = vec2<i32>(texture_size) - vec2<i32>(1);
-    let coord = clamp(
-        vec2<i32>(snapped * vec2<f32>(texture_size)),
-        vec2<i32>(0),
-        max_coord,
-    );
-    return textureLoad(source_texture, coord, 0);
+fn source_texel() -> vec2<f32> {
+    return 1.0 / vec2<f32>(textureDimensions(source_texture));
 }
 
+// Four taps a fraction of a source texel out on the diagonals. At 0.75 they
+// weigh the 4x4 texels around a half-size texel 1-3-3-1 per axis; at 0.5 they
+// enlarge a reduced copy without the creases of a single bilinear tap.
+fn diagonal_average(uv: vec2<f32>, texels: f32) -> vec4<f32> {
+    let offset = texels * source_texel();
+    return 0.25 * (
+        textureSampleLevel(source_texture, source_sampler, uv + vec2<f32>(-offset.x, -offset.y), 0.0)
+            + textureSampleLevel(source_texture, source_sampler, uv + vec2<f32>(offset.x, -offset.y), 0.0)
+            + textureSampleLevel(source_texture, source_sampler, uv + vec2<f32>(-offset.x, offset.y), 0.0)
+            + textureSampleLevel(source_texture, source_sampler, uv + offset, 0.0)
+    );
+}
+
+// The mean of the output-pixel cell `uv` falls in, read from a reduced copy
+// whose texels are at most a quarter of the cell.
+fn cell_average(uv: vec2<f32>) -> vec4<f32> {
+    let cell = max(uniforms.effect_size, 1.0) / uniforms.output_size;
+    let origin = floor(uv / cell) * cell;
+    var color = vec4<f32>(0.0);
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let at = (vec2<f32>(f32(x), f32(y)) + 0.5) * 0.25;
+            color += textureSampleLevel(source_texture, source_sampler, origin + at * cell, 0.0);
+        }
+    }
+    return color / 16.0;
+}
+
+// `effect_size` is the reach in source texels; the layer picks a reduced copy
+// on which the taps sit no more than a texel apart.
 fn blur_sample(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     let radius = max(uniforms.effect_size, 1.0);
-    let sample_step = direction * radius / (uniforms.output_size * 12.0);
+    let sample_step = direction * radius * source_texel() / 12.0;
     var color = vec4<f32>(0.0);
     var weight_sum = 0.0;
 
@@ -87,52 +109,40 @@ fn blur_sample(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     return color / weight_sum;
 }
 
-fn horizontal_blur_support(uv: vec2<f32>) -> bool {
-    let half_size = uniforms.rect_size * 0.5;
-    let delta = abs(uv - uniforms.rect_center);
-    let vertical_radius = uniforms.effect_size / uniforms.output_size.y;
-    return delta.x <= half_size.x && delta.y <= half_size.y + vertical_radius;
-}
-
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-    let base = textureSample(source_texture, source_sampler, uv);
-    let mask = rect_mask(uv);
-
-    if uniforms.mode == MODE_PIXELATE {
-        let pixelated = pixelate_sample(uv);
-        let effect = vec4<f32>(pixelated.rgb, base.a);
-        return mix(base, effect, mask);
+    if uniforms.mode == MODE_REDUCE {
+        return diagonal_average(uv, 0.75);
     }
 
     if uniforms.mode == MODE_BLUR_HORIZONTAL {
-        if !horizontal_blur_support(uv) {
-            return base;
-        }
-        let blurred = blur_sample(uv, vec2<f32>(1.0, 0.0));
-        return vec4<f32>(blurred.rgb, base.a);
+        return blur_sample(uv, vec2<f32>(1.0, 0.0));
     }
 
     if uniforms.mode == MODE_BLUR_VERTICAL {
-        if mask <= 0.0 {
-            discard;
-        }
-        let blurred = blur_sample(uv, vec2<f32>(0.0, 1.0));
-        return vec4<f32>(blurred.rgb, mask);
+        return blur_sample(uv, vec2<f32>(0.0, 1.0));
     }
 
-    if uniforms.mode == MODE_SOLID {
-        if mask <= 0.0 {
-            discard;
-        }
-        return vec4<f32>(0.0, 0.0, 0.0, mask);
-    }
+    let mask = rect_mask(uv);
 
     if uniforms.mode == MODE_HIGHLIGHT {
+        let base = textureSample(source_texture, source_sampler, uv);
         let darkness = clamp(uniforms.darkness * uniforms.opacity, 0.0, 1.0);
         let outside = vec4<f32>(base.rgb * (1.0 - darkness), base.a);
         return mix(outside, base, mask);
     }
 
-    return base;
+    if mask <= 0.0 {
+        discard;
+    }
+
+    if uniforms.mode == MODE_PIXELATE {
+        return vec4<f32>(cell_average(uv).rgb, mask);
+    }
+
+    if uniforms.mode == MODE_BLUR_COMPOSITE {
+        return vec4<f32>(diagonal_average(uv, 0.5).rgb, mask);
+    }
+
+    return vec4<f32>(0.0, 0.0, 0.0, mask);
 }
