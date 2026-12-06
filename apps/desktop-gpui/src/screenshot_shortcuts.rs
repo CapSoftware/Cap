@@ -57,14 +57,18 @@ pub fn assign(bindings: &mut Map<String, Value>, action: ShotAction, hotkey: &Ho
     }
 }
 
-pub(crate) fn save(bindings: &Map<String, Value>, cx: &mut App) {
-    if !store::set_hotkeys_raw(bindings) {
+/// Returns whether the store took the bindings; the registrations reload
+/// from the store either way.
+pub(crate) fn save(bindings: &Map<String, Value>, cx: &mut App) -> bool {
+    let saved = store::set_hotkeys_raw(bindings);
+    if !saved {
         tracing::warn!("saving the hotkeys store failed");
     }
     hotkeys::reload(cx);
     crate::app_windows::reload_main_screenshot_prefs(cx);
     crate::tray::refresh_menu(cx);
     cx.refresh_windows();
+    saved
 }
 
 /// The macOS screenshot shortcuts, by their `com.apple.symbolichotkeys` id,
@@ -258,6 +262,61 @@ pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
             .and_then(store::hotkey_from_value)
             .as_ref()
             == Some(hotkey)
+    })
+}
+
+fn system_keys() -> [Hotkey; 3] {
+    [
+        shift_cmd("Digit3"),
+        shift_cmd("Digit4"),
+        shift_cmd("Digit5"),
+    ]
+}
+
+pub fn holds_any_system_key(bindings: &Map<String, Value>) -> bool {
+    let keys = system_keys();
+    bindings
+        .values()
+        .filter_map(store::hotkey_from_value)
+        .any(|hotkey| keys.contains(&hotkey))
+}
+
+pub fn release_system_keys(bindings: &mut Map<String, Value>) -> bool {
+    let keys = system_keys();
+    let before = bindings.len();
+    bindings.retain(|_, value| {
+        store::hotkey_from_value(value).is_none_or(|hotkey| !keys.contains(&hotkey))
+    });
+    bindings.len() != before
+}
+
+/// Cap never changes the macOS setting itself: it opens the keyboard
+/// shortcuts pane so the person can turn the macOS ones back on.
+pub fn give_back(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        // The dialog runs its own modal loop: keep it out of any gpui borrow.
+        if !crate::platform::confirm_dialog(
+            tr::shot_entry::shortcuts::give_back_title(),
+            tr::shot_entry::shortcuts::give_back_message(),
+            tr::shot_entry::shortcuts::give_back_confirm(),
+            tr::shot_entry::shortcuts::restore_cancel(),
+            false,
+        ) {
+            return;
+        }
+        let released = cx.update(|cx| {
+            let mut bindings = store::hotkeys_raw();
+            !release_system_keys(&mut bindings) || save(&bindings, cx)
+        });
+        if !released {
+            crate::platform::alert_dialog(
+                tr::shot_entry::shortcuts::give_back_failed_title(),
+                tr::shot_entry::shortcuts::give_back_failed_message(),
+            );
+            return;
+        }
+        tracing::info!("screenshot shortcuts given back to macOS");
+        cx.update(|cx| cx.open_url(KEYBOARD_SETTINGS_URL));
     })
 }
 
@@ -690,6 +749,24 @@ mod tests {
         assert!(holds_system_defaults(&bindings));
         assign(&mut bindings, ShotAction::Window, &shift_cmd("Digit3"));
         assert!(!holds_system_defaults(&bindings));
+    }
+
+    #[test]
+    fn giving_the_keys_back_clears_only_the_system_combos() {
+        let mut bindings = Map::new();
+        for (action, hotkey) in system_defaults() {
+            assign(&mut bindings, action, &hotkey);
+        }
+        let (all_in_one, keys) = all_in_one_default();
+        assign(&mut bindings, all_in_one, &keys);
+        let other = combo("KeyW", true, true, true, false);
+        assign(&mut bindings, ShotAction::Window, &other);
+        assert!(holds_any_system_key(&bindings));
+        assert!(release_system_keys(&mut bindings));
+        assert!(!holds_any_system_key(&bindings));
+        assert_eq!(bound(&bindings, "screenshotWindow"), Some(other));
+        assert_eq!(bindings.len(), 1);
+        assert!(!release_system_keys(&mut bindings));
     }
 
     #[test]
