@@ -261,19 +261,6 @@ pub fn holds_system_defaults(bindings: &Map<String, Value>) -> bool {
     })
 }
 
-/// The login box's answer applies only once both keys were saved and
-/// registered; Open at login is offered for keys that work.
-pub fn after_keys_taken(choice: Option<bool>, cx: &mut App) {
-    let unavailable = hotkeys::unavailable_actions(cx);
-    let live = holds_system_defaults(&store::hotkeys_raw())
-        && system_defaults()
-            .iter()
-            .all(|(action, _)| !unavailable.contains(&action.store_key()));
-    if live {
-        crate::login_item::after_keys(choice, cx);
-    }
-}
-
 pub fn any_binding_owned_by_macos(bindings: &Map<String, Value>) -> bool {
     let owned = macos_owned();
     bindings
@@ -439,6 +426,19 @@ pub fn assign_all_in_one(cx: &mut App) {
     let mut bindings = store::hotkeys_raw();
     assign(&mut bindings, all_in_one, &keys);
     save(&bindings, cx);
+}
+
+/// The login box's answer applies only once both keys were saved and
+/// registered; Open at login is offered for keys that work.
+pub fn after_keys_taken(choice: Option<bool>, cx: &mut App) {
+    let unavailable = hotkeys::unavailable_actions(cx);
+    let live = holds_system_defaults(&store::hotkeys_raw())
+        && system_defaults()
+            .iter()
+            .all(|(action, _)| !unavailable.contains(&action.store_key()));
+    if live {
+        crate::login_item::after_keys(choice, cx);
+    }
 }
 
 /// The ⇧⌘5 question as a sheet on the key window (the steps window), or an
