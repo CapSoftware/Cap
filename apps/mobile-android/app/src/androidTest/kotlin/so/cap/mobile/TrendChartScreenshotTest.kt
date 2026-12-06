@@ -22,6 +22,7 @@ import so.cap.mobile.designsystem.LightColorScheme
 
 @RunWith(AndroidJUnit4::class)
 class TrendChartScreenshotTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
     @get:Rule val compose = createEmptyComposeRule()
 
     private class Drawn(val width: Int, val height: Int, val accent: List<Pair<Int, Int>>)

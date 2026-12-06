@@ -11,11 +11,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import so.cap.mobile.FreshAppState
 
 @RunWith(AndroidJUnit4::class)
 class MediaProbeTest {
+    @get:Rule(order = FreshAppState.OUTERMOST) val fresh = FreshAppState()
+
     private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
     private val root = File(context.cacheDir, "media-probe-test").apply { mkdirs() }
     private val staging = File(root, "staging")
