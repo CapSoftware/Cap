@@ -124,6 +124,7 @@ export const SharedCaps = ({
 	spaceId,
 	spaceMembers,
 	organizationMembers,
+	organizationOwnerId,
 	currentUserId,
 	folders,
 	analyticsEnabled,
@@ -140,6 +141,7 @@ export const SharedCaps = ({
 	hideSharedWith?: boolean;
 	spaceMembers?: SpaceMemberData[];
 	organizationMembers?: OrganizationMemberData[];
+	organizationOwnerId?: User.UserId | null;
 	currentUserId?: User.UserId;
 	folders?: FolderDataType[];
 	organizationData?: {
@@ -168,10 +170,13 @@ export const SharedCaps = ({
 	const currentOrgMember = organizationMembers?.find(
 		(member) => member.userId === currentUserId,
 	);
+	const resolvedOrganizationOwnerId =
+		organizationData?.ownerId ??
+		organizationOwnerId ??
+		activeOrganization?.organization.ownerId;
 	const currentOrganizationRole = getEffectiveOrganizationRole({
 		userId: currentUserId,
-		ownerId:
-			organizationData?.ownerId ?? activeOrganization?.organization.ownerId,
+		ownerId: resolvedOrganizationOwnerId,
 		memberRole: currentOrgMember?.role,
 	});
 	const currentSpaceMember = spaceMembers?.find(
@@ -418,6 +423,7 @@ export const SharedCaps = ({
 								memberCount={spaceMemberCount}
 								members={spaceMembers}
 								organizationMembers={organizationMembers || []}
+								organizationOwnerId={resolvedOrganizationOwnerId}
 								spaceId={spaceData.id}
 								canManageMembers={canManageCurrentSpace}
 								onAddVideos={
@@ -530,6 +536,7 @@ export const SharedCaps = ({
 							memberCount={spaceMemberCount}
 							members={spaceMembers}
 							organizationMembers={organizationMembers || []}
+							organizationOwnerId={resolvedOrganizationOwnerId}
 							spaceId={spaceData.id}
 							canManageMembers={canManageCurrentSpace}
 							onAddVideos={

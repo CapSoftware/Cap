@@ -82,13 +82,19 @@ async function fetchFolders(
 		.where(and(eq(folders.spaceId, spaceId), isNull(folders.parentId)));
 }
 
-async function fetchOrganizationSettings(orgId: Organisation.OrganisationId) {
+async function fetchOrganizationSummary(orgId: Organisation.OrganisationId) {
 	const [row] = await db()
-		.select({ settings: organizations.settings })
+		.select({
+			settings: organizations.settings,
+			ownerId: organizations.ownerId,
+		})
 		.from(organizations)
 		.where(eq(organizations.id, orgId))
 		.limit(1);
-	return row?.settings ?? null;
+	return {
+		settings: row?.settings ?? null,
+		ownerId: row?.ownerId ?? null,
+	};
 }
 
 const fetchSpaceMembers = Effect.fn(function* (
@@ -451,14 +457,15 @@ export default async function SharedCapsPage(props: {
 			organizationMembersData,
 			foldersData,
 			{ videos: spaceVideoData, totalCount },
-			organizationSettings,
+			organizationSummary,
 		] = await Promise.all([
 			fetchSpaceMembers(space.id).pipe(runPromise),
 			fetchOrganizationMembers(space.organizationId).pipe(runPromise),
 			fetchFolders(space.id, false),
 			fetchSpaceVideos(space.id, page, limit, videoOrder),
-			fetchOrganizationSettings(space.organizationId),
+			fetchOrganizationSummary(space.organizationId),
 		]);
+		const organizationSettings = organizationSummary.settings;
 		const thumbnails = seedThumbnailUrls(
 			user,
 			spaceVideoData
@@ -514,6 +521,7 @@ export default async function SharedCapsPage(props: {
 				)}
 				spaceMembers={spaceMembersData}
 				organizationMembers={organizationMembersData}
+				organizationOwnerId={organizationSummary.ownerId}
 				currentUserId={user.id}
 				folders={foldersData}
 				thumbnails={thumbnails}
@@ -618,7 +626,7 @@ export default async function SharedCapsPage(props: {
 			fetchOrganizationVideos(organization.id, page, limit),
 			fetchOrganizationMembers(organization.id).pipe(runPromise),
 			fetchFolders(organization.id, true),
-			fetchOrganizationSettings(organization.id),
+			fetchOrganizationSummary(organization.id).then((row) => row.settings),
 		]);
 		const thumbnails = seedThumbnailUrls(
 			user,
