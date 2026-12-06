@@ -82,11 +82,8 @@ impl GifEncoderWrapper {
         let (collector, writer) =
             gifski::new(settings).map_err(|e| GifEncodingError::Gifski(e.to_string()))?;
 
-        let output_path = path.as_ref().to_path_buf();
-        let writer_thread = thread::spawn(move || {
-            let file = File::create(output_path).map_err(GifEncodingError::Io)?;
-            write_gif(writer, BufWriter::new(file))
-        });
+        let file = File::create(path)?;
+        let writer_thread = thread::spawn(move || write_gif(writer, BufWriter::new(file)));
 
         Ok(Self {
             collector: Some(collector),
@@ -311,6 +308,12 @@ impl Drop for GifEncoderWrapper {
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn reports_output_open_errors_before_accepting_frames() {
+        let result = GifEncoderWrapper::new(std::env::temp_dir(), 2, 2, 30);
+        assert!(matches!(result, Err(GifEncodingError::Io(_))));
+    }
 
     fn single_frame_writer() -> gifski::Writer {
         let (collector, writer) = gifski::new(Settings {
