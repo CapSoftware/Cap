@@ -261,3 +261,65 @@ fn print_mic_table(mics: &[MicTarget]) {
         println!("mic {}:\n  name: {}", mic.index, mic.name);
     }
 }
+
+#[derive(Serialize)]
+pub struct DeviceTarget {
+    pub id: String,
+    pub name: String,
+    pub platform: cap_device_capture::DevicePlatform,
+    pub model: Option<String>,
+    pub status: cap_device_capture::DeviceStatus,
+}
+
+fn any_connecting(devices: &[cap_device_capture::DeviceDescriptor]) -> bool {
+    devices
+        .iter()
+        .any(|d| d.status == cap_device_capture::DeviceStatus::Connecting)
+}
+
+/// Phones and tablets attached over USB. On a Mac this turns on iPhone screen
+/// capture first and gives attached iPhones a moment to come up.
+pub fn devices() -> Vec<DeviceTarget> {
+    #[cfg(target_os = "macos")]
+    cap_device_capture::ios::enable_screen_capture_devices();
+    let mut listed = cap_device_capture::list_devices();
+    for _ in 0..16 {
+        if !any_connecting(&listed) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        listed = cap_device_capture::list_devices();
+    }
+    listed
+        .into_iter()
+        .map(|d| DeviceTarget {
+            model: d.product_type.clone().or(d.model.clone()),
+            id: d.id,
+            name: d.name,
+            platform: d.platform,
+            status: d.status,
+        })
+        .collect()
+}
+
+pub fn print_devices(format: OutputFormat) -> Result<(), String> {
+    let devices = devices();
+    match format {
+        OutputFormat::Text => {
+            if devices.is_empty() {
+                println!("No phones or tablets attached");
+            }
+            for device in &devices {
+                println!(
+                    "device {}:\n  name: {}\n  status: {:?}",
+                    device.id, device.name, device.status
+                );
+                if let Some(model) = &device.model {
+                    println!("  model: {model}");
+                }
+            }
+            Ok(())
+        }
+        OutputFormat::Json => write_json(&devices),
+    }
+}

@@ -320,6 +320,8 @@ enum TargetCommands {
     Cameras(FormatArgs),
     /// List microphones available for capturing
     Mics(FormatArgs),
+    /// List phones and tablets attached over USB
+    Devices(FormatArgs),
 }
 
 #[derive(Args)]
@@ -800,6 +802,10 @@ impl TargetsArgs {
             Some(TargetCommands::Mics(args)) => {
                 let format = resolve_format(json, args.format);
                 (format, targets::print_mics(format))
+            }
+            Some(TargetCommands::Devices(args)) => {
+                let format = resolve_format(json, args.format);
+                (format, targets::print_devices(format))
             }
             None => {
                 let format = resolve_format(json, self.format);

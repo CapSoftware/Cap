@@ -1703,6 +1703,24 @@ fn resolve_path(params: &RecordParams, recording_id: &str) -> Result<PathBuf, St
 }
 
 fn resolve_target(params: &RecordParams) -> Result<ScreenCaptureTarget, String> {
+    if let Some(id) = &params.target.device {
+        if params.mode != RecordMode::Studio {
+            return Err("Device recordings use Studio mode; pass --mode studio".to_string());
+        }
+        let device = crate::targets::devices()
+            .into_iter()
+            .find(|device| &device.id == id)
+            .ok_or_else(|| {
+                format!("Device '{id}' is not attached. Run `cap targets devices` to list devices")
+            })?;
+        if device.status != cap_device_capture::DeviceStatus::Ready {
+            return Err(format!(
+                "Device '{id}' is not ready to record ({:?})",
+                device.status
+            ));
+        }
+        return Ok(ScreenCaptureTarget::Device { id: id.clone() });
+    }
     match (&params.target.screen, &params.target.window) {
         (Some(id), _) => cap_recording::screen_capture::list_displays()
             .into_iter()
@@ -1728,7 +1746,7 @@ fn resolve_target(params: &RecordParams) -> Result<ScreenCaptureTarget, String> 
                 )
             }),
         _ => Err(
-            "No target specified; pass --screen <id> or --window <id> (see `cap targets`)"
+            "No target specified; pass --screen <id>, --window <id> or --device <id> (see `cap targets`)"
                 .to_string(),
         ),
     }
@@ -1788,6 +1806,9 @@ struct RecordTargets {
     /// ID of the window to capture
     #[arg(long, group = "target")]
     window: Option<WindowId>,
+    /// ID of a phone or tablet to record (see `cap targets devices`)
+    #[arg(long, group = "target")]
+    device: Option<String>,
 }
 
 // `rename_all` only renames the variant tags (started/stopped/error); `rename_all_fields` is what
@@ -1925,6 +1946,7 @@ mod tests {
             target: RecordTargets {
                 screen: None,
                 window: None,
+                device: None,
             },
             mode,
             camera: None,
@@ -1983,6 +2005,7 @@ mod tests {
             target: RecordTargets {
                 screen: None,
                 window: None,
+                device: None,
             },
             mode: RecordMode::Studio,
             camera: None,
@@ -2018,6 +2041,7 @@ mod tests {
                 target: RecordTargets {
                     screen: None,
                     window: None,
+                    device: None,
                 },
                 mode,
                 camera: None,
