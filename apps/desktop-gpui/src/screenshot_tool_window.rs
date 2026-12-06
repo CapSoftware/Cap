@@ -5,7 +5,7 @@
 //! keyboard shortcuts pane first when they are not. Opened from Settings ›
 //! Shortcuts and from onboarding; the logic lives in `screenshot_shortcuts`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, Global, Hsla,
@@ -40,6 +40,7 @@ const BUTTON_HEIGHT: f32 = 32.;
 const BUTTON_GAP: f32 = 12.;
 /// How often the card looks at the macOS shortcuts and screen access.
 const POLL: Duration = Duration::from_secs(1);
+const ALL_IN_ONE_GRACE: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -64,6 +65,7 @@ pub struct ScreenshotToolWindow {
     /// Use Cap was pressed while macOS still had the keys: the pane is open,
     /// and the card finishes by itself once they are free.
     waiting: bool,
+    free_since: Option<Instant>,
     keys_free: Option<bool>,
     screen_allowed: Option<bool>,
     /// One sender per caller waiting on this window; dropped when it goes.
@@ -215,7 +217,8 @@ impl ScreenshotToolWindow {
                 else {
                     break;
                 };
-                let free = screenshot_shortcuts::keys_free(&read.await);
+                let owned = read.await;
+                let free = screenshot_shortcuts::keys_free(&owned);
                 let screen = cx
                     .background_executor()
                     .spawn(async { crate::permissions::granted_now(OSPermission::ScreenRecording) })
@@ -230,7 +233,15 @@ impl ScreenshotToolWindow {
                         cx.notify();
                     }
                     if free && this.waiting {
-                        this.finish(window, cx);
+                        let since = *this.free_since.get_or_insert_with(Instant::now);
+                        if !this.assigns
+                            || since.elapsed() >= ALL_IN_ONE_GRACE
+                            || !screenshot_shortcuts::waits_for_all_in_one_key(&owned, cx)
+                        {
+                            this.finish(window, cx);
+                        }
+                    } else {
+                        this.free_since = None;
                     }
                 });
                 if alive.is_err() {
@@ -246,6 +257,7 @@ impl ScreenshotToolWindow {
             checking: false,
             assigns,
             waiting: false,
+            free_since: None,
             keys_free: None,
             screen_allowed: None,
             closed: vec![closed],
@@ -280,8 +292,12 @@ impl ScreenshotToolWindow {
             drop(closed);
             return;
         }
-        // The ⇧⌘5 question sits on this window; it closes once answered.
-        let answered = screenshot_shortcuts::ask_all_in_one();
+        // The card stepped down for System Settings; the ⇧⌘5 question sits
+        // on it, so it comes back above before asking.
+        set_level(window, crate::platform::MAIN_WINDOW_LEVEL + 1);
+        window.activate_window();
+        cx.activate(true);
+        let answered = screenshot_shortcuts::ask_all_in_one(Some(&*window));
         cx.spawn_in(window, async move |this, cx| {
             let yes = answered.recv_async().await.unwrap_or(false);
             this.update_in(cx, |this, window, cx| {

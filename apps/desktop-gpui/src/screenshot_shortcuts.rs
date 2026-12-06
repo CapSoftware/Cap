@@ -388,6 +388,20 @@ pub fn keys_free(owned: &[Hotkey]) -> bool {
         .all(|(_, hotkey)| !owned.contains(hotkey))
 }
 
+/// ⇧⌘5 is last in the macOS list, so people who untick top to bottom free
+/// ⇧⌘3 and ⇧⌘4 first. While Quick Capture could still take ⇧⌘5 and macOS
+/// holds it, the card gives them a moment to reach it before finishing.
+pub fn waits_for_all_in_one_key(owned: &[Hotkey], cx: &App) -> bool {
+    let (all_in_one, keys) = all_in_one_default();
+    owned.contains(&keys)
+        && screenshot_entry::available(all_in_one, cx)
+        && store::hotkeys_raw()
+            .get(all_in_one.store_key())
+            .and_then(store::hotkey_from_value)
+            .as_ref()
+            != Some(&keys)
+}
+
 /// Read what macOS owns off the main thread, and remember it for Settings.
 pub fn read_owned_task(cx: &App) -> Task<Vec<Hotkey>> {
     cx.background_executor().spawn(async {
@@ -490,7 +504,7 @@ pub fn after_keys_taken(choice: Option<bool>, cx: &mut App) {
 /// app-modal alert when no window is key. The answer arrives on the
 /// receiver; a closed channel means no.
 #[cfg(target_os = "macos")]
-pub fn ask_all_in_one() -> flume::Receiver<bool> {
+pub fn ask_all_in_one(parent: Option<&gpui::Window>) -> flume::Receiver<bool> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -513,8 +527,14 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
             let _: *mut AnyObject =
                 msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(label)];
         }
+        // A sheet on the card that asks, so it shows wherever the card is,
+        // even while another app is in front.
+        let parent = parent.and_then(crate::platform::ns_window);
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let key: *mut AnyObject = msg_send![app, keyWindow];
+        let key: *mut AnyObject = match &parent {
+            Some(window) => Retained::as_ptr(window).cast::<AnyObject>().cast_mut(),
+            None => msg_send![app, keyWindow],
+        };
         if key.is_null() {
             let response: isize = msg_send![&*alert, runModal];
             let _ = answer.send(response == FIRST);
@@ -533,7 +553,7 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn ask_all_in_one() -> flume::Receiver<bool> {
+pub fn ask_all_in_one(_parent: Option<&gpui::Window>) -> flume::Receiver<bool> {
     flume::bounded(1).1
 }
 
@@ -542,7 +562,7 @@ pub fn ask_all_in_one() -> flume::Receiver<bool> {
 fn take_keys(closed: Option<flume::Sender<()>>, cx: &mut App) {
     let choice = crate::login_item::take_choice();
     let offer = assign_system_defaults(cx);
-    let answered = offer.then(ask_all_in_one);
+    let answered = offer.then(|| ask_all_in_one(None));
     cx.spawn(async move |cx| {
         if let Some(answered) = answered
             && answered.recv_async().await.unwrap_or(false)
