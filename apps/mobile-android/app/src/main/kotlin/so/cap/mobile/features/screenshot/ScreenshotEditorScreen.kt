@@ -853,7 +853,7 @@ private fun ColourSwatches(model: ScreenshotEditorModel) {
             ((maxWidth - spacing * (Studio.COLORS.size - 1)) / Studio.COLORS.size.toFloat() - 4.dp)
                 .value
                 .toInt()
-                .coerceAtMost(48)
+                .coerceIn(MIN_COLOUR_SWATCH, 48)
         Row(
             modifier =
                 Modifier.fillMaxWidth()
@@ -881,3 +881,5 @@ private fun ColourSwatches(model: ScreenshotEditorModel) {
         }
     }
 }
+
+private const val MIN_COLOUR_SWATCH = 44
