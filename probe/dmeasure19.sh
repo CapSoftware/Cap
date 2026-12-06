@@ -11,7 +11,7 @@ full=crates/rendering/src/shaders/composite-video-frame.wgsl
 plain=crates/rendering/src/shaders/composite-video-frame-plain.wgsl
 git show HEAD:$full > "$out/orig-full.wgsl"
 git show HEAD:$plain > "$out/orig-plain.wgsl"
-cp "$probe/probe15.rs" crates/rendering/tests/downscale_filter.rs
+cp "$probe/probe16.rs" crates/rendering/tests/downscale_filter.rs
 export DYLD_FALLBACK_LIBRARY_PATH="$repo/target/native-deps/Spacedrive.framework/Versions/A/Libraries:$target/debug"
 build() {
   cp "$2" "$full"; cp "$3" "$plain"
@@ -25,19 +25,18 @@ build() {
 }
 pp="$probe/train-plain-partner.wgsl"
 build b8h "$probe/b8h.wgsl" "$pp"
-build b11h "$probe/b11h.wgsl" "$pp"
 build b12h "$probe/b12h.wgsl" "$pp"
 cp "$out/orig-full.wgsl" "$full"; cp "$out/orig-plain.wgsl" "$plain"
 run() { "$target/debug/deps/probe-$1" "${@:2}"; }
-for v in b8h b11h b12h; do
+for v in b8h b12h; do
   PROBE_CASE_LOOP=200 run "$v" probe_case_loop --nocapture 2>&1 | grep '^CASE' | sed "s|^|$label $v |"
 done
-for v in b8h b11h b12h; do
+for v in b8h b12h; do
   fails=0; mm=0
   for i in $(seq 1 "$loops"); do
     run "$v" plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies --nocapture > "$out/eq-$v.log" 2>&1 || fails=$((fails+1))
-    c=$(grep -c "PROBE MISMATCH" "$out/eq-$v.log"); mm=$((mm+c))
-    grep -h "PROBE MISMATCH" "$out/eq-$v.log" | head -2 | sed "s|^|$label $v run $i |"
+    c=$(grep -c "PROBE PIXELS" "$out/eq-$v.log"); mm=$((mm+c))
+    grep -h "PROBE PIXELS" "$out/eq-$v.log" | sed "s|^|$label $v run $i |"
   done
   echo "EQLOOP $label $v runs=$loops failed_runs=$fails mismatch_lines=$mm"
 done
