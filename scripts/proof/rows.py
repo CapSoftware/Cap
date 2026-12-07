@@ -122,6 +122,8 @@ def export_row(fixture_name):
                 env=env, timeout=600, stdout=log,
             )
         result = {"exit": code}
+        if code != 0:
+            result["error"] = "cap export exited {}".format(code)
         if not hashing or not hashes.exists():
             result["wall_s"], result["cpu_s"] = round(wall, 3), round(cpu, 3)
         frames_in, input_sha = encoder_input(hashes)
@@ -354,6 +356,8 @@ def recording_row(mode, seconds=10, fps=60):
         if flicker is not None:
             flicker.terminate()
         result = {"exit": code}
+        if code != 0:
+            result["error"] = "cap record exited {}".format(code)
         if started is not None:
             result["start_ms"] = round((started - launched) * 1000, 1)
             result["stop_ms"] = round((ended - started - seconds) * 1000, 1)
@@ -504,6 +508,8 @@ def high_fps_row(fps=120, seconds=8):
         stopped = [json.loads(l) for l in out.stdout.splitlines() if '"stopped"' in l]
         written, lost = screen_frames(stopped[-1] if stopped else None)
         result = {"exit": out.returncode, "source": 1 if real else 0}
+        if out.returncode != 0:
+            result["error"] = "cap record exited {}".format(out.returncode)
         if written is not None:
             result["fps_written"] = round(written / seconds, 1)
         if lost is not None:
