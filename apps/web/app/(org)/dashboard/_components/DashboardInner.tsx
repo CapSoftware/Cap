@@ -2,6 +2,7 @@
 import { LibraryDoodleFilters } from "./library-doodles";
 import Top from "./Navbar/Top";
 import { TopBarTitleProvider } from "./TopBarTitle";
+import { WebRecorderHost } from "./web-recorder-host";
 
 export default function DashboardInner({
 	children,
@@ -30,6 +31,7 @@ export default function DashboardInner({
 					</div>
 				</div>
 			</div>
+			<WebRecorderHost />
 		</TopBarTitleProvider>
 	);
 }

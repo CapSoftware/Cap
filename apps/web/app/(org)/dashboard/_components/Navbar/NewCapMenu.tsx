@@ -10,20 +10,12 @@ import {
 import clsx from "clsx";
 import { useCapChromeExtension } from "hooks/useCapChromeExtension";
 import { Chrome, Download, Plus, Upload } from "lucide-react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { CAP_CHROME_EXTENSION_URL } from "@/lib/chrome-extension";
-
-// The recorder is heavy and most visits never open it, so it loads on first
-// use. Opening the menu starts the download so the dialog is ready on select.
-const loadRecorder = () =>
-	import("../../caps/components/web-recorder-dialog/web-recorder-dialog").then(
-		(mod) => mod.WebRecorderDialog,
-	);
-const WebRecorderDialog = dynamic(loadRecorder, { ssr: false });
+import { loadWebRecorder, openWebRecorder } from "../web-recorder-host";
 
 type Props = {
 	collapsed: boolean;
@@ -41,8 +33,6 @@ export function NewCapMenu({
 }: Props) {
 	const { isChromeBrowser, isInstalled, openRecorder } =
 		useCapChromeExtension();
-	const [recorderMounted, setRecorderMounted] = useState(false);
-	const [recorderOpen, setRecorderOpen] = useState(false);
 	const openingRecorder = useRef(false);
 	const inTabBar = variant === "tabbar";
 
@@ -81,7 +71,7 @@ export function NewCapMenu({
 			<DropdownMenu
 				modal={false}
 				onOpenChange={(menuOpen) => {
-					if (menuOpen) loadRecorder().catch(() => {});
+					if (menuOpen) loadWebRecorder().catch(() => {});
 				}}
 			>
 				{inTabBar ? (
@@ -108,8 +98,7 @@ export function NewCapMenu({
 						onSelect={() => {
 							onNavigate?.();
 							openingRecorder.current = true;
-							setRecorderMounted(true);
-							setRecorderOpen(true);
+							openWebRecorder();
 						}}
 					>
 						<span className="flex justify-center items-center size-4 shrink-0">
@@ -153,16 +142,6 @@ export function NewCapMenu({
 					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
-			{/* Outside the menu content so it stays mounted after the menu closes,
-			    and stays mounted after the dialog closes so an in-progress upload
-			    keeps its status bar. */}
-			{recorderMounted && (
-				<WebRecorderDialog
-					open={recorderOpen}
-					onOpenChange={setRecorderOpen}
-					trigger={null}
-				/>
-			)}
 		</div>
 	);
 }
