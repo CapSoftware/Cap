@@ -1464,6 +1464,9 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .child(
                     div()
+                        // Presses on it never reach the preview under it.
+                        .id("screenshot-editor-notice")
+                        .occlude()
                         .w(px(360.))
                         .flex()
                         .flex_row()
@@ -1500,7 +1503,9 @@ impl ScreenshotEditorWindow {
                                 .items_center()
                                 .justify_center()
                                 .flex_shrink_0()
-                                .p(px(2.))
+                                .size(px(24.))
+                                .mt(px(-3.))
+                                .mr(px(-4.))
                                 .rounded(px(4.))
                                 .cursor_pointer()
                                 .hover(|style| style.bg(theme.gray_3))
@@ -1510,6 +1515,9 @@ impl ScreenshotEditorWindow {
                                         .size(px(14.))
                                         .text_color(theme.gray_11),
                                 )
+                                .tooltip(move |_window, cx| {
+                                    ui::Tooltip::new(&theme, tr::common::close()).view(cx)
+                                })
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     cx.stop_propagation();
                                     this.close_notice(cx);
