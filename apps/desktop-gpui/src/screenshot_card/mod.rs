@@ -5274,8 +5274,14 @@ mod editor_done_tests {
         assert!(link_behind_edit(bundle), "a person's edit still updates");
 
         // An edit from before the marker, not drawn again yet: left alone too.
-        edited
-            .save(crate::screenshot_canvas::output::edited_path(bundle))
+        // A time of its own, so it is never mistaken for the edit before it.
+        let path = crate::screenshot_canvas::output::edited_path(bundle);
+        edited.save(&path).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86_400))
             .unwrap();
         assert!(!link_behind_edit(bundle), "not before its redraw either");
     }
