@@ -43,6 +43,7 @@ import { flushSync } from "react-dom";
 import Notifications from "@/app/(org)/dashboard/_components/Notifications";
 import { openMessenger } from "@/app/Layout/messenger-events";
 import { resetUser } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { LazyUpgradeModal } from "@/components/LazyUpgradeModal";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
@@ -85,7 +86,8 @@ const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
 ];
 
 const Top = () => {
-	const { activeSpace, anyNewNotifications } = useDashboardContext();
+	const { activeSpace, anyNewNotifications, user, setUpgradeModalOpen } =
+		useDashboardContext();
 	const [toggleNotifications, setToggleNotifications] = useState(false);
 	const [hasUnread, setHasUnread] = useState(anyNewNotifications);
 	const bellRef = useRef<HTMLButtonElement>(null);
@@ -241,6 +243,17 @@ const Top = () => {
 			</div>
 			<div className="flex gap-0.5 justify-end items-center shrink-0 lg:gap-1.5">
 				{buildEnv.NEXT_PUBLIC_IS_CAP && <ReferButton />}
+				{/* Phones have no sidebar, so its Upgrade card would never show. */}
+				{buildEnv.NEXT_PUBLIC_IS_CAP && !user.isPro && (
+					<AppButton
+						variant="primary"
+						size="sm"
+						className="mr-1 md:hidden"
+						onClick={() => setUpgradeModalOpen(true)}
+					>
+						Upgrade
+					</AppButton>
+				)}
 				<div className="flex relative">
 					<button
 						type="button"
