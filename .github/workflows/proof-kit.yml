@@ -166,7 +166,7 @@ jobs:
           REPS: ${{ inputs.reps || '5' }}
           EXPECT: ${{ inputs.expect_change }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           mkdir -p "$RUNNER_TEMP/report/$ROW"
           python3 scripts/proof/kit.py auto --head "$HEAD_SHA" --base "$BASE_SHA" --only-rows "$ROW" \
             --timing-rows "$TIMING_ROWS" --no-build-request --repo . --fixtures .proof-fixtures \
@@ -227,7 +227,7 @@ jobs:
           BASE_SHA: ${{ needs.plan.outputs.base }}
           BRANCH: ${{ needs.plan.outputs.branch }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           mkdir -p "$RUNNER_TEMP/report/notes"
           python3 scripts/proof/kit.py notes --head "$HEAD_SHA" --base "$BASE_SHA" --repo . --machine meetings-reliability \
             --branch "$BRANCH" --dispatch-notes --no-build-request \
@@ -260,7 +260,7 @@ jobs:
           ROW_RESULT: ${{ needs.row.result }}
           NOTES_RESULT: ${{ needs.notes.result }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           # No row ran, so no artifact came down: an empty folder, not an error.
           mkdir -p reports
           verdict=PASS
