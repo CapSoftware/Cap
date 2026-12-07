@@ -15,6 +15,12 @@ on:
       pr:
         description: "Pull request number"
         required: true
+      head:
+        description: "Head commit (full sha) to prove instead of the pull request's current head"
+        default: ""
+      base:
+        description: "Base commit (full sha), with head"
+        default: ""
       area:
         description: "auto, export, playback, recording, render or notes"
         default: "auto"
@@ -79,11 +85,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.pr || github.event.pull_request.number }}
+          HEAD_IN: ${{ inputs.head }}
+          BASE_IN: ${{ inputs.base }}
           AREA: ${{ inputs.area || 'auto' }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           target="--pr $PR"
+          if [[ -n "${HEAD_IN}${BASE_IN}" ]]; then
+            [[ "$HEAD_IN" =~ ^[0-9a-f]{40}$ && "$BASE_IN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head and base must both be full shas"; exit 1; }
+            target="--head $HEAD_IN --base $BASE_IN"
+          fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             spec="${REF_NAME#proof-kit/}"
             if [[ "$spec" =~ ^h([0-9a-f]{40})-b([0-9a-f]{40})-?(.*)$ ]]; then

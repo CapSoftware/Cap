@@ -53,7 +53,7 @@ def pr_files(number, repo):
                           check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
     git("fetch", "--quiet", "--filter=blob:none", "origin", head, "main")
     base = git("merge-base", head, "origin/main").strip()
-    return [line for line in git("diff", "-z", "--name-only", "--no-renames", base, head).split("\0") if line]
+    return [line for line in git("diff", "-z", "--name-only", "--no-renames", base, head).split("\0") if line], head, base
 
 
 def mini_shares(plan, minis, area="auto"):
@@ -92,9 +92,9 @@ def run_on_mini(owner, rows, args):
             "T=$(git rev-parse FETCH_HEAD)",
             "W=$HOME/work/{}".format(owner),
             "git worktree add --force --detach \"$W\" \"$T\" >/dev/null 2>&1 || git -C \"$W\" checkout --quiet --detach \"$T\"",
-            "python3 \"$W/scripts/proof/kit.py\" {} --pr {} --only-rows {} --repo {} --machine mini-m4 "
+            "python3 \"$W/scripts/proof/kit.py\" {} --head {} --base {} --only-rows {} --repo {} --machine mini-m4 "
             "--have display,screen-capture --reps {} --out \"$W/report\"; echo \"exit=$?\"; cat \"$W/report/report.md\"".format(
-                shlex.quote(args.area), args.pr, shlex.quote(",".join(rows)), REMOTE_REPO, args.reps),
+                shlex.quote(args.area), args.head, args.base, shlex.quote(",".join(rows)), REMOTE_REPO, args.reps),
         ])
         result = subprocess.run(["ssh", "-o", "BatchMode=yes", host, "bash -lc " + shlex.quote(remote)],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -112,7 +112,8 @@ def start_hosted(args):
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
     marker = "fanout-" + uuid.uuid4().hex[:12]
     subprocess.run(["gh", "workflow", "run", "proof-kit.yml", "-R", GH_REPO, "--ref", args.tools_ref,
-                    "-f", "pr={}".format(args.pr), "-f", "area={}".format(args.area), "-f", "reps={}".format(args.reps),
+                    "-f", "pr={}".format(args.pr), "-f", "head={}".format(args.head), "-f", "base={}".format(args.base),
+                    "-f", "area={}".format(args.area), "-f", "reps={}".format(args.reps),
                     "-f", "marker={}".format(marker)],
                    check=True)
     log("Proof kit workflow started for #{} (hosted rows, {})".format(args.pr, marker))
@@ -156,7 +157,10 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
-    plan = impact.ImpactMap.load().plan(pr_files(args.pr, args.repo))
+    # One head and base for the plan and every machine, so a push mid-run
+    # cannot mix two heads in one verdict.
+    files, args.head, args.base = pr_files(args.pr, args.repo)
+    plan = impact.ImpactMap.load().plan(files)
     shares = mini_shares(plan, args.minis, args.area)
     log("areas {}; mini shares {}".format(plan["areas"], shares))
     if args.dry_run:
