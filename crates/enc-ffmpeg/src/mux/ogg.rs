@@ -368,9 +368,8 @@ mod tests {
             queue_tone(&mut file, 48_000, 48_000 * UNFINISHED_SECS);
             file.output.drain();
             println!("{KILLED_WRITER_READY}");
-            loop {
-                std::thread::park();
-            }
+            std::thread::sleep(KILLED_WRITER_LIMIT * 2);
+            std::process::exit(0);
         }
 
         for write_behind in [false, true] {
