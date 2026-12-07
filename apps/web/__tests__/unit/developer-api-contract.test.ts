@@ -68,7 +68,10 @@ vi.mock("@cap/env", () => ({
 		NEXTAUTH_SECRET: "unit-test-signing-secret",
 	}),
 }));
-vi.mock("@/lib/developer-key-hash", () => ({ hashKey: mocks.hashKey }));
+vi.mock("@/lib/developer-key-hash", () => ({
+	hashKey: mocks.hashKey,
+	keyHashCandidates: async (key: string) => [await mocks.hashKey(key)],
+}));
 vi.mock("@/lib/developer-video-start", () => ({
 	redriveDeveloperVideoProcessing: vi.fn(),
 }));

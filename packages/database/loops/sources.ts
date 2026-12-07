@@ -13,6 +13,7 @@ import {
 	behaviourWindow,
 	inFreeExperiment,
 } from "./experiment";
+import { type PayerCache, type PayerState, readPayerStates } from "./payer";
 import {
 	type CapUser,
 	isoDate,
@@ -25,6 +26,7 @@ import { placeholders } from "./sql";
 type RuntimeUser = CapUser & {
 	emailVerified: string | null;
 	stripeCustomerId: string | null;
+	stripeSubscriptionId: string | null;
 };
 
 type UserSignals = {
@@ -36,7 +38,7 @@ type UserSignals = {
 
 const profileUserColumns = `
 	SELECT u.id,u.email,u.name,u.lastName,u.emailVerified,u.stripeCustomerId,
-		u.stripeSubscriptionStatus,u.thirdPartyStripeSubscriptionId,u.inviteQuota,u.created_at,
+		u.stripeSubscriptionId,u.stripeSubscriptionStatus,u.thirdPartyStripeSubscriptionId,u.inviteQuota,u.created_at,
 		u.defaultOrgId,u.marketingOrigin,
 		EXISTS(SELECT 1 FROM accounts a WHERE a.userId = u.id LIMIT 1) AS hasAccount,
 		EXISTS(SELECT 1 FROM accounts a WHERE a.userId = u.id AND BINARY a.provider = 'workos' LIMIT 1) AS hasWorkosAccount,
@@ -69,6 +71,7 @@ export type LoopsProfileSource = {
 	signedUp: boolean;
 	pendingInvite: boolean;
 	stripeCustomerId: string | null;
+	payer?: PayerState;
 };
 
 async function rows<T>(database: Connection, query: string, values: string[]) {
@@ -93,7 +96,11 @@ const noActivation: Activation = {
 	lastActivationNotificationAt: null,
 };
 
-export type BehaviourReadOptions = { behaviourAfter?: Date; now?: Date };
+export type BehaviourReadOptions = {
+	behaviourAfter?: Date;
+	now?: Date;
+	payerJobs?: PayerCache[];
+};
 
 const needsTeamRead = (
 	record: Pick<RuntimeUser, "email" | "created_at">,
@@ -112,9 +119,16 @@ function profileSource(
 	licenses: License[],
 	hasTeammate: boolean | null,
 	now: Date,
+	payer?: PayerState,
 ): LoopsProfileSource {
-	const { hasAccount, hasWorkosAccount, hasInvite, hasPendingInvite, ...user } =
-		record;
+	const {
+		hasAccount,
+		hasWorkosAccount,
+		hasInvite,
+		hasPendingInvite,
+		stripeSubscriptionId: _subscription,
+		...user
+	} = record;
 	return {
 		input: {
 			source: { email: user.email },
@@ -136,7 +150,19 @@ function profileSource(
 		signedUp: Boolean(user.emailVerified || hasAccount),
 		pendingInvite: Boolean(hasPendingInvite),
 		stripeCustomerId: user.stripeCustomerId,
+		...(payer ? { payer } : {}),
 	};
+}
+
+function payerStates(
+	database: Connection,
+	records: RuntimeUser[],
+	jobs: PayerCache[] | undefined,
+	now: Date,
+) {
+	return jobs
+		? readPayerStates(database, records, jobs, now)
+		: Promise.resolve(new Map<string, PayerState>());
 }
 
 export async function readLoopsProfile(
@@ -171,13 +197,21 @@ export async function readLoopsProfile(
 		? (await rows<{ userId: string }>(cap, batchTeamQuery(1), [record.id]))
 				.length > 0
 		: null;
+	const now = new Date();
+	const payer = await payerStates(
+		cap,
+		[record],
+		behaviour.payerJobs,
+		behaviour.now ?? now,
+	);
 	return profileSource(
 		record,
 		memberships,
 		activation,
 		entitlement,
 		hasTeammate,
-		new Date(),
+		now,
+		payer.get(idKey(record.id)),
 	);
 }
 
@@ -222,7 +256,8 @@ export async function readLoopsProfiles(
 		)
 		.map((record) => record.id);
 	const emails = records.map((record) => record.email);
-	const [memberships, recentActivation, legacyActivation, entitlements] =
+	const now = new Date();
+	const [memberships, recentActivation, legacyActivation, entitlements, payer] =
 		await Promise.all([
 			rows<Membership>(cap, batchMembershipQuery(ids.length), ids),
 			recent.length
@@ -244,6 +279,7 @@ export async function readLoopsProfiles(
 				batchLicenseQuery(emails.length),
 				[...emails, ...emails, ...emails, ...emails],
 			),
+			payerStates(cap, records, behaviour.payerJobs, behaviour.now ?? now),
 		]);
 	const membershipsByUser = groupBy(memberships, (row) => idKey(row.userId));
 	const activationByUser = new Map(
@@ -275,7 +311,6 @@ export async function readLoopsProfiles(
 	const recordsById = new Map(
 		records.map((record) => [idKey(record.id), record]),
 	);
-	const now = new Date();
 	for (const userId of userIds) {
 		const record = recordsById.get(idKey(userId));
 		if (!record) continue;
@@ -292,6 +327,7 @@ export async function readLoopsProfiles(
 					? withTeammates.has(idKey(record.id))
 					: null,
 				now,
+				payer.get(idKey(record.id)),
 			),
 		);
 	}
