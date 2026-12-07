@@ -328,17 +328,6 @@ def await_keys(keys, target, wait_min):
         time.sleep(60)
 
 
-def wait_for(name, wait_min):
-    deadline = time.time() + wait_min * 60
-    while time.time() < deadline:
-        time.sleep(60)
-        artifact = find_artifact(name)
-        if artifact:
-            return artifact
-        log("waiting for {} ({} min left)".format(name, int((deadline - time.time()) / 60)))
-    return None
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("rev", nargs="?")
@@ -385,7 +374,9 @@ def main(argv=None):
             # By key, too: a labeled pull request builds its merge base, and a
             # prebuilt/auto request builds a commit, under another run's sha.
             if requested or build_running(sha) or build_in_flight([key], target):
-                artifact = wait_for(name, args.wait_min)
+                # Gives up once nothing is building this key, not at the deadline.
+                if await_keys([key], target, args.wait_min) == 0:
+                    artifact = find_artifact(name)
             else:
                 log("no build of {} is running for {}".format(name, sha[:10]))
         if artifact is None:

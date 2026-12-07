@@ -2,7 +2,7 @@
 """List the proof rows a change must run, from scripts/proof/impact-map.json.
 
     impact.py --pr N                 a pull request's files (gh)
-    impact.py --base REF --head REF  files changed between two commits (git, three-dot)
+    impact.py --base REF --head REF  files that differ between two commits (git)
     impact.py --files FILE           one path per line ('-' for stdin)
     [--json]                         machine-readable output for kit.py
 
