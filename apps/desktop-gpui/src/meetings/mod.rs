@@ -2630,7 +2630,7 @@ impl Meetings {
 
     /// The closed lid moves the note off `built_in` to `name`, as the watch
     /// moves it (unless a screen recording holds the feed), and on if `name`
-    /// does not open. `tried`: the inputs moved to before.
+    /// does not open. `tried`: the inputs moved to before. Whether it moved.
     fn lid_move_to(
         &mut self,
         doc_id: &str,
@@ -2638,17 +2638,17 @@ impl Meetings {
         built_in: String,
         tried: Vec<String>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let feeds = crate::feeds::Feeds::global(cx).read(cx);
         let attached = feeds.mic_actor().map(|actor| actor.id());
         let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
             == crate::session::Phase::Idle;
         let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
-            return;
+            return false;
         };
         if !screen_idle || recording.mic_actor.is_none() || recording.mic_actor != attached {
             Self::end_lid_trial(recording);
-            return;
+            return false;
         }
         recording.mic_own = Some(name.clone());
         let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
@@ -2659,6 +2659,7 @@ impl Meetings {
         self.point_feed_at(&name, cx);
         self.start_lid_trial(doc_id, &name, built_in.clone(), tried.clone(), cx);
         self.watch_lid_open(doc_id, name, built_in, tried, cx);
+        true
     }
 
     /// `name`, which the closed lid chose, is opening: if it does not open,
@@ -2710,8 +2711,24 @@ impl Meetings {
         mut tried: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        use futures_util::FutureExt as _;
         if !self.lid_move_stands(doc_id, to, cx) {
             return;
+        }
+        // The open that failed may have been replaced by a newer one of the
+        // same input (its format was changed): that one decides.
+        let newer = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+            .map(|ready| ready.now_or_never());
+        match newer {
+            Some(None) => {
+                self.watch_lid_open(doc_id, to.to_string(), built_in, tried, cx);
+                return;
+            }
+            Some(Some(Ok(_))) => return,
+            _ => {}
         }
         tracing::warn!(to, "the input the closed lid chose did not open");
         if !tried.iter().any(|name| name == to) {
@@ -2737,9 +2754,15 @@ impl Meetings {
                 if !this.lid_move_stands(&doc_id, &to, cx) {
                     return;
                 }
-                match next {
-                    Some(next) => this.lid_move_to(&doc_id, next, built_in, tried, cx),
-                    None => this.lid_move_failed(&doc_id, &to, built_in, cx),
+                if input_kind::lid() == Some(false) {
+                    this.lid_back_to_built_in(&built_in, cx);
+                    return;
+                }
+                let moved = next.is_some_and(|next| {
+                    this.lid_move_to(&doc_id, next, built_in.clone(), tried, cx)
+                });
+                if !moved {
+                    this.lid_move_failed(&doc_id, &to, built_in, cx);
                 }
             })
             .ok();
@@ -2921,7 +2944,9 @@ impl Meetings {
                 }
                 tracing::info!(?next, "the closed lid moves the note on");
                 match next {
-                    Some(next) => this.lid_move_to(&doc_id, next, built_in, tried, cx),
+                    Some(next) => {
+                        this.lid_move_to(&doc_id, next, built_in, tried, cx);
+                    }
                     None => {
                         tracing::info!(%on, "no other input for the closed lid: the note stays");
                         recording.lid_trial = None;
@@ -3124,9 +3149,9 @@ impl Meetings {
         self.mark_active(cx);
     }
 
-    /// The lid-closed move to `to` did not open, so the feed kept the built-in
-    /// microphone: it is named again, so its silence is judged, and the lid
-    /// line says why. A pick made since stands.
+    /// The closed lid's move to `to` did not open and no other input is left,
+    /// so the note is on the built-in microphone: it is named again, so its
+    /// silence is judged, and the lid line says why. A pick made since stands.
     fn lid_move_failed(
         &mut self,
         doc_id: &str,
