@@ -48,6 +48,46 @@ pub struct DeviceNativeMuxer<M = AVFoundationCameraMuxer> {
     inner: M,
     stop_mark: crate::feeds::device::StopMark,
     last: Option<LastPicture>,
+    size: Option<(usize, usize)>,
+    resizer: Option<cap_enc_avfoundation::FrameResizer>,
+    unscaled_drops: u64,
+}
+
+impl<M> DeviceNativeMuxer<M> {
+    fn fit(&mut self, frame: DeviceNativeFrame) -> Option<DeviceNativeFrame> {
+        match self.size {
+            Some(size) => fit_picture(&mut self.resizer, size, frame),
+            None => Some(frame),
+        }
+    }
+}
+
+/// A rotated device sends pictures of another shape; they are letterboxed
+/// into the segment's size, as the camera writer does, instead of reaching a
+/// writer that would crop them. None when a picture can't be scaled.
+fn fit_picture(
+    resizer: &mut Option<cap_enc_avfoundation::FrameResizer>,
+    (width, height): (usize, usize),
+    frame: DeviceNativeFrame,
+) -> Option<DeviceNativeFrame> {
+    let Some(image) = frame.0.sample_buf.image_buf() else {
+        return Some(frame);
+    };
+    if image.width() == width && image.height() == height {
+        return Some(frame);
+    }
+    let format = image.pixel_format();
+    if resizer
+        .as_ref()
+        .is_none_or(|resizer| resizer.format != format)
+    {
+        *resizer = cap_enc_avfoundation::FrameResizer::new(width, height, format);
+    }
+    let scaled = resizer.as_ref()?.scale(&frame.0.sample_buf)?;
+    Some(DeviceNativeFrame(NativeCameraFrame {
+        sample_buf: scaled,
+        timestamp: frame.0.timestamp,
+    }))
 }
 
 const HELD_PICTURE_MIN_GAP: Duration = Duration::from_millis(50);
@@ -67,6 +107,7 @@ where
         pause_flag: Arc<AtomicBool>,
         tasks: &mut TaskPool,
     ) -> anyhow::Result<Self> {
+        let size = video_config.map(|info| (info.width as usize, info.height as usize));
         let inner = M::setup(
             config.encoder,
             output_path,
@@ -80,6 +121,9 @@ where
             inner,
             stop_mark: config.stop_mark,
             last: None,
+            size,
+            resizer: None,
+            unscaled_drops: 0,
         })
     }
 
@@ -117,6 +161,16 @@ where
         frame: Self::VideoFrame,
         timestamp: Duration,
     ) -> anyhow::Result<()> {
+        let Some(frame) = self.fit(frame) else {
+            self.unscaled_drops += 1;
+            if self.unscaled_drops == 1 || self.unscaled_drops.is_multiple_of(100) {
+                tracing::warn!(
+                    dropped = self.unscaled_drops,
+                    "Device pictures of a new size could not be scaled to the recording"
+                );
+            }
+            return Ok(());
+        };
         let repeat = self.last.as_ref().is_some_and(|last| {
             let now = cap_timestamp::Timestamps::now();
             (last.frame.timestamp().signed_duration_since_secs(now)
@@ -148,5 +202,53 @@ where
 {
     fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
         self.inner.send_audio_frame(frame, timestamp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cidre::{cm, cv};
+
+    fn picture(width: usize, height: usize) -> DeviceNativeFrame {
+        let buf = cv::PixelBuf::new(width, height, cv::PixelFormat::_420V, None).unwrap();
+        let desc = cm::VideoFormatDesc::with_image_buf(&buf).unwrap();
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::new(1, 60),
+            pts: cm::Time::new(7, 60),
+            dts: cm::Time::invalid(),
+        };
+        let sample_buf =
+            cm::SampleBuf::with_image_buf(&buf, true, None, std::ptr::null(), &desc, &timing)
+                .unwrap();
+        DeviceNativeFrame(NativeCameraFrame {
+            sample_buf,
+            timestamp: Timestamp::MachAbsoluteTime(cap_timestamp::MachAbsoluteTimestamp::new(7)),
+        })
+    }
+
+    fn size_of(frame: &DeviceNativeFrame) -> (usize, usize) {
+        let image = frame.0.sample_buf.image_buf().unwrap();
+        (image.width(), image.height())
+    }
+
+    #[test]
+    fn a_rotated_picture_is_fitted_to_the_recording() {
+        let mut resizer = None;
+        let fitted = fit_picture(&mut resizer, (590, 1278), picture(1278, 590)).unwrap();
+        assert_eq!(size_of(&fitted), (590, 1278));
+        let pts = fitted.0.sample_buf.pts();
+        assert_eq!((pts.value, pts.scale), (7, 60));
+    }
+
+    #[test]
+    fn a_picture_of_the_recording_size_is_passed_through() {
+        let mut resizer = None;
+        let frame = picture(590, 1278);
+        let before = frame.0.sample_buf.image_buf().unwrap() as *const cv::ImageBuf;
+        let fitted = fit_picture(&mut resizer, (590, 1278), frame).unwrap();
+        let after = fitted.0.sample_buf.image_buf().unwrap() as *const cv::ImageBuf;
+        assert_eq!(before, after);
+        assert!(resizer.is_none());
     }
 }

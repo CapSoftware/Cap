@@ -4634,10 +4634,10 @@ impl MP4Encoder {
 /// Scales frames whose size no longer matches the writer's into buffers of
 /// the writer's size and the source's pixel format, letterboxed when the
 /// aspect ratio changed too.
-struct FrameResizer {
+pub struct FrameResizer {
     session: arc::R<vt::PixelTransferSession>,
     pool: arc::R<cv::PixelBufPool>,
-    format: cv::PixelFormat,
+    pub format: cv::PixelFormat,
 }
 
 // Owned by one encoder and only used through `&mut MP4Encoder`, so never from
@@ -4646,7 +4646,7 @@ struct FrameResizer {
 unsafe impl Send for FrameResizer {}
 
 impl FrameResizer {
-    fn new(width: usize, height: usize, format: cv::PixelFormat) -> Option<Self> {
+    pub fn new(width: usize, height: usize, format: cv::PixelFormat) -> Option<Self> {
         let mut session = vt::PixelTransferSession::new().ok()?;
         session.set_scaling_letter_box().ok()?;
         session.set_realtime(true).ok()?;
@@ -4681,7 +4681,7 @@ impl FrameResizer {
         })
     }
 
-    fn scale(&self, frame: &cm::SampleBuf) -> Option<arc::R<cm::SampleBuf>> {
+    pub fn scale(&self, frame: &cm::SampleBuf) -> Option<arc::R<cm::SampleBuf>> {
         let source = frame.image_buf()?;
         let scaled = self.pool.pixel_buf().ok()?;
         self.session.transfer(source, &scaled).ok()?;
