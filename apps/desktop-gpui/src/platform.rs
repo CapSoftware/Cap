@@ -1632,9 +1632,8 @@ mod mac {
         ns_window(window).map(NativeWindow)
     }
 
-    /// Re-assert the buttonless style mask the main window was created with:
-    /// `NSTitledWindowMask | NSFullSizeContentViewWindowMask` (gpui's
-    /// `titlebar: None`). During the recording flow -- after the hidden main
+    /// Re-assert the buttonless style mask the main window was created with,
+    /// [`BORDERLESS_STYLE_MASK`]. During the recording flow -- after the hidden main
     /// window's `orderOut:` and the in-process ScreenCaptureKit start -- macOS
     /// 26 adds `NSMiniaturizableWindowMask` to the hidden window on its own
     /// (no app or gpui code writes the mask), which materializes all three
@@ -1654,9 +1653,11 @@ mod mac {
         }
     }
 
-    /// `NSTitledWindowMask | NSFullSizeContentViewWindowMask`: what gpui's
-    /// `titlebar: None` creates the main window with.
-    const BORDERLESS_STYLE_MASK: usize = (1 << 0) | (1 << 15);
+    /// `NSTitledWindowMask | NSWindowStyleMaskNonactivatingPanel |
+    /// NSFullSizeContentViewWindowMask`: what gpui's `titlebar: None` and
+    /// `WindowKind::PopUp` create the main window with. Dropping the
+    /// non-activating bit takes the window off other apps' fullscreen Spaces.
+    const BORDERLESS_STYLE_MASK: usize = (1 << 0) | (1 << 7) | (1 << 15);
 
     static STYLE_MASK_LOCK_KEY: u8 = 0;
     static SET_STYLE_MASK_SUPER: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
