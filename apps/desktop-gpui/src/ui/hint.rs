@@ -446,8 +446,16 @@ impl Hints {
         } else {
             label.shadow(shadow).into_any_element()
         };
+        // A hint asked for above (its control is at the foot of the screen)
+        // rises from the pointer instead of dropping under it.
+        let (anchor, y) = if hint.side == Some(Side::Above) {
+            (gpui::Anchor::BottomLeft, at.y - px(6.))
+        } else {
+            (gpui::Anchor::TopLeft, at.y + px(18.))
+        };
         gpui::anchored()
-            .position(point(at.x - px(3.), at.y + px(18.)))
+            .anchor(anchor)
+            .position(point(at.x - px(3.), y))
             .snap_to_window_with_margin(px(MARGIN))
             .child(label)
             .into_any_element()

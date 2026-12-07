@@ -422,9 +422,14 @@ pub fn help_top(work: AreaRect, height: f32, foot: f32, bar: Option<AreaRect>) -
         width: work.width,
         height,
     };
-    [work.y + work.height - foot - height, work.y + foot]
-        .into_iter()
-        .find(|y| bar.is_none_or(|bar| !overlaps(line(*y), bar, 0.)))
+    // The top slot keeps to the bar's own top line: on Linux the work area
+    // can include a top panel.
+    [
+        work.y + work.height - foot - height,
+        (work.y + foot).max(BAR_TOP),
+    ]
+    .into_iter()
+    .find(|y| bar.is_none_or(|bar| !overlaps(line(*y), bar, 0.)))
 }
 
 pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
@@ -1607,6 +1612,9 @@ mod tests {
         );
         let low = rect(200., foot - 10., BAR.0, BAR.1);
         assert_eq!(help_top(WORK, 30., 24., Some(low)), Some(25. + 24.));
+        let panel_unknown = rect(0., 0., 1920., 1080.);
+        let low = rect(400., 1000., BAR.0, BAR.1);
+        assert_eq!(help_top(panel_unknown, 30., 24., Some(low)), Some(BAR_TOP));
         let everywhere = rect(0., 0., 1440., 900.);
         assert_eq!(help_top(WORK, 30., 24., Some(everywhere)), None);
     }
