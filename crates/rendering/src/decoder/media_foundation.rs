@@ -187,30 +187,25 @@ impl MFDecoder {
                 30
             };
             let mut requests = FrameRequests::new(readahead_frames);
-            let answer =
-                |sender: oneshot::Sender<DecodedFrame>,
-                 frame: Option<(cap_video_decode::NV12Data, f64)>| {
-                    let _ = sender.send(frame.map_or_else(
-                        || {
-                            DecodedFrame::new(
-                                vec![0u8; (video_width * video_height * 4) as usize],
-                                video_width,
-                                video_height,
-                            )
-                        },
-                        |(data, presentation_secs)| {
-                            DecodedFrame::new_nv12_with_arc(
-                                data.data,
-                                video_width,
-                                video_height,
-                                data.y_stride,
-                                data.uv_stride,
-                            )
-                            .with_matrix(matrix)
-                            .with_presentation_secs(presentation_secs)
-                        },
-                    ));
-                };
+            let answer = |reply: Reply, sample: Option<(cap_video_decode::NV12Data, f64)>| {
+                send_answer(
+                    name,
+                    reply,
+                    sample.map(|(data, presentation_secs)| {
+                        DecodedFrame::new_nv12_with_arc(
+                            data.data,
+                            video_width,
+                            video_height,
+                            data.y_stride,
+                            data.uv_stride,
+                        )
+                        .with_matrix(matrix)
+                        .with_presentation_secs(presentation_secs)
+                    }),
+                    video_width,
+                    video_height,
+                );
+            };
 
             loop {
                 loop {
@@ -226,14 +221,19 @@ impl MFDecoder {
                     let Some(message) = message else {
                         return;
                     };
-                    let VideoDecoderMessage::GetFrame(time, _, sender) = message;
+                    let VideoDecoderMessage::GetFrame(time, request, sender) = message;
                     if sender.is_closed() {
                         continue;
                     }
 
                     let frame = super::request_frame(time, fps);
-                    match requests.request(frame, sender) {
-                        Some((sender, cached)) => answer(sender, cached),
+                    let reply = Reply {
+                        frame,
+                        export: request.exact.is_some(),
+                        sender,
+                    };
+                    match requests.request(frame, reply) {
+                        Some((reply, cached)) => answer(reply, cached),
                         None => {
                             health.record_request();
                             if health.should_warn_unhealthy() {
@@ -247,7 +247,9 @@ impl MFDecoder {
                         }
                     }
                 }
-                requests.waiting.retain(|(_, sender)| !sender.is_closed());
+                requests
+                    .waiting
+                    .retain(|(_, reply)| !reply.sender.is_closed());
 
                 let answers = match requests.next_step() {
                     Step::Wait => Vec::new(),
@@ -292,13 +294,40 @@ impl MFDecoder {
                         }
                     }
                 };
-                for (sender, cached) in answers {
-                    answer(sender, cached);
+                for (reply, cached) in answers {
+                    answer(reply, cached);
                 }
             }
         });
 
         Ok(())
+    }
+}
+
+/// A request waiting for its frame.
+struct Reply {
+    frame: u32,
+    /// Sent by an export, which takes no blank frame in place of a missing one.
+    export: bool,
+    sender: oneshot::Sender<DecodedFrame>,
+}
+
+/// Sends `frame` to the request. With no sample to show, playback and
+/// previews get a blank frame and an export request is left unanswered (see
+/// [`super::stand_in_frame`]).
+fn send_answer(name: &str, reply: Reply, frame: Option<DecodedFrame>, width: u32, height: u32) {
+    let frame = frame.or_else(|| {
+        super::stand_in_frame(
+            "MediaFoundation",
+            name,
+            reply.frame,
+            reply.export,
+            width,
+            height,
+        )
+    });
+    if let Some(frame) = frame {
+        let _ = reply.sender.send(frame);
     }
 }
 
@@ -508,6 +537,54 @@ mod tests {
 
         requests.seeked(10);
         assert_eq!(requests.take_retired(), [3]);
+    }
+
+    fn reply(export: bool) -> (Reply, oneshot::Receiver<DecodedFrame>) {
+        let (sender, receiver) = oneshot::channel();
+        (
+            Reply {
+                frame: 5,
+                export,
+                sender,
+            },
+            receiver,
+        )
+    }
+
+    // A seek that reads nothing leaves no sample to answer with.
+    #[test]
+    fn an_export_request_with_no_sample_is_left_unanswered() {
+        let mut requests = FrameRequests::<usize, Reply>::new(0);
+        let (export, mut export_answer) = reply(true);
+        let (preview, mut preview_answer) = reply(false);
+        assert!(requests.request(5, export).is_none());
+        assert!(requests.request(5, preview).is_none());
+        requests.seeked(5);
+        for (reply, sample) in requests.stopped() {
+            assert_eq!(sample, None);
+            send_answer("display", reply, None, 4, 2);
+        }
+
+        assert!(matches!(
+            export_answer.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        let blank = preview_answer
+            .try_recv()
+            .expect("playback and previews keep the blank frame");
+        assert_eq!((blank.width(), blank.height()), (4, 2));
+        assert_eq!(blank.data().len(), 32);
+        assert!(blank.data().iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn a_decoded_sample_answers_exports_and_previews_alike() {
+        for export in [true, false] {
+            let (request, mut answer) = reply(export);
+            let sample = DecodedFrame::new(vec![7; 32], 4, 2);
+            send_answer("display", request, Some(sample), 4, 2);
+            assert_eq!(answer.try_recv().expect("frame").data()[0], 7);
+        }
     }
 
     // Samples are their index in `frames`, which holds the frame each one rounds to.
