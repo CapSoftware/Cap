@@ -40,6 +40,7 @@ mod editor_export;
 mod editor_hover_bench;
 mod editor_latency;
 mod editor_latency_bench;
+mod editor_mask_tracking;
 #[cfg(any(target_os = "linux", windows))]
 #[cfg_attr(windows, allow(dead_code))]
 mod editor_modal;
