@@ -25,6 +25,16 @@ FLOOR_PCT = 1.0
 # re-measure and never fails a proof on its own. On hosted VMs that is CPU
 # and memory; the minis measure them.
 NOISY_PCT = 10.0
+# Resource use on shared hosted runners drifts across hours and runners by
+# more than one run's envelope (main measured against main moved CPU 10-60%
+# and memory 25% on 12-07), so there it is reported, never gated. A worker
+# mini gates it.
+REPORT_ONLY_HOSTED = ("cpu_s", "cpu_s_per_s", "rss_mb_median", "peak_rss_mb", "drain_ms")
+HOSTED_MACHINES = ("blacksmith", "meetings-reliability")
+
+
+def report_only(name, machine):
+    return name in REPORT_ONLY_HOSTED and str(machine or "").startswith(HOSTED_MACHINES)
 
 
 def precise(summary):
