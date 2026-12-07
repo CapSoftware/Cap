@@ -262,14 +262,20 @@ pub fn set_visible(visible: bool, cx: &mut App) {
     }
     let tray = cx.global_mut::<Tray>();
     if !visible {
-        tray.icon = None;
+        if tray.icon.take().is_some() {
+            tracing::info!("tray icon removed");
+        }
         return;
     }
     if tray.icon.is_some() {
         return;
     }
     match build_icon(tray) {
-        Ok(icon) => tray.icon = Some(icon),
+        Ok(icon) => {
+            tray.icon = Some(icon);
+            let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+            tracing::info!(?state, "tray icon created");
+        }
         Err(error) => tracing::error!("failed to create the Windows tray: {error:#}"),
     }
 }
@@ -296,11 +302,11 @@ pub fn set_notes_recording(on: bool, cx: &mut App) {
 }
 
 fn apply_icon(tray: &Tray) {
-    let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
-    tracing::info!(?state, "tray icon set");
     let Some(tray_icon) = &tray.icon else {
         return;
     };
+    let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+    tracing::info!(?state, "tray icon set");
     match decode_tray_icon(icon_png(state)) {
         Ok(icon) => {
             if let Err(error) = tray_icon.set_icon(Some(icon)) {
