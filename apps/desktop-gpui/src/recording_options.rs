@@ -20,9 +20,9 @@ use crate::{i18n::tr, store, theme::Theme, ui};
 /// Where a cog was last painted, so the popover opens against it.
 pub type CogBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-const POPOVER_WIDTH: f32 = 288.;
+const POPOVER_WIDTH: f32 = 312.;
 /// Room the popover needs above its cog before it opens upward.
-const POPOVER_ROOM: f32 = 236.;
+const POPOVER_ROOM: f32 = 264.;
 const ROW_HEIGHT: f32 = 36.;
 
 /// The countdown choices, the same four the Settings select offers.
@@ -177,18 +177,22 @@ pub fn switch_and_cog(
                         |_, _, _, _| {},
                     )
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .size_full(),
                 ),
         )
 }
 
-/// The popover, placed against `cog`: above it when there is room, below it
-/// otherwise.
+/// The popover, placed against `cog`: below it when `below` asks for that,
+/// otherwise above it when there is room.
+#[allow(clippy::too_many_arguments)]
 pub fn popover(
     theme: &Theme,
     id: &'static str,
     options: Options,
     cog: &CogBounds,
+    below: bool,
     on_change: impl Fn(&Change, &mut Window, &mut App) + 'static,
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
@@ -196,7 +200,7 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let upward = f32::from(anchor.top()) >= POPOVER_ROOM;
+    let upward = !below && f32::from(anchor.top()) >= POPOVER_ROOM;
     let (corner, at) = if upward {
         (
             Anchor::BottomRight,
@@ -252,18 +256,17 @@ pub fn popover(
 
     let countdown = {
         let on_change = on_change.clone();
+        // The four choices take the full width under their label, so the
+        // longer locales still fit.
         div()
-            .h(px(ROW_HEIGHT))
             .px(px(10.))
+            .pt(px(8.))
+            .pb(px(6.))
             .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
+            .flex_col()
+            .gap(px(6.))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .truncate()
                     .text_size(px(13.))
                     .text_color(theme.gray(12))
@@ -280,7 +283,8 @@ pub fn popover(
                         })
                         .collect(),
                 )
-                .item_padding(px(8.), px(0.))
+                .item_padding(px(6.), px(0.))
+                .fill()
                 .tab_stops()
                 .on_select(move |index, window, cx| {
                     if let Some((seconds, _)) = COUNTDOWNS.get(*index) {
