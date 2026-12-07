@@ -55,13 +55,13 @@ fn lost_project(bundle: &Path) -> bool {
     })
 }
 
-/// The project did not read, or was read again after it was lost while the
-/// edit from before is still held back: what it held is not on screen.
+/// The project did not read, or was read again after it was lost and no edit
+/// has been saved since: what it held is not on screen.
 pub fn project_lost(bundle: &Path, loaded: &std::io::Result<ProjectConfiguration>) -> bool {
     loaded
         .as_ref()
         .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-        || (lost_project(bundle) && is_stale(bundle))
+        || (lost_project(bundle) && !marked(&super::output::edited_path(bundle)))
 }
 
 /// The edit's and the project's modification times.
@@ -519,5 +519,14 @@ mod tests {
 
         let missing = tempfile::tempdir().unwrap();
         assert!(!project_lost(missing.path(), &load(missing.path())));
+
+        // No edit at all: the project's redactions were the only ones.
+        let unedited = tempfile::tempdir().unwrap();
+        std::fs::write(unedited.path().join("project-config.json"), b"{ not json").unwrap();
+        assert!(project_lost(unedited.path(), &load(unedited.path())));
+        crate::screenshot_output::capture_config()
+            .write(unedited.path())
+            .unwrap();
+        assert!(project_lost(unedited.path(), &load(unedited.path())));
     }
 }
