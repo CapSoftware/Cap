@@ -13,6 +13,7 @@ import {
 	ssoIntentCookie,
 } from "@cap/database/auth/sso-state";
 import { organizations } from "@cap/database/schema";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { hasSsoAccess } from "@cap/utils";
 import { Organisation } from "@cap/web-domain";
@@ -139,7 +140,7 @@ export async function getOrganizationSSOData(
 					env.WEB_URL,
 				),
 			},
-			env.NEXTAUTH_SECRET,
+			serverSecrets("sso-login-intent").sign,
 		),
 		cookie.options,
 	);

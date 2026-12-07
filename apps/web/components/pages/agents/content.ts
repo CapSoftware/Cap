@@ -1,5 +1,3 @@
-import type { ModeKey } from "@/components/pages/HomeTwo/theme";
-
 export const agentsSeo = {
 	path: "/agents",
 	url: "https://cap.so/agents",
@@ -25,23 +23,14 @@ export const agentsSeo = {
 	],
 } as const;
 
-export const POINTER_URL = "https://cap.so/agents";
-
 export const ANCHORS = {
 	setup: "setup",
 	harnesses: "harnesses",
+	examples: "examples",
 } as const;
 
 export const POINTER_PROMPT =
-	"Read https://cap.so/agents and follow it to set up Cap for me, then ask what I want to record or review.";
-
-export const HARNESS_NAMES = [
-	"Claude Code",
-	"Codex",
-	"Cursor",
-	"OpenCode",
-	"Any MCP client",
-] as const;
+	"Read https://cap.so/agents and set up Cap for me.";
 
 export const INSTALLERS = {
 	unix: "curl -fsSL https://cap.so/install-cli.sh | sh",
@@ -50,307 +39,167 @@ export const INSTALLERS = {
 
 export type HarnessKey = "claude" | "codex" | "cursor" | "opencode" | "mcp";
 
-export type HarnessSnippet = {
-	label: string;
-	lines: readonly string[];
-	prompt: boolean;
-};
-
 export type Harness = {
 	key: HarnessKey;
 	label: string;
-	tagline: string;
-	snippets: readonly HarnessSnippet[];
-	installs: readonly { label: string; value: string }[];
+	command?: string;
+	config?: { file: string; lines: readonly string[] };
+	changes: readonly { label: string; value: string }[];
 	after: string;
 };
+
+const installCommand = (target: string) =>
+	`cap agents install --target ${target} --component all --yes --json`;
 
 export const harnesses: readonly Harness[] = [
 	{
 		key: "claude",
 		label: "Claude Code",
-		tagline:
-			"One command installs the Cap skill and registers the local MCP server. The dry run shows every path it will touch first.",
-		snippets: [
-			{
-				label: "Preview the changes",
-				lines: [
-					"cap agents install --target claude --component all --dry-run --json",
-				],
-				prompt: true,
-			},
-			{
-				label: "Apply them",
-				lines: [
-					"cap agents install --target claude --component all --yes --json",
-				],
-				prompt: true,
-			},
-		],
-		installs: [
+		command: installCommand("claude"),
+		changes: [
 			{ label: "Skill", value: "~/.claude/skills/cap/SKILL.md" },
 			{ label: "MCP server", value: "~/.claude.json" },
 		],
 		after:
-			"Restart Claude Code so it loads the skill and the cap mcp serve entry.",
+			"Restart Claude Code to load it. Swap `--yes` for `--dry-run` to see every file it would touch first.",
 	},
 	{
 		key: "codex",
 		label: "Codex",
-		tagline:
-			"The same installer writes the Cap skill and MCP entry into your Codex home, and leaves the rest of your config alone.",
-		snippets: [
-			{
-				label: "Preview the changes",
-				lines: [
-					"cap agents install --target codex --component all --dry-run --json",
-				],
-				prompt: true,
-			},
-			{
-				label: "Apply them",
-				lines: [
-					"cap agents install --target codex --component all --yes --json",
-				],
-				prompt: true,
-			},
-		],
-		installs: [
+		command: installCommand("codex"),
+		changes: [
 			{ label: "Skill", value: "~/.codex/skills/cap/SKILL.md" },
 			{ label: "MCP server", value: "~/.codex/config.toml" },
 		],
 		after:
-			"Restart Codex so it reloads the integration. CODEX_HOME is respected if you have moved it.",
+			"Restart Codex to load it. `CODEX_HOME` is respected, and `--dry-run` previews every change first.",
 	},
 	{
 		key: "cursor",
 		label: "Cursor",
-		tagline:
-			"Cursor gets the Cap skill for routing plus a local MCP entry, so its agent reaches for Cap before the browser.",
-		snippets: [
-			{
-				label: "Preview the changes",
-				lines: [
-					"cap agents install --target cursor --component all --dry-run --json",
-				],
-				prompt: true,
-			},
-			{
-				label: "Apply them",
-				lines: [
-					"cap agents install --target cursor --component all --yes --json",
-				],
-				prompt: true,
-			},
-		],
-		installs: [
+		command: installCommand("cursor"),
+		changes: [
 			{ label: "Skill", value: "~/.cursor/skills/cap/SKILL.md" },
 			{ label: "MCP server", value: "~/.cursor/mcp.json" },
 		],
-		after: "Restart Cursor after applying it.",
+		after:
+			"Restart Cursor to load it. Swap `--yes` for `--dry-run` to see every file it would touch first.",
 	},
 	{
 		key: "opencode",
 		label: "OpenCode",
-		tagline:
-			"OpenCode can drive Cap through its shell tools straight away. Merge one entry into opencode.json to add the MCP tools too.",
-		snippets: [
-			{
-				label: "Merge into opencode.json",
-				lines: [
-					"{",
-					'  "$schema": "https://opencode.ai/config.json",',
-					'  "mcp": {',
-					'    "cap": {',
-					'      "type": "local",',
-					'      "command": ["cap", "mcp", "serve"],',
-					'      "enabled": true',
-					"    }",
-					"  }",
-					"}",
-				],
-				prompt: false,
-			},
-			{
-				label: "Check the server",
-				lines: ["opencode mcp list"],
-				prompt: true,
-			},
-		],
-		installs: [
-			{ label: "MCP server", value: "opencode.json" },
-			{ label: "Skill", value: "Paste the prompt; it calls cap guide --json" },
-		],
+		config: {
+			file: "opencode.json",
+			lines: [
+				"{",
+				'  "$schema": "https://opencode.ai/config.json",',
+				'  "mcp": {',
+				'    "cap": {',
+				'      "type": "local",',
+				'      "command": ["cap", "mcp", "serve"],',
+				'      "enabled": true',
+				"    }",
+				"  }",
+				"}",
+			],
+		},
+		changes: [{ label: "MCP server", value: "opencode.json" }],
 		after:
-			"Do not replace unrelated OpenCode settings. Restart OpenCode after merging the entry.",
+			"Merge the entry without touching your other settings, restart OpenCode, then check it with `opencode mcp list`.",
 	},
 	{
 		key: "mcp",
 		label: "Any MCP client",
-		tagline:
-			"Anything that speaks MCP over local stdio can load Cap's tools, and anything that can run a shell gets a screen recorder with no integration at all.",
-		snippets: [
-			{
-				label: "Local stdio server",
-				lines: ['{ "command": "cap", "args": ["mcp", "serve"] }'],
-				prompt: false,
-			},
-			{
-				label: "Or skip MCP and use the CLI",
-				lines: ["cap guide --json"],
-				prompt: true,
-			},
-		],
-		installs: [
-			{ label: "Transport", value: "stdio, stdout reserved for MCP" },
-			{ label: "Tools", value: "82 read and confirmed-write tools" },
-		],
+		config: {
+			file: "your MCP config",
+			lines: ['{ "command": "cap", "args": ["mcp", "serve"] }'],
+		},
+		changes: [{ label: "Transport", value: "Local stdio" }],
 		after:
-			"Keep cap mcp serve on stdio. Capture, uploads, passwords, and credentials stay in the CLI on purpose.",
+			"No MCP? Anything that can run a shell can use the CLI directly. `cap guide --json` lists every command.",
 	},
 ];
 
 export const VERIFY_LINES = [
-	"cap version --json",
 	"cap auth status --json",
 	"cap caps list --limit 1 --json",
 ] as const;
 
 export const setupSteps = [
 	{
-		name: "Copy the prompt into your agent",
-		text: "Paste the Cap setup prompt into Claude Code, Codex, Cursor, OpenCode, or any agent that can run shell commands. Or send it this page and let it read the prompt itself.",
+		name: "Copy the prompt",
+		text: "One prompt holds everything your agent needs to set Cap up.",
 	},
 	{
-		name: "Let the agent set Cap up",
-		text: "It installs the Cap CLI, adds the Cap skill and a local MCP server for the agent you are using, then opens a browser tab for a one-time sign in with the least privilege it needs.",
+		name: "Paste it into your agent",
+		text: "Claude Code, Codex, Cursor, OpenCode, or anything that can run a shell. It installs the CLI, connects itself and signs you in.",
 	},
 	{
-		name: "Ask for what you want",
-		text: "Record a repro, summarize a Cap, search your library, post a comment, move a video, or run a Loom import. The agent reads first and asks before anything records, uploads, or costs money.",
+		name: "Ask for anything",
+		text: "Record a repro, summarize a Cap, tidy your library. It asks before anything records, uploads or costs money.",
 	},
 ] as const;
 
-export type Capability = {
-	key: string;
+export type ExampleKey =
+	| "record"
+	| "summarize"
+	| "search"
+	| "comment"
+	| "analytics"
+	| "import";
+
+export type Example = {
+	key: ExampleKey;
 	title: string;
-	body: string;
+	prompt: string;
 	command: string;
-	mode: ModeKey;
 };
 
-export const capabilities: readonly Capability[] = [
+export const examples: readonly Example[] = [
 	{
 		key: "record",
-		title: "Record and share",
-		body: "Check capture readiness, pick a screen or window, record, validate, export, upload, and hand back the share link.",
-		command: "cap record start",
-		mode: "instant",
+		title: "Record a bug repro",
+		prompt:
+			"Record a 20 second repro of this bug, upload it and send me the link.",
+		command: "cap record start --mode instant --duration 20 --json",
 	},
 	{
-		key: "understand",
-		title: "Understand any recording",
-		body: "Title, AI summary, chapters, the full transcript, comments, reactions, views, and processing state in one call.",
-		command: "cap caps context",
-		mode: "studio",
+		key: "summarize",
+		title: "Summarize a Cap",
+		prompt:
+			"Summarize this Cap with every decision, action item and timestamp: <Cap link>",
+		command: "cap caps context <id> --json",
 	},
 	{
 		key: "search",
 		title: "Search your library",
-		body: "Owned or shared Caps, filtered by organization, folder, or date, then read only the ones that matter.",
-		command: "cap caps list --search",
-		mode: "screenshot",
+		prompt:
+			"Find my Caps about onboarding from last month and write me a short brief.",
+		command: 'cap caps list --search "onboarding" --json',
 	},
 	{
-		key: "collaborate",
-		title: "Comment and reply",
-		body: "Timestamped comments, replies, reactions, titles, and visibility, always shown to you before they are posted.",
-		command: "cap caps comments add",
-		mode: "share",
+		key: "comment",
+		title: "Reply to comments",
+		prompt:
+			"Draft a reply to the latest comment on this Cap and post it once I approve.",
+		command: 'cap caps comments reply <id> <comment-id> "<reply>" --yes --json',
 	},
 	{
-		key: "team",
-		title: "Run your team",
-		body: "Spaces, folders, members, invites, storage, billing, domains, and analytics, with confirmed admin changes.",
-		command: "cap organizations",
-		mode: "instant",
+		key: "analytics",
+		title: "Check your analytics",
+		prompt:
+			"Show this month's views across my organization and explain what changed.",
+		command: "cap analytics --organization <org> --range month --json",
 	},
 	{
-		key: "migrate",
-		title: "Migrate and build",
-		body: "Durable Loom imports, developer apps, videos, and credits, with jobs that wait for a terminal state instead of guessing.",
-		command: "cap caps import loom",
-		mode: "studio",
+		key: "import",
+		title: "Move over from Loom",
+		prompt:
+			"Import this Loom video into the Product space and tell me when it is ready.",
+		command:
+			"cap caps import loom <url> --organization <org> --space Product --wait --yes --json",
 	},
 ];
-
-export type ExamplePrompt = { category: string; text: string; mode: ModeKey };
-
-export const examplePrompts: readonly ExamplePrompt[] = [
-	{
-		category: "Record",
-		text: "Record a short reproduction of this bug, upload it, and give me the link. Ask before recording and before uploading.",
-		mode: "instant",
-	},
-	{
-		category: "Summarize",
-		text: "Summarize this Cap, list every decision and action item, and cite the relevant timestamps: <Cap URL>",
-		mode: "studio",
-	},
-	{
-		category: "Search",
-		text: "Find my Caps about onboarding from the last month and give me a concise project brief.",
-		mode: "screenshot",
-	},
-	{
-		category: "Comment",
-		text: "Draft a timestamped reply to this comment, show it to me, and only post it after I approve.",
-		mode: "share",
-	},
-	{
-		category: "Analytics",
-		text: "Show me this month's organization analytics and explain the biggest changes. Do not modify anything.",
-		mode: "instant",
-	},
-	{
-		category: "Migrate",
-		text: "Audit this Loom migration CSV, propose owner and space mappings, and do not import anything until I approve the first batch.",
-		mode: "studio",
-	},
-];
-
-export const safetyPrinciples = [
-	{
-		title: "Read first, then propose",
-		body: "Reads and waits never start transcription, AI, or any paid work. Before a change the agent shows the exact Cap, the current state, the proposed change, and how it will verify the result. Only then does it pass --yes.",
-		command: "cap caps context <id> --json",
-		mode: "instant" as const,
-	},
-	{
-		title: "Secrets stay out of chat",
-		body: "Passwords, API keys, S3 credentials, and newly issued developer secrets never pass through MCP or the conversation. Secure prompts happen in your terminal, and a locked Cap is opened with a single command.",
-		command: "cap caps unlock <id-or-url>",
-		mode: "studio" as const,
-	},
-	{
-		title: "Least privilege by default",
-		body: "Login uses the creator profile. The admin and full profiles exist for team and developer work, and the agent asks before requesting either.",
-		command: "cap auth login --json",
-		mode: "screenshot" as const,
-	},
-	{
-		title: "Permissions live on the server",
-		body: "Installing the skill or MCP server grants nothing by itself. Every call is checked against your account, and any key or session can be revoked at any time.",
-		command: "cap auth status --json",
-		mode: "share" as const,
-	},
-] as const;
-
-export const headlessNote = {
-	title: "Headless too",
-	body: "CI runners, containers, and remote sandboxes cannot open a browser, so they authenticate with an API key in CAP_API_KEY instead. Uploads, transcripts, comments, library management, and analytics all work there. Screen capture needs a machine with a display.",
-	lines: ['export CAP_API_KEY="cap_cli_..."', "cap auth status --json"],
-} as const;
 
 export const agentFaqs = [
 	{

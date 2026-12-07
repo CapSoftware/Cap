@@ -1,0 +1,227 @@
+name: Encoder probe A/B (report only)
+
+# Report only: nothing gates on it. Measures whether the encoder probe, a
+# second hardware H.264 session, adds holes to Cap's recordings on a runner
+# VM; both arms share one VM so the VM's own stalls hit both.
+on:
+  schedule:
+    # 05:23, 09:23 and 22:23 UTC: the hours with the fewest Blacksmith macOS
+    # jobs in the last two weeks, away from the 03:41 nightly. Comment out
+    # this line to stop the schedule.
+    - cron: "23 5,9,22 * * *"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Lane"
+        type: choice
+        options: [blacksmith-6vcpu-macos-26, blacksmith-6vcpu-macos-15]
+        default: blacksmith-6vcpu-macos-26
+      repeat:
+        description: "Runs of each case per arm"
+        default: "3"
+
+concurrency:
+  group: encoder-probe-ab
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  arms:
+    name: probe A/B, both arms on one VM
+    runs-on: ${{ inputs.runner || 'blacksmith-6vcpu-macos-26' }}
+    timeout-minutes: 75
+    env:
+      CAP_VERIFY_CAPTURE: display
+      CAP_VERIFY_REQUIRE_CAPTURE: "1"
+      CAP_VERIFY_TIER: fast
+      CAP_VERIFY_REPEAT: ${{ inputs.repeat || '3' }}
+      # Keeps each repetition's stimulus log and Cap's log for the report.
+      CAP_VERIFY_KEEP: "1"
+      CAP_VERIFY_HOST: blacksmith
+      CAP_VERIFY_REQUIRE_SUPPORTED: "1"
+      CAP_VERIFY_UNSUPPORTED_ALLOW: recording/instant/system-only
+      CAP_VERIFY_AUDIO_OUTPUT: BlackHole 2ch
+      CAP_VERIFY_STIMULUS_AUDIO: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.88.0
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-verify-recording-${{ (inputs.runner || 'blacksmith-6vcpu-macos-26') }}
+          save-cache: "false"
+
+      - uses: ./.github/actions/install-desktop-deps
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Native dependencies
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+        run: node scripts/setup.js
+
+      - name: Runner devices
+        run: |
+          sw_vers
+          system_profiler SPDisplaysDataType SPAudioDataType 2>/dev/null | sed -n 1,80p
+          sysctl hw.memsize hw.ncpu
+
+      # Spotlight indexes the build and every recording the suite writes:
+      # mds (priority 50) plus a dozen mdworkers averaged 1 to 1.8 of the 3
+      # cores during the tests (ps samples, run 38736744971).
+      - name: Disable Spotlight indexing
+        run: |
+          sudo mdutil -a -i off || true
+          sudo mdutil -as || true
+
+      - name: Build
+        run: |
+          start=$(date +%s)
+          cargo build --locked -p cap-verify-stimulus
+          cargo test --locked -p cap-verify --test recording --no-run
+          echo "build seconds: $(( $(date +%s) - start ))"
+
+      # Blacksmith runs a logged-in GUI session with SIP disabled, but:
+      # - ScreenCaptureKit is denied until TCC grants the responsible process
+      #   (Runner.Worker), so Screen Recording and Microphone are granted to
+      #   every binary that captures plus the whole runner ancestry, in the
+      #   system and the user TCC database (Microphone is a per-user
+      #   service: without it CoreAudio blocks the stimulus forever in
+      #   AudioDeviceCreateIOProcID waiting for coreaudiod), then tccd
+      #   restarts;
+      # - the display starts asleep (CGDisplayIsAsleep, no active display),
+      #   so ScreenCaptureKit lists windows but no display: wake it and keep
+      #   it awake for the job;
+      # - there is no audio device: BlackHole provides input and output.
+      - name: Blacksmith capture permissions and audio device
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 disksleep 0
+          caffeinate -u -t 2
+          nohup caffeinate -dimsu > /dev/null 2>&1 &
+          brew install --cask blackhole-2ch
+          brew install switchaudio-osx
+          sudo killall coreaudiod || true
+          for _ in $(seq 1 30); do
+            SwitchAudioSource -a -t output | grep -qx "BlackHole 2ch" && break
+            sleep 1
+          done
+          SwitchAudioSource -s "BlackHole 2ch" -t output
+          SwitchAudioSource -s "BlackHole 2ch" -t input
+          # macOS 15 plays alert and interface sounds through the default
+          # output, BlackHole, so ScreenCaptureKit records them as system
+          # audio and Instant's mixed track and every export carry them over
+          # the microphone markers. Hosted runners and macOS 26 capture
+          # silence there; silence these too so every runner records the same.
+          osascript -e 'set volume alert volume 0' || true
+          defaults write -g com.apple.sound.uiaudio.enabled -int 0
+          defaults write -g com.apple.sound.beep.volume -float 0
+          defaults write -g com.apple.sound.beep.feedback -int 0
+          echo "outputs:"; SwitchAudioSource -a -t output
+          echo "default output: $(SwitchAudioSource -c -t output)"
+
+          { cargo build --locked -p cap-verify-stimulus --message-format=json 2>/dev/null; \
+            cargo test --locked -p cap-verify --test recording --no-run --message-format=json 2>/dev/null; } \
+            | python3 -c 'import json, sys
+          for line in sys.stdin:
+              m = json.loads(line)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] in ("recording", "cap-verify-stimulus"):
+                  print(m["executable"])' > "$RUNNER_TEMP/capture-binaries"
+          test "$(wc -l < "$RUNNER_TEMP/capture-binaries")" -ge 2
+          p=$$
+          while [ "$p" -gt 1 ]; do
+            ps -o comm= -p "$p"
+            p=$(ps -o ppid= -p "$p" | tr -d ' ')
+          done >> "$RUNNER_TEMP/capture-binaries"
+          for c in "$(rustup which cargo)" "$HOME/.cargo/bin/cargo"; do echo "$c"; done >> "$RUNNER_TEMP/capture-binaries"
+
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+          mkdir -p "$(dirname "$approvals")"
+          now=$(date +%s)
+          until=$(date -u -v+1y '+%a %b %d %H:%M:%S GMT %Y')
+          sort -u "$RUNNER_TEMP/capture-binaries" | grep '^/' | while read -r client; do
+            for service in kTCCServiceScreenCapture kTCCServiceMicrophone; do
+              row="INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$service','$client',1,2,4,1,'UNUSED',0,$now);"
+              sudo sqlite3 "$db" "$row"
+              sqlite3 "$user_db" "$row"
+            done
+            /usr/libexec/PlistBuddy -c "Add :$client date $until" "$approvals" >/dev/null 2>&1 || true
+            echo "granted $client"
+          done
+          killall tccd || true
+          sudo killall tccd || true
+          sleep 2
+          cat > "$RUNNER_TEMP/display.swift" <<'SWIFT'
+          import CoreGraphics
+          let main = CGMainDisplayID()
+          print("display \(main): asleep \(CGDisplayIsAsleep(main)), active \(CGDisplayIsActive(main)), \(CGDisplayBounds(main)), screen capture \(CGPreflightScreenCaptureAccess())")
+          SWIFT
+          swiftc "$RUNNER_TEMP/display.swift" -o "$RUNNER_TEMP/display"
+          "$RUNNER_TEMP/display"
+
+
+      # The arms' oracle failures are data, not a red run: this step always
+      # succeeds and records each arm's exit for the report.
+      - name: Oracle, both arms
+        run: |
+          swiftc -O scripts/verify/encoder-probe.swift -o "$RUNNER_TEMP/encoder-probe" || echo "::warning::the encoder probe did not build"
+          if (( GITHUB_RUN_NUMBER % 2 == 0 )); then arms=(on off); else arms=(off on); fi
+          echo "run $GITHUB_RUN_NUMBER: arms in order ${arms[*]}"
+          exits=()
+          for arm in "${arms[@]}"; do
+            base="$GITHUB_WORKSPACE/probe-ab/$arm"
+            export CAP_VERIFY_DUMP="$base/dump" CAP_VERIFY_REPORT_DIR="$base/report" CAP_VERIFY_SCRATCH="$base/scratch"
+            mkdir -p "$CAP_VERIFY_DUMP"
+            probe_pid=
+            if [[ "$arm" == on && -x "$RUNNER_TEMP/encoder-probe" ]]; then
+              "$RUNNER_TEMP/encoder-probe" "$CAP_VERIFY_DUMP/encoder-probe.log" &
+              probe_pid=$!
+            fi
+            start=$(date +%s)
+            set +e
+            cargo test --locked -p cap-verify --test recording -- --nocapture > "$base/test.log" 2>&1
+            status=$?
+            set -e
+            if [[ -n "$probe_pid" ]]; then kill "$probe_pid" || true; fi
+            echo "probe $arm: oracle exit $status in $(( $(date +%s) - start )) s"
+            exits+=("$arm=$status")
+          done
+          {
+            echo "ORDER=$(IFS=,; echo "${arms[*]}")"
+            echo "EXITS=$(IFS=,; echo "${exits[*]}")"
+            echo "IMAGE=macOS $(sw_vers -productVersion) $(sw_vers -buildVersion)${ImageVersion:+ image $ImageVersion}"
+            echo "CPU=$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores, $(sysctl -n hw.model)"
+          } >> "$GITHUB_ENV"
+
+      - name: Report
+        env:
+          RUNNER: ${{ inputs.runner || 'blacksmith-6vcpu-macos-26' }}
+        run: |
+          python3 scripts/verify/probe-ab.py --order "$ORDER" --exits "$EXITS" \
+            --run-id "$GITHUB_RUN_ID" --run-number "$GITHUB_RUN_NUMBER" --runner "$RUNNER" \
+            --image "$IMAGE" --cpu "$CPU" --jsonl "$GITHUB_WORKSPACE/probe-ab/probe-ab.jsonl" \
+            "$GITHUB_WORKSPACE/probe-ab/on" "$GITHUB_WORKSPACE/probe-ab/off" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: probe-ab-${{ github.run_number }}
+          path: |
+            probe-ab/probe-ab.jsonl
+            probe-ab/*/test.log
+            probe-ab/*/report
+            probe-ab/*/dump/*.csv
+            probe-ab/*/dump/cap-log
+            probe-ab/*/dump/encoder-probe.log
+            probe-ab/*/dump/sources/*.json
+            probe-ab/*/scratch/*/attempt-*/stimulus.jsonl
+          if-no-files-found: ignore
