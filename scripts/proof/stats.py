@@ -35,6 +35,16 @@ REPORT_ONLY_HOSTED = {"cpu_s": 100.0, "cpu_s_per_s": 100.0, "drain_ms": 100.0,
 HOSTED_MACHINES = ("blacksmith", "meetings-reliability")
 
 
+def past_bound(name, kind, changes):
+    """True when any change (in %, against stored main or main measured now)
+    is worse than the hosted bound for this metric."""
+    bound = REPORT_ONLY_HOSTED.get(name)
+    if bound is None:
+        return False
+    sign = 1 if kind == "lower" else -1
+    return any(c is not None and sign * c > bound for c in changes)
+
+
 def report_only(name, machine, change=None):
     """True when this metric's change is reported, not gated, on machine.
     Without a change, whether the metric is report-only there at all."""

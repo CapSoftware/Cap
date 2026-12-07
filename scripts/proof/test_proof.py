@@ -174,6 +174,23 @@ class HostedResourceTest(unittest.TestCase):
         self.assertFalse(stats.report_only("drain_ms", "meetings-reliability", 120.0))
         self.assertTrue(stats.report_only("drain_ms", "meetings-reliability", 48.0))
 
+    def test_past_the_bound_fails_even_when_noisy(self):
+        row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower"}, None)
+        summary = {"rss_mb_median": {"kind": "lower", "median": 400.0, "envelope_pct": 12.0}}
+        head = [{"rss_mb_median": 1200.0}] * 3
+        self.assertEqual(proof.judge(row, summary, head, [], [], set(), machine="blacksmith-macos-15")[1],
+                         ["rss_mb_median"])
+
+    def test_past_the_bound_against_main_now_fails(self):
+        row = rowlib.Row("export.x", "", [], {"cpu_s": "lower"}, None)
+        summary = {"cpu_s": {"kind": "lower", "median": 10.0, "envelope_pct": 8.0}}
+        head = [{"cpu_s": 16.0}] * 3
+        control = [{"cpu_s": 6.2}, {"cpu_s": 6.4}]
+        self.assertEqual(proof.judge(row, summary, head, control, control, set(), machine="blacksmith-macos-15")[1],
+                         ["cpu_s"])
+        within = [{"cpu_s": 9.8}, {"cpu_s": 10.1}]
+        self.assertEqual(proof.judge(row, summary, head, within, within, set(), machine="blacksmith-macos-15")[1], [])
+
 
 class DisagreeTest(unittest.TestCase):
     def test_regression_main_now_does_not_confirm_is_measured_again(self):
