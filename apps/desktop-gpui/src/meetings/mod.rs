@@ -110,6 +110,13 @@ const HEALTH_TICK: Duration = Duration::from_secs(1);
 /// elsewhere from the next note).
 pub const MIC_FOLLOWS_SETTING: bool = cfg!(target_os = "macos");
 
+/// Whether picking `picked` again, when it is already what is set, is a new
+/// try at moving the note: a microphone picked by name may not have opened
+/// the time before (it was unplugged), and the menu still shows it chosen.
+pub fn pick_retries(picked: &Microphone, set: &Microphone) -> bool {
+    picked == set && matches!(picked, Microphone::Named(_))
+}
+
 /// Whether a microphone picked now moves the note that is recording, where
 /// `follows` says this computer moves one at all. Not while a screen
 /// recording runs: it holds the feed, and the note follows its microphone.
@@ -1288,6 +1295,24 @@ impl Meetings {
         }
         cx.emit(MeetingEvent::SettingsChanged);
         cx.notify();
+    }
+
+    /// The microphone picked in a note's menu.
+    pub fn pick_microphone(&mut self, picked: Microphone, cx: &mut Context<Self>) {
+        if pick_retries(&picked, &self.settings.recording.microphone) {
+            self.follow_mic_setting(cx);
+            return;
+        }
+        self.update_settings(|s| s.recording.microphone = picked, cx);
+    }
+
+    /// The microphone picked by name, where a pick moves the note that is
+    /// recording (elsewhere it waits for the next note).
+    fn followed_pick(&self) -> Option<String> {
+        match &self.settings.recording.microphone {
+            Microphone::Named(name) if MIC_FOLLOWS_SETTING => Some(name.clone()),
+            _ => None,
+        }
     }
 
     /// macOS: the microphone was changed while a note records, and the note
@@ -2498,6 +2523,8 @@ impl Meetings {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
                         }
+                        let (name, built_in) =
+                            input_kind::start_input(this.followed_pick(), name, built_in);
                         // The lid opened while this was looked up: the built-in
                         // microphone hears again.
                         let (name, built_in) = if built_in.is_some() && !input_kind::lid_closed() {
@@ -3123,12 +3150,15 @@ impl Meetings {
             self.mark_active(cx);
             return None;
         };
+        let picked = self.followed_pick();
+        let lined = picked.is_none() && kind == input_kind::InputKind::BuiltIn;
+        let name = picked.unwrap_or(name);
         let actor = self.attach_mic(name.clone(), sender, cx);
         if let Some(recording) = self.recording.as_mut() {
             recording.mic_actor = actor;
             recording.mic_own.get_or_insert(name.clone());
         }
-        if kind == input_kind::InputKind::BuiltIn && input_kind::lid_closed() {
+        if lined && input_kind::lid_closed() {
             self.show_lid_line(cx);
         }
         Some(name)

@@ -242,6 +242,20 @@ pub fn late_lid_move(step: LidClosedMove, lid: Option<bool>) -> LidClosedMove {
     }
 }
 
+/// The input a note attaches once its first look at the inputs answers, and
+/// the built-in microphone a closed lid moved it off. A microphone picked by
+/// name since Start wins over what the look chose, and is no closed-lid move.
+pub fn start_input(
+    picked: Option<String>,
+    chosen: Option<String>,
+    built_in: Option<String>,
+) -> (Option<String>, Option<String>) {
+    match picked {
+        Some(picked) => (Some(picked), None),
+        None => (chosen, built_in),
+    }
+}
+
 /// The built-in microphone to move on from when a pick did not open: only a
 /// pick the closed lid made for Automatic (`lid_built_in`: the built-in it
 /// moved off) and only while the setting is still Automatic. Any other pick
@@ -855,6 +869,30 @@ mod tests {
             next_lid_candidate(all, &names(&["USB Audio", "AirPods"]), built_in),
             None
         );
+    }
+
+    #[test]
+    fn a_microphone_picked_while_a_note_looks_for_its_first_input_is_the_one_attached() {
+        let name = |n: &str| Some(n.to_string());
+        assert_eq!(
+            start_input(
+                name("Webcam"),
+                name("Headset"),
+                name("MacBook Pro Microphone")
+            ),
+            (name("Webcam"), None),
+            "the pick, and no closed-lid trial for it"
+        );
+        assert_eq!(
+            start_input(name("Webcam"), None, None),
+            (name("Webcam"), None)
+        );
+        assert_eq!(
+            start_input(None, name("Headset"), name("MacBook Pro Microphone")),
+            (name("Headset"), name("MacBook Pro Microphone")),
+            "Automatic: what the look chose"
+        );
+        assert_eq!(start_input(None, None, None), (None, None));
     }
 
     #[test]
