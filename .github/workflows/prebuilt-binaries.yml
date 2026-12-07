@@ -101,7 +101,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: src
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
 
       - name: Checkout the proof tools
