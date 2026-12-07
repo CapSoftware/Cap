@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), update: vi.fn(), list: vi.fn() },
@@ -88,9 +88,11 @@ const renewalPreview = {
 	},
 };
 
+const DURING_OFFER = ENDS_AT - 24 * 60 * 60 * 1000;
+
 beforeEach(() => {
 	vi.clearAllMocks();
-	vi.useRealTimers();
+	vi.useFakeTimers({ now: DURING_OFFER, toFake: ["Date"] });
 	mockStripe.subscriptions.retrieve.mockResolvedValue(subscription());
 	mockStripe.customers.retrieve.mockResolvedValue({
 		id: "cus_1",
@@ -103,6 +105,10 @@ beforeEach(() => {
 		data: [{ id: "sub_1", status: "active" }],
 	});
 	mockStripe.coupons.retrieve.mockResolvedValue({ id: "coupon" });
+});
+
+afterEach(() => {
+	vi.useRealTimers();
 });
 
 describe("Cap Friday for existing subscribers", () => {
