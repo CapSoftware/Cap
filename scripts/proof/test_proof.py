@@ -240,7 +240,9 @@ class FixturesTest(unittest.TestCase):
         b = fixtures.apply_preset(copy.deepcopy(config), "edited", random.Random(fixtures.SEED))
         self.assertEqual(a, b)
         self.assertTrue(a["timeline"]["zoomSegments"])
-        self.assertTrue(a["timeline"]["captionSegments"])
+        self.assertTrue(a["captions"]["segments"])
+        self.assertTrue(a["captions"]["settings"]["enabled"])
+        self.assertTrue(a["captions"]["sourceTimed"])
 
     def test_every_row_declares_known_needs_and_kinds(self):
         for row in rowlib.ROWS.values():

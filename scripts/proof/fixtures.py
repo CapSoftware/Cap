@@ -12,6 +12,8 @@ Every row opens a fresh copy (fresh_copy) because the editor and the exporter
 write into the project; media files are hard links, so a copy costs nothing.
 """
 
+import hashlib
+import subprocess
 import json
 import os
 import random
@@ -76,14 +78,42 @@ def apply_preset(config, preset, rng):
             t += length + rng.uniform(0.5, 1.5)
         timeline["zoomSegments"] = zooms
     if "captions" in presets:
-        captions, t, i = [], 0.2, 0
-        while t + 1.0 < out_len:
+        # Source-timed and enabled, as the editor stores them: the app derives
+        # the rendered timeline captions from these through the edits.
+        captions, t, i = [], first["start"] + 0.2, 0
+        while t + 1.0 < first["start"] + total:
             captions.append({"id": "c{}".format(i), "start": round(t, 3), "end": round(t + 1.6, 3),
-                             "text": "Caption line number {} for the proof run".format(i)})
+                             "text": "Caption line number {} for the proof run".format(i), "words": []})
             t += 2.0
             i += 1
-        timeline["captionSegments"] = captions
+        timeline.pop("captionSegments", None)
+        config["captions"] = {"segments": captions, "settings": {"enabled": True}, "sourceTimed": True}
     return config
+
+
+def output_seconds(project):
+    """How long the project's export is: its timeline segments at their
+    speeds, or None when the project has no timeline."""
+    config = json.loads((Path(project) / "project-config.json").read_text())
+    segments = (config.get("timeline") or {}).get("segments") or []
+    if not segments:
+        return None
+    return sum((s["end"] - s["start"]) / (s.get("timescale") or 1) for s in segments)
+
+
+def definitions(fixtures_dir):
+    """What a stored baseline measured with: the row and fixture code and the
+    fixtures checkout. A baseline from other definitions is not comparable."""
+    here = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in ("rows.py", "fixtures.py", "measure.py"):
+        digest.update(name.encode() + b"\n" + (here / name).read_bytes())
+    head = subprocess.run(["git", "-C", str(fixtures_dir), "rev-parse", "HEAD"], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, text=True).stdout.strip()
+    if not head:
+        head = hashlib.sha256((Path(fixtures_dir) / REFERENCE / "project-config.json").read_bytes()).hexdigest()
+    digest.update(head.encode())
+    return digest.hexdigest()[:16]
 
 
 def derive(reference, out_dir, preset):
