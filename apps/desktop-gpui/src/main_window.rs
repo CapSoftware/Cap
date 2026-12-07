@@ -9444,6 +9444,7 @@ impl MainWindow {
             "main-recording-options",
             options,
             &self.recording_options_cog,
+            false,
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);

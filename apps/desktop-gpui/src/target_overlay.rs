@@ -4346,6 +4346,8 @@ impl OverlayWindow {
             "overlay-recording-options",
             options,
             &self.recording_options_cog,
+            // The cluster sits above the cog, so it opens over the desktop.
+            true,
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);
@@ -5855,6 +5857,8 @@ impl OverlayWindow {
                                             |_, _, _, _| {},
                                         )
                                         .absolute()
+                                        .top_0()
+                                        .left_0()
                                         .size_full(),
                                     )
                                 })
