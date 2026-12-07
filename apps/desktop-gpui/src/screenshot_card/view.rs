@@ -23,11 +23,8 @@ use crate::{
 };
 
 const RADIUS: f32 = 10.;
-/// The round buttons over the image's top corners: Close, and once the
-/// capture is saved, Move to Trash.
 const CORNER_BUTTON: f32 = 22.;
 
-/// Each corner glyph's drawn size: a small ✕, a mid trash can, a wide cloud.
 fn corner_glyph(icon: &str) -> f32 {
     match icon {
         "icons/x.svg" => 8.,
@@ -37,14 +34,12 @@ fn corner_glyph(icon: &str) -> f32 {
 }
 const CORNER_INSET: f32 = 6.;
 const CORNER_GAP: f32 = 4.;
-/// The action strip along the bottom of a hovered card.
 const STRIP_HEIGHT: f32 = 30.;
 const STRIP_TEXT: f32 = 12.;
 const STRIP_ICON: f32 = 14.;
-/// The ⋯ at the strip's end.
 const MORE_WIDTH: f32 = 32.;
-/// Room each side of a strip label.
 const CELL_PAD: f32 = 8.;
+const DIVIDER: f32 = 1.;
 /// The upload ring: its size, line, the arc that goes round while the
 /// upload runs, and how long one turn takes.
 const RING: f32 = 30.;
@@ -53,7 +48,6 @@ const RING_ARC: f32 = std::f32::consts::FRAC_PI_2;
 const RING_TURN: f32 = 0.9;
 const DRAG_THRESHOLD: f32 = 4.;
 
-/// What the strip under a hovered card offers before ⋯.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StripAction {
     Copy,
@@ -63,7 +57,7 @@ enum StripAction {
 }
 
 impl StripAction {
-    /// Left to right. Pro trades Save for Get link, and Save moves into ⋯.
+    /// Pro trades Save for Get link, and Save moves into ⋯.
     fn row(pro: bool) -> [Self; 3] {
         [
             Self::Copy,
@@ -81,7 +75,6 @@ impl StripAction {
         }
     }
 
-    /// What its tooltip calls it, beside its keys.
     fn tooltip(self) -> &'static str {
         match self {
             Self::Copy => tr::screenshot_card::copy_tooltip(),
@@ -109,7 +102,6 @@ impl StripAction {
         }
     }
 
-    /// The job whose ✓ the action shows once done.
     fn job(self) -> Option<Job> {
         match self {
             Self::Copy => Some(Job::Copy),
@@ -118,7 +110,6 @@ impl StripAction {
         }
     }
 
-    /// The one action drawn in the accent: Get link on Pro, Copy otherwise.
     fn primary(self, pro: bool) -> bool {
         match self {
             Self::GetLink => true,
@@ -138,18 +129,17 @@ impl StripAction {
 }
 
 /// Whether the strip names its actions in words: when every label, with
-/// room each side, fits beside ⋯ on a card `card_width` wide. Otherwise the
+/// its padding and divider, fits beside ⋯ on a card `card_width` wide. Otherwise the
 /// actions show as icons and name themselves in their tooltips.
 fn strip_words(card_width: f32, label_widths: &[f32]) -> bool {
     let needed: f32 = label_widths
         .iter()
-        .map(|width| width + CELL_PAD * 2.)
+        .map(|width| width + CELL_PAD * 2. + DIVIDER)
         .sum::<f32>()
         + MORE_WIDTH;
     needed <= card_width
 }
 
-/// A label's drawn width in the strip's type, in the current language.
 fn strip_text_width(text: &str, window: &Window) -> f32 {
     let mut font = gpui::font(crate::theme::UI_FONT);
     font.weight = FontWeight::MEDIUM;
@@ -251,7 +241,6 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     }
     rows.extend([
         MenuEntry::Separator,
-        // Without Pro, Get Link says it is part of Pro.
         MenuEntry::Row(
             MenuAction::Upload,
             if state.pro {
@@ -440,8 +429,7 @@ pub struct CardView {
     /// Replaced by a new window (stack to tab or back): keeps its last frame
     /// until it closes.
     retired: bool,
-    /// Whether the strip shows words, for the card width, plan and language
-    /// it was measured at.
+    /// Keyed by card width, plan and language.
     strip_words: Option<((u32, bool, u8), bool)>,
     _observe: Subscription,
 }
@@ -476,8 +464,6 @@ impl CardView {
         self.ticker = None;
     }
 
-    /// Whether the strip names its actions in words on cards `card_width`
-    /// wide, measured once per width, plan and language.
     fn strip_words(&mut self, card_width: f32, pro: bool, window: &Window) -> bool {
         let at = (card_width.to_bits(), pro, crate::i18n::current() as u8);
         if let Some((measured, words)) = self.strip_words
@@ -615,8 +601,6 @@ impl CardView {
         }
     }
 
-    /// The card's menu at the pointer: from a right-click, or from the
-    /// strip's ⋯ (`more`).
     fn context_menu(&mut self, id: u64, more: bool, window: &mut Window, cx: &mut Context<Self>) {
         let state = {
             let stack = self.model.read(cx);
@@ -862,9 +846,7 @@ impl CardView {
         let _ = (file, window, cx);
     }
 
-    /// A round button over the image's top corners: dark and see-through, so
-    /// it reads on any capture, a little darker under the pointer and again
-    /// while pressed.
+    /// Dark and see-through, so it reads on any capture.
     fn corner_button(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -940,8 +922,6 @@ impl CardView {
         )
     }
 
-    /// The fill, press guard, tooltip and click every control over the
-    /// image shares.
     fn with_tip(
         &self,
         control: gpui::Stateful<gpui::Div>,
@@ -974,9 +954,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// One action in the strip: its word, or its icon on a card too narrow
-    /// for the words, and ✓ in its place once done. A light fill under the
-    /// pointer, a deeper one while pressed.
     #[allow(clippy::too_many_arguments)]
     fn strip_cell(
         &self,
@@ -1046,8 +1023,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Copy, Save or Get link, and Edit along the bottom of the hovered card,
-    /// then ⋯ for the card's menu. The image above stays as it is.
     fn strip(
         &self,
         id: u64,
@@ -1057,7 +1032,7 @@ impl CardView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let divider = || div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(theme.gray_5);
+        let divider = || div().w(px(DIVIDER)).h(px(14.)).flex_shrink_0().bg(theme.gray_5);
         let mut strip = div()
             .absolute()
             .left_0()
@@ -1271,9 +1246,6 @@ impl CardView {
                 .object_fit(ObjectFit::Cover)
         });
 
-        // On hover: Close over the top-left corner; Get link's Pro marker
-        // without Pro, and Move to Trash once saved, over the top-right; and
-        // the action strip along the bottom. The image stays sharp.
         let top_right = div()
             .absolute()
             .top(px(CORNER_INSET))
@@ -1846,7 +1818,6 @@ struct Motion {
     below: f32,
     /// How far the cards have frosted over on their way into the tab.
     veil: f32,
-    /// The strip names its actions in words, not icons.
     words: bool,
 }
 
@@ -1995,13 +1966,11 @@ mod strip_tests {
 
     #[test]
     fn the_strip_falls_back_to_icons_when_its_words_do_not_fit() {
-        // English at the default width fits; longer words do not, until the
-        // card is wide enough for them.
         assert!(strip_words(210., &[28., 46., 22.]));
         assert!(!strip_words(210., &[52., 52., 64.]));
         assert!(strip_words(350., &[52., 52., 64.]));
         assert!(!strip_words(140., &[28., 27., 22.]));
-        let exact = 30. + 20. + 10. + CELL_PAD * 6. + MORE_WIDTH;
+        let exact = 30. + 20. + 10. + CELL_PAD * 6. + DIVIDER * 3. + MORE_WIDTH;
         assert!(strip_words(exact, &[30., 20., 10.]));
         assert!(!strip_words(exact - 1., &[30., 20., 10.]));
     }
