@@ -5,8 +5,6 @@ use std::{
 
 const WINDOW: Duration = Duration::from_secs(10);
 const MAX_SLEW_PER_SEC: f64 = 0.0005;
-// One stream's backlog never puts the device clock this far behind the other.
-const RESTART_JUMP_S: f64 = 10.0;
 const RELINK_LEARN: Duration = Duration::from_secs(2);
 // On the same clock a reconnected device's time moves on by about the host
 // time that passed; its first packet can be late by its start-up backlog.
@@ -84,18 +82,9 @@ impl DeviceClock {
         let sample = arrival_s - device_s;
 
         // A device that rebooted while unplugged starts its clock again, so
-        // nothing learned about the old clock applies.
-        if self
-            .last_device
-            .is_some_and(|last| device_s + RESTART_JUMP_S < last)
-        {
-            tracing::debug!(device_s, "device clock restarted");
-            self.window.clear();
-            self.offset = None;
-            self.last_device = None;
-            self.link_bias = 0.0;
-            self.relink = None;
-        }
+        // nothing learned about the old clock applies. A reboot always ends
+        // the connection, so this is only checked on the first packet after a
+        // relink; audio and video lag each other by their own backlogs.
         if self
             .relink
             .as_ref()
@@ -289,6 +278,7 @@ mod tests {
         for i in 0..50u64 {
             clock.observe(900_000_000 + i * 20_000, base + ms(i * 20 + 30));
         }
+        clock.relink();
         let back = base + ms(40_000);
         let close =
             |a: Instant, b: Instant| a.max(b).duration_since(a.min(b)) < Duration::from_micros(10);
@@ -397,5 +387,16 @@ mod tests {
             older_audio.saturating_duration_since(base),
             Duration::from_millis(130)
         );
+    }
+
+    #[test]
+    fn a_stream_far_behind_the_other_keeps_the_mapping() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        settle_on(&mut clock, base, 0, 30_000, 10);
+        let before = mapped_ms(&clock, base, 1_000);
+        let mapped = clock.observe_and_map(1_000_000, base + ms(30_500));
+        assert!((mapped_ms(&clock, base, 1_000) - before).abs() < 0.01);
+        assert_eq!(mapped.saturating_duration_since(base), ms(1_010));
     }
 }
