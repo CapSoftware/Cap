@@ -782,10 +782,7 @@ impl ScreenshotEditorWindow {
             .w(px(TOOL_PITCH - 1.))
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
-            .when(!active, |this| {
-                this.hover(|style| style.bg(theme.gray_4))
-                    .active(|style| style.bg(theme.gray_5))
-            })
+            .when(!active, |this| this.active(|style| style.bg(theme.gray_5)))
             .child(
                 svg()
                     .path(tool.icon())
@@ -839,6 +836,9 @@ impl ScreenshotEditorWindow {
                     .shadow(selected_tool_shadow(&theme))
             })
             .when(!active && menu_open, |this| this.bg(theme.gray_5))
+            .when(!active && !menu_open, |this| {
+                this.hover(|style| style.bg(theme.gray_4))
+            })
             .child(
                 canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
                     .absolute()

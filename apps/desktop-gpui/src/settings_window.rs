@@ -3066,10 +3066,6 @@ impl SettingsWindow {
             })
     }
 
-    /// Both empty states: `text-center text-(--text-tertiary) absolute flex
-    /// items-center justify-center w-full h-full`. Absolute over the page in
-    /// the TSX; here it is a flow child that fills the space the list would
-    /// have taken, which is what that absolute box resolves to.
     fn empty_library_message(
         &self,
         icon: &'static str,
@@ -3110,6 +3106,10 @@ impl SettingsWindow {
             )
     }
 
+    /// Both empty states: `text-center text-(--text-tertiary) absolute flex
+    /// items-center justify-center w-full h-full`. Absolute over the page in
+    /// the TSX; here it is a flow child that fills the space the list would
+    /// have taken, which is what that absolute box resolves to.
     fn recordings_message(&self, message: impl Into<SharedString>) -> gpui::Div {
         div()
             .flex()
