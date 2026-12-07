@@ -25,7 +25,7 @@ export function DeleteCommentDialog({
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
-				className="max-w-sm"
+				className="max-w-md"
 				// Cancel takes focus so a stray Enter never deletes.
 				onOpenAutoFocus={(event) => {
 					event.preventDefault();
@@ -35,13 +35,13 @@ export function DeleteCommentDialog({
 				<DialogHeader>
 					<DialogTitle>Delete comment?</DialogTitle>
 				</DialogHeader>
-				<DialogDescription className="px-5 py-4 text-body text-fg-2">
+				<DialogDescription className="p-5 text-body text-fg-2">
 					This removes it for everyone.
 				</DialogDescription>
 				<DialogFooter>
 					<AppButton
 						ref={cancelRef}
-						variant="ghost"
+						variant="secondary"
 						onClick={() => onOpenChange(false)}
 					>
 						Cancel

@@ -12,7 +12,7 @@ import type { Video } from "@cap/web-domain";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Search, Video as VideoIcon } from "lucide-react";
+import { Search } from "lucide-react";
 import {
 	type KeyboardEvent,
 	useCallback,
@@ -317,14 +317,11 @@ function AddVideosDialogBase<T>({
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onClose()}>
 			<DialogContent className="flex flex-col p-0 max-w-2xl">
-				<DialogHeader
-					icon={<Icon icon={VideoIcon} size={16} />}
-					description={`Pick videos to share with ${entityName}.`}
-				>
+				<DialogHeader description={`Pick videos to share with ${entityName}.`}>
 					<DialogTitle>Add videos</DialogTitle>
 				</DialogHeader>
 
-				<div className="flex flex-col flex-1 gap-3 px-4 pt-4 pb-2 min-h-0 sm:px-6">
+				<div className="flex flex-col flex-1 gap-3 px-5 pt-5 pb-2 min-h-0">
 					<div className="flex flex-col gap-2 sm:flex-row sm:items-center">
 						<div
 							role="tablist"
@@ -350,7 +347,7 @@ function AddVideosDialogBase<T>({
 										className={clsx(
 											"flex-1 px-3 h-8 font-medium whitespace-nowrap rounded-md transition-colors duration-150 ease-snap text-ui focus-ring sm:flex-none [@media(pointer:coarse)]:h-9",
 											selected
-												? "shadow-xs bg-app-surface text-fg-1"
+												? "shadow-app-xs bg-app-surface text-fg-1"
 												: "text-fg-2 hover:text-fg-1",
 										)}
 									>
@@ -406,7 +403,7 @@ function AddVideosDialogBase<T>({
 					</div>
 				</div>
 
-				<div className="flex flex-shrink-0 gap-3 justify-between items-center px-4 py-3 border-t sm:px-6 border-app-line">
+				<div className="flex flex-shrink-0 gap-3 justify-between items-center px-5 py-3 border-t border-app-line">
 					<p aria-live="polite" className="tabular-nums text-caption text-fg-2">
 						{selectedVideos.length > 0 &&
 							`${videoCount(selectedVideos.length)} selected`}

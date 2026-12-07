@@ -8,11 +8,10 @@ import {
 	Input,
 } from "@cap/ui";
 import { Effect } from "effect";
-import { Trash2 } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
-import { Icon } from "@/components/app-ui/icon";
+import { AppButton } from "@/components/app-ui/button";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useDashboardContext } from "../../../Contexts";
 
@@ -60,10 +59,7 @@ const DeleteOrgDialog = ({ open, onOpenChange }: DeleteOrgDialogProps) => {
 			}}
 		>
 			<DialogContent>
-				<DialogHeader
-					icon={<Icon icon={Trash2} />}
-					description="This deletes its memberships, invites, spaces, shared videos, analytics and Cap-hosted media. Files in your own storage stay where they are."
-				>
+				<DialogHeader description="Its members, invites, spaces, shared videos, analytics and Cap-hosted media are deleted. Files in your own storage stay.">
 					<DialogTitle>Delete organization?</DialogTitle>
 				</DialogHeader>
 				<form
@@ -72,7 +68,7 @@ const DeleteOrgDialog = ({ open, onOpenChange }: DeleteOrgDialogProps) => {
 						if (canDelete) softDeleteOrg.mutate();
 					}}
 				>
-					<div className="p-5 space-y-2">
+					<div className="p-5 space-y-1.5">
 						<label htmlFor={inputId} className="block text-ui text-fg-2">
 							Type{" "}
 							<span className="font-medium break-all text-fg-1">
@@ -89,9 +85,10 @@ const DeleteOrgDialog = ({ open, onOpenChange }: DeleteOrgDialogProps) => {
 						/>
 					</div>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							disabled={softDeleteOrg.isPending}
 							onClick={() => {
 								setOrganizationName("");
@@ -99,7 +96,7 @@ const DeleteOrgDialog = ({ open, onOpenChange }: DeleteOrgDialogProps) => {
 							}}
 						>
 							Cancel
-						</Button>
+						</AppButton>
 						<Button
 							type="submit"
 							variant="destructive"

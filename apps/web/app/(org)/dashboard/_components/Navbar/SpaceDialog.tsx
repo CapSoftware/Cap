@@ -2,7 +2,6 @@
 
 import {
 	Button,
-	CardDescription,
 	Dialog,
 	DialogContent,
 	DialogFooter,
@@ -20,7 +19,7 @@ import {
 } from "@cap/ui";
 import type { ImageUpload } from "@cap/web-domain";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Layers, Lock } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import type React from "react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -71,7 +70,8 @@ const SpaceDialog = ({
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
-				className="max-w-2xl outline-none"
+				aria-describedby={undefined}
+				className="flex overflow-hidden flex-col max-w-md max-h-[calc(100dvh-32px)] outline-none"
 				tabIndex={-1}
 				onOpenAutoFocus={(event) => {
 					// Editing usually means a toggle, not a rename. Selecting the name
@@ -84,13 +84,10 @@ const SpaceDialog = ({
 					}
 				}}
 			>
-				<DialogHeader
-					icon={<Icon icon={Layers} size={16} />}
-					description="Name it, add people, choose what viewers see."
-				>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>{edit ? "Space settings" : "New space"}</DialogTitle>
 				</DialogHeader>
-				<div className="px-6 py-5 max-h-[70vh] overflow-y-auto">
+				<div className="overflow-y-auto overscroll-contain flex-1 px-5 min-h-0 custom-scroll">
 					<NewSpaceForm
 						formRef={formRef}
 						setCreateLoading={setIsSubmitting}
@@ -100,13 +97,13 @@ const SpaceDialog = ({
 						space={space}
 					/>
 				</div>
-				<DialogFooter>
-					<Button variant="gray" size="sm" onClick={onClose}>
+				<DialogFooter className="shrink-0">
+					<Button variant="gray" size="md" onClick={onClose}>
 						Cancel
 					</Button>
 					<Button
 						variant="primary"
-						size="sm"
+						size="md"
 						disabled={isSubmitting || !spaceName.trim().length}
 						spinner={isSubmitting}
 						onClick={() => formRef.current?.requestSubmit()}
@@ -261,6 +258,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	const idPrefix = useId();
 	const passwordLabelId = `${idPrefix}-password-label`;
 	const passwordDescriptionId = `${idPrefix}-password-description`;
+	const passwordSwitchId = `${idPrefix}-password-switch`;
 	const nameValue = form.watch("name") ?? "";
 	const nameLength = nameValue.trim().length;
 	const showNameCounter =
@@ -321,7 +319,6 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	return (
 		<Form {...form}>
 			<form
-				className="space-y-4"
 				ref={props.formRef}
 				onSubmit={form.handleSubmit(async (values) => {
 					try {
@@ -417,122 +414,100 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 					}
 				})}
 			>
-				<div className="space-y-7">
-					{/* Details */}
-					<section className="space-y-3">
-						<SectionLabel
-							title="Details"
-							description="Name your space and choose who belongs in it."
-						/>
-						<div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
-							<div className="space-y-4">
-								<FormField
-									control={form.control}
-									name="name"
-									render={({ field }) => (
-										<FormItem className="space-y-1.5">
-											<FormLabel className="font-medium text-caption text-fg-1">
-												Name
-											</FormLabel>
-											<FormControl>
-												<Input
-													placeholder="Design reviews"
-													maxLength={Math.max(
-														MAX_SPACE_NAME_LENGTH,
-														space?.name.length ?? 0,
-													)}
-													{...field}
-													onChange={(e) => {
-														field.onChange(e);
-														props.onNameChange?.(e.target.value);
-													}}
-												/>
-											</FormControl>
-											<div className="flex gap-3 justify-between items-start">
-												<FormMessage className="font-normal text-caption text-app-danger-text" />
-												{showNameCounter && (
-													<span className="ml-auto tabular-nums text-caption text-fg-2">
-														{nameLength}/{MAX_SPACE_NAME_LENGTH}
-													</span>
-												)}
-											</div>
-										</FormItem>
-									)}
-								/>
-
-								<div className="space-y-1.5">
-									<div className="space-y-0.5">
-										<Label
-											htmlFor={iconInputId}
-											className="font-medium text-caption text-fg-1"
-										>
-											Space icon
-										</Label>
-										<CardDescription className="text-caption text-fg-2">
-											Custom logo or icon, up to 1MB.
-										</CardDescription>
+				<div className="divide-y divide-app-line">
+					<section className="py-5 space-y-5">
+						<FormField
+							control={form.control}
+							name="name"
+							render={({ field }) => (
+								<FormItem className="space-y-1.5">
+									<FormLabel className="font-medium text-ui text-fg-1">
+										Name
+									</FormLabel>
+									<FormControl>
+										<Input
+											placeholder="Design reviews"
+											maxLength={Math.max(
+												MAX_SPACE_NAME_LENGTH,
+												space?.name.length ?? 0,
+											)}
+											{...field}
+											onChange={(e) => {
+												field.onChange(e);
+												props.onNameChange?.(e.target.value);
+											}}
+										/>
+									</FormControl>
+									<div className="flex gap-3 justify-between items-start empty:hidden">
+										<FormMessage className="font-normal text-caption text-app-danger-text" />
+										{showNameCounter && (
+											<span className="ml-auto tabular-nums text-caption text-fg-2">
+												{nameLength}/{MAX_SPACE_NAME_LENGTH}
+											</span>
+										)}
 									</div>
-									<FileInput
-										id={iconInputId}
-										name="icon"
-										initialPreviewUrl={space?.iconUrl || null}
-										notDraggingClassName="hover:bg-app-sunken"
-										onChange={handleFileChange}
-										disabled={isUploading}
-										isLoading={isUploading}
-									/>
-								</div>
-							</div>
+								</FormItem>
+							)}
+						/>
 
-							<div className="space-y-1.5">
-								<div className="space-y-0.5">
-									<Label
-										htmlFor="members"
-										className="font-medium text-caption text-fg-1"
-									>
-										Members
-									</Label>
-									<CardDescription className="text-caption text-fg-2">
-										Add team members to this space.
-									</CardDescription>
-								</div>
-								<FormField
-									control={form.control}
-									name="members"
-									render={({ field }) => (
-										<FormControl>
-											<MemberSelect
-												placeholder="Add member…"
-												showEmptyIfNoMembers={false}
-												disabled={isUploading}
-												canManageMembers={true}
-												selected={(activeOrganization?.members ?? [])
-													.filter((m) =>
-														(field.value ?? []).includes(m.user.id),
-													)
-													.map((m) => ({
-														value: m.user.id,
-														label: m.user.name || m.user.email,
-														image: m.user.image ?? undefined,
-													}))}
-												onSelect={(selected) =>
-													field.onChange(selected.map((opt) => opt.value))
-												}
-											/>
-										</FormControl>
-									)}
-								/>
-							</div>
+						<div className="space-y-1.5">
+							<Label
+								htmlFor="members"
+								className="font-medium text-ui text-fg-1"
+							>
+								Members
+							</Label>
+							<FormField
+								control={form.control}
+								name="members"
+								render={({ field }) => (
+									<FormControl>
+										<MemberSelect
+											placeholder="Add member…"
+											showEmptyIfNoMembers={false}
+											disabled={isUploading}
+											canManageMembers={true}
+											selected={(activeOrganization?.members ?? [])
+												.filter((m) => (field.value ?? []).includes(m.user.id))
+												.map((m) => ({
+													value: m.user.id,
+													label: m.user.name || m.user.email,
+													image: m.user.image ?? undefined,
+												}))}
+											onSelect={(selected) =>
+												field.onChange(selected.map((opt) => opt.value))
+											}
+										/>
+									</FormControl>
+								)}
+							/>
+						</div>
+
+						<div className="space-y-1.5">
+							<Label
+								htmlFor={iconInputId}
+								className="font-medium text-ui text-fg-1"
+							>
+								Icon
+							</Label>
+							<FileInput
+								id={iconInputId}
+								name="icon"
+								initialPreviewUrl={space?.iconUrl || null}
+								notDraggingClassName="hover:bg-app-sunken"
+								onChange={handleFileChange}
+								disabled={isUploading}
+								isLoading={isUploading}
+							/>
+							<p className="text-caption text-fg-2">Up to 1MB.</p>
 						</div>
 					</section>
 
 					{/* Sharing */}
-					<section className="space-y-3">
-						<SectionLabel
-							title="Sharing"
-							description="Control how this space can be reached."
-						/>
-						<div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:items-start">
+					<section className="py-5 space-y-4">
+						{/* The shared field draws its own frame for spaces; this dialog
+						    lists it as a plain row like the password row below. */}
+						<div className="[&>div]:rounded-none [&>div]:border-0 [&>div]:bg-transparent [&>div>div]:pr-0 [&>div>div]:pt-3 [&>div>div]:pb-0 [&>div>div]:pl-7 [&>div>label]:p-0">
 							<PublicCollectionField
 								kind="space"
 								enabled={publicEnabled}
@@ -541,63 +516,67 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 								onUpgrade={() => setUpgradeModalOpen(true)}
 								collectionId={edit && space?.id ? space.id : undefined}
 							/>
+						</div>
 
-							<div className="rounded-xl border border-app-line bg-app-surface">
-								<div className="flex gap-3 justify-between items-center p-3.5">
-									<div className="flex gap-3 items-start min-w-0">
-										<Icon
-											icon={Lock}
-											size={16}
-											className="mt-px shrink-0 text-fg-3"
-										/>
-										<div className="min-w-0">
-											<p
-												id={passwordLabelId}
-												className="font-medium text-ui text-fg-1"
-											>
-												Require password
-											</p>
-											<p
-												id={passwordDescriptionId}
-												className="text-caption text-fg-2"
-											>
-												Protect every cap in this space
-											</p>
-										</div>
-									</div>
-									<Switch
-										aria-labelledby={passwordLabelId}
-										aria-describedby={passwordDescriptionId}
-										checked={passwordEnabled}
-										onCheckedChange={handlePasswordToggle}
+						<div>
+							<label
+								htmlFor={passwordSwitchId}
+								className="flex gap-3 justify-between items-center cursor-pointer"
+							>
+								<span className="flex gap-3 items-start min-w-0">
+									<Icon
+										icon={Lock}
+										size={16}
+										className="mt-px shrink-0 text-fg-3"
 									/>
+									<span className="flex flex-col min-w-0">
+										<span
+											id={passwordLabelId}
+											className="font-medium text-ui text-fg-1"
+										>
+											Require password
+										</span>
+										<span
+											id={passwordDescriptionId}
+											className="text-caption text-fg-2"
+										>
+											Protect every cap in this space
+										</span>
+									</span>
+								</span>
+								<Switch
+									id={passwordSwitchId}
+									aria-labelledby={passwordLabelId}
+									aria-describedby={passwordDescriptionId}
+									checked={passwordEnabled}
+									onCheckedChange={handlePasswordToggle}
+								/>
+							</label>
+							{passwordEnabled && (
+								<div className="pl-7 mt-3 space-y-1.5">
+									<Input
+										type="password"
+										aria-label="Space password"
+										value={passwordValue}
+										onChange={(e) => setPasswordValue(e.target.value)}
+										placeholder={
+											space?.hasPassword
+												? "Enter a new password"
+												: "Set a password"
+										}
+									/>
+									{space?.hasPassword && !passwordValue && (
+										<p className="text-caption text-fg-2">
+											Leave blank to keep the current password
+										</p>
+									)}
 								</div>
-								{passwordEnabled && (
-									<div className="px-3.5 pb-3.5 space-y-1">
-										<Input
-											type="password"
-											aria-label="Space password"
-											value={passwordValue}
-											onChange={(e) => setPasswordValue(e.target.value)}
-											placeholder={
-												space?.hasPassword
-													? "Enter a new password"
-													: "Set a password"
-											}
-										/>
-										{space?.hasPassword && !passwordValue && (
-											<p className="text-caption text-fg-2">
-												Leave blank to keep the current password
-											</p>
-										)}
-									</div>
-								)}
-							</div>
+							)}
 						</div>
 					</section>
 
 					{/* Viewer permissions */}
-					<section className="space-y-3">
+					<section className="py-5 space-y-3">
 						<SectionLabel
 							title="Viewer permissions"
 							description="These apply to every cap shared in this space."
@@ -606,7 +585,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 						<ul
 							// biome-ignore lint/a11y/noRedundantRoles: Safari VoiceOver drops list semantics from unstyled lists.
 							role="list"
-							className="rounded-xl border divide-y border-app-line divide-app-line bg-app-surface"
+							className="space-y-4"
 						>
 							{settingOptions.map((option) => {
 								const disabled =
@@ -620,11 +599,14 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 								return (
 									<li
 										key={option.value}
-										className="flex gap-3 justify-between items-center py-2 px-3.5 min-h-12"
+										className="flex gap-3 justify-between items-center"
 									>
 										<div className="min-w-0">
 											<div className="flex gap-1.5 items-center">
-												<p id={labelId} className="text-ui text-fg-1">
+												<p
+													id={labelId}
+													className="font-medium text-ui text-fg-1"
+												>
 													{option.label}
 												</p>
 												{option.pro && <ProChip />}
@@ -664,9 +646,7 @@ function SectionLabel({
 	return (
 		<div>
 			<h3 className="font-medium text-ui text-fg-1">{title}</h3>
-			{description && (
-				<p className="mt-0.5 text-caption text-fg-2">{description}</p>
-			)}
+			{description && <p className="text-caption text-fg-2">{description}</p>}
 		</div>
 	);
 }

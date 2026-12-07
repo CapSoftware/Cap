@@ -13,7 +13,7 @@ import {
 } from "@cap/ui";
 import { PublicCollection } from "@cap/web-domain";
 import clsx from "clsx";
-import { Check, Copy, ExternalLink, Globe, Lock, Upload } from "lucide-react";
+import { Check, Copy, ExternalLink, Upload } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "@/components/app-ui/icon";
 import { useCopyCollectionLink } from "@/lib/public-collection-client";
@@ -92,35 +92,20 @@ export const CollectionShareDialog = ({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="flex overflow-hidden flex-col max-w-lg max-h-[calc(100dvh-32px)]">
-				<DialogHeader
-					className="shrink-0"
-					icon={<Icon icon={Globe} size={16} />}
-					description={
-						isPublic
-							? `Anyone with the link can browse the public caps in this ${kind}.`
-							: `Publish this ${kind} as a clean, browsable page you can share with anyone.`
-					}
-				>
+			<DialogContent
+				aria-describedby={undefined}
+				className="flex overflow-hidden flex-col max-w-md max-h-[calc(100dvh-32px)]"
+			>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>Share this {kind}</DialogTitle>
 				</DialogHeader>
 
-				<div className="overflow-y-auto overscroll-contain flex-1 px-5 py-4 space-y-3 min-h-0">
-					<label
-						htmlFor={publicId}
-						className="flex gap-3 justify-between items-center p-3 rounded-xl border cursor-pointer border-app-line bg-app-surface"
-					>
-						<span className="flex gap-3 items-center min-w-0">
-							<span
-								className={clsx(
-									"flex justify-center items-center rounded-lg transition-colors duration-150 size-8 shrink-0",
-									isPublic
-										? "bg-app-accent-soft text-app-accent-text"
-										: "bg-app-sunken text-fg-2",
-								)}
-							>
-								<Icon icon={isPublic ? Globe : Lock} size={16} />
-							</span>
+				<div className="overflow-y-auto overscroll-contain flex-1 px-5 min-h-0 divide-y divide-app-line">
+					<section className="py-5">
+						<label
+							htmlFor={publicId}
+							className="flex gap-3 justify-between items-center cursor-pointer"
+						>
 							<span className="flex flex-col min-w-0">
 								<span className="flex gap-1.5 items-center">
 									<span
@@ -140,20 +125,18 @@ export const CollectionShareDialog = ({
 										: "Only members can view."}
 								</span>
 							</span>
-						</span>
-						<Switch
-							id={publicId}
-							checked={isPublic}
-							disabled={isPending}
-							onCheckedChange={onTogglePublic}
-							aria-labelledby={`${publicId}-label`}
-							aria-describedby={`${publicId}-desc`}
-						/>
-					</label>
+							<Switch
+								id={publicId}
+								checked={isPublic}
+								disabled={isPending}
+								onCheckedChange={onTogglePublic}
+								aria-labelledby={`${publicId}-label`}
+								aria-describedby={`${publicId}-desc`}
+							/>
+						</label>
 
-					{isPublic && (
-						<>
-							<div className="relative">
+						{isPublic && (
+							<div className="relative mt-3">
 								<Input
 									type="text"
 									readOnly
@@ -175,7 +158,11 @@ export const CollectionShareDialog = ({
 									/>
 								</button>
 							</div>
+						)}
+					</section>
 
+					{isPublic && (
+						<>
 							<FieldGroup title="Page header">
 								<TextField
 									label="Title"
@@ -195,10 +182,7 @@ export const CollectionShareDialog = ({
 									aria-labelledby={logoLabelId}
 									className="min-w-0 space-y-1.5"
 								>
-									<p
-										id={logoLabelId}
-										className="font-medium text-caption text-fg-2"
-									>
+									<p id={logoLabelId} className="font-medium text-ui text-fg-1">
 										Logo
 									</p>
 									<Select
@@ -223,7 +207,7 @@ export const CollectionShareDialog = ({
 									)}
 								</fieldset>
 
-								<div className="divide-y divide-app-line">
+								<div className="space-y-4">
 									<SettingRow label="Show title">
 										{({ id, labelId, descId }) => (
 											<Switch
@@ -274,7 +258,7 @@ export const CollectionShareDialog = ({
 							</FieldGroup>
 
 							<FieldGroup title="Layout">
-								<div className="divide-y divide-app-line">
+								<div className="space-y-4">
 									<SettingRow
 										label="Style"
 										description="How caps are arranged."
@@ -326,7 +310,7 @@ export const CollectionShareDialog = ({
 
 				<DialogFooter className="flex-row shrink-0 justify-between items-center sm:justify-between">
 					{isPublic ? (
-						<Button href={url} target="_blank" variant="gray" size="sm">
+						<Button href={url} target="_blank" variant="gray" size="md">
 							<Icon icon={ExternalLink} size={14} />
 							Open page
 						</Button>
@@ -339,8 +323,8 @@ export const CollectionShareDialog = ({
 						</span>
 						<Button
 							type="button"
-							variant="dark"
-							size="sm"
+							variant="blue"
+							size="md"
 							onClick={() => onOpenChange(false)}
 						>
 							Done
@@ -419,12 +403,10 @@ function FieldGroup({
 	children: React.ReactNode;
 }) {
 	return (
-		<section className="p-3 rounded-xl border border-app-line bg-app-surface">
+		<section className="py-5">
 			<h3 className="font-medium text-ui text-fg-1">{title}</h3>
-			{description && (
-				<p className="mt-0.5 text-caption text-fg-2">{description}</p>
-			)}
-			<div className="mt-3 space-y-3">{children}</div>
+			{description && <p className="text-caption text-fg-2">{description}</p>}
+			<div className="mt-3 space-y-4">{children}</div>
 		</section>
 	);
 }
@@ -456,7 +438,7 @@ function TextField({
 
 	return (
 		<div className="space-y-1.5">
-			<label htmlFor={id} className="block font-medium text-caption text-fg-2">
+			<label htmlFor={id} className="block font-medium text-ui text-fg-1">
 				{label}
 			</label>
 			<Input
@@ -498,11 +480,10 @@ function SettingRow({
 		labelId: `${id}-label`,
 		descId: description ? `${id}-desc` : undefined,
 	};
-	const rowClass =
-		"flex gap-3 justify-between items-center py-3 first:pt-0 last:pb-0";
+	const rowClass = "flex gap-3 justify-between items-center";
 	const text = (
 		<span className="flex flex-col min-w-0">
-			<span id={ids.labelId} className="text-ui text-fg-1">
+			<span id={ids.labelId} className="font-medium text-ui text-fg-1">
 				{label}
 			</span>
 			{description && (

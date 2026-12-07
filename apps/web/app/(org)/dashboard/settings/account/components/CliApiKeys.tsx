@@ -16,6 +16,7 @@ import {
 	SelectValue,
 } from "@cap/ui";
 import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
 import { Check, Copy, KeyRound, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
@@ -40,17 +41,17 @@ const profileOptions = [
 	{
 		value: "creator",
 		label: "Creator",
-		description: "Caps, uploads, library, analytics and notifications.",
+		description: "Caps, uploads, library, analytics and notifications",
 	},
 	{
 		value: "admin",
 		label: "Admin",
-		description: "Creator, plus organizations, billing and integrations.",
+		description: "Creator, plus organizations, billing and integrations",
 	},
 	{
 		value: "full",
 		label: "Full",
-		description: "Admin, plus developer apps and credentials.",
+		description: "Admin, plus developer apps and credentials",
 	},
 ];
 
@@ -88,7 +89,6 @@ export const CliApiKeys = ({
 	const [tokenCopied, setTokenCopied] = useState(false);
 	const nameId = useId();
 	const profileId = useId();
-	const profileHintId = useId();
 	const expiryId = useId();
 
 	const setCreateDialogOpen = (open: boolean) => {
@@ -237,11 +237,8 @@ export const CliApiKeys = ({
 
 			<Dialog open={createOpen} onOpenChange={setCreateDialogOpen}>
 				<DialogContent>
-					<DialogHeader
-						icon={<KeyRound className="size-4" />}
-						description="The key gets the same permissions as the matching cap auth login profile."
-					>
-						<DialogTitle>Create a CLI API key</DialogTitle>
+					<DialogHeader>
+						<DialogTitle>Create API key</DialogTitle>
 					</DialogHeader>
 					<form
 						onSubmit={(event) => {
@@ -249,9 +246,12 @@ export const CliApiKeys = ({
 							createMutation.mutate();
 						}}
 					>
-						<div className="p-5 space-y-4">
+						<div className="p-5 space-y-5">
 							<div className="space-y-1.5">
-								<label className="text-ui text-fg-2" htmlFor={nameId}>
+								<label
+									className="block font-medium text-ui text-fg-1"
+									htmlFor={nameId}
+								>
 									Name
 								</label>
 								<Input
@@ -263,35 +263,29 @@ export const CliApiKeys = ({
 									value={name}
 								/>
 							</div>
-							<div className="space-y-1.5">
-								<label className="text-ui text-fg-2" htmlFor={profileId}>
+							<fieldset>
+								<legend className="mb-1.5 font-medium text-ui text-fg-1">
 									Access profile
-								</label>
-								<SelectRoot onValueChange={setProfile} value={profile}>
-									<SelectTrigger
-										id={profileId}
-										aria-describedby={profileHintId}
-										className="w-full"
-									>
-										<SelectValue placeholder="Access profile" />
-									</SelectTrigger>
-									<SelectContent>
-										{profileOptions.map((option) => (
-											<SelectItem key={option.value} value={option.value}>
-												{option.label}
-											</SelectItem>
-										))}
-									</SelectContent>
-								</SelectRoot>
-								<p id={profileHintId} className="text-caption text-fg-2">
-									{
-										profileOptions.find((option) => option.value === profile)
-											?.description
-									}
-								</p>
-							</div>
+								</legend>
+								<div className="flex flex-col gap-0.5 -mx-2.5">
+									{profileOptions.map((option) => (
+										<ProfileOption
+											key={option.value}
+											name={profileId}
+											value={option.value}
+											label={option.label}
+											hint={option.description}
+											checked={profile === option.value}
+											onSelect={() => setProfile(option.value)}
+										/>
+									))}
+								</div>
+							</fieldset>
 							<div className="space-y-1.5">
-								<label className="text-ui text-fg-2" htmlFor={expiryId}>
+								<label
+									className="block font-medium text-ui text-fg-1"
+									htmlFor={expiryId}
+								>
 									Expires after
 								</label>
 								<SelectRoot
@@ -312,18 +306,18 @@ export const CliApiKeys = ({
 							</div>
 						</div>
 						<DialogFooter>
-							<Button
+							<AppButton
 								type="button"
-								size="sm"
-								variant="gray"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
 								onClick={() => setCreateDialogOpen(false)}
 							>
 								Cancel
-							</Button>
+							</AppButton>
 							<Button
 								type="submit"
 								size="sm"
-								variant="dark"
+								variant="primary"
 								disabled={name.trim().length === 0 || createMutation.isPending}
 								spinner={createMutation.isPending}
 								spinnerColor="currentColor"
@@ -348,46 +342,36 @@ export const CliApiKeys = ({
 					onInteractOutside={(event) => event.preventDefault()}
 					onEscapeKeyDown={(event) => event.preventDefault()}
 				>
-					<DialogHeader
-						icon={<KeyRound className="size-4" />}
-						description="Cap stores only a hash of this key, so it cannot be shown again."
-					>
+					<DialogHeader description="It won't be shown again.">
 						<DialogTitle>Copy your API key</DialogTitle>
 					</DialogHeader>
-					<div className="p-5 space-y-4">
+					<div className="p-5 space-y-1.5">
 						{mintedToken && (
 							<ApiKeyDisplay label="API key" value={mintedToken} />
 						)}
-						<p className="text-ui text-fg-2">
-							Set it as <code>CAP_API_KEY</code> (or{" "}
-							<code>CAP_AGENT_TOKEN</code>) in the environment where the Cap CLI
-							runs, then verify with <code>cap auth status --json</code>.
+						<p className="text-caption text-fg-2">
+							Set it as <code>CAP_API_KEY</code> where the Cap CLI runs, then
+							check with <code>cap auth status --json</code>.
 						</p>
 					</div>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							size="sm"
-							variant="gray"
-							icon={
-								tokenCopied ? (
-									<Check aria-hidden className="size-3.5" />
-								) : (
-									<Copy aria-hidden className="size-3.5" />
-								)
-							}
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={copyToken}
 						>
+							<Icon icon={tokenCopied ? Check : Copy} size={14} />
 							{tokenCopied ? "Copied" : "Copy key"}
-						</Button>
-						<Button
+						</AppButton>
+						<AppButton
 							type="button"
-							size="sm"
-							variant="dark"
+							variant="primary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => setMintedToken(null)}
 						>
 							I've saved it
-						</Button>
+						</AppButton>
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
@@ -399,7 +383,7 @@ export const CliApiKeys = ({
 				}}
 			>
 				<DialogContent>
-					<DialogHeader icon={<Trash2 aria-hidden className="size-4" />}>
+					<DialogHeader>
 						<DialogTitle>Revoke this API key?</DialogTitle>
 						<DialogDescription className="p-0 text-ui text-fg-2">
 							<span className="block font-medium truncate text-fg-1">
@@ -409,14 +393,14 @@ export const CliApiKeys = ({
 						</DialogDescription>
 					</DialogHeader>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							size="sm"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => setRevokeTarget(null)}
 						>
 							Cancel
-						</Button>
+						</AppButton>
 						<Button
 							type="button"
 							size="sm"
@@ -437,3 +421,45 @@ export const CliApiKeys = ({
 		</SettingsSection>
 	);
 };
+
+const ProfileOption = ({
+	name,
+	value,
+	label,
+	hint,
+	checked,
+	onSelect,
+}: {
+	name: string;
+	value: string;
+	label: string;
+	hint: string;
+	checked: boolean;
+	onSelect: () => void;
+}) => (
+	<label className="flex gap-3 items-start px-2.5 py-2 w-full rounded-lg transition-colors duration-150 cursor-pointer hover:bg-app-hover has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-app-accent">
+		<input
+			type="radio"
+			name={name}
+			value={value}
+			checked={checked}
+			onChange={onSelect}
+			className="sr-only"
+		/>
+		<span
+			aria-hidden
+			className={clsx(
+				"grid place-items-center mt-px rounded-full border transition-colors duration-150 size-4 shrink-0",
+				checked
+					? "border-app-accent bg-app-accent"
+					: "border-app-line-strong bg-app-surface",
+			)}
+		>
+			{checked && <span className="bg-white rounded-full size-1.5" />}
+		</span>
+		<span className="min-w-0">
+			<span className="block font-medium text-ui text-fg-1">{label}</span>
+			<span className="block text-caption text-fg-2">{hint}</span>
+		</span>
+	</label>
+);

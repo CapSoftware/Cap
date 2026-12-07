@@ -31,7 +31,6 @@ export function ConfirmationDialog({
 	cancelLabel = "Cancel",
 	confirmVariant = "dark",
 	loading = false,
-	icon,
 	onConfirm,
 	onCancel,
 }: ConfirmationDialogProps) {
@@ -41,11 +40,11 @@ export function ConfirmationDialog({
 				className="max-w-md"
 				{...(description ? {} : { "aria-describedby": undefined })}
 			>
-				<DialogHeader icon={icon}>
+				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 				</DialogHeader>
 				{description && (
-					<DialogDescription className="px-5 py-4 text-body text-fg-2 text-pretty">
+					<DialogDescription className="p-5 text-body text-fg-2 text-pretty">
 						{description}
 					</DialogDescription>
 				)}
@@ -56,7 +55,7 @@ export function ConfirmationDialog({
 							onCancel();
 						}}
 						variant="gray"
-						size="sm"
+						size="md"
 						disabled={loading}
 					>
 						{cancelLabel}
@@ -67,7 +66,7 @@ export function ConfirmationDialog({
 							onConfirm();
 						}}
 						variant={confirmVariant}
-						size="sm"
+						size="md"
 						spinner={loading}
 						disabled={loading}
 						aria-busy={loading || undefined}

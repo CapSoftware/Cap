@@ -39,14 +39,7 @@ import {
 } from "@/actions/folders/move-items";
 import {
 	CheckDoodle,
-	EyeDoodle,
 	FOLDER_TINTS,
-	FolderDoodle,
-	libraryDoodleHost,
-	MoveDoodle,
-	PersonDoodle,
-	SpaceDoodle,
-	TeamDoodle,
 } from "@/app/(org)/dashboard/_components/library-doodles";
 import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
@@ -114,10 +107,10 @@ function moveRadioFocus(event: KeyboardEvent<HTMLElement>) {
 const RADIO_ROW =
 	"outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]";
 
-const LOCATIONS = {
-	personal: { Doodle: PersonDoodle, hint: "Only you" },
-	organization: { Doodle: TeamDoodle, hint: "Everyone on the team" },
-	space: { Doodle: SpaceDoodle, hint: "Space members" },
+const LOCATION_HINTS = {
+	personal: "Only you",
+	organization: "Everyone on the team",
+	space: "Space members",
 } as const;
 
 export function MoveItemsDialog({
@@ -383,23 +376,14 @@ export function MoveItemsDialog({
 					event.preventDefault();
 					contentRef.current?.focus();
 				}}
-				className="flex flex-col p-0 w-[calc(100%-20px)] max-w-lg max-h-[min(640px,calc(100dvh-40px))] rounded-xl border outline-none bg-gray-2 border-gray-4"
+				aria-describedby={undefined}
+				className="flex flex-col p-0 max-w-md max-h-[min(640px,calc(100dvh-32px))] outline-none"
 			>
-				<DialogHeader
-					className={clsx(libraryDoodleHost, "shrink-0")}
-					icon={<MoveDoodle size={24} />}
-					description={
-						ownedVideos
-							? "Pick a folder, or add it to a space your team can see."
-							: `Pick a folder in ${rootLabel}.`
-					}
-				>
-					<DialogTitle className="text-lg leading-7 text-gray-12">
-						{title}
-					</DialogTitle>
+				<DialogHeader className="shrink-0">
+					<DialogTitle>{title}</DialogTitle>
 				</DialogHeader>
 
-				<div className="flex overflow-y-auto flex-col flex-1 gap-3 p-5 min-h-0 custom-scroll">
+				<div className="flex overflow-y-auto flex-col flex-1 gap-5 p-5 min-h-0 custom-scroll">
 					{ownedVideos && destinations.data && (
 						<div className="flex flex-col min-w-0 shrink-0">
 							<p
@@ -429,7 +413,7 @@ export function MoveItemsDialog({
 								aria-labelledby={whereLabelId}
 								onKeyDown={moveRadioFocus}
 								className={clsx(
-									"flex overflow-y-auto flex-col gap-0.5 custom-scroll",
+									"flex overflow-y-auto flex-col gap-0.5 -mx-2.5 custom-scroll",
 									manyLocations && "max-h-[188px]",
 								)}
 							>
@@ -440,7 +424,7 @@ export function MoveItemsDialog({
 								)}
 								{visibleGroups.map((group, index) => {
 									const key = moveLocationKey(group.location);
-									const { Doodle, hint } = LOCATIONS[group.location.type];
+									const hint = LOCATION_HINTS[group.location.type];
 									const active = key === selectedLocationKey;
 									const tabStop =
 										active ||
@@ -472,48 +456,50 @@ export function MoveItemsDialog({
 												setNewFolderName(null);
 											}}
 											className={clsx(
-												libraryDoodleHost,
 												RADIO_ROW,
-												"flex gap-3 items-center px-3 h-9 text-left rounded-lg transition-colors duration-150 ease-snap shrink-0",
-												active ? "bg-app-sunken" : "hover:bg-app-hover",
+												"flex gap-3 items-center px-2.5 h-9 text-left rounded-lg transition-colors duration-150 ease-snap shrink-0 hover:bg-app-hover [@media(pointer:coarse)]:h-10",
 											)}
 										>
-											<Doodle size={20} />
+											<span
+												aria-hidden
+												className={clsx(
+													"grid place-items-center rounded-full border transition-colors duration-150 size-4 shrink-0",
+													active
+														? "border-app-accent bg-app-accent"
+														: "border-app-line-strong bg-app-surface",
+												)}
+											>
+												{active && (
+													<span className="bg-white rounded-full size-1.5" />
+												)}
+											</span>
 											<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
 												{group.name}
 											</span>
 											<span className="truncate text-caption text-fg-2 max-w-[45%] shrink-0">
 												{hint}
 											</span>
-											<span className="flex justify-center items-center size-4 shrink-0">
-												{active && <CheckDoodle size={16} />}
-											</span>
 										</button>
 									);
 								})}
 							</div>
-						</div>
-					)}
-					{sharing && (
-						<div
-							className={clsx(
-								libraryDoodleHost,
-								"flex gap-3 items-center p-3 rounded-xl border shrink-0 border-app-line bg-app-surface",
+							{sharing && (
+								<p className="mt-2 text-caption text-fg-2 text-pretty">
+									People in {selectedGroup?.name} will be able to watch{" "}
+									{plural ? "them" : "it"}.{" "}
+									{plural ? "They also stay" : "It also stays"} in My Caps, and
+									existing sharing is kept.
+								</p>
 							)}
-						>
-							<EyeDoodle size={22} />
-							<p className="text-ui text-fg-2 text-pretty">
-								People in {selectedGroup?.name} will be able to watch{" "}
-								{plural ? "them" : "it"}.{" "}
-								{plural ? "They also stay" : "It also stays"} in My Caps, and
-								existing sharing is kept.
-							</p>
 						</div>
 					)}
 
-					<div className="flex overflow-hidden flex-col flex-1 min-h-52 rounded-lg border transition-colors duration-150 shrink-0 bg-app-surface border-app-line-strong [&:has(input:focus)]:border-app-accent sm:shrink">
+					<div className="flex flex-col min-w-0 shrink-0">
+						{ownedVideos && destinations.data && (
+							<p className="mb-2 font-medium text-ui text-fg-1">Folder</p>
+						)}
 						{rows.length > SEARCH_THRESHOLD && (
-							<div className="relative border-b shrink-0 border-app-line">
+							<div className="relative mb-2">
 								<Icon
 									icon={Search}
 									size={16}
@@ -524,32 +510,33 @@ export function MoveItemsDialog({
 									onChange={(event) => setSearch(event.target.value)}
 									placeholder="Search folders"
 									aria-label="Search folders"
-									className="pl-9 bg-transparent rounded-none border-0 ring-0 hover:bg-transparent focus:bg-transparent focus:ring-0 focus:ring-offset-0 focus:border-0 focus:outline-none"
+									className="pl-9"
 								/>
 							</div>
 						)}
-						<div className="overflow-y-auto flex-1 custom-scroll">
+						<div className="-mx-2.5">
 							{destinations.isLoading ? (
-								<div className="flex justify-center items-center h-56">
+								<div className="flex justify-center items-center h-40">
 									<LoadingSpinner size={28} />
 								</div>
 							) : destinations.isError ? (
-								<div className="flex flex-col gap-3 justify-center items-center px-6 h-56 text-center">
+								<div className="flex flex-col gap-3 justify-center items-center px-6 h-40 text-center">
 									<p className="text-ui text-fg-2">Unable to load folders.</p>
 									<Button
 										variant="gray"
-										size="sm"
+										size="md"
 										onClick={() => destinations.refetch()}
 									>
 										Retry
 									</Button>
 								</div>
 							) : (
-								<div className="py-1">
+								<div>
 									<div
 										role="radiogroup"
 										aria-label="Folder"
 										onKeyDown={moveRadioFocus}
+										className="flex flex-col gap-0.5"
 									>
 										{!normalizedSearch && (
 											// biome-ignore lint/a11y/useSemanticElements: rows in an ARIA radiogroup with roving focus.
@@ -564,7 +551,7 @@ export function MoveItemsDialog({
 												onClick={() => setSelectedFolderId(null)}
 												className={clsx(
 													RADIO_ROW,
-													"flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 ease-snap",
+													"flex gap-3 items-center px-2.5 w-full h-9 text-left rounded-lg transition-colors duration-150 ease-snap [@media(pointer:coarse)]:h-10",
 													rootSelected
 														? "bg-app-accent-soft"
 														: rootSelectable
@@ -618,7 +605,7 @@ export function MoveItemsDialog({
 													onClick={() => setSelectedFolderId(row.id)}
 													className={clsx(
 														RADIO_ROW,
-														"flex gap-3 items-center pr-3 w-full h-10 text-left transition-colors duration-150 ease-snap",
+														"flex gap-3 items-center py-1 pr-2.5 w-full min-h-9 text-left rounded-lg transition-colors duration-150 ease-snap [@media(pointer:coarse)]:min-h-10",
 														isSelected
 															? "bg-app-accent-soft"
 															: isCurrent
@@ -628,7 +615,7 @@ export function MoveItemsDialog({
 																	: "hover:bg-app-hover",
 													)}
 													style={{
-														paddingLeft: `${12 + Math.min(row.depth, 8) * 16}px`,
+														paddingLeft: `${10 + Math.min(row.depth, 8) * 16}px`,
 													}}
 												>
 													<Icon
@@ -663,23 +650,15 @@ export function MoveItemsDialog({
 									</div>
 
 									{rows.length === 0 && !normalizedSearch && (
-										<div
-											className={clsx(
-												libraryDoodleHost,
-												"flex flex-col gap-2 items-center px-6 pt-6 pb-3 text-center",
-											)}
-										>
-											<FolderDoodle size={40} />
-											<p className="text-ui text-fg-2">
-												No folders in {selectedGroup?.name ?? rootLabel} yet.
-											</p>
-										</div>
+										<p className="px-2.5 py-2 text-caption text-fg-2">
+											No folders in {selectedGroup?.name ?? rootLabel} yet.
+										</p>
 									)}
 
 									{filteredRows.length === 0 && normalizedSearch && (
-										<div className="flex justify-center items-center px-5 h-24 text-ui text-fg-2">
+										<p className="px-2.5 py-3 text-ui text-fg-2">
 											No folders found
-										</div>
+										</p>
 									)}
 
 									{canCreateFolder &&
@@ -689,7 +668,7 @@ export function MoveItemsDialog({
 												type="button"
 												disabled={busy}
 												onClick={() => setNewFolderName("")}
-												className="flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 ease-snap outline-none text-ui text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
+												className="flex gap-3 items-center px-2.5 w-full h-9 text-left rounded-lg transition-colors duration-150 ease-snap outline-none text-ui text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] [@media(pointer:coarse)]:h-10"
 											>
 												<Icon
 													icon={FolderPlus}
@@ -701,7 +680,7 @@ export function MoveItemsDialog({
 										) : (
 											<form
 												onSubmit={submitNewFolder}
-												className="flex gap-2 items-center px-3 py-1.5"
+												className="flex gap-2 items-center px-2.5 py-1"
 											>
 												<Icon
 													icon={FolderPlus}
@@ -752,7 +731,7 @@ export function MoveItemsDialog({
 				<DialogFooter className="shrink-0">
 					<Button
 						variant="gray"
-						size="sm"
+						size="md"
 						disabled={busy}
 						onClick={() => onOpenChange(false)}
 					>
@@ -760,7 +739,7 @@ export function MoveItemsDialog({
 					</Button>
 					<Button
 						variant="dark"
-						size="sm"
+						size="md"
 						spinner={moveMutation.isPending}
 						title={sharing ? `Add to ${selectedGroup?.name}` : undefined}
 						className="w-full min-w-0 sm:w-auto sm:max-w-[60%]"

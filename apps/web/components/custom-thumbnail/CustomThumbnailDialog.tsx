@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ImageIcon, LoaderCircle, Upload, X } from "lucide-react";
+import { LoaderCircle, Upload, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
 	type DragEvent,
@@ -20,6 +20,8 @@ import {
 	setCustomThumbnailFromFrame,
 	uploadCustomThumbnail,
 } from "@/actions/videos/custom-thumbnail";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	CUSTOM_THUMBNAIL_ACCEPT,
 	CUSTOM_THUMBNAIL_MAX_BYTES,
@@ -223,37 +225,35 @@ export function CustomThumbnailDialog({
 						?.querySelector<HTMLButtonElement>("[aria-selected=true]")
 						?.focus({ preventScroll: true });
 				}}
-				className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[600px] flex-col overflow-hidden rounded-2xl border border-gray-4 bg-gray-1"
+				className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[600px] flex-col overflow-hidden"
 			>
-				<header className="flex items-start gap-3 px-6 pb-4 pt-6">
-					<span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-3 text-blue-11">
-						<ImageIcon className="size-[18px]" strokeWidth={2} />
-					</span>
+				<header className="flex shrink-0 items-start gap-3 border-b border-app-line px-5 py-4">
 					<div className="min-w-0 flex-1">
-						<DialogTitle className="text-lg font-semibold leading-tight text-gray-12">
+						<DialogTitle className="text-title-sm font-medium text-fg-1">
 							Thumbnail
 						</DialogTitle>
-						<p className="mt-0.5 text-[13px] text-gray-10">
+						<p className="text-ui text-fg-2">
 							Shown on your share page, embeds, link previews and dashboard.
 						</p>
 					</div>
-					<button
-						type="button"
+					<AppButton
+						variant="ghost"
+						square
 						onClick={() => onOpenChange(false)}
 						disabled={busy}
 						aria-label="Close"
-						className="-mr-1 rounded-lg p-1 text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+						className="-mr-2 -mt-1.5"
 					>
-						<X className="size-5" />
-					</button>
+						<Icon icon={X} size={16} />
+					</AppButton>
 				</header>
 
-				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pb-6">
+				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
 					<div
 						ref={tablistRef}
 						role="tablist"
 						aria-label="Thumbnail source"
-						className="flex w-fit items-center gap-0.5 rounded-full border border-gray-4 bg-gray-2 p-0.5"
+						className="flex w-fit items-center gap-0.5 rounded-lg bg-app-sunken p-0.5"
 					>
 						{(
 							[
@@ -269,10 +269,10 @@ export function CustomThumbnailDialog({
 								disabled={busy || (tab.id === "frame" && !canPickFrame)}
 								onClick={() => setMode(tab.id)}
 								className={clsx(
-									"rounded-full px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:cursor-not-allowed disabled:opacity-50",
+									"h-7 rounded-md px-2.5 text-ui font-medium transition-[background-color,color,box-shadow] duration-150 focus-ring disabled:cursor-not-allowed disabled:opacity-50 max-sm:h-9",
 									mode === tab.id
-										? "bg-gray-1 text-gray-12 shadow-sm"
-										: "text-gray-10 hover:text-gray-12",
+										? "bg-app-surface text-fg-1 shadow-app-xs"
+										: "text-fg-2 hover:text-fg-1",
 								)}
 							>
 								{tab.label}
@@ -287,7 +287,7 @@ export function CustomThumbnailDialog({
 								mode === "frame" ? "flex" : "hidden",
 							)}
 						>
-							<div className="relative overflow-hidden rounded-xl border border-gray-4 bg-black aspect-video">
+							<div className="relative aspect-video overflow-hidden rounded-lg bg-black">
 								<video
 									ref={videoRef}
 									src={`/api/playlist?videoId=${encodeURIComponent(videoId)}&videoType=mp4`}
@@ -299,7 +299,7 @@ export function CustomThumbnailDialog({
 									className="size-full object-contain"
 								/>
 								{videoState !== "ready" && (
-									<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-[13px] text-white/70">
+									<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-ui text-white/70">
 										{videoState === "loading" ? (
 											<>
 												<LoaderCircle
@@ -339,9 +339,9 @@ export function CustomThumbnailDialog({
 									onChange={(event) =>
 										seekTo(Number(event.currentTarget.value))
 									}
-									className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-gray-4 accent-blue-9 disabled:cursor-not-allowed disabled:opacity-50"
+									className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-app-line-strong accent-app-accent focus-ring disabled:cursor-not-allowed disabled:opacity-50"
 								/>
-								<span className="w-[4.5rem] shrink-0 text-right text-xs font-medium tabular-nums text-gray-11">
+								<span className="w-[4.5rem] shrink-0 text-right text-caption font-medium tabular-nums text-fg-2">
 									{formatClockWithHundredths(frameTime)}
 								</span>
 							</div>
@@ -358,12 +358,12 @@ export function CustomThumbnailDialog({
 								onDragLeave={() => setDragging(false)}
 								onDrop={handleDrop}
 								className={clsx(
-									"relative flex aspect-video cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border text-center transition-colors focus-within:ring-2 focus-within:ring-blue-9",
+									"relative flex aspect-video cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-lg border text-center transition-colors duration-150 focus-within:shadow-app-ring",
 									image
-										? "border-gray-4 bg-black"
+										? "border-transparent bg-black"
 										: dragging
-											? "border-dashed border-blue-8 bg-blue-2"
-											: "border-dashed border-gray-5 bg-gray-2 hover:border-gray-7",
+											? "border-dashed border-app-accent bg-app-accent-soft"
+											: "border-dashed border-app-line-strong bg-app-sunken hover:bg-app-hover",
 								)}
 							>
 								<input
@@ -386,74 +386,72 @@ export function CustomThumbnailDialog({
 									/>
 								) : preparing ? (
 									<LoaderCircle
-										className="size-5 animate-spin text-gray-10"
+										className="size-5 animate-spin text-fg-3"
 										aria-hidden
 									/>
 								) : (
 									<>
-										<span className="flex size-10 items-center justify-center rounded-full bg-gray-1 text-gray-11 shadow-sm">
-											<Upload className="size-4" aria-hidden />
-										</span>
-										<span className="text-[13px] font-medium text-gray-12">
+										<Icon icon={Upload} size={16} className="mb-1 text-fg-3" />
+										<span className="text-ui font-medium text-fg-1">
 											Drop an image or click to browse
 										</span>
-										<span className="text-xs text-gray-10">
+										<span className="text-caption text-fg-2">
 											PNG, JPEG or WebP. 16:9 looks best.
 										</span>
 									</>
 								)}
 							</label>
 							{image && (
-								<p className="text-xs text-gray-10">
+								<p className="text-caption text-fg-2">
 									Click the image to choose another.
 								</p>
 							)}
 							{imageError && (
-								<p role="alert" className="text-xs text-red-600">
+								<p role="alert" className="text-caption text-app-danger-text">
 									{imageError}
 								</p>
 							)}
 						</div>
 					)}
 					{!canPickFrame && (
-						<p className="text-xs text-gray-10">
+						<p className="text-caption text-fg-2">
 							Frames can be picked once the video finishes processing.
 						</p>
 					)}
 				</div>
 
-				<footer className="flex items-center gap-2 border-t border-gray-4 px-6 py-4">
+				<footer className="flex shrink-0 items-center gap-2 border-t border-app-line px-5 py-3">
 					{hasCustomThumbnail && (
-						<button
-							type="button"
+						<AppButton
+							variant="ghost"
 							onClick={() => void handleReset()}
 							disabled={busy}
-							className="rounded-lg px-2 py-1.5 text-[13px] font-medium text-gray-11 transition-colors hover:bg-gray-3 hover:text-gray-12 disabled:opacity-50"
+							className="-ml-2 max-sm:h-10"
 						>
 							{pending === "reset" ? "Resetting…" : "Reset to automatic"}
-						</button>
+						</AppButton>
 					)}
 					<div className="ml-auto flex items-center gap-2">
-						<button
-							type="button"
+						<AppButton
+							variant="ghost"
 							onClick={() => onOpenChange(false)}
 							disabled={busy}
-							className="h-9 rounded-full px-4 text-[13px] font-medium text-gray-11 transition-colors hover:bg-gray-3 hover:text-gray-12 disabled:opacity-50"
+							className="max-sm:h-10"
 						>
 							Cancel
-						</button>
-						<button
-							type="button"
+						</AppButton>
+						<AppButton
+							variant="primary"
 							onClick={() => void handleSave()}
 							disabled={!canSave}
-							className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gray-12 px-4 text-[13px] font-semibold text-gray-1 transition-[opacity,transform] hover:opacity-90 active:scale-[0.98] disabled:opacity-60"
+							className="max-sm:h-10"
 						>
 							{pending === "save"
 								? "Saving…"
 								: mode === "frame"
 									? "Use this frame"
 									: "Use this image"}
-						</button>
+						</AppButton>
 					</div>
 				</footer>
 			</DialogContent>

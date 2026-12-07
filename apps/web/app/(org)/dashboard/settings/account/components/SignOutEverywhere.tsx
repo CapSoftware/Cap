@@ -66,21 +66,19 @@ export function SignOutEverywhere() {
 				}}
 			>
 				<DialogContent>
-					<DialogHeader
-						icon={<Icon icon={LogOut} />}
-						description="Every session, desktop sign-in and CLI API key stops working, and your passkeys are removed. You'll be signed out here too."
-					>
+					<DialogHeader description="Every browser, desktop app and CLI key is signed out, including this one, and your passkeys are removed.">
 						<DialogTitle>Sign out everywhere?</DialogTitle>
 					</DialogHeader>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							disabled={mutation.isPending}
 							onClick={() => setOpen(false)}
 						>
 							Cancel
-						</Button>
+						</AppButton>
 						<Button
 							type="button"
 							variant="destructive"

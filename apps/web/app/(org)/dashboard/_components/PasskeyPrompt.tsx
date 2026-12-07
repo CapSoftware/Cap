@@ -98,16 +98,13 @@ export function PasskeyPrompt() {
 			}}
 		>
 			<DialogContent>
-				<DialogHeader
-					icon={<Fingerprint className="size-4" />}
-					description="Next time, sign in with Face ID, Touch ID, Windows Hello or your password manager instead of waiting for an email code."
-				>
+				<DialogHeader description="Next time, sign in with Face ID, Touch ID, Windows Hello or your password manager instead of waiting for an email code.">
 					<DialogTitle>Sign in faster with a passkey</DialogTitle>
 				</DialogHeader>
 				<DialogFooter>
 					<Button
 						type="button"
-						size="sm"
+						size="md"
 						variant="gray"
 						disabled={pending}
 						onClick={notNow}
@@ -116,7 +113,7 @@ export function PasskeyPrompt() {
 					</Button>
 					<Button
 						type="button"
-						size="sm"
+						size="md"
 						variant="dark"
 						icon={<Fingerprint className="size-3.5" />}
 						disabled={pending}

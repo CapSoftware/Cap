@@ -186,40 +186,36 @@ function TeamWorkspaceDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={close}>
-			<DialogContent className="p-0 w-full max-w-md rounded-xl border bg-gray-2 border-gray-4">
+			<DialogContent className="max-w-md">
 				{invited ? (
 					<>
 						<DialogHeader
-							icon={<Icon icon={Users} size={16} />}
 							description={`${invited.length === 1 ? "Your teammate joins" : "Your teammates join"} ${workspaceName.trim()} when they accept the invite.`}
 						>
 							<DialogTitle>Invites sent</DialogTitle>
 						</DialogHeader>
-						<div className="p-5">
-							<div className="flex flex-col gap-1 p-3 rounded-lg border border-gray-4 bg-gray-1">
-								<p className="text-sm font-medium text-gray-12">
-									Give your team Pro
-								</p>
-								<p className="text-xs text-gray-10">
-									Add a Pro seat for you and each person you invited. You can
-									assign seats any time in Settings, Organization.
-								</p>
-							</div>
+						<div className="flex flex-col gap-0.5 p-5">
+							<p className="font-medium text-ui text-fg-1">
+								Give your team Pro
+							</p>
+							<p className="text-body text-fg-2">
+								Add a Pro seat for you and each person you invited. You can
+								assign seats any time in Settings, Organization.
+							</p>
 						</div>
-						<DialogFooter className="p-5 border-t border-gray-4">
-							<Button
-								type="button"
-								size="sm"
-								variant="gray"
+						<DialogFooter>
+							<AppButton
+								className="[@media(pointer:coarse)]:h-10"
+								variant="secondary"
 								onClick={() => close(false)}
 							>
 								Done
-							</Button>
+							</AppButton>
 							{checkout ? (
 								<Button
 									type="button"
-									size="sm"
-									variant="dark"
+									size="md"
+									variant="blue"
 									spinner={checkout.pending}
 									disabled={checkout.pending}
 									onMouseEnter={checkout.warm}
@@ -229,23 +225,24 @@ function TeamWorkspaceDialog({
 									Get {seats} Pro {seats === 1 ? "seat" : "seats"}
 								</Button>
 							) : (
-								<Button href="/pricing" size="sm" variant="dark">
-									See Pro plans
-								</Button>
+								<AppButton
+									className="[@media(pointer:coarse)]:h-10"
+									asChild
+									variant="primary"
+								>
+									<a href="/pricing">See Pro plans</a>
+								</AppButton>
 							)}
 						</DialogFooter>
 					</>
 				) : (
 					<>
-						<DialogHeader
-							icon={<Icon icon={Users} size={16} />}
-							description="Name the workspace and invite your teammates. Everything they record can live in one place."
-						>
+						<DialogHeader description="Everything your team records can live in one place.">
 							<DialogTitle>Set up a team workspace</DialogTitle>
 						</DialogHeader>
 						<form
 							id={formId}
-							className="flex flex-col gap-4 p-5"
+							className="flex flex-col gap-5 p-5"
 							onSubmit={(event) => {
 								event.preventDefault();
 								submit();
@@ -254,7 +251,7 @@ function TeamWorkspaceDialog({
 							<div className="flex flex-col gap-1.5">
 								<label
 									htmlFor={nameId}
-									className="text-sm font-medium text-gray-12"
+									className="font-medium text-ui text-fg-1"
 								>
 									Workspace name
 								</label>
@@ -268,7 +265,7 @@ function TeamWorkspaceDialog({
 							<div className="flex flex-col gap-1.5">
 								<label
 									htmlFor={emailsId}
-									className="text-sm font-medium text-gray-12"
+									className="font-medium text-ui text-fg-1"
 								>
 									Teammates' emails
 								</label>
@@ -279,7 +276,7 @@ function TeamWorkspaceDialog({
 									autoComplete="off"
 									onChange={(event) => setEmailInput(event.target.value)}
 								/>
-								<p className="text-xs text-gray-10">
+								<p className="text-caption text-fg-2">
 									Separate emails with commas. Each person gets an invite to
 									accept.
 								</p>
@@ -290,21 +287,20 @@ function TeamWorkspaceDialog({
 								</p>
 							)}
 						</form>
-						<DialogFooter className="p-5 border-t border-gray-4">
-							<Button
-								type="button"
-								size="sm"
-								variant="gray"
+						<DialogFooter>
+							<AppButton
+								className="[@media(pointer:coarse)]:h-10"
+								variant="secondary"
 								disabled={send.isPending}
 								onClick={() => close(false)}
 							>
 								Cancel
-							</Button>
+							</AppButton>
 							<Button
 								type="submit"
 								form={formId}
-								size="sm"
-								variant="dark"
+								size="md"
+								variant="blue"
 								spinner={send.isPending}
 								disabled={send.isPending || emailInput.trim() === ""}
 							>

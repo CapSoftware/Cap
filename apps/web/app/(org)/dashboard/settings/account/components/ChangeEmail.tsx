@@ -9,7 +9,6 @@ import {
 	DialogTitle,
 	Input,
 } from "@cap/ui";
-import { Mail } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
@@ -19,7 +18,7 @@ import {
 	startEmailChange,
 } from "@/actions/auth/email-change";
 import { resetUser } from "@/app/utils/analytics";
-import { Icon } from "@/components/app-ui/icon";
+import { AppButton } from "@/components/app-ui/button";
 import { VerifyIdentityDialog } from "./VerifyIdentityDialog";
 
 type Step = "closed" | "verify" | "email" | "code";
@@ -152,7 +151,7 @@ export function ChangeEmail({
 				}}
 				email={email}
 				canUsePasskey={canUsePasskey}
-				description="Changing your email changes how you sign in, so we need to check it's you first."
+				description="Changing your email changes how you sign in."
 				onVerified={(stepUpGrant) => {
 					setGrant(stepUpGrant);
 					setStep("email");
@@ -167,10 +166,9 @@ export function ChangeEmail({
 			>
 				<DialogContent>
 					<DialogHeader
-						icon={<Icon icon={Mail} />}
 						description={
 							step === "email"
-								? "We'll send a code to the new address to make sure it's yours. After the change you're signed out on the web and sign in again with the new address. To also sign out the desktop app and CLI, use Sign out everywhere."
+								? "We'll send a code to the new address to check it's yours."
 								: `Enter the code we sent to ${sentTo}.`
 						}
 					>
@@ -185,7 +183,10 @@ export function ChangeEmail({
 							}}
 						>
 							<div className="p-5 space-y-1.5">
-								<label className="text-ui text-fg-2" htmlFor={emailId}>
+								<label
+									className="block font-medium text-ui text-fg-1"
+									htmlFor={emailId}
+								>
 									New email address
 								</label>
 								<Input
@@ -198,16 +199,20 @@ export function ChangeEmail({
 									value={newEmail}
 									onChange={(event) => setNewEmail(event.target.value)}
 								/>
+								<p className="text-caption text-fg-2">
+									You'll be signed out and sign in again with the new address.
+								</p>
 							</div>
 							<DialogFooter>
-								<Button
+								<AppButton
 									type="button"
-									variant="gray"
+									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
 									disabled={pending}
 									onClick={close}
 								>
 									Cancel
-								</Button>
+								</AppButton>
 								<Button
 									type="submit"
 									variant="primary"
@@ -229,7 +234,10 @@ export function ChangeEmail({
 							}}
 						>
 							<div className="p-5 space-y-1.5">
-								<label className="text-ui text-fg-2" htmlFor={codeId}>
+								<label
+									className="block font-medium text-ui text-fg-1"
+									htmlFor={codeId}
+								>
 									Code
 								</label>
 								<Input
@@ -246,14 +254,15 @@ export function ChangeEmail({
 								/>
 							</div>
 							<DialogFooter>
-								<Button
+								<AppButton
 									type="button"
-									variant="gray"
+									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
 									disabled={pending}
 									onClick={() => setStep("email")}
 								>
 									Back
-								</Button>
+								</AppButton>
 								<Button
 									type="submit"
 									variant="primary"

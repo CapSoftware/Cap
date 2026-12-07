@@ -31,6 +31,7 @@ import {
 } from "@/actions/billing/switch-to-yearly";
 import type { SubscriptionDetails } from "@/actions/organization/get-subscription-details";
 import { trackEvent } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
 import {
 	CANCEL_COMMENT_MAX_LENGTH,
 	type CancelReason,
@@ -62,9 +63,14 @@ const formatDate = (seconds: number) =>
 	});
 
 const fieldClass =
-	"w-full rounded-lg border border-gray-4 bg-gray-1 px-3 py-2 text-sm text-gray-12 placeholder:text-gray-9 focus:outline-none focus:ring-2 focus:ring-gray-8";
+	"w-full rounded-lg border border-app-line-strong bg-app-surface px-3 py-2 text-ui text-fg-1 outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-fg-3 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)]";
 
-const blockClass = "rounded-xl border border-gray-4 bg-gray-1 p-4";
+const blockClass = "py-4 first:pt-0 last:pb-0";
+
+const optionClass = (selected: boolean) =>
+	selected
+		? "border-fg-1 bg-app-sunken"
+		: "border-app-line bg-app-surface hover:bg-app-hover";
 
 export function CancelPlanDialog({
 	open,
@@ -293,7 +299,7 @@ export function CancelPlanDialog({
 				trackEvent("cancel_flow_portal", { reason });
 				onManageBilling();
 			}}
-			className="text-xs underline underline-offset-2 text-gray-10 hover:text-gray-12"
+			className="rounded-sm underline transition-colors duration-150 text-caption underline-offset-2 text-fg-2 hover:text-fg-1 focus-ring"
 		>
 			Manage in Stripe instead
 		</button>
@@ -302,7 +308,7 @@ export function CancelPlanDialog({
 	const errorBlock = error ? (
 		<p
 			role="alert"
-			className="px-3 py-2 text-sm text-red-700 bg-red-50 rounded-lg border border-red-200"
+			className="px-3 py-2 rounded-lg border text-ui text-app-danger-text bg-app-danger-soft border-app-danger-line"
 		>
 			{error}
 		</p>
@@ -316,17 +322,12 @@ export function CancelPlanDialog({
 						<DialogHeader description="One quick question before you go.">
 							<DialogTitle>Why are you canceling?</DialogTitle>
 						</DialogHeader>
-						<fieldset className="flex flex-col gap-2 p-5">
+						<fieldset className="flex flex-col gap-0.5 p-5">
 							<legend className="sr-only">Reason for canceling</legend>
 							{REASONS.map((option) => (
 								<label
 									key={option.value}
-									className={clsx(
-										"flex gap-3 items-center px-3 py-2.5 text-sm rounded-lg border cursor-pointer text-gray-12",
-										reason === option.value
-											? "border-gray-12 bg-gray-3"
-											: "border-gray-4 bg-gray-1 hover:bg-gray-3",
-									)}
+									className="flex gap-3 items-center px-2.5 -mx-2.5 h-9 rounded-lg transition-colors duration-150 cursor-pointer text-ui text-fg-1 hover:bg-app-hover has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-app-accent [@media(pointer:coarse)]:h-10"
 								>
 									<input
 										type="radio"
@@ -334,8 +335,21 @@ export function CancelPlanDialog({
 										value={option.value}
 										checked={reason === option.value}
 										onChange={() => setReason(option.value)}
-										className="accent-gray-12"
+										className="sr-only"
 									/>
+									<span
+										aria-hidden
+										className={clsx(
+											"grid place-items-center rounded-full border transition-colors duration-150 size-4 shrink-0",
+											reason === option.value
+												? "border-app-accent bg-app-accent"
+												: "border-app-line-strong bg-app-surface",
+										)}
+									>
+										{reason === option.value && (
+											<span className="bg-white rounded-full size-1.5" />
+										)}
+									</span>
 									{option.label}
 								</label>
 							))}
@@ -355,9 +369,13 @@ export function CancelPlanDialog({
 						<DialogFooter className="justify-between items-center">
 							{portalLink}
 							<div className="flex gap-2">
-								<Button size="sm" variant="gray" onClick={() => close(false)}>
+								<AppButton
+									className="[@media(pointer:coarse)]:h-10"
+									variant="secondary"
+									onClick={() => close(false)}
+								>
 									Keep Cap Pro
-								</Button>
+								</AppButton>
 								<Button
 									size="sm"
 									variant="dark"
@@ -385,146 +403,143 @@ export function CancelPlanDialog({
 											: "Before you decide"}
 							</DialogTitle>
 						</DialogHeader>
-						<div className="flex flex-col gap-3 p-5">
-							{step.offer.offer.help && (
-								<div className={blockClass}>
-									{helpSent ? (
-										<p className="text-sm text-gray-12">
-											Thanks. Our team will reach out to you soon.
-										</p>
-									) : (
-										<>
-											<p className="text-sm leading-6 text-gray-11">
-												We fix issues fast and we'd love to work with you on
-												this. We ship new features and bug fixes every day. Tell
-												us what happened and our team will reach out to you
-												soon.
+						<div className="flex flex-col gap-5 p-5">
+							<div className="flex flex-col divide-y divide-app-line empty:hidden">
+								{step.offer.offer.help && (
+									<div className={blockClass}>
+										{helpSent ? (
+											<p className="text-body text-fg-1">
+												Thanks. Our team will reach out to you soon.
 											</p>
-											<textarea
-												aria-label="What happened"
-												value={helpText}
-												onChange={(event) => setHelpText(event.target.value)}
-												maxLength={HELP_MESSAGE_MAX_LENGTH}
-												rows={3}
-												placeholder="What happened? (optional)"
-												className={clsx(fieldClass, "mt-3")}
-											/>
-											<Button
-												size="sm"
-												variant="dark"
-												className="mt-3 w-full"
-												onClick={sendHelp}
-												disabled={pending !== null}
-												spinner={pending === "help"}
-											>
-												Send and keep my plan
-											</Button>
-										</>
-									)}
-								</div>
-							)}
-
-							{step.offer.offer.pause && (
-								<div className={blockClass}>
-									<p className="text-sm font-medium text-gray-12">
-										Pause Cap Pro instead
-									</p>
-									<p className="mt-1 text-sm leading-6 text-gray-11">
-										Keep Pro until {formatDate(step.offer.periodEnd)}, then
-										pause with no charge. Your videos and links keep working,
-										and new recordings use the free plan until it comes back.
-									</p>
-									<fieldset className="grid grid-cols-3 gap-2 mt-3">
-										<legend className="sr-only">Pause length</legend>
-										{step.offer.pauseOptions.map((option) => (
-											<label
-												key={option.months}
-												className={clsx(
-													"flex relative flex-col items-start px-3 py-2 rounded-lg border cursor-pointer focus-within:ring-2 focus-within:ring-gray-8",
-													pauseMonths === option.months
-														? "border-gray-12 bg-gray-3"
-														: "border-gray-4 bg-gray-1 hover:bg-gray-3",
-												)}
-											>
-												<input
-													type="radio"
-													name={`${ids}-pause`}
-													value={option.months}
-													checked={pauseMonths === option.months}
-													onChange={() => setPauseMonths(option.months)}
-													className="sr-only"
+										) : (
+											<>
+												<p className="text-body text-fg-2">
+													We fix issues fast and we'd love to work with you on
+													this. We ship new features and bug fixes every day.
+													Tell us what happened and our team will reach out to
+													you soon.
+												</p>
+												<textarea
+													aria-label="What happened"
+													value={helpText}
+													onChange={(event) => setHelpText(event.target.value)}
+													maxLength={HELP_MESSAGE_MAX_LENGTH}
+													rows={3}
+													placeholder="What happened? (optional)"
+													className={clsx(fieldClass, "mt-3")}
 												/>
-												<span className="text-sm font-medium text-gray-12">
-													{option.months}{" "}
-													{option.months === 1 ? "month" : "months"}
-												</span>
-												<span className="text-xs text-gray-10">
-													Back {formatDate(option.resumesAt)}
-												</span>
-											</label>
-										))}
-									</fieldset>
-									<Button
-										size="sm"
-										variant="dark"
-										className="mt-3 w-full"
-										onClick={pause}
-										disabled={pending !== null}
-										spinner={pending === "pause"}
-									>
-										Pause for {pauseMonths}{" "}
-										{pauseMonths === 1 ? "month" : "months"}
-									</Button>
-								</div>
-							)}
+												<Button
+													size="sm"
+													variant="blue"
+													className="mt-3 w-full"
+													onClick={sendHelp}
+													disabled={pending !== null}
+													spinner={pending === "help"}
+												>
+													Send and keep my plan
+												</Button>
+											</>
+										)}
+									</div>
+								)}
 
-							{step.offer.discount && (
-								<div className={blockClass}>
-									<p className="text-sm font-medium text-gray-12">
-										{step.offer.offer.pause
-											? `Or stay for ${step.offer.discount.percentOff}% less`
-											: `Stay for ${step.offer.discount.percentOff}% less`}
-									</p>
-									<p className="mt-1 text-sm leading-6 text-gray-11">
-										{step.offer.discount.interval === "month"
-											? `${step.offer.discount.percentOff}% off your next ${step.offer.discount.months} monthly payments.`
-											: `${step.offer.discount.percentOff}% off your next yearly renewal.`}
-										{step.offer.discount.nextAmount !== null &&
-										step.offer.discount.regularAmount !== null
-											? ` Your next payment would be ${formatAmount(step.offer.discount.nextAmount / 100, step.offer.discount.currency)} instead of ${formatAmount(step.offer.discount.regularAmount / 100, step.offer.discount.currency)}.`
-											: null}
-									</p>
-									<Button
-										size="sm"
-										variant={
-											step.offer.offer.pause || step.offer.offer.help
-												? "gray"
-												: "dark"
-										}
-										className="mt-3 w-full"
-										onClick={() =>
-											step.offer.discount && acceptDiscount(step.offer.discount)
-										}
-										disabled={pending !== null}
-										spinner={pending === "discount"}
-									>
-										Keep Cap Pro at {step.offer.discount.percentOff}% off
-									</Button>
-								</div>
-							)}
+								{step.offer.offer.pause && (
+									<div className={blockClass}>
+										<p className="font-medium text-body text-fg-1">
+											Pause Cap Pro instead
+										</p>
+										<p className="mt-1 text-body text-fg-2">
+											Keep Pro until {formatDate(step.offer.periodEnd)}, then
+											pause with no charge. Your videos and links keep working,
+											and new recordings use the free plan until it comes back.
+										</p>
+										<fieldset className="grid grid-cols-3 gap-2 mt-3">
+											<legend className="sr-only">Pause length</legend>
+											{step.offer.pauseOptions.map((option) => (
+												<label
+													key={option.months}
+													className={clsx(
+														"flex relative flex-col items-start px-3 py-2 rounded-lg border transition-colors duration-150 cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-app-accent",
+														optionClass(pauseMonths === option.months),
+													)}
+												>
+													<input
+														type="radio"
+														name={`${ids}-pause`}
+														value={option.months}
+														checked={pauseMonths === option.months}
+														onChange={() => setPauseMonths(option.months)}
+														className="sr-only"
+													/>
+													<span className="font-medium text-ui text-fg-1">
+														{option.months}{" "}
+														{option.months === 1 ? "month" : "months"}
+													</span>
+													<span className="text-caption text-fg-2">
+														Back {formatDate(option.resumesAt)}
+													</span>
+												</label>
+											))}
+										</fieldset>
+										<Button
+											size="sm"
+											variant="blue"
+											className="mt-3 w-full"
+											onClick={pause}
+											disabled={pending !== null}
+											spinner={pending === "pause"}
+										>
+											Pause for {pauseMonths}{" "}
+											{pauseMonths === 1 ? "month" : "months"}
+										</Button>
+									</div>
+								)}
 
-							{step.offer.offer.yearly && (
-								<YearlyBlock
-									details={details}
-									preview={yearly.data}
-									loading={yearly.isLoading}
-									pending={pending}
-									onSwitch={switchYearly}
-								/>
-							)}
+								{step.offer.discount && (
+									<div className={blockClass}>
+										<p className="font-medium text-body text-fg-1">
+											{step.offer.offer.pause
+												? `Or stay for ${step.offer.discount.percentOff}% less`
+												: `Stay for ${step.offer.discount.percentOff}% less`}
+										</p>
+										<p className="mt-1 text-body text-fg-2">
+											{step.offer.discount.interval === "month"
+												? `${step.offer.discount.percentOff}% off your next ${step.offer.discount.months} monthly payments.`
+												: `${step.offer.discount.percentOff}% off your next yearly renewal.`}
+											{step.offer.discount.nextAmount !== null &&
+											step.offer.discount.regularAmount !== null
+												? ` Your next payment would be ${formatAmount(step.offer.discount.nextAmount / 100, step.offer.discount.currency)} instead of ${formatAmount(step.offer.discount.regularAmount / 100, step.offer.discount.currency)}.`
+												: null}
+										</p>
+										<Button
+											size="sm"
+											variant="blue"
+											className="mt-3 w-full"
+											onClick={() =>
+												step.offer.discount &&
+												acceptDiscount(step.offer.discount)
+											}
+											disabled={pending !== null}
+											spinner={pending === "discount"}
+										>
+											Keep Cap Pro at {step.offer.discount.percentOff}% off
+										</Button>
+									</div>
+								)}
+
+								{step.offer.offer.yearly && (
+									<YearlyBlock
+										details={details}
+										preview={yearly.data}
+										loading={yearly.isLoading}
+										pending={pending}
+										onSwitch={switchYearly}
+									/>
+								)}
+							</div>
 
 							{step.offer.offer.tool && (
-								<label className="flex flex-col gap-1.5 text-sm text-gray-11">
+								<label className="flex flex-col gap-1.5 text-ui text-fg-2">
 									Which tool are you moving to?
 									<input
 										value={toolText}
@@ -539,14 +554,14 @@ export function CancelPlanDialog({
 						</div>
 						<DialogFooter className="justify-between items-center">
 							{portalLink}
-							<Button
-								size="sm"
-								variant="gray"
+							<AppButton
+								className="[@media(pointer:coarse)]:h-10"
+								variant="secondary"
 								onClick={continueToCancel}
 								disabled={pending !== null}
 							>
 								Continue to cancel
-							</Button>
+							</AppButton>
 						</DialogFooter>
 					</>
 				)}
@@ -556,7 +571,7 @@ export function CancelPlanDialog({
 						<DialogHeader>
 							<DialogTitle>Before you go</DialogTitle>
 						</DialogHeader>
-						<div className="flex flex-col gap-3 p-5 text-sm leading-6 text-gray-11">
+						<div className="flex flex-col gap-3 p-5 text-body text-fg-2">
 							<p>
 								You keep Cap Pro until {formatDate(details.currentPeriodEnd)}.
 								After that your account moves to the free plan.
@@ -570,7 +585,7 @@ export function CancelPlanDialog({
 									longer be shareable.
 								</li>
 								{loss.data?.ok && loss.data.lockedVideos ? (
-									<li className="text-gray-12">
+									<li className="text-fg-1">
 										{loss.data.lockedVideos} of your videos would stop being
 										shareable.
 									</li>
@@ -588,14 +603,14 @@ export function CancelPlanDialog({
 						<DialogFooter className="justify-between items-center">
 							{portalLink}
 							<div className="flex gap-2">
-								<Button
-									size="sm"
-									variant="gray"
+								<AppButton
+									className="[@media(pointer:coarse)]:h-10"
+									variant="secondary"
 									onClick={() => close(false)}
 									disabled={pending !== null}
 								>
 									Keep Cap Pro
-								</Button>
+								</AppButton>
 								<Button
 									size="sm"
 									variant="destructive"
@@ -616,9 +631,13 @@ export function CancelPlanDialog({
 							<DialogTitle>{step.title}</DialogTitle>
 						</DialogHeader>
 						<DialogFooter>
-							<Button size="sm" variant="dark" onClick={() => close(false)}>
+							<AppButton
+								className="[@media(pointer:coarse)]:h-10"
+								variant="primary"
+								onClick={() => close(false)}
+							>
 								Done
-							</Button>
+							</AppButton>
 						</DialogFooter>
 					</>
 				)}
@@ -654,18 +673,18 @@ function YearlyBlock({
 
 	return (
 		<div className={blockClass}>
-			<p className="text-sm font-medium text-gray-12">
+			<p className="font-medium text-body text-fg-1">
 				{saving
 					? `Or switch to yearly and save ${saving} a year`
 					: "Or pay yearly"}
 			</p>
-			<p className="mt-1 text-sm leading-6 text-gray-11">
+			<p className="mt-1 text-body text-fg-2">
 				Same plan, billed once a year. We charge the card on file today, less
 				credit for the unused part of this month.
 			</p>
 			<Button
 				size="sm"
-				variant="gray"
+				variant="blue"
 				className="mt-3 w-full"
 				onClick={onSwitch}
 				disabled={loading || !preview?.ok || pending !== null}

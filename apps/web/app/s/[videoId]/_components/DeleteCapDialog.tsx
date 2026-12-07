@@ -10,10 +10,8 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 
 /**
@@ -58,7 +56,7 @@ export default function DeleteCapDialog({
 			}}
 		>
 			<DialogContent className="max-w-md">
-				<DialogHeader icon={<Icon icon={Trash2} size={16} />}>
+				<DialogHeader>
 					<DialogTitle>Delete this Cap?</DialogTitle>
 				</DialogHeader>
 				<DialogDescription asChild className="p-5 text-body text-fg-2">

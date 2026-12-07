@@ -9,8 +9,6 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@cap/ui";
-import { EyeOff } from "lucide-react";
-import { Icon } from "@/components/app-ui/icon";
 
 export default function HideLogoDialog({
 	open,
@@ -31,8 +29,8 @@ export default function HideLogoDialog({
 				onOpenChange(next);
 			}}
 		>
-			<DialogContent className="max-w-sm">
-				<DialogHeader icon={<Icon icon={EyeOff} size={16} />}>
+			<DialogContent className="max-w-md">
+				<DialogHeader>
 					<DialogTitle>Hide the Cap logo?</DialogTitle>
 				</DialogHeader>
 				<DialogDescription className="p-5 text-body text-fg-2">

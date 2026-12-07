@@ -1,8 +1,14 @@
 "use client";
 
-import { Dialog, DialogContent, DialogTitle } from "@cap/ui";
+import {
+	Dialog,
+	DialogContent,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@cap/ui";
 import clsx from "clsx";
-import { Check, CodeXml, Link2, Lock, Megaphone, X } from "lucide-react";
+import { Check, CodeXml, Link2, Lock } from "lucide-react";
 import {
 	type KeyboardEvent,
 	useCallback,
@@ -45,8 +51,8 @@ type ShareTab = "social" | "embed";
  * Order matters: it's the order people actually reach for, not alphabetical.
  * Each icon carries its own sizing because the brand marks have wildly
  * different amounts of padding baked into their viewBoxes. The dialog is
- * already titled Share, so tiles show the bare name and keep the full action
- * as their accessible name.
+ * already titled Share, so targets show the bare name and keep the full
+ * action as their accessible name.
  */
 const SHARE_TARGETS: {
 	id: ShareTargetId;
@@ -60,34 +66,34 @@ const SHARE_TARGETS: {
 		name: "LinkedIn",
 		label: "Share on LinkedIn",
 		Icon: LinkedInIcon,
-		iconClassName: "size-[18px]",
+		iconClassName: "size-[22px]",
 	},
 	{
 		id: "x",
 		name: "X",
 		label: "Share on X",
 		Icon: XIcon,
-		iconClassName: "size-[14px] text-fg-1",
+		iconClassName: "size-[18px] text-fg-1",
 	},
 	{
 		id: "facebook",
 		name: "Facebook",
 		label: "Share on Facebook",
 		Icon: FacebookIcon,
-		iconClassName: "size-[18px]",
+		iconClassName: "size-[22px]",
 	},
 	{
 		id: "gmail",
 		name: "Gmail",
 		label: "Share in Gmail",
 		Icon: GoogleIcon,
-		iconClassName: "size-4",
+		iconClassName: "size-5",
 	},
 ];
 
-const TABS: { id: ShareTab; label: string; Icon: typeof Megaphone }[] = [
-	{ id: "social", label: "Social", Icon: Megaphone },
-	{ id: "embed", label: "Embed", Icon: CodeXml },
+const TABS: { id: ShareTab; label: string }[] = [
+	{ id: "social", label: "Link" },
+	{ id: "embed", label: "Embed" },
 ];
 
 /**
@@ -220,67 +226,100 @@ export const ShareLinkDialog = ({
 		}
 	}, [tab, embedCode, targetUrl, videoTitle, webUrl, videoId]);
 
+	const startAtControl = canShareFromTime && (
+		<label className="flex w-fit min-h-8 cursor-pointer items-center gap-2 text-ui text-fg-2 select-none max-sm:min-h-10">
+			<input
+				type="checkbox"
+				checked={withTimestamp}
+				onChange={(event) => setWithTimestamp(event.target.checked)}
+				className="peer sr-only"
+			/>
+			<span
+				aria-hidden
+				className={clsx(
+					"flex size-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ease-snap",
+					"peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-app-accent",
+					withTimestamp
+						? "border-app-accent-fill bg-app-accent-fill text-white"
+						: "border-app-line-strong bg-app-surface",
+				)}
+			>
+				{withTimestamp && <Check className="size-3" strokeWidth={3} />}
+			</span>
+			Start at {formatClock(startTime)}
+		</label>
+	);
+
+	const copyButton = (
+		<AppButton
+			variant="primary"
+			onClick={handleCopy}
+			className="shrink-0 max-sm:h-10"
+		>
+			{copied ? (
+				<Check className="size-4" strokeWidth={1.5} aria-hidden />
+			) : tab === "embed" ? (
+				<CodeXml className="size-4" strokeWidth={1.5} aria-hidden />
+			) : (
+				<Link2 className="size-4" strokeWidth={1.5} aria-hidden />
+			)}
+			{copied ? "Copied" : tab === "embed" ? "Copy embed code" : "Copy link"}
+		</AppButton>
+	);
+
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
-				hideCloseButton
 				aria-describedby={undefined}
 				// Hangs from a fixed top edge on wider screens, so switching tabs
 				// grows the dialog downwards instead of moving its header.
-				className="max-w-[30rem] sm:top-[max(1rem,12vh)] sm:translate-y-0"
+				className="max-w-md sm:top-[max(1rem,12vh)] sm:translate-y-0"
 			>
-				<div className="flex flex-wrap items-center gap-3 px-5 pt-4 pb-4">
-					<DialogTitle className="flex-1 font-medium text-title-sm text-fg-1">
+				<DialogHeader>
+					<DialogTitle>
 						{isScreenshot ? "Share screenshot" : "Share"}
 					</DialogTitle>
-					{!isScreenshot && (
-						<div
-							role="tablist"
-							aria-label="Share options"
-							className="flex items-center gap-0.5 p-0.5 rounded-lg bg-app-sunken max-[359px]:order-last max-[359px]:w-full"
-						>
-							{TABS.map(({ id, label, Icon }) => {
-								const active = tab === id;
-								return (
-									<button
-										key={id}
-										ref={(node) => {
-											tabRefs.current[id] = node;
-										}}
-										type="button"
-										role="tab"
-										id={tabId(id)}
-										aria-selected={active}
-										aria-controls={panelId}
-										tabIndex={active ? 0 : -1}
-										onClick={() => setTab(id)}
-										onKeyDown={handleTabKeyDown}
-										className={clsx(
-											"hit flex items-center justify-center gap-1.5 h-7 rounded-md px-2.5 text-ui font-medium transition-[background-color,color,box-shadow] duration-150 ease-snap focus-ring max-sm:h-10 max-[359px]:flex-1",
-											active
-												? "bg-app-surface text-fg-1 shadow-app-xs"
-												: "text-fg-2 hover:text-fg-1",
-										)}
-									>
-										<Icon className="size-3.5" strokeWidth={1.5} aria-hidden />
-										{label}
-									</button>
-								);
-							})}
-						</div>
-					)}
-					<button
-						type="button"
-						onClick={() => onOpenChange(false)}
-						aria-label="Close"
-						className="flex justify-center items-center rounded-lg transition-colors duration-150 ease-snap size-8 text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-ring max-sm:size-10"
+				</DialogHeader>
+
+				{!isScreenshot && (
+					<div
+						role="tablist"
+						aria-label="Share options"
+						className="flex gap-4 px-5 border-b border-app-line"
 					>
-						<X className="size-4" strokeWidth={1.5} aria-hidden />
-					</button>
-				</div>
+						{TABS.map(({ id, label }) => {
+							const active = tab === id;
+							return (
+								<button
+									key={id}
+									ref={(node) => {
+										tabRefs.current[id] = node;
+									}}
+									type="button"
+									role="tab"
+									id={tabId(id)}
+									aria-selected={active}
+									aria-controls={panelId}
+									tabIndex={active ? 0 : -1}
+									onClick={() => setTab(id)}
+									onKeyDown={handleTabKeyDown}
+									className={clsx(
+										"relative px-1 h-10 font-medium rounded-md transition-colors duration-150 text-ui focus-ring",
+										active ? "text-fg-1" : "text-fg-2 hover:text-fg-1",
+									)}
+								>
+									{label}
+									{active && (
+										<span className="absolute inset-x-1 -bottom-px h-0.5 rounded-full bg-fg-1" />
+									)}
+								</button>
+							);
+						})}
+					</div>
+				)}
 
 				<div
-					className="px-5 pb-5"
+					className="p-5"
 					{...(isScreenshot
 						? {}
 						: {
@@ -289,140 +328,104 @@ export const ShareLinkDialog = ({
 								"aria-labelledby": tabId(tab),
 							})}
 				>
-					{!isPublic && (
-						<div className="mb-3 flex items-center gap-2.5 rounded-lg border border-app-line bg-app-sunken px-3 py-2.5">
-							<Lock
-								className="size-4 shrink-0 text-fg-2"
-								strokeWidth={1.5}
-								aria-hidden
-							/>
-							<p className="min-w-0 flex-1 text-ui text-fg-2">
-								Only people with access can watch. Others will be asked to sign
-								in.
-							</p>
-							{canManageAccess && onManageAccess && (
-								<AppButton
-									variant="ghost"
-									size="sm"
-									className="hit ml-auto"
-									onClick={onManageAccess}
-								>
-									Change access
-								</AppButton>
-							)}
-						</div>
-					)}
-
 					{tab === "social" ? (
-						<div className="grid grid-cols-2 gap-2 max-[359px]:grid-cols-1">
-							{SHARE_TARGETS.map(({ id, name, label, Icon, iconClassName }) => (
-								<a
-									key={id}
-									href={shareTargetHref({
-										target: id,
-										url: targetUrl,
-										title: videoTitle || "Cap Recording",
-									})}
-									target="_blank"
-									rel="noopener noreferrer"
-									aria-label={label}
-									className="group/target flex items-center gap-3 h-14 rounded-xl border border-app-line bg-app-surface px-3 transition-[background-color,border-color] duration-150 ease-snap hover:border-app-line-strong hover:bg-app-hover focus-ring"
-								>
-									<span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-app-sunken transition-colors duration-150 ease-snap group-hover/target:bg-app-surface">
-										<Icon className={iconClassName} />
-									</span>
-									<span className="min-w-0 truncate text-ui font-medium text-fg-1">
-										{name}
-									</span>
-								</a>
-							))}
+						<div className="flex flex-col divide-y divide-app-line">
+							<section className="flex flex-col gap-2 pb-5">
+								<div className="flex gap-2 items-center">
+									<p
+										title={targetUrl}
+										className="flex flex-1 items-center px-3 h-8 min-w-0 rounded-lg border border-app-line-strong bg-app-surface text-ui text-fg-2 max-sm:h-10"
+									>
+										<span className="truncate select-all">{displayUrl}</span>
+									</p>
+									{copyButton}
+								</div>
+								{startAtControl}
+								{!isPublic && (
+									<div className="flex gap-2 items-center min-h-8">
+										<Lock
+											className="size-3.5 shrink-0 text-fg-3"
+											strokeWidth={1.5}
+											aria-hidden
+										/>
+										<p className="flex-1 min-w-0 text-caption text-fg-2">
+											Only people with access can watch.
+										</p>
+										{canManageAccess && onManageAccess && (
+											<AppButton
+												variant="ghost"
+												size="sm"
+												className="hit -mr-2.5"
+												onClick={onManageAccess}
+											>
+												Change access
+											</AppButton>
+										)}
+									</div>
+								)}
+							</section>
+							<section className="pt-5">
+								<h3 className="mb-2 font-medium text-ui text-fg-1">Post to</h3>
+								<div className="grid grid-cols-4 gap-1 -mx-1">
+									{SHARE_TARGETS.map(
+										({ id, name, label, Icon, iconClassName }) => (
+											<a
+												key={id}
+												href={shareTargetHref({
+													target: id,
+													url: targetUrl,
+													title: videoTitle || "Cap Recording",
+												})}
+												target="_blank"
+												rel="noopener noreferrer"
+												aria-label={label}
+												className="flex flex-col gap-2 items-center px-1 pt-3 pb-2.5 rounded-lg transition-colors duration-150 ease-snap hover:bg-app-hover focus-ring"
+											>
+												<span className="flex justify-center items-center size-6">
+													<Icon className={iconClassName} />
+												</span>
+												<span className="max-w-full truncate text-caption text-fg-2">
+													{name}
+												</span>
+											</a>
+										),
+									)}
+								</div>
+							</section>
 						</div>
 					) : (
-						<div className="flex flex-col gap-3">
-							<div className="rounded-lg border border-app-line bg-app-sunken p-3">
-								<code className="block max-h-40 overflow-y-auto whitespace-pre-wrap font-mono text-caption leading-relaxed text-fg-2 [overflow-wrap:anywhere]">
-									{embedCode}
-								</code>
-							</div>
+						<div className="flex flex-col gap-4">
+							<code className="block max-h-40 overflow-y-auto rounded-lg border border-app-line bg-app-sunken p-3 whitespace-pre-wrap font-mono text-caption text-fg-2 [overflow-wrap:anywhere]">
+								{embedCode}
+							</code>
 							<EmbedOptionsFields
 								value={embedToggles}
 								onChange={setEmbedToggles}
 								canHideBranding={ownerIsPro}
 							/>
+							{startAtControl}
 							<p className="text-caption text-fg-2">
-								Paste this wherever HTML is allowed. The player keeps its aspect
-								ratio and fills the width it's given.
+								Paste it anywhere HTML is allowed.
 							</p>
 						</div>
 					)}
 				</div>
 
-				<div className="flex flex-col gap-2 border-t border-app-line bg-app-bg px-5 py-3">
-					{canShareFromTime && (
-						<label className="flex w-fit min-h-8 cursor-pointer items-center gap-2 text-ui text-fg-2 select-none max-sm:min-h-10">
-							<input
-								type="checkbox"
-								checked={withTimestamp}
-								onChange={(event) => setWithTimestamp(event.target.checked)}
-								className="peer sr-only"
-							/>
-							<span
-								aria-hidden
-								className={clsx(
-									"flex size-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ease-snap",
-									"peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-app-accent",
-									withTimestamp
-										? "border-app-accent-fill bg-app-accent-fill text-white"
-										: "border-app-line-strong bg-app-surface",
-								)}
-							>
-								{withTimestamp && <Check className="size-3" strokeWidth={3} />}
-							</span>
-							Start at {formatClock(startTime)}
-						</label>
-					)}
-
-					<div
-						className={clsx(
-							"flex items-center gap-2",
-							tab === "embed" && "justify-end",
-						)}
-					>
-						{tab === "social" && (
-							<p
-								title={targetUrl}
-								className="flex h-8 min-w-0 flex-1 items-center rounded-lg border border-app-line bg-app-surface px-3 text-ui text-fg-2 max-sm:h-10"
-							>
-								<span className="truncate select-all">{displayUrl}</span>
-							</p>
-						)}
-						<AppButton
-							variant="primary"
-							onClick={handleCopy}
-							className="max-sm:h-10"
-						>
-							{copied ? (
-								<Check className="size-4" strokeWidth={1.5} aria-hidden />
-							) : tab === "embed" ? (
-								<CodeXml className="size-4" strokeWidth={1.5} aria-hidden />
-							) : (
-								<Link2 className="size-4" strokeWidth={1.5} aria-hidden />
-							)}
-							{copied
-								? "Copied"
-								: tab === "embed"
-									? "Copy embed code"
-									: "Copy link"}
+				{tab === "embed" && (
+					<DialogFooter>
+						<AppButton variant="ghost" onClick={() => onOpenChange(false)}>
+							Close
 						</AppButton>
-						<span className="sr-only" aria-live="polite">
-							{copied
-								? tab === "embed"
-									? "Embed code copied"
-									: "Link copied"
-								: ""}
-						</span>
-					</div>
-				</div>
+						{copyButton}
+					</DialogFooter>
+				)}
+				<span className="sr-only" aria-live="polite">
+					{copied
+						? tab === "embed"
+							? "Embed code copied"
+							: "Link copied"
+						: ""}
+				</span>
 			</DialogContent>
 		</Dialog>
 	);

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-	Button,
 	Dialog,
 	DialogContent,
 	DialogFooter,
@@ -15,7 +14,7 @@ import {
 } from "@cap/ui";
 import { type Space, User } from "@cap/web-domain";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Plus, Users, X } from "lucide-react";
+import { LoaderCircle, Plus, Users, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -171,18 +170,16 @@ export const MembersIndicator = ({
 		<div className="flex gap-2 items-center">
 			<Dialog open={open} onOpenChange={handleOpenChange}>
 				<DialogTrigger asChild>
-					<Button
+					<AppButton
 						variant="secondary"
-						size="sm"
-						className="z-10 h-9 [@media(pointer:coarse)]:h-10 shrink-0"
+						className="z-10 h-10 shrink-0 tabular-nums sm:h-9 sm:[@media(pointer:coarse)]:h-10"
 					>
 						<Icon icon={Users} size={16} className="text-fg-3" />
 						{memberCount} {memberCount === 1 ? "member" : "members"}
-					</Button>
+					</AppButton>
 				</DialogTrigger>
 				<DialogContent className="max-w-md">
 					<DialogHeader
-						icon={<Icon icon={Users} size={16} />}
 						description={
 							canManageMembers
 								? "Add people and choose who can manage this space."
@@ -236,19 +233,19 @@ export const MembersIndicator = ({
 															}}
 														/>
 														{selectedMembers.length > 0 && (
-															<ul className="max-h-[min(60vh,480px)] overflow-y-auto rounded-xl border border-app-line divide-y divide-app-line">
+															<ul className="overflow-y-auto -mx-2.5 max-h-[min(60vh,480px)]">
 																{selectedMembers.map((member) => {
 																	const isYou = member.value === user.id;
 																	return (
 																		<li
 																			key={member.value}
-																			className="flex gap-3 items-center px-3 py-1 min-h-10"
+																			className="flex gap-3 items-center px-2.5 py-1 min-h-10"
 																		>
 																			<SignedImageUrl
 																				name={member.label}
 																				image={member.image}
 																				className="size-7"
-																				letterClass="text-xs"
+																				letterClass="text-micro"
 																			/>
 																			<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
 																				{member.label}
@@ -266,7 +263,6 @@ export const MembersIndicator = ({
 																				placeholder="Role"
 																				options={roleOptions}
 																				size="sm"
-																				variant="gray"
 																				aria-label={`Role for ${member.label}`}
 																				disabled={isYou}
 																				onValueChange={(value) => {
@@ -312,7 +308,7 @@ export const MembersIndicator = ({
 									/>
 								</Form>
 							) : (
-								<ul className="max-h-[min(60vh,480px)] overflow-y-auto rounded-xl border border-app-line divide-y divide-app-line">
+								<ul className="overflow-y-auto -mx-2.5 max-h-[min(60vh,480px)]">
 									{byYouThenRole(
 										members,
 										(m) => m.userId,
@@ -321,13 +317,13 @@ export const MembersIndicator = ({
 									).map((member) => (
 										<li
 											key={member.userId}
-											className="flex gap-3 items-center px-3 h-10"
+											className="flex gap-3 items-center px-2.5 h-10"
 										>
 											<SignedImageUrl
 												name={member.name || member.email}
 												image={member.image || undefined}
 												className="size-7"
-												letterClass="text-xs"
+												letterClass="text-micro"
 											/>
 											<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
 												{member.name || member.email}
@@ -348,11 +344,15 @@ export const MembersIndicator = ({
 					</div>
 
 					<DialogFooter>
-						<Button variant="gray" size="sm" onClick={() => setOpen(false)}>
+						<AppButton
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
+							onClick={() => setOpen(false)}
+						>
 							Close
-						</Button>
+						</AppButton>
 						{canManageMembers && (
-							<Button
+							<AppButton
 								onClick={() =>
 									handleSaveMembers(
 										form
@@ -361,27 +361,32 @@ export const MembersIndicator = ({
 									)
 								}
 								disabled={isLoading}
-								spinner={isLoading}
 								variant="primary"
-								size="sm"
+								className="[@media(pointer:coarse)]:h-10"
 							>
+								{isLoading && (
+									<Icon
+										icon={LoaderCircle}
+										size={16}
+										className="motion-safe:animate-spin"
+									/>
+								)}
 								Save
-							</Button>
+							</AppButton>
 						)}
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
 
 			{onAddVideos && (
-				<Button
-					variant="blue"
-					size="sm"
-					className="h-9 [@media(pointer:coarse)]:h-10 shrink-0"
+				<AppButton
+					variant="primary"
+					className="h-10 shrink-0 sm:h-9 sm:[@media(pointer:coarse)]:h-10"
 					onClick={onAddVideos}
 				>
-					<Icon icon={Plus} size={14} />
+					<Icon icon={Plus} size={16} />
 					Add videos
-				</Button>
+				</AppButton>
 			)}
 		</div>
 	);

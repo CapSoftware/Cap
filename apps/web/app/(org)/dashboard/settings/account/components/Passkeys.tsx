@@ -292,8 +292,8 @@ export const Passkeys = ({
 				}
 				description={
 					verifyPurpose === "remove"
-						? "Removing a passkey changes how you can sign in, so we need to check it's you first."
-						: "Adding a passkey lets it sign in to your account, so we need to check it's you first."
+						? "Removing a passkey changes how you can sign in."
+						: "A new passkey can sign in to your account."
 				}
 				onVerified={(stepUpGrant) => {
 					setGrant(stepUpGrant);
@@ -313,31 +313,29 @@ export const Passkeys = ({
 
 			<Dialog open={readyOpen} onOpenChange={setReadyOpen}>
 				<DialogContent>
-					<DialogHeader
-						icon={<Icon icon={Fingerprint} />}
-						description="Your browser will ask you to use Face ID, Touch ID, Windows Hello or your password manager."
-					>
+					<DialogHeader description="Your browser will ask for Face ID, Touch ID, Windows Hello or your password manager.">
 						<DialogTitle>Create your passkey</DialogTitle>
 					</DialogHeader>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => setReadyOpen(false)}
 						>
 							Cancel
-						</Button>
-						<Button
+						</AppButton>
+						<AppButton
 							type="button"
 							variant="primary"
-							icon={<Icon icon={Fingerprint} size={14} />}
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => {
 								setReadyOpen(false);
 								if (grant) register(grant);
 							}}
 						>
 							Create passkey
-						</Button>
+						</AppButton>
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>
@@ -349,25 +347,25 @@ export const Passkeys = ({
 				}}
 			>
 				<DialogContent>
-					<DialogHeader icon={<Icon icon={Trash2} />}>
+					<DialogHeader>
 						<DialogTitle>Remove this passkey?</DialogTitle>
 						<DialogDescription className="p-0 text-ui text-fg-2">
 							<span className="block font-medium truncate text-fg-1">
 								{removeTarget?.name}
 							</span>
-							It will stop working for Cap sign-in. You can still sign in with
-							your email, and you can also delete it from your device or
-							password manager.
+							It stops working for Cap sign-in. You can still sign in with your
+							email.
 						</DialogDescription>
 					</DialogHeader>
 					<DialogFooter>
-						<Button
+						<AppButton
 							type="button"
-							variant="gray"
+							variant="secondary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={() => setRemoveTarget(null)}
 						>
 							Cancel
-						</Button>
+						</AppButton>
 						<Button
 							type="button"
 							variant="destructive"

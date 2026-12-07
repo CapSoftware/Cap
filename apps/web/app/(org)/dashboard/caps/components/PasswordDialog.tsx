@@ -11,14 +11,12 @@ import {
 } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
 import { useMutation } from "@tanstack/react-query";
-import { Lock } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import {
 	removeVideoPassword,
 	setVideoPassword,
 } from "@/actions/videos/password";
-import { Icon } from "@/components/app-ui/icon";
 
 interface PasswordDialogProps {
 	isOpen: boolean;
@@ -74,16 +72,11 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="p-0 max-w-sm">
-				<DialogHeader
-					icon={<Icon icon={Lock} size={16} />}
-					description={
-						hasPassword
-							? "Set a new password or remove it."
-							: "Viewers need this password to watch."
-					}
-				>
-					<DialogTitle>Password</DialogTitle>
+			<DialogContent className="p-0 max-w-md">
+				<DialogHeader description="Viewers need this password to watch.">
+					<DialogTitle>
+						{hasPassword ? "Change password" : "Add a password"}
+					</DialogTitle>
 				</DialogHeader>
 				<form
 					onSubmit={(event) => {
@@ -107,7 +100,7 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 						{hasPassword && (
 							<Button
 								type="button"
-								size="sm"
+								size="md"
 								variant="gray"
 								className="sm:mr-auto"
 								onClick={() => removePassword.mutate()}
@@ -119,7 +112,7 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 						)}
 						<Button
 							type="button"
-							size="sm"
+							size="md"
 							variant="gray"
 							onClick={onClose}
 							disabled={pending}
@@ -128,7 +121,7 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 						</Button>
 						<Button
 							type="submit"
-							size="sm"
+							size="md"
 							variant="dark"
 							spinner={updatePassword.isPending}
 							disabled={!canSave}

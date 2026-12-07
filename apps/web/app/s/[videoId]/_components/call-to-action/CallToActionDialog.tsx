@@ -3,7 +3,7 @@
 import { Dialog, DialogContent, DialogTitle, Switch } from "@cap/ui";
 import type { Organisation, Video } from "@cap/web-domain";
 import clsx from "clsx";
-import { Check, Link2, MousePointer2, Pipette, Play, X } from "lucide-react";
+import { Check, Link2, Pipette, Play, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import {
 	type ReactNode,
@@ -16,6 +16,8 @@ import {
 import { toast } from "sonner";
 import { updateOrganizationCallToAction } from "@/actions/organization/default-call-to-action";
 import { updateVideoCallToAction } from "@/actions/videos/call-to-action";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	type CallToActionErrors,
 	type CallToActionSource,
@@ -314,15 +316,16 @@ export function CallToActionDialog({
 					event.preventDefault();
 					labelInputRef.current?.focus();
 				}}
-				className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[920px] flex-col overflow-hidden rounded-2xl border border-gray-4 bg-gray-1 md:flex-row"
+				className="flex max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[920px] flex-col overflow-hidden max-md:overflow-y-auto max-md:overscroll-contain md:flex-row"
 			>
-				<section className="relative flex shrink-0 flex-col gap-4 border-b border-gray-4 bg-gray-2 p-5 md:w-[54%] md:border-b-0 md:border-r md:p-6">
-					<div className="flex items-center justify-between gap-3">
-						<p className="text-xs font-medium text-gray-10">Preview</p>
+				{/* On phones the form comes first and the preview follows it, above
+				    the footer; the right column's parts join this flex column. */}
+				<section className="relative flex shrink-0 flex-col gap-4 bg-app-sunken p-5 max-md:order-4 max-md:border-t max-md:border-app-line md:w-[54%] md:border-r md:border-app-line md:p-6">
+					<div className="flex items-center">
 						<div
 							role="tablist"
 							aria-label="Preview"
-							className="flex items-center gap-0.5 rounded-full border border-gray-4 bg-gray-1 p-0.5"
+							className="flex items-center gap-0.5 rounded-lg bg-app-press p-0.5"
 						>
 							{(
 								[
@@ -337,16 +340,16 @@ export function CallToActionDialog({
 									aria-selected={previewMode === mode.id}
 									onClick={() => setPreviewMode(mode.id)}
 									className={clsx(
-										"relative rounded-full px-3 py-1 text-xs font-medium transition-colors",
+										"relative h-7 rounded-md px-2.5 text-ui font-medium transition-colors duration-150 focus-ring",
 										previewMode === mode.id
-											? "text-gray-12"
-											: "text-gray-10 hover:text-gray-12",
+											? "text-fg-1"
+											: "text-fg-2 hover:text-fg-1",
 									)}
 								>
 									{previewMode === mode.id && (
 										<motion.span
 											layoutId="cta-preview-mode"
-											className="absolute inset-0 rounded-full bg-gray-4"
+											className="absolute inset-0 rounded-md bg-app-surface shadow-app-xs"
 											transition={{
 												type: "spring",
 												stiffness: 500,
@@ -369,65 +372,64 @@ export function CallToActionDialog({
 							onEnableWhilePlaying={() => update("showWhilePlaying", true)}
 						/>
 
-						<p className="min-h-[2.5rem] text-[13px] leading-relaxed text-gray-10">
+						<p className="text-caption text-fg-2">
 							{previewMode === "end"
-								? "Shown over the last frame when your video finishes. Viewers can click through or replay."
+								? "Shown over the last frame when your video finishes."
 								: form.showWhilePlaying
-									? "Slides into the corner a few seconds in, on screens wide enough to fit it. Viewers can close it."
-									: "Only the end screen is on. Turn on “Show while playing” to add the corner card."}
+									? "Slides into the corner a few seconds in. Viewers can close it."
+									: "Turn on “Show while playing” to add the corner card."}
 						</p>
 					</div>
 				</section>
 
-				<section className="flex min-h-0 flex-1 flex-col">
-					<header className="flex items-start gap-3 px-6 pb-4 pt-6">
-						<span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-blue-3 text-blue-11">
-							<MousePointer2 className="size-[18px]" strokeWidth={2} />
-						</span>
+				<section className="flex min-h-0 flex-1 flex-col max-md:contents">
+					<header className="flex shrink-0 items-start gap-3 border-b border-app-line px-5 py-4 max-md:order-1">
 						<div className="min-w-0 flex-1">
-							<DialogTitle className="text-lg font-semibold leading-tight text-gray-12">
+							<DialogTitle className="text-title-sm font-medium text-fg-1">
 								{isWorkspace ? "Default call to action" : "Call to action"}
 							</DialogTitle>
-							<p className="mt-0.5 text-[13px] text-gray-10">
+							<p className="text-ui text-fg-2">
 								{isWorkspace
-									? "Added to new videos in this workspace. Owners can change it or turn it off on any video."
+									? "Added to new videos in this workspace. Owners can change it on any video."
 									: "Give viewers a next step, right on your video."}
 							</p>
 						</div>
-						<button
-							type="button"
+						<AppButton
+							variant="ghost"
+							square
 							onClick={() => onOpenChange(false)}
 							disabled={busy}
 							aria-label="Close"
-							className="-mr-1 rounded-lg p-1 text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+							className="-mr-2 -mt-1.5"
 						>
-							<X className="size-5" />
-						</button>
+							<Icon icon={X} size={16} />
+						</AppButton>
 					</header>
 
 					{workspaceNotice && (
-						<div className="mx-6 mb-4 flex items-center gap-3 rounded-xl border border-gray-4 bg-gray-2 px-3.5 py-2.5">
-							<p className="min-w-0 flex-1 text-xs leading-relaxed text-gray-11">
+						<div className="flex shrink-0 items-center gap-3 border-b border-app-line px-5 py-2.5 max-md:order-2">
+							<p className="min-w-0 flex-1 text-caption text-fg-2">
 								{workspaceNotice.text}
 							</p>
 							{workspaceNotice.action && (
-								<button
-									type="button"
+								<AppButton
+									variant="ghost"
+									size="sm"
 									onClick={() => void handleRemove("inherit")}
 									disabled={busy}
-									className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-blue-11 transition-colors hover:bg-blue-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 disabled:opacity-50"
+									className="shrink-0 text-app-accent-text hover:text-app-accent-text"
 								>
 									{pending === "inherit"
 										? "Switching…"
 										: workspaceNotice.action}
-								</button>
+								</AppButton>
 							)}
 						</div>
 					)}
 
 					<form
 						id={ids.form}
-						className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6"
+						className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-5 max-md:order-3 max-md:flex-none max-md:overflow-visible [&>*]:shrink-0"
 						onSubmit={(event) => {
 							event.preventDefault();
 							void handleSave();
@@ -460,10 +462,10 @@ export function CallToActionDialog({
 										type="button"
 										onClick={() => update("label", suggestion)}
 										className={clsx(
-											"rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9",
+											"h-7 rounded-full px-2.5 text-caption font-medium transition-colors duration-150 focus-ring",
 											form.label === suggestion
-												? "border-blue-7 bg-blue-3 text-blue-11"
-												: "border-gray-4 bg-gray-1 text-gray-11 hover:border-gray-6 hover:bg-gray-3 hover:text-gray-12",
+												? "bg-app-accent-soft text-app-accent-text"
+												: "bg-app-sunken text-fg-2 hover:bg-app-hover hover:text-fg-1",
 										)}
 									>
 										{suggestion}
@@ -480,7 +482,7 @@ export function CallToActionDialog({
 								inputMode="url"
 								autoComplete="url"
 								spellCheck={false}
-								icon={<Link2 className="size-4" />}
+								icon={<Icon icon={Link2} size={16} />}
 								invalid={Boolean(visibleError("url"))}
 								onChange={(value) => update("url", value)}
 								onBlur={() => {
@@ -515,9 +517,7 @@ export function CallToActionDialog({
 						</Field>
 
 						<div className="flex flex-col gap-2">
-							<p className="text-[13px] font-medium text-gray-12">
-								Button color
-							</p>
+							<p className="text-ui font-medium text-fg-1">Button color</p>
 							<ColorPicker
 								value={form.color}
 								onChange={(color) => update("color", color)}
@@ -527,16 +527,15 @@ export function CallToActionDialog({
 
 						<label
 							htmlFor={ids.playing}
-							className="flex cursor-pointer items-start gap-4 rounded-xl border border-gray-4 bg-gray-2 p-4 transition-colors hover:border-gray-5"
+							className="flex cursor-pointer items-center gap-4"
 							onPointerEnter={() => setPreviewMode("playing")}
 						>
 							<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-								<span className="text-[13px] font-medium text-gray-12">
+								<span className="text-ui font-medium text-fg-1">
 									Show while playing
 								</span>
-								<span className="text-xs leading-relaxed text-gray-10">
-									A small card in the corner on larger screens. Viewers can
-									close it.
+								<span className="text-caption text-fg-2">
+									A small card in the corner on larger screens
 								</span>
 							</span>
 							<Switch
@@ -552,15 +551,14 @@ export function CallToActionDialog({
 						{isWorkspace && (
 							<label
 								htmlFor={ids.existing}
-								className="flex cursor-pointer items-start gap-4 rounded-xl border border-gray-4 bg-gray-2 p-4 transition-colors hover:border-gray-5"
+								className="flex cursor-pointer items-center gap-4"
 							>
 								<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-									<span className="text-[13px] font-medium text-gray-12">
+									<span className="text-ui font-medium text-fg-1">
 										Also show on existing videos
 									</span>
-									<span className="text-xs leading-relaxed text-gray-10">
-										Adds it to older videos that don't have their own call to
-										action.
+									<span className="text-caption text-fg-2">
+										Older videos without their own call to action
 									</span>
 								</span>
 								<Switch
@@ -572,13 +570,13 @@ export function CallToActionDialog({
 						)}
 					</form>
 
-					<footer className="flex items-center gap-2 border-t border-gray-4 px-6 py-4">
+					<footer className="flex shrink-0 items-center gap-2 border-t border-app-line bg-app-raised px-5 py-3 max-md:sticky max-md:bottom-0 max-md:order-5">
 						{(isEditing || usesWorkspaceDefault) && (
-							<button
-								type="button"
+							<AppButton
+								variant="ghost"
 								onClick={() => void handleRemove("remove")}
 								disabled={busy}
-								className="rounded-lg px-2 py-1.5 text-[13px] font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-500/10"
+								className="-ml-2 text-app-danger-text hover:bg-app-danger-soft hover:text-app-danger-text"
 							>
 								{pending === "remove"
 									? usesWorkspaceDefault
@@ -587,22 +585,21 @@ export function CallToActionDialog({
 									: usesWorkspaceDefault
 										? "Turn off for this video"
 										: "Remove"}
-							</button>
+							</AppButton>
 						)}
 						<div className="ml-auto flex items-center gap-2">
-							<button
-								type="button"
+							<AppButton
+								variant="ghost"
 								onClick={() => onOpenChange(false)}
 								disabled={busy}
-								className="h-9 rounded-full px-4 text-[13px] font-medium text-gray-11 transition-colors hover:bg-gray-3 hover:text-gray-12 disabled:opacity-50"
 							>
 								Cancel
-							</button>
-							<button
+							</AppButton>
+							<AppButton
+								variant="primary"
 								type="submit"
 								form={ids.form}
 								disabled={busy}
-								className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gray-12 px-4 text-[13px] font-semibold text-gray-1 transition-[opacity,transform] hover:opacity-90 active:scale-[0.98] disabled:opacity-60"
 							>
 								{pending === "save"
 									? "Saving…"
@@ -615,7 +612,7 @@ export function CallToActionDialog({
 											: isEditing
 												? "Save changes"
 												: "Add to video"}
-							</button>
+							</AppButton>
 						</div>
 					</footer>
 				</section>
@@ -691,7 +688,7 @@ function PreviewStage({
 							</div>
 							<div className="flex items-center gap-2 text-white">
 								<Play className="size-3.5 fill-current" />
-								<span className="text-[10px] font-medium tabular-nums text-white/80">
+								<span className="text-micro font-medium tabular-nums text-white/80">
 									0:42 / 1:52
 								</span>
 							</div>
@@ -718,7 +715,7 @@ function PreviewStage({
 										type="button"
 										tabIndex={-1}
 										onClick={onEnableWhilePlaying}
-										className="rounded-full bg-black/55 px-3 py-1.5 text-xs font-medium text-white/85 backdrop-blur-md transition-colors hover:bg-black/70"
+										className="h-7 rounded-full bg-black/55 px-3 text-caption font-medium text-white/85 backdrop-blur-md transition-colors hover:bg-black/70"
 									>
 										Corner card is off · Turn on
 									</button>
@@ -750,16 +747,14 @@ function Field({
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex items-baseline justify-between gap-2">
-				<label htmlFor={id} className="text-[13px] font-medium text-gray-12">
+				<label htmlFor={id} className="text-ui font-medium text-fg-1">
 					{label}
 					{optional && (
-						<span className="ml-1.5 font-normal text-gray-9">Optional</span>
+						<span className="ml-1.5 font-normal text-fg-3">Optional</span>
 					)}
 				</label>
 				{counter && (
-					<span className="text-[11px] tabular-nums text-gray-9">
-						{counter}
-					</span>
+					<span className="text-micro tabular-nums text-fg-3">{counter}</span>
 				)}
 			</div>
 			{children}
@@ -772,7 +767,7 @@ function Field({
 						exit={{ opacity: 0, height: 0 }}
 						transition={{ duration: 0.15 }}
 						role="alert"
-						className="text-xs text-red-600 dark:text-red-400"
+						className="text-caption text-app-danger-text"
 					>
 						{error}
 					</motion.p>
@@ -814,7 +809,7 @@ function TextInput({
 	return (
 		<div className="relative">
 			{icon && (
-				<span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-9">
+				<span className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 text-fg-3">
 					{icon}
 				</span>
 			)}
@@ -832,11 +827,11 @@ function TextInput({
 				onChange={(event) => onChange(event.target.value)}
 				onBlur={onBlur}
 				className={clsx(
-					"h-10 w-full rounded-xl border bg-gray-1 text-[14px] text-gray-12 outline-none transition-[border-color,box-shadow] placeholder:text-gray-8",
+					"h-8 w-full rounded-lg border bg-app-surface text-body text-fg-1 outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-fg-3 [@media(pointer:coarse)]:h-10",
 					icon ? "pl-9 pr-3" : "px-3",
 					invalid
-						? "border-red-400 focus:border-red-500 focus:shadow-[0_0_0_3px_rgba(239,68,68,0.15)]"
-						: "border-gray-4 hover:border-gray-6 focus:border-blue-8 focus:shadow-[0_0_0_3px_rgba(47,107,255,0.15)]",
+						? "border-app-danger-line focus:border-app-danger focus:shadow-[0_0_0_3px_var(--app-danger-soft)]"
+						: "border-app-line-strong hover:border-gray-a8 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)]",
 				)}
 			/>
 		</div>
@@ -873,9 +868,9 @@ function ColorPicker({
 						title={preset.name}
 						onClick={() => onChange(preset.value)}
 						className={clsx(
-							"relative flex size-8 items-center justify-center rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-1",
+							"relative flex size-8 items-center justify-center rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-accent focus-visible:ring-offset-2 focus-visible:ring-offset-app-surface",
 							selected &&
-								"ring-2 ring-gray-12 ring-offset-2 ring-offset-gray-1",
+								"ring-2 ring-fg-1 ring-offset-2 ring-offset-app-surface",
 						)}
 						style={{ background: preset.value }}
 					>
@@ -891,8 +886,8 @@ function ColorPicker({
 			<label
 				title="Custom color"
 				className={clsx(
-					"relative flex size-8 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-105 focus-within:ring-2 focus-within:ring-blue-9 focus-within:ring-offset-2 focus-within:ring-offset-gray-1",
-					isCustom && "ring-2 ring-gray-12 ring-offset-2 ring-offset-gray-1",
+					"relative flex size-8 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-105 focus-within:ring-2 focus-within:ring-app-accent focus-within:ring-offset-2 focus-within:ring-offset-app-surface",
+					isCustom && "ring-2 ring-fg-1 ring-offset-2 ring-offset-app-surface",
 				)}
 				style={{
 					background: isCustom
@@ -914,7 +909,7 @@ function ColorPicker({
 					className="absolute inset-0 cursor-pointer opacity-0"
 				/>
 			</label>
-			<span className="ml-1 font-mono text-xs uppercase text-gray-10">
+			<span className="ml-1 font-mono text-caption uppercase text-fg-3">
 				{normalized}
 			</span>
 		</div>

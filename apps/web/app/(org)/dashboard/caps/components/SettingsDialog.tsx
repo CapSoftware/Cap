@@ -10,12 +10,10 @@ import {
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
-import { Settings } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { updateVideoSettings } from "@/actions/videos/settings";
 import type { CurrentUser } from "@/app/Layout/AuthContext";
-import { Icon } from "@/components/app-ui/icon";
 import { DEFAULT_PLAYBACK_SPEED, PLAYBACK_SPEEDS } from "@/lib/playback-speed";
 import { useDashboardContext } from "../../Contexts";
 import type { OrganizationSettings } from "../../dashboard-data";
@@ -227,7 +225,7 @@ export const SettingsDialog = ({
 
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="flex overflow-hidden flex-col max-w-lg max-h-[calc(100dvh-32px)]">
+			<DialogContent className="flex overflow-hidden flex-col max-w-md max-h-[calc(100dvh-32px)]">
 				<DialogHeader
 					className="shrink-0"
 					description={
@@ -235,12 +233,11 @@ export const SettingsDialog = ({
 							? "What viewers can see and do on this screenshot"
 							: "What viewers can see and do on this Cap"
 					}
-					icon={<Icon icon={Settings} size={16} />}
 				>
 					<DialogTitle>Settings</DialogTitle>
 				</DialogHeader>
-				<div className="overflow-y-auto flex-1 px-5 min-h-0 custom-scroll">
-					<ul className="divide-y divide-app-line">
+				<div className="overflow-y-auto flex-1 p-5 min-h-0 custom-scroll">
+					<ul className="flex flex-col gap-4">
 						{shownOptions.map((option) => {
 							const key = option.value;
 							const id = `${idPrefix}-${key}`;
@@ -258,13 +255,16 @@ export const SettingsDialog = ({
 									<label
 										htmlFor={id}
 										className={clsx(
-											"flex gap-4 justify-between items-center py-3",
+											"flex gap-4 justify-between items-center",
 											disabled ? "cursor-default" : "cursor-pointer",
 										)}
 									>
-										<span className="flex flex-col gap-0.5 min-w-0">
+										<span className="flex flex-col min-w-0">
 											<span className="flex flex-wrap gap-1.5 items-center">
-												<span id={`${id}-label`} className="text-ui text-fg-1">
+												<span
+													id={`${id}-label`}
+													className="font-medium text-ui text-fg-1"
+												>
 													{option.label}
 												</span>
 												{option.pro && !user?.isPro && <ProChip />}
@@ -299,9 +299,12 @@ export const SettingsDialog = ({
 							);
 						})}
 						{!isScreenshot && (
-							<li className="flex flex-col gap-3 py-4">
-								<span className="flex flex-col gap-0.5">
-									<span id={speedLabelId} className="text-ui text-fg-1">
+							<li className="flex flex-col gap-3 pt-5 mt-1 border-t border-app-line">
+								<span className="flex flex-col">
+									<span
+										id={speedLabelId}
+										className="font-medium text-ui text-fg-1"
+									>
 										Playback speed
 									</span>
 									<span className="text-caption text-fg-2">
@@ -318,7 +321,7 @@ export const SettingsDialog = ({
 								</span>
 								<fieldset
 									aria-labelledby={speedLabelId}
-									className="min-w-0 flex flex-wrap gap-1 items-center p-1 rounded-lg w-fit bg-gray-a3"
+									className="flex flex-wrap gap-1 items-center p-1 min-w-0 rounded-lg w-fit bg-app-sunken"
 								>
 									{PLAYBACK_SPEEDS.map((speed) => {
 										const selected = selectedSpeed === speed;
@@ -347,7 +350,7 @@ export const SettingsDialog = ({
 				<DialogFooter className="shrink-0">
 					<Button
 						variant="gray"
-						size="sm"
+						size="md"
 						onClick={onClose}
 						disabled={saveLoading}
 					>
@@ -355,7 +358,7 @@ export const SettingsDialog = ({
 					</Button>
 					<Button
 						variant="primary"
-						size="sm"
+						size="md"
 						onClick={saveHandler}
 						spinner={saveLoading}
 						disabled={saveLoading}

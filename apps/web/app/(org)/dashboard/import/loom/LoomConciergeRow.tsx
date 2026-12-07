@@ -1,7 +1,6 @@
 "use client";
 
 import {
-	Button,
 	Dialog,
 	DialogContent,
 	DialogFooter,
@@ -12,6 +11,7 @@ import {
 import type { Organisation } from "@cap/web-domain";
 import { faPeopleCarryBox } from "@fortawesome/free-solid-svg-icons/faPeopleCarryBox";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { LoaderCircle } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -20,12 +20,14 @@ import {
 	getLoomMigrationDashboard,
 	requestLoomMigration,
 } from "@/actions/loom-concierge";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import type { LoomMigrationView } from "@/lib/loom-concierge";
 import { unwrapLoomMigrationResult } from "@/lib/loom-migration-state";
 
 const textareaClassName =
-	"w-full min-h-20 px-4 py-3 rounded-xl border text-[16px] md:text-[13px] text-gray-12 bg-gray-1 border-gray-4 outline-0 transition-all duration-200 hover:bg-gray-2 hover:border-gray-5 focus:bg-gray-2 focus:border-gray-5 placeholder:text-gray-8";
+	"flex px-3 py-2.5 w-full min-h-20 text-[16px] md:text-ui text-fg-1 bg-app-surface rounded-lg border border-app-line-strong transition-[border-color,box-shadow] duration-150 ease-snap outline-none resize-y placeholder:text-fg-3 hover:border-gray-a8 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)]";
 
 function statusCopy(request: LoomMigrationView) {
 	if (request.status === "completed") {
@@ -131,40 +133,44 @@ export function LoomConciergeRow({
 
 	return (
 		<>
-			<div className="flex flex-col gap-4 p-5 rounded-xl border bg-gray-2 border-gray-3">
+			<div className="flex flex-col gap-4 p-5 rounded-xl border bg-app-surface border-app-line">
 				<div className="flex flex-col gap-4 justify-between sm:flex-row sm:items-center">
 					<div className="flex gap-4 items-start sm:items-center">
-						<div className="flex flex-shrink-0 justify-center items-center rounded-lg size-10 bg-gray-3 text-gray-11">
+						<div className="flex flex-shrink-0 justify-center items-center rounded-lg size-10 bg-app-sunken text-fg-2">
 							<FontAwesomeIcon className="size-4" icon={faPeopleCarryBox} />
 						</div>
 						<div className="flex flex-col gap-1.5">
-							<p className="text-sm font-medium text-gray-12">{copy.title}</p>
-							<p className="text-xs text-gray-10">{copy.body}</p>
+							<p className="font-medium text-ui text-fg-1">{copy.title}</p>
+							<p className="text-caption text-fg-2">{copy.body}</p>
 						</div>
 					</div>
 					{(!request || request.status === "completed") && (
-						<Button
+						<AppButton
 							type="button"
-							variant="white"
-							size="sm"
-							className="flex-shrink-0"
+							variant="secondary"
+							className="self-start sm:self-auto [@media(pointer:coarse)]:h-10"
 							onClick={() => setDialogOpen(true)}
 						>
 							{request ? "Request another" : "Request migration"}
-						</Button>
+						</AppButton>
 					)}
 					{request?.status === "pending" && !request.invitedAt && (
-						<Button
+						<AppButton
 							type="button"
-							variant="white"
-							size="sm"
-							className="flex-shrink-0"
-							spinner={inviteMutation.isPending}
+							variant="secondary"
+							className="self-start sm:self-auto [@media(pointer:coarse)]:h-10"
 							disabled={inviteMutation.isPending}
 							onClick={() => inviteMutation.mutate(request.id)}
 						>
+							{inviteMutation.isPending && (
+								<Icon
+									icon={LoaderCircle}
+									size={16}
+									className="motion-safe:animate-spin"
+								/>
+							)}
 							I've sent the invite
-						</Button>
+						</AppButton>
 					)}
 				</div>
 
@@ -177,7 +183,7 @@ export function LoomConciergeRow({
 						}}
 					>
 						{request.capMessage && (
-							<p className="text-sm whitespace-pre-wrap text-gray-12">
+							<p className="whitespace-pre-wrap text-body text-fg-1">
 								{request.capMessage}
 							</p>
 						)}
@@ -192,27 +198,28 @@ export function LoomConciergeRow({
 							value={answer}
 							onChange={(event) => setAnswer(event.target.value)}
 						/>
-						<Button
+						<AppButton
 							type="submit"
 							variant="dark"
-							size="sm"
-							className="self-end"
-							spinner={answerMutation.isPending}
+							className="self-end [@media(pointer:coarse)]:h-10"
 							disabled={answerMutation.isPending || !answer.trim()}
 						>
+							{answerMutation.isPending && (
+								<Icon
+									icon={LoaderCircle}
+									size={16}
+									className="motion-safe:animate-spin"
+								/>
+							)}
 							Send reply
-						</Button>
+						</AppButton>
 					</form>
 				)}
 			</div>
 
 			<Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-				<DialogContent className="w-[calc(100%-20px)] max-w-md">
-					<DialogHeader
-						icon={
-							<FontAwesomeIcon icon={faPeopleCarryBox} className="size-3.5" />
-						}
-					>
+				<DialogContent>
+					<DialogHeader description="We'll move your Loom videos into this organization.">
 						<DialogTitle>Request Loom migration</DialogTitle>
 					</DialogHeader>
 					<form
@@ -221,16 +228,11 @@ export function LoomConciergeRow({
 							requestMutation.mutate();
 						}}
 					>
-						<div className="flex flex-col gap-4 p-5">
-							<p className="text-sm text-gray-11">
-								We'll move your Loom videos into this organization. After you
-								request, invite hello@cap.so to your Loom workspace with
-								download permission.
-							</p>
-							<div className="flex flex-col gap-2">
+						<div className="flex flex-col gap-5 p-5">
+							<div className="flex flex-col gap-1.5">
 								<label
 									htmlFor={workspaceNameId}
-									className="text-sm font-medium text-gray-12"
+									className="font-medium text-ui text-fg-1"
 								>
 									Loom workspace name
 								</label>
@@ -241,11 +243,15 @@ export function LoomConciergeRow({
 									value={workspaceName}
 									onChange={(event) => setWorkspaceName(event.target.value)}
 								/>
+								<p className="text-caption text-fg-2">
+									Next you'll invite hello@cap.so to it with download
+									permission.
+								</p>
 							</div>
-							<div className="flex flex-col gap-2">
+							<div className="flex flex-col gap-1.5">
 								<label
 									htmlFor={noteId}
-									className="text-sm font-medium text-gray-12"
+									className="font-medium text-ui text-fg-1"
 								>
 									Notes
 								</label>
@@ -260,23 +266,29 @@ export function LoomConciergeRow({
 							</div>
 						</div>
 						<DialogFooter>
-							<Button
+							<AppButton
 								type="button"
-								size="sm"
-								variant="gray"
+								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
 								onClick={() => setDialogOpen(false)}
 							>
 								Cancel
-							</Button>
-							<Button
+							</AppButton>
+							<AppButton
 								type="submit"
-								size="sm"
-								variant="dark"
-								spinner={requestMutation.isPending}
+								variant="primary"
+								className="[@media(pointer:coarse)]:h-10"
 								disabled={requestMutation.isPending}
 							>
+								{requestMutation.isPending && (
+									<Icon
+										icon={LoaderCircle}
+										size={16}
+										className="motion-safe:animate-spin"
+									/>
+								)}
 								Request migration
-							</Button>
+							</AppButton>
 						</DialogFooter>
 					</form>
 				</DialogContent>

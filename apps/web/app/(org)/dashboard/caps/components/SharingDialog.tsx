@@ -13,7 +13,7 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { type ImageUpload, Space, type Video } from "@cap/web-domain";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, Copy, Globe2, Lock, Search, Share2, X } from "lucide-react";
+import { Check, Copy, Lock, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
 	type KeyboardEvent,
@@ -34,13 +34,10 @@ import {
 	inviteVideoViewer,
 	revokeVideoViewer,
 } from "@/actions/videos/viewer-invites";
-import {
-	libraryDoodleHost,
-	SpaceDoodle,
-} from "@/app/(org)/dashboard/_components/library-doodles";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import type { Spaces } from "@/app/(org)/dashboard/dashboard-data";
 import type { CurrentUser } from "@/app/Layout/AuthContext";
+import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import {
 	DEFAULT_EMBED_TOGGLES,
@@ -497,17 +494,65 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			)
 		: allShareableItems;
 
+	const hasEmailRule = Boolean(allowedEmailDomain?.trim());
+	const matchingEmails = allowedEmailDomain?.trim().includes(",")
+		? "emails"
+		: "email";
+	const accessOptions: { key: AccessKey; label: string; hint: string }[] = [
+		...(!hasEmailRule || canOverrideLink
+			? [
+					{
+						key: "anyone" as const,
+						label: "Anyone with the link",
+						hint: "Anyone on the internet with the link can view",
+					},
+				]
+			: []),
+		...(hasEmailRule
+			? [
+					{
+						key: "matching" as const,
+						label: "People with a matching email",
+						hint: `Only users with matching ${matchingEmails} can view`,
+					},
+				]
+			: []),
+		{
+			key: "private",
+			label: "Only people with access",
+			hint: "People you invite and members of the spaces below",
+		},
+	];
+	const currentAccess: AccessKey = !publicToggle
+		? "private"
+		: linkRestricted
+			? "matching"
+			: "anyone";
+	const selectAccess = (key: AccessKey) => {
+		if (key === "private") {
+			setPublicToggle(false);
+			return;
+		}
+		setPublicToggle(true);
+		if (canOverrideLink) setLinkAnyone(key === "anyone");
+	};
+
 	const removingEmail = revokeViewer.isPending
 		? revokeViewer.variables
 		: undefined;
 
 	return (
 		<Dialog open={isOpen} onOpenChange={handleOpenChange}>
-			<DialogContent className="flex overflow-hidden flex-col p-0 w-[calc(100%-32px)] max-w-md h-[min(720px,calc(100dvh-32px))]">
-				<DialogHeader
-					className="shrink-0"
-					icon={<Icon icon={Share2} size={16} />}
-				>
+			<DialogContent
+				className={clsx(
+					"flex overflow-hidden flex-col p-0 w-[calc(100%-32px)] max-w-md",
+					// The Share and Embed tabs keep one height so switching does not jump.
+					accessOnly
+						? "max-h-[min(720px,calc(100dvh-32px))]"
+						: "h-[min(720px,calc(100dvh-32px))]",
+				)}
+			>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>
 						{accessOnly || activeTab === "Share" ? "Who can watch" : "Embed"}
 					</DialogTitle>
@@ -567,81 +612,52 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 						className="p-5"
 					>
 						{accessOnly || activeTab === "Share" ? (
-							<fieldset disabled={updateSharing.isPending} className="contents">
+							<fieldset
+								disabled={updateSharing.isPending}
+								className="flex flex-col [&>section~section]:border-t [&>section~section]:border-app-line"
+							>
 								<legend className="sr-only">Sharing settings</legend>
-								<ShareCard className="mb-4">
-									<ToggleRow
-										icon={publicToggle ? Globe2 : Lock}
-										title={
-											!publicToggle
-												? "Private"
-												: linkRestricted
-													? "Restricted link access"
-													: "Anyone with the link"
-										}
-										description={
-											!publicToggle
-												? "Only people with access can view"
-												: linkRestricted
-													? `Only users with matching ${allowedEmailDomain?.trim().includes(",") ? "emails" : "email"} can view`
-													: "Anyone on the internet with the link can view"
-										}
-										ariaLabel="Public link"
-										checked={publicToggle}
-										onCheckedChange={setPublicToggle}
-									/>
-									{publicToggle && canOverrideLink && (
-										<div className="grid grid-cols-2 gap-0.5 p-0.5 mx-3 mb-3 rounded-lg bg-app-sunken">
-											{[
-												{ anyone: false, label: "Matching emails only" },
-												{ anyone: true, label: "Anyone with the link" },
-											].map((option) => (
-												<button
-													type="button"
-													aria-pressed={linkAnyone === option.anyone}
-													key={option.label}
-													onClick={() => setLinkAnyone(option.anyone)}
-													className={clsx(
-														"h-8 px-2 text-caption font-medium rounded-md transition-[background-color,color] duration-150 focus-ring",
-														linkAnyone === option.anyone
-															? "bg-app-surface text-fg-1 shadow-app-xs"
-															: "text-fg-2 hover:text-fg-1",
-													)}
-												>
-													{option.label}
-												</button>
-											))}
-										</div>
-									)}
-								</ShareCard>
+								<section className="pb-5">
+									<div
+										role="radiogroup"
+										aria-label="Link access"
+										className="flex flex-col gap-0.5 -mx-2.5"
+									>
+										{accessOptions.map((option) => (
+											<AccessOption
+												key={option.key}
+												label={option.label}
+												hint={option.hint}
+												checked={currentAccess === option.key}
+												onSelect={() => selectAccess(option.key)}
+											/>
+										))}
+									</div>
+								</section>
 
-								<ShareCard className="p-3 mb-4">
-									<div className="flex gap-2 justify-between items-center">
-										<p className="font-medium text-ui text-fg-1">
+								<section className="py-5">
+									<div className="flex gap-2 justify-between items-center mb-2">
+										<h3 className="font-medium text-ui text-fg-1">
 											People with access
-										</p>
+										</h3>
 										{!accessOnly && (
-											<Button
-												size="md"
-												variant="gray"
-												className="whitespace-nowrap shrink-0"
+											<AppButton
+												size="sm"
+												variant="ghost"
+												className="-mr-2"
 												onClick={copyShareUrl}
 											>
 												<Icon icon={Copy} size={14} />
 												Copy link
-											</Button>
+											</AppButton>
 										)}
 									</div>
-									<p className="mt-1 mb-2.5 text-caption text-fg-2">
-										Invite someone by email. They can view with a Cap account
-										using that address.
-									</p>
 									<div className="flex gap-2">
 										<Input
 											className="flex-1 min-w-0"
 											type="email"
 											aria-label="Invite by email"
-											placeholder="viewer@example.com"
+											placeholder="Email address"
 											value={viewerEmail}
 											disabled={inviteViewer.isPending}
 											onChange={(event) => setViewerEmail(event.target.value)}
@@ -673,11 +689,11 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 										</p>
 									)}
 									{viewerGrants.data && viewerGrants.data.length > 0 && (
-										<ul className="mt-2">
+										<ul className="mt-2 -mx-2.5">
 											{viewerGrants.data.map(({ email }) => (
 												<li
 													key={email}
-													className="flex gap-2 items-center h-8 [@media(pointer:coarse)]:h-10"
+													className="flex gap-2 items-center px-2.5 h-9 rounded-lg [@media(pointer:coarse)]:h-10"
 												>
 													<span
 														className="flex-1 min-w-0 truncate text-ui text-fg-1"
@@ -690,7 +706,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 														aria-label={`Remove ${email}`}
 														disabled={removingEmail === email}
 														onClick={() => revokeViewer.mutate(email)}
-														className="grid place-items-center rounded-md transition-colors duration-150 shrink-0 size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:opacity-50 disabled:pointer-events-none [@media(pointer:coarse)]:size-10"
+														className="grid place-items-center -mr-1.5 rounded-md transition-colors duration-150 shrink-0 size-7 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:opacity-50 disabled:pointer-events-none [@media(pointer:coarse)]:size-10"
 													>
 														<Icon icon={X} size={14} />
 													</button>
@@ -698,39 +714,56 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											))}
 										</ul>
 									)}
-								</ShareCard>
+								</section>
 
-								{inheritedPasswordLabel && (
-									<ShareCard className="flex gap-3 justify-between items-center p-3 mb-4">
-										<div className="flex gap-3 items-center min-w-0">
-											<RowIcon icon={Lock} />
-											<div className="min-w-0">
-												<p className="font-medium text-ui text-fg-1">
-													Password required
-												</p>
-												<p className="truncate text-caption text-fg-2">
-													{inheritedPasswordLabel}
-												</p>
-											</div>
+								<section className="py-5">
+									<h3 className="mb-1 font-medium text-ui text-fg-1">Spaces</h3>
+									<p className="mb-2 text-caption text-fg-2">
+										Members of a selected space can watch it there.
+									</p>
+									{allShareableItems.length > SPACE_SEARCH_THRESHOLD && (
+										<div className="relative mb-2">
+											<Icon
+												icon={Search}
+												size={16}
+												className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-fg-3"
+											/>
+											<Input
+												type="text"
+												placeholder="Search spaces"
+												aria-label="Search spaces"
+												value={searchTerm}
+												className="pl-9"
+												onChange={(e) => setSearchTerm(e.target.value)}
+											/>
 										</div>
-										<span className="inline-flex gap-1 items-center px-2 h-6 font-medium rounded-full shrink-0 bg-app-sunken text-caption text-fg-2">
-											<Icon icon={Lock} size={12} />
-											Required
-										</span>
-									</ShareCard>
-								)}
+									)}
+									<div className="-mx-2.5">
+										{filteredSpaces.length > 0 ? (
+											filteredSpaces.map((space) => (
+												<SpaceRow
+													key={space.id}
+													space={space}
+													selected={selectedSpaces.has(space.id)}
+													onToggle={() => toggleSpace(space.id)}
+												/>
+											))
+										) : (
+											<p className="px-2.5 py-3 text-ui text-fg-2">
+												{allShareableItems.length > 0
+													? "No spaces match your search"
+													: "No spaces yet"}
+											</p>
+										)}
+									</div>
+								</section>
 
-								<ShareCard className="mb-4">
+								<section className="pt-5">
 									<ToggleRow
-										icon={Lock}
 										title={
-											passwordEnabled
-												? initialPasswordEnabled
-													? "Password protected"
-													: "Password protection"
-												: inheritedPasswordLabel
-													? "Add another password"
-													: "Add password"
+											inheritedPasswordLabel
+												? "Add another password"
+												: "Require a password"
 										}
 										description={
 											passwordEnabled
@@ -742,8 +775,13 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 										checked={passwordEnabled}
 										onCheckedChange={handlePasswordToggle}
 									/>
+									{inheritedPasswordLabel && (
+										<p className="mt-1 text-caption text-fg-2">
+											Already required: {inheritedPasswordLabel}
+										</p>
+									)}
 									{passwordEnabled && (
-										<div className="px-3 pb-3">
+										<div className="mt-3">
 											<Input
 												type="password"
 												aria-label="Password"
@@ -762,62 +800,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 											)}
 										</div>
 									)}
-								</ShareCard>
-
-								<ShareCard>
-									<div
-										className={clsx(
-											libraryDoodleHost,
-											"flex gap-3 items-center p-3 pb-2",
-										)}
-									>
-										<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken">
-											<SpaceDoodle size={20} />
-										</span>
-										<div className="min-w-0">
-											<p className="font-medium text-ui text-fg-1">Spaces</p>
-											<p className="text-caption text-fg-2 text-pretty">
-												Members of a space can watch it there. It also stays in
-												My Caps. To file it in a folder, use Move.
-											</p>
-										</div>
-									</div>
-									{allShareableItems.length > SPACE_SEARCH_THRESHOLD && (
-										<div className="relative px-3 pb-2">
-											<Icon
-												icon={Search}
-												size={16}
-												className="absolute left-6 top-1/2 -translate-y-1/2 pointer-events-none text-fg-3"
-											/>
-											<Input
-												type="text"
-												placeholder="Search spaces"
-												aria-label="Search spaces"
-												value={searchTerm}
-												className="pl-9 h-9"
-												onChange={(e) => setSearchTerm(e.target.value)}
-											/>
-										</div>
-									)}
-									<div className="pb-1">
-										{filteredSpaces.length > 0 ? (
-											filteredSpaces.map((space) => (
-												<SpaceRow
-													key={space.id}
-													space={space}
-													selected={selectedSpaces.has(space.id)}
-													onToggle={() => toggleSpace(space.id)}
-												/>
-											))
-										) : (
-											<p className="px-3 py-4 text-center text-ui text-fg-2">
-												{allShareableItems.length > 0
-													? "No spaces match your search"
-													: "No spaces yet"}
-											</p>
-										)}
-									</div>
-								</ShareCard>
+								</section>
 							</fieldset>
 						) : (
 							<div className="space-y-4">
@@ -900,40 +883,54 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 const SPACE_SEARCH_THRESHOLD = 6;
 
-const ShareCard = ({
-	className,
-	children,
-}: {
-	className?: string;
-	children: React.ReactNode;
-}) => (
-	<div
-		className={clsx(
-			"rounded-xl border bg-app-surface border-app-line",
-			className,
-		)}
-	>
-		{children}
-	</div>
-);
+type AccessKey = "anyone" | "matching" | "private";
 
-const RowIcon = ({ icon }: { icon: typeof Lock }) => (
-	<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken text-fg-2">
-		<Icon icon={icon} size={16} />
-	</span>
+const AccessOption = ({
+	label,
+	hint,
+	checked,
+	onSelect,
+}: {
+	label: string;
+	hint: string;
+	checked: boolean;
+	onSelect: () => void;
+}) => (
+	// biome-ignore lint/a11y/useSemanticElements: a full-row button that acts as one radio of the group.
+	<button
+		type="button"
+		role="radio"
+		aria-checked={checked}
+		onClick={onSelect}
+		className="flex gap-3 items-start px-2.5 py-2 w-full text-left rounded-lg transition-colors duration-150 hover:bg-app-hover focus-ring"
+	>
+		<span
+			aria-hidden
+			className={clsx(
+				"grid place-items-center mt-px rounded-full border transition-colors duration-150 size-4 shrink-0",
+				checked
+					? "border-app-accent bg-app-accent"
+					: "border-app-line-strong bg-app-surface",
+			)}
+		>
+			{checked && <span className="bg-white rounded-full size-1.5" />}
+		</span>
+		<span className="min-w-0">
+			<span className="block font-medium text-ui text-fg-1">{label}</span>
+			<span className="block text-caption text-fg-2">{hint}</span>
+		</span>
+	</button>
 );
 
 // The whole row is the switch's label, so the title and caption are part of
 // the target and name the switch.
 const ToggleRow = ({
-	icon,
 	title,
 	description,
 	ariaLabel,
 	checked,
 	onCheckedChange,
 }: {
-	icon: typeof Lock;
 	title: string;
 	description: string;
 	ariaLabel?: string;
@@ -944,17 +941,14 @@ const ToggleRow = ({
 	return (
 		<label
 			htmlFor={`${id}-switch`}
-			className="flex gap-3 justify-between items-center p-3 cursor-pointer"
+			className="flex gap-3 justify-between items-center cursor-pointer"
 		>
-			<span className="flex gap-3 items-center min-w-0">
-				<RowIcon icon={icon} />
-				<span className="flex flex-col min-w-0">
-					<span id={`${id}-title`} className="font-medium text-ui text-fg-1">
-						{title}
-					</span>
-					<span id={`${id}-desc`} className="text-caption text-fg-2">
-						{description}
-					</span>
+			<span className="flex flex-col min-w-0">
+				<span id={`${id}-title`} className="font-medium text-ui text-fg-1">
+					{title}
+				</span>
+				<span id={`${id}-desc`} className="text-caption text-fg-2">
+					{description}
 				</span>
 			</span>
 			<Switch
@@ -990,7 +984,7 @@ const SpaceRow = ({
 		aria-checked={selected}
 		title={space.name}
 		onClick={onToggle}
-		className="flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 hover:bg-app-hover focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:[outline-offset:-2px] focus-visible:outline-[var(--app-accent)]"
+		className="flex gap-3 items-center px-2.5 w-full h-9 text-left rounded-lg transition-colors duration-150 hover:bg-app-hover focus-ring [@media(pointer:coarse)]:h-10"
 	>
 		<span aria-hidden className="shrink-0">
 			<SignedImageUrl

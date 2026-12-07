@@ -10,12 +10,10 @@ import {
 } from "@cap/ui";
 import type { Folder, Space } from "@cap/web-domain";
 import { Option } from "effect";
-import { FolderPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import type React from "react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { PublicCollectionField } from "../../_components/PublicCollectionField";
 import { useDashboardContext } from "../../Contexts";
@@ -87,10 +85,10 @@ export const NewFolderDialog: React.FC<Props> = ({
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="max-w-md">
-				<DialogHeader icon={<Icon icon={FolderPlus} size={16} />}>
+				<DialogHeader>
 					<DialogTitle>New folder</DialogTitle>
 				</DialogHeader>
-				<div className="flex flex-col gap-4 p-5">
+				<div className="flex flex-col gap-5 p-5">
 					<FolderDetailsFields
 						name={folderName}
 						onNameChange={setFolderName}
@@ -109,12 +107,12 @@ export const NewFolderDialog: React.FC<Props> = ({
 					/>
 				</div>
 				<DialogFooter>
-					<Button size="sm" variant="gray" onClick={() => onOpenChange(false)}>
+					<Button size="md" variant="gray" onClick={() => onOpenChange(false)}>
 						Cancel
 					</Button>
 					<Button
 						onClick={submit}
-						size="sm"
+						size="md"
 						spinner={createFolder.isPending}
 						variant="dark"
 						disabled={!canCreate}

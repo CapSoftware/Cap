@@ -28,11 +28,11 @@ export function DiscardSummaryDialog({
 				if (!next) onKeepEditing();
 			}}
 		>
-			<DialogContent className="max-w-sm">
+			<DialogContent className="max-w-md">
 				<DialogHeader>
 					<DialogTitle>Discard changes?</DialogTitle>
 				</DialogHeader>
-				<DialogDescription>
+				<DialogDescription className="p-5 text-body text-fg-2">
 					Your summary and chapter edits will be lost.
 				</DialogDescription>
 				<DialogFooter>

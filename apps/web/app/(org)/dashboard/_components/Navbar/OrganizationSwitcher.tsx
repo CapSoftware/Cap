@@ -15,7 +15,7 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import clsx from "clsx";
-import { Building2, Check, Plus } from "lucide-react";
+import { Check, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/app-ui/icon";
@@ -134,10 +134,7 @@ export function NewOrganizationDialog({
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="max-w-md">
-				<DialogHeader
-					icon={<Icon icon={Building2} size={16} />}
-					description="Share caps with a new team."
-				>
+				<DialogHeader description="Share caps with a new team.">
 					<DialogTitle>New organization</DialogTitle>
 				</DialogHeader>
 				<div className="p-5">
@@ -149,12 +146,12 @@ export function NewOrganizationDialog({
 					/>
 				</div>
 				<DialogFooter>
-					<Button variant="gray" size="sm" onClick={() => onOpenChange(false)}>
+					<Button variant="gray" size="md" onClick={() => onOpenChange(false)}>
 						Cancel
 					</Button>
 					<Button
 						variant="dark"
-						size="sm"
+						size="md"
 						disabled={createLoading || !organizationName.trim().length}
 						spinner={createLoading}
 						onClick={() => formRef.current?.requestSubmit()}
