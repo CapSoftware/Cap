@@ -44,11 +44,16 @@ def log(message):
     print(time.strftime("%H:%M:%S"), message, file=sys.stderr, flush=True)
 
 
-def pr_files(number):
-    out = subprocess.run(["gh", "api", "--paginate", "repos/{}/pulls/{}/files".format(GH_REPO, number),
-                          "--jq", ".[] | .filename, (.previous_filename // empty)"], check=True, stdout=subprocess.PIPE,
-                         text=True).stdout
-    return [line for line in out.splitlines() if line]
+def pr_files(number, repo):
+    """Every file the head changes against its merge base with main, as the
+    kit compares it: a stacked pull request includes the changes below it."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, stdout=subprocess.PIPE, text=True).stdout
+    head = subprocess.run(["gh", "api", "repos/{}/pulls/{}".format(GH_REPO, number), "--jq", ".head.sha"],
+                          check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    git("fetch", "--quiet", "--filter=blob:none", "origin", head, "main")
+    base = git("merge-base", head, "origin/main").strip()
+    return [line for line in git("diff", "--name-only", "--no-renames", "{}...{}".format(base, head)).splitlines() if line]
 
 
 def mini_shares(plan, minis, area="auto"):
@@ -83,8 +88,10 @@ def run_on_mini(owner, rows, args):
         remote = " && ".join([
             "cd {}".format(REMOTE_REPO),
             "git fetch --quiet origin {} main".format(shlex.quote(ref)),
+            # FETCH_HEAD is per worktree: take the tools commit here, by sha.
+            "T=$(git rev-parse FETCH_HEAD)",
             "W=$HOME/work/{}".format(owner),
-            "git worktree add --force --detach \"$W\" FETCH_HEAD >/dev/null 2>&1 || git -C \"$W\" checkout --quiet --detach FETCH_HEAD",
+            "git worktree add --force --detach \"$W\" \"$T\" >/dev/null 2>&1 || git -C \"$W\" checkout --quiet --detach \"$T\"",
             "python3 \"$W/scripts/proof/kit.py\" {} --pr {} --only-rows {} --repo {} --machine mini-m4 "
             "--have display,screen-capture --reps {} --out \"$W/report\"; echo \"exit=$?\"; cat \"$W/report/report.md\"".format(
                 shlex.quote(args.area), args.pr, shlex.quote(",".join(rows)), REMOTE_REPO, args.reps),
@@ -145,16 +152,18 @@ def main(argv=None):
     parser.add_argument("--reps", type=int, default=5)
     parser.add_argument("--tools-ref", default="main", help="branch holding these tools (main once merged)")
     parser.add_argument("--no-hosted", action="store_true")
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]), help="a Cap clone to plan from")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
 
-    plan = impact.ImpactMap.load().plan(pr_files(args.pr))
+    plan = impact.ImpactMap.load().plan(pr_files(args.pr, args.repo))
     shares = mini_shares(plan, args.minis, args.area)
     log("areas {}; mini shares {}".format(plan["areas"], shares))
     if args.dry_run:
         print(json.dumps({"areas": plan["areas"], "mini_shares": shares, "hosted": not args.no_hosted}, indent=1))
         return 0
-    hosted = not args.no_hosted and bool(plan["areas"])
+    # An explicit area runs even where the map picks nothing, as kit.py does.
+    hosted = not args.no_hosted and (args.area != "auto" or bool(plan["areas"]))
     started, marker = start_hosted(args) if hosted else (None, None)
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(shares))) as pool:
