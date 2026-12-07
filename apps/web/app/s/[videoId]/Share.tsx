@@ -900,7 +900,7 @@ export const Share = ({
 								// Classic frames the video at 16:9, so that is the ratio to fit.
 								view === "classic" &&
 									!isScreenshot &&
-									"[@media(orientation:landscape)_and_(max-height:500px)]:max-w-[calc((100svh-1rem)*16/9+2rem)]",
+									"[@media(orientation:landscape)_and_(max-height:500px)]:max-w-[calc((100svh-5.5rem)*16/9+2rem)]",
 							)}
 						>
 							{/*
@@ -1064,7 +1064,7 @@ export const Share = ({
 													? "rounded-none bg-[hsl(224,71.4%,4.1%)] w-full max-h-[65svh] lg:min-h-[280px] lg:max-h-[calc(100vh-404px)]"
 													: isScreenshot
 														? undefined
-														: "rounded-xl bg-black aspect-video shadow-app-md [@media(orientation:landscape)_and_(max-height:500px)]:mx-auto [@media(orientation:landscape)_and_(max-height:500px)]:w-[min(100%,calc((100svh-16px)*16/9))]",
+														: "rounded-xl bg-black aspect-video shadow-app-md [@media(orientation:landscape)_and_(max-height:500px)]:mx-auto [@media(orientation:landscape)_and_(max-height:500px)]:w-[min(100%,calc((100svh-5.5rem)*16/9))]",
 											)}
 											style={
 												view === "timeline"

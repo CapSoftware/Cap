@@ -1148,7 +1148,7 @@ export const ShareHeader = ({
 					)}
 				</div>
 				{user !== null ? (
-					<div className="contents sm:flex sm:flex-row sm:items-center sm:gap-2 lg:shrink-0 [@media(orientation:landscape)_and_(max-height:500px)]:hidden">
+					<div className="contents sm:flex sm:flex-row sm:items-center sm:gap-2 lg:shrink-0">
 						{isOwner && (
 							<div className="flex min-w-0 max-sm:ml-auto max-sm:max-w-[55%] sm:max-w-[14rem] xl:max-w-xs">
 								{renderSharedStatus()}
