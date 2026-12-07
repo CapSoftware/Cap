@@ -607,6 +607,34 @@ pub fn smooth_path(points: &[[f64; 2]]) -> Vec<PathSegment> {
     segments
 }
 
+/// The line [`smooth_path`] paints, as short straight runs, so a press is
+/// tested against the curve on screen rather than the samples between it.
+pub fn smooth_path_points(points: &[[f64; 2]]) -> Vec<(f64, f64)> {
+    const STEPS: u32 = 8;
+    let mut at = (0., 0.);
+    let mut out = Vec::new();
+    for segment in smooth_path(points) {
+        match segment {
+            PathSegment::Move { x, y } | PathSegment::Line { x, y } => {
+                at = (x, y);
+                out.push(at);
+            }
+            PathSegment::Quad { cx, cy, x, y } => {
+                for step in 1..=STEPS {
+                    let t = f64::from(step) / f64::from(STEPS);
+                    let u = 1. - t;
+                    out.push((
+                        u * u * at.0 + 2. * u * t * cx + t * t * x,
+                        u * u * at.1 + 2. * u * t * cy + t * t * y,
+                    ));
+                }
+                at = (x, y);
+            }
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // The engine's own geometry
 // ---------------------------------------------------------------------------
@@ -622,8 +650,7 @@ const TRANSPARENT: &str = "transparent";
 /// `handleSize` (`:611-614`): ten **screen** pixels, expressed in frame units
 /// at the zoom in force.
 pub(crate) const HANDLE_SCREEN_SIZE: f64 = 10.;
-/// A grip takes a press within this many screen pixels of its centre: the painted grip (16 px
-/// across with its ring) plus a margin, so the whole visible grip and a little more is live.
+/// Screen pixels: the painted grip with its ring is 16 px across.
 const GRIP_HIT_RADIUS: f64 = 11.;
 /// The selection blue -- `#3b82f6`, hardcoded in the source rather than themed.
 const SELECTION_BLUE: u32 = 0x3b82f6;
@@ -802,7 +829,6 @@ pub fn handles(annotation: &Annotation, handle_size: f64) -> Vec<(Handle, (f64, 
 /// the hit area is the circle itself.
 pub fn hit_handle(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> Option<Handle> {
     let radius = grip_hit_radius(annotation, handle_size);
-    // The nearest grip wins where two hit areas overlap on a small shape.
     handles(annotation, handle_size)
         .into_iter()
         .map(|(handle, (x, y))| (handle, (point.0 - x).powi(2) + (point.1 - y).powi(2)))
@@ -811,8 +837,8 @@ pub fn hit_handle(annotation: &Annotation, point: (f64, f64), handle_size: f64) 
         .map(|(handle, _)| handle)
 }
 
-/// A third of the shape's span, so a small shape keeps a middle that moves it, between the painted
-/// grip's own radius and [`GRIP_HIT_RADIUS`].
+/// Capped at a third of the shape's span so a small shape keeps a middle
+/// that moves it instead of resizing it.
 fn grip_hit_radius(annotation: &Annotation, handle_size: f64) -> f64 {
     let rect = normalized_rect(annotation);
     let span = if annotation.annotation_type == AnnotationType::Arrow {
@@ -840,7 +866,6 @@ pub fn hit_test(annotations: &[Annotation], point: (f64, f64), handle_size: f64)
 /// its line, and the mask's invisible rect takes a press anywhere inside it.
 pub fn hit_annotation(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     let stroke = (annotation.stroke_width / 2.).max(0.);
-    // Lines take a press a few screen pixels beside them at any zoom.
     let reach = stroke + crate::screenshot_tools::grab_reach(handle_size);
     if let Some(hit) = crate::screenshot_tools::hit_styled(annotation, point, reach) {
         return hit;
@@ -1817,13 +1842,11 @@ impl ScreenshotEditorWindow {
             || self.press_target(point, window).is_some()
     }
 
-    /// Lock canvas: the pens draw over everything.
     fn canvas_locked(&self) -> bool {
         self.annotation_state.tools.lock_canvas
             && matches!(self.tool, Tool::Draw | Tool::Highlighter)
     }
 
-    /// The annotation a press at `point` takes with the armed tool, topmost first.
     fn press_target(&self, point: (f64, f64), window: &Window) -> Option<usize> {
         let drawing = self.tool != Tool::Select;
         if drawing && self.canvas_locked() {
@@ -1883,8 +1906,7 @@ impl ScreenshotEditorWindow {
     ) -> bool {
         let handle_size = self.handle_size();
 
-        // The selection's grips paint over every annotation, so they take the
-        // press first, even where another annotation sits on top.
+        // The grips paint over every annotation, so they hit over them too.
         if let Some(annotation) = self.selected()
             && let Some(handle) = hit_handle(annotation, point, handle_size)
         {
@@ -2512,8 +2534,6 @@ impl ScreenshotEditorWindow {
         if !styled {
             self.tool = Tool::Select;
         }
-        // What was just drawn stays selected, so its grips and body are right
-        // there to adjust; the tool stays armed for the next one.
         self.selected_annotation = Some(id.clone());
         self.annotation_state.hover = None;
         self.commit_annotations(window, cx);
@@ -2656,7 +2676,6 @@ impl ScreenshotEditorWindow {
         } else if std::mem::take(&mut self.annotation_state.custom_cursor) && !on_object {
             tool_bar::set_system_cursor(!matches!(self.tool, Tool::Select | Tool::Counter));
         }
-        // The selection already shows its own outline.
         let hover = target.filter(|id| self.selected_annotation.as_ref() != Some(id));
         let changed =
             hover != self.annotation_state.hover || cursor != self.annotation_state.hover_cursor;
@@ -2732,8 +2751,7 @@ impl ScreenshotEditorWindow {
 
     // -- Inline text ----------------------------------------------------------
 
-    /// Return on a selected text annotation opens it for typing, caret at the end.
-    pub(crate) fn edit_selected_text(
+    pub(crate) fn open_selected_text(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -4438,7 +4456,6 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         }
     }
 
-    // What a press would take: a light version of the selection outline.
     if paint.editing.is_none()
         && let Some(hovered) = paint
             .hover
@@ -5200,8 +5217,6 @@ fn paint_selection_halo(
 const SELECTION_ALPHA: f32 = 0.45;
 const HOVER_ALPHA: f32 = 0.22;
 
-/// The outline under the pointer before a press: the selection's own outline,
-/// lighter and without grips.
 fn paint_hover(
     annotation: &Annotation,
     origin: Point<Pixels>,

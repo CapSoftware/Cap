@@ -1749,31 +1749,25 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
 
 pub const STROKE_REACH: f64 = 3.;
 
-/// How far beside a stroke or an outline a press still takes it, in screen pixels.
+/// Screen pixels.
 pub const GRAB_SLOP: f64 = 6.;
 
-/// [`GRAB_SLOP`] in frame units. `handle_size` is the grip size in frame units at the zoom in
-/// force, so the reach stays the same on screen at every zoom, and never drops under the old
-/// frame-space reach.
+/// `handle_size` is in frame units at the zoom in force, which keeps the reach
+/// the same on screen at every zoom.
 pub fn grab_reach(handle_size: f64) -> f64 {
     let screen_px = handle_size / crate::screenshot_annotations::HANDLE_SCREEN_SIZE;
     (screen_px * GRAB_SLOP).max(STROKE_REACH)
 }
 
-/// What a press with a drawing tool armed takes from an existing annotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grab {
-    /// Anywhere on it: labels, and whatever the armed tool itself makes.
     Body,
-    /// Its outline or stroke only; a press inside draws.
     Edge,
-    /// Nothing: the armed tool always draws over it.
     Never,
 }
 
-/// Labels (text and counters) move with any tool, and a tool takes the body of what it makes
-/// itself (a redaction with Redact, a filled box with Filled Rectangle). Everything else is taken
-/// by its outline or stroke, so new annotations still draw inside boxes and spotlights.
+/// Only the outline is taken elsewhere so new annotations still draw inside
+/// boxes and spotlights (#4952).
 pub fn grab_for(tool: Tool, annotation: &Annotation) -> Grab {
     let kind = kind_of(annotation);
     if annotation.annotation_type == AnnotationType::Text || kind == Some(AnnotationKind::Counter) {
@@ -1791,8 +1785,6 @@ pub fn grab_for(tool: Tool, annotation: &Annotation) -> Grab {
     }
 }
 
-/// An annotation's outline or stroke under a drawing tool's press. Filled bodies, redaction
-/// regions and the inside of a pen loop take new annotations on top.
 pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     if matches!(
         kind_of(annotation),
@@ -1806,9 +1798,11 @@ pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) ->
             outline_distance(annotation, point) <= reach
         }
         AnnotationType::Text => false,
-        AnnotationType::Draw => draw_points(annotation).windows(2).any(|pair| {
-            distance_to_segment(point, (pair[0][0], pair[0][1]), (pair[1][0], pair[1][1])) <= reach
-        }),
+        AnnotationType::Draw => {
+            crate::screenshot_annotations::smooth_path_points(&draw_points(annotation))
+                .windows(2)
+                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach)
+        }
         AnnotationType::Arrow => {
             crate::screenshot_annotations::hit_annotation(annotation, point, handle_size)
         }

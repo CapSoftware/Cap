@@ -628,7 +628,7 @@ impl ScreenshotEditorWindow {
             return false;
         }
         if key == "enter" && !modifiers.shift && !modifiers.alt {
-            return self.edit_selected_text(window, cx);
+            return self.open_selected_text(window, cx);
         }
         if !modifiers.alt
             && let Some(offset) = tools::nudge(key, modifiers.shift)

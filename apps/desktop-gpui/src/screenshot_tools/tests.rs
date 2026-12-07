@@ -1103,6 +1103,11 @@ fn a_pen_loop_is_taken_by_its_stroke_and_draws_inside() {
         !edge_hit(&loop_stroke, (50., 50.), 10.),
         "inside the loop draws"
     );
+
+    // The canvas rounds the corner at (100, 0) through (87.5, 12.5).
+    let mut corner = loop_stroke.clone();
+    corner.points = Some(vec![[0., 0.], [1., 0.], [1., 1.]]);
+    assert!(edge_hit(&corner, (87.5, 12.5), 10.));
 }
 
 #[test]
