@@ -7,20 +7,18 @@ name: Proof baseline
 # (scripts/proof/proof.py compare) and measures main again only when a few
 # control reps say the machine drifted.
 #
-# Runs after each main build of the release binaries, nightly, and on
-# dispatch. A key that already has a baseline on a machine is skipped unless
-# the dispatch sets force. Notes rows come from the scripted-meeting runs
-# meetings-reliability.yml already makes on main (no meeting is run here).
+# Runs on dispatch, on the commit it is dispatched on, once that commit's
+# release binaries exist (dispatch Prebuilt binaries on the same branch first).
+# A key that already has a baseline on a machine is skipped unless the
+# dispatch sets force. Proof kits also store the main baselines they measure,
+# so most keys are filled that way. Notes rows come from the scripted-meeting
+# runs meetings-reliability.yml already makes on main (no meeting is run here).
+# Pull requests that change the proof tools run the tools' tests here, and
+# measure only with the proof-kit label (which also builds their binaries).
 
 on:
-  workflow_run:
-    workflows: ["Prebuilt binaries"]
-    types: [completed]
-    branches: [main]
-  schedule:
-    - cron: "20 2 * * *"
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "scripts/proof/**"
       - ".github/workflows/proof-baseline.yml"
@@ -38,7 +36,7 @@ on:
         default: false
 
 concurrency:
-  group: proof-baseline-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.ref }}
+  group: proof-baseline-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'proof-kit' && github.event.label.name || 'run' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -54,8 +52,9 @@ jobs:
   plan:
     name: Plan
     if: >-
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       (github.event.action != 'labeled' || github.event.label.name == 'proof-kit'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     outputs:
@@ -67,7 +66,7 @@ jobs:
       - name: Checkout the commit to measure
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: src
 
@@ -97,6 +96,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ steps.key.outputs.key }}
           FORCE: ${{ inputs.force || github.event_name == 'pull_request' }}
+          # A pull request measures only with the label that builds its binaries.
+          MEASURE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'proof-kit') }}
         run: |
           set -euo pipefail
           exists() {
@@ -105,7 +106,10 @@ jobs:
           }
           for machine in "$MACHINE_MACOS-$CAP_PROOF_DISPLAY_TAG:macos" "meetings-reliability:notes"; do
             name="${machine%%:*}"; out="${machine##*:}"
-            if [[ "$FORCE" == true || "$(exists "proof-baseline-$KEY-$name")" == 0 ]]; then
+            if [[ "$MEASURE" != true ]]; then
+              echo "$out=false" >> "$GITHUB_OUTPUT"
+              echo "- $name: not measured (add the proof-kit label to measure)" >> "$GITHUB_STEP_SUMMARY"
+            elif [[ "$FORCE" == true || "$(exists "proof-baseline-$KEY-$name")" == 0 ]]; then
               echo "$out=true" >> "$GITHUB_OUTPUT"
               echo "- $name: measuring inputs key \`$KEY\`" >> "$GITHUB_STEP_SUMMARY"
             else
@@ -124,7 +128,7 @@ jobs:
       - name: Checkout the commit to measure
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Checkout the proof tools
