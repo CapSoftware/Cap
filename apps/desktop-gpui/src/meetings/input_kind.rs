@@ -204,8 +204,12 @@ pub enum LidStayStep {
 /// go back (where it stays with the lid line, that the line still shows: it
 /// goes once the input carries a real signal). The lid is only read while
 /// both hold.
-pub fn lid_stay_step(on_it: bool, lined: bool, lid: impl FnOnce() -> Option<bool>) -> LidStayStep {
-    if !on_it || !lined {
+pub fn lid_stay_step(
+    on_it: bool,
+    waiting: bool,
+    lid: impl FnOnce() -> Option<bool>,
+) -> LidStayStep {
+    if !on_it || !waiting {
         LidStayStep::Forget
     } else if lid() == Some(false) {
         LidStayStep::BackToBuiltIn
