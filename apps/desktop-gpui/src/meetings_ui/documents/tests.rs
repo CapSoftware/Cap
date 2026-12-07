@@ -3043,6 +3043,41 @@ fn a_shared_note_says_when_an_edit_is_not_shared_yet(cx: &mut TestAppContext) {
     assert_eq!(status(cx), (true, true));
 }
 
+#[gpui::test]
+fn a_listing_read_before_a_share_landed_keeps_the_link(cx: &mut TestAppContext) {
+    use crate::meetings::share::{ShareLink, ShareState};
+    let (f, cx) = fixture(cx);
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    let before = super::store::load_snapshot(&f.library);
+    let state = ShareState::default().shared(
+        ShareLink {
+            id: "cap1".into(),
+            url: "https://cap.test/s/cap1".into(),
+            shared_at: Utc::now(),
+            fingerprint: "notes".into(),
+            transcript_fingerprint: None,
+        },
+        false,
+    );
+    let mut meta = f.library.load(&id).unwrap();
+    state.store(&mut meta);
+    f.library.save(&meta).unwrap();
+    let listing = f.store.read_with(cx, |s, _| s.share_changes());
+    f.store
+        .update(cx, |s, cx| s.set_share(&id, state.clone(), cx));
+    f.store
+        .update(cx, |s, cx| s.listed(before, listing, 0., cx));
+    let shown = |cx: &mut VisualTestContext| {
+        f.store
+            .read_with(cx, |s, _| ShareState::of(s.get(&id).unwrap()))
+    };
+    assert_eq!(shown(cx), state);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), state);
+}
+
 fn shared(id: &str) -> crate::meetings::share::Published {
     crate::meetings::share::Published {
         id: id.into(),
