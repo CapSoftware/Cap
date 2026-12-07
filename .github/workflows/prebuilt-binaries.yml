@@ -113,7 +113,7 @@ jobs:
       - name: Checkout the proof tools
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: tools
           sparse-checkout: scripts/proof
@@ -186,8 +186,7 @@ jobs:
                 *) echo "::error::unknown target $name"; exit 1 ;;
               esac
               artifact="cap-bin-$KEY-$target"
-              existing="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=20" \
-                --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
+              existing="$(python3 tools/scripts/proof/fetch_binaries.py --find "$artifact")"
               # Waiting is only safe on a build that is already under way for
               # this target and key; otherwise building twice is the safe side.
               running=""
@@ -226,6 +225,16 @@ jobs:
     env:
       TARGET: ${{ matrix.settings.target }}
     steps:
+      # The checkout of the commit below replaces the workspace, so this copy
+      # serves only the check before it.
+      - name: Checkout the proof tools for the check
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .proof-tools
+          sparse-checkout: scripts/proof
+
       - name: Built while this job waited?
         id: again
         shell: bash
@@ -233,8 +242,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NAME: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
         run: |
-          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=5" --jq '[.artifacts[] | select(.expired | not)] | length')
-          if [[ "$n" != 0 ]]; then
+          py=python3; command -v python3 >/dev/null || py=python
+          if [[ -n "$("$py" .proof-tools/scripts/proof/fetch_binaries.py --find "$NAME")" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "\`$NAME\` was built by another run while this one waited" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -250,7 +259,7 @@ jobs:
         if: steps.again.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: .proof-tools
           sparse-checkout: scripts/proof
@@ -320,17 +329,18 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 50
     steps:
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/proof
+
       - name: Wait
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: cap-bin-${{ needs.plan.outputs.key }}-aarch64-apple-darwin
-        run: |
-          for _ in $(seq 1 45); do
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=5" --jq '[.artifacts[] | select(.expired | not)] | length')
-            [[ "$n" != 0 ]] && { echo "$NAME is ready"; exit 0; }
-            sleep 60
-          done
-          echo "::error::$NAME was not built within 45 minutes"; exit 1
+          KEY: ${{ needs.plan.outputs.key }}
+        run: python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --target macos --wait-min 45
 
   verify:
     name: Fetch and verify (macOS)
@@ -349,7 +359,7 @@ jobs:
       - name: Checkout the proof tools
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: .proof-tools
           sparse-checkout: scripts/proof
