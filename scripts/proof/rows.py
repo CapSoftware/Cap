@@ -93,9 +93,11 @@ def decoded_audio_sha(ffmpeg, media):
 
 
 def psnr_db(ffmpeg, a, b):
+    """PSNR of the worst frame, not the average: a short change in a long
+    export would average away."""
     out = subprocess.run([ffmpeg, "-v", "info", "-i", str(a), "-i", str(b), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
-    m = re.search(r"average:(inf|[\d.]+)", out)
+    m = re.search(r" min:(inf|[\d.]+)", out)
     if not m:
         return None
     return 999.0 if m.group(1) == "inf" else float(m.group(1))
@@ -508,7 +510,7 @@ register(Row("playback.reference", "12 s editor playback of the reference projec
 register(Row("playback.zoom", "12 s editor playback inside zoom segments",
              ["display"], PLAYBACK_METRICS, playback_row("zoom"), fixture="zoom"))
 register(Row("golden.frames", "rendered export frames (cap export-preview) at fixed times on every fixture, compared bit for bit",
-             [], GOLDEN_FRAME_METRICS, golden_frames_row(), timeout=300))
+             [], GOLDEN_FRAME_METRICS, golden_frames_row(), timeout=300, require_any=("frames_all",)))
 register(Row("golden.project", "each fixture's project as the app reads it (inspect + editor configuration), compared exactly",
              [], GOLDEN_PROJECT_METRICS, golden_project_row()))
 register(Row("recording.studio", "10 s Studio recording of the main display through the CLI: start, stop, frames",
