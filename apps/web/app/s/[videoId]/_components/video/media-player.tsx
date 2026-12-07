@@ -3116,7 +3116,7 @@ function MediaPlayerPlaybackSpeedDial(
 													onFocus={() => setPreviewSpeed(speed)}
 													whileTap={{ scale: 0.96 }}
 													transition={{ duration: 0.1 }}
-													className={`hit focus-ring inline-flex justify-center items-center px-2 min-w-9 h-7 font-medium tabular-nums rounded-full transition-colors duration-150 text-caption ${
+													className={`hit focus-ring inline-flex justify-center items-center px-1.5 min-w-8 h-7 font-medium sm:px-2 sm:min-w-9 tabular-nums rounded-full transition-colors duration-150 text-caption ${
 														isCurrent
 															? "text-white bg-white/15"
 															: "text-white/60 hover:text-white"
@@ -3154,7 +3154,8 @@ function MediaPlayerPlaybackSpeedDial(
 								)}
 							</AnimatePresence>
 						</div>
-						{effectiveDuration > 0 && (
+						{/* The open picker needs the whole row on small screens. */}
+						{effectiveDuration > 0 && !open && (
 							<motion.div
 								layout="position"
 								className="flex gap-1 items-center pl-2.5 h-4 tabular-nums border-l text-caption text-white/80 border-white/20 max-[359px]:hidden"
