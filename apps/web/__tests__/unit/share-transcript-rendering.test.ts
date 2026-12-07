@@ -4,14 +4,17 @@ import { Blob } from "node:buffer";
 import {
 	act,
 	createElement,
+	Fragment,
 	Profiler,
 	type ProfilerOnRenderCallback,
+	type ReactNode,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Transcript } from "@/app/s/[videoId]/_components/tabs/Transcript";
 import { parseTranscriptVTT } from "@/app/s/[videoId]/_components/utils/parse-transcript-vtt";
 import type { VideoData } from "@/app/s/[videoId]/types";
+import { formatClock } from "@/lib/player-time";
 
 const mocks = vi.hoisted(() => ({
 	content: "",
@@ -22,7 +25,34 @@ const mocks = vi.hoisted(() => ({
 	invalidate: vi.fn(),
 }));
 
-vi.mock("@cap/ui", () => ({ Button: () => null }));
+vi.mock("@cap/ui", () => {
+	const passThrough = ({ children }: { children?: ReactNode }) =>
+		createElement(Fragment, null, children);
+	return {
+		Button: () => null,
+		DropdownMenu: passThrough,
+		DropdownMenuTrigger: passThrough,
+		DropdownMenuContent: passThrough,
+		DropdownMenuSeparator: () => null,
+		DropdownMenuItem: ({
+			children,
+			onSelect,
+		}: {
+			children?: ReactNode;
+			onSelect?: (event: Event) => void;
+		}) =>
+			createElement(
+				"button",
+				{
+					type: "button",
+					role: "menuitem",
+					onClick: (event: { nativeEvent: Event }) =>
+						onSelect?.(event.nativeEvent),
+				},
+				children,
+			),
+	};
+});
 vi.mock("@tanstack/react-query", () => ({
 	useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 	useMutation: () => ({ isPending: false, isError: false }),
@@ -42,6 +72,7 @@ vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 		selectedLanguage: mocks.language,
 		currentVttContent: mocks.content,
 		availableTranslations: [],
+		translatedVttContent: new Map(),
 	}),
 }));
 vi.mock("@/actions/videos/edit-transcript", () => ({
@@ -51,9 +82,9 @@ vi.mock("lucide-react", async (importOriginal) => {
 	const icons = await importOriginal<typeof import("lucide-react")>();
 	return {
 		...icons,
-		Edit3: (props: Parameters<typeof icons.Edit3>[0]) => {
+		PenLine: (props: Parameters<typeof icons.PenLine>[0]) => {
 			mocks.rowRenders++;
-			return createElement(icons.Edit3, props);
+			return createElement(icons.PenLine, props);
 		},
 	};
 });
@@ -262,18 +293,18 @@ describe("share transcript rendering", () => {
 				(button) => button.parentElement?.textContent,
 			);
 		const expectedRows = parseTranscriptVTT(mocks.content).map(
-			(entry) => `${entry.timestamp}${entry.text}`,
+			(entry) => `${formatClock(entry.startTime)}${entry.text}`,
 		);
 		expect(rows()).toEqual(expectedRows);
 		mocks.rowRenders = 0;
 		await click(cue(300));
 		expect(onSeek).toHaveBeenLastCalledWith(897);
-		expect(cue(300).parentElement?.className).toContain("bg-gray-3");
+		expect(cue(300).parentElement?.className).toContain("bg-app-hover");
 		expect(mocks.rowRenders).toBe(1);
 		mocks.rowRenders = 0;
 		await click(cue(600));
-		expect(cue(300).parentElement?.className).not.toContain("bg-gray-3");
-		expect(cue(600).parentElement?.className).toContain("bg-gray-3");
+		expect(cue(300).parentElement?.className).not.toContain("bg-app-hover");
+		expect(cue(600).parentElement?.className).toContain("bg-app-hover");
 		expect(mocks.rowRenders).toBe(2);
 		expect(rows()).toEqual(expectedRows);
 	});

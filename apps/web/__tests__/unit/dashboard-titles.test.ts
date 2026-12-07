@@ -9,7 +9,7 @@ describe("dashboard top bar titles", () => {
 		expect(labels("/dashboard/caps")).toEqual(["My Caps"]);
 		expect(labels("/dashboard/caps/record")).toEqual(["Record a Cap"]);
 		expect(labels("/dashboard/analytics")).toEqual(["Analytics"]);
-		expect(labels("/dashboard/import")).toEqual(["Import Media"]);
+		expect(labels("/dashboard/import")).toEqual(["Upload or import"]);
 		expect(labels("/dashboard/admin/loom-migrations")).toEqual([
 			"Migration Queue",
 		]);
@@ -21,11 +21,11 @@ describe("dashboard top bar titles", () => {
 
 	it("shows a linked parent for import sub-pages", () => {
 		expect(dashboardTitle("/dashboard/import/loom")).toEqual([
-			{ label: "Import Media", href: "/dashboard/import" },
+			{ label: "Upload or import", href: "/dashboard/import" },
 			{ label: "Loom" },
 		]);
 		expect(labels("/dashboard/import/file")).toEqual([
-			"Import Media",
+			"Upload or import",
 			"Upload a file",
 		]);
 	});
@@ -41,7 +41,7 @@ describe("dashboard top bar titles", () => {
 			"/security",
 		]) {
 			expect(labels(`/dashboard/settings/organization${tab}`)).toEqual([
-				"Organization Settings",
+				"Organization settings",
 			]);
 		}
 		expect(labels("/dashboard/caps/")).toEqual(["My Caps"]);

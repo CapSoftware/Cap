@@ -46,7 +46,8 @@ vi.mock("@cap/ui", async () => {
 	const { Button } = await import(
 		"../../../../packages/ui/src/components/Button"
 	);
-	return { Button };
+	const dialog = await import("../../../../packages/ui/src/components/Dialog");
+	return { Button, ...dialog };
 });
 vi.mock("@/components/Tooltip", () => ({
 	Tooltip: ({ content, children }: { content: string; children: ReactNode }) =>
@@ -120,6 +121,10 @@ beforeEach(() => {
 	mocks.post.mockResolvedValue(comment("saved", "root-0"));
 	mocks.remove.mockResolvedValue(undefined);
 	Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+		configurable: true,
+		value: vi.fn(),
+	});
+	Object.defineProperty(HTMLElement.prototype, "scrollTo", {
 		configurable: true,
 		value: vi.fn(),
 	});
@@ -199,9 +204,19 @@ function button(text: string) {
 	);
 }
 
+async function confirmDelete() {
+	const dialog = document.body.querySelector('[role="dialog"]');
+	expect(dialog?.textContent).toContain("Delete comment?");
+	await click(
+		Array.from(dialog?.querySelectorAll("button") ?? []).find(
+			(element) => element.textContent === "Delete",
+		) ?? null,
+	);
+}
+
 function contents() {
 	return Array.from(
-		container.querySelectorAll('[id^="comment-"]'),
+		container.querySelectorAll('article[id^="comment-"]'),
 		(element) => ({
 			id: element.id,
 			text: element.querySelector("[data-comment-text]")?.textContent,
@@ -281,7 +296,7 @@ describe("share comments rendering", () => {
 		mocks.rowRenders = 0;
 		await type(row("reply-20").querySelector("textarea"), "A reply draft");
 		await type(
-			container.querySelector('textarea[placeholder="Leave a comment"]'),
+			container.querySelector('textarea[placeholder="Add a comment"]'),
 			"A comment draft",
 		);
 		await act(async () => {
@@ -377,7 +392,9 @@ describe("share comments rendering", () => {
 		expect(row("nested-1").querySelector("textarea")).toBeNull();
 		const updatedSeek = vi.fn();
 		await render(updatedSeek);
-		await click(row("root-1").querySelector("button.text-xs"));
+		await click(
+			row("root-1").querySelector('button[aria-label="Jump to 0:12"]'),
+		);
 		expect(updatedSeek).toHaveBeenCalledWith(12);
 	});
 
@@ -402,8 +419,9 @@ describe("share comments rendering", () => {
 		await render();
 		expect(row("saved")).toBe(mounted);
 		expect(row("saved").className).toContain("opacity-100");
-		vi.spyOn(window, "confirm").mockReturnValue(true);
 		await click(row("saved").querySelector('[title="Delete comment"] button'));
+		expect(mocks.remove).not.toHaveBeenCalled();
+		await confirmDelete();
 		expect(mocks.remove).toHaveBeenCalledWith({
 			commentId: "saved",
 			parentId: "root-0",
@@ -426,10 +444,10 @@ describe("share comments rendering", () => {
 		mocks.showError.mockReset();
 		setComments.mockReset();
 		vi.spyOn(console, "error").mockImplementation(() => {});
-		vi.spyOn(window, "confirm").mockReturnValue(true);
 		await click(
 			row("reply-0").querySelector('[title="Delete comment"] button'),
 		);
+		await confirmDelete();
 
 		expect(mocks.remove).toHaveBeenCalledWith({
 			commentId: "reply-0",

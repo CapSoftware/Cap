@@ -96,10 +96,19 @@ vi.mock("@/app/s/[videoId]/_components/ShareVideo", async () => {
 vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 	const { createElement } = await import("react");
 	return {
-		Sidebar: ({ onCollapse }: { onCollapse?: () => void }) =>
+		Sidebar: ({
+			onCollapse,
+			videoSettings,
+		}: {
+			onCollapse?: () => void;
+			videoSettings?: { disableComments?: boolean } | null;
+		}) =>
 			createElement(
 				"div",
-				{ "data-sidebar": "" },
+				{
+					"data-sidebar": "",
+					"data-comments": videoSettings?.disableComments ? "off" : "on",
+				},
 				createElement(
 					"button",
 					{ type: "button", onClick: onCollapse },
@@ -108,6 +117,10 @@ vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 			),
 	};
 });
+
+vi.mock("@/components/Tooltip", () => ({
+	Tooltip: ({ children }: { children?: ReactNode }) => children,
+}));
 
 vi.mock("@/app/s/[videoId]/_components/Toolbar", async () => {
 	const { createElement } = await import("react");
@@ -330,7 +343,9 @@ describe("Share", () => {
 		expect(container.querySelector("[data-share-video]")).toBe(video);
 		expect(stageOf(container.querySelector("[data-share-video]"))).toBe(stage);
 		expect(container.querySelector("[data-timeline-view]")).not.toBeNull();
-		expect(container.querySelector("[data-sidebar]")).toBeNull();
+		expect(
+			container.querySelector("[data-sidebar]")?.getAttribute("data-comments"),
+		).toBe("off");
 		expect(container.querySelector("[data-toolbar]")).toBeNull();
 		expect(window.location.search).toBe("?view=timeline");
 
@@ -340,7 +355,9 @@ describe("Share", () => {
 
 		expect(container.querySelector("[data-share-video]")).toBe(video);
 		expect(stageOf(container.querySelector("[data-share-video]"))).toBe(stage);
-		expect(container.querySelector("[data-sidebar]")).not.toBeNull();
+		expect(
+			container.querySelector("[data-sidebar]")?.getAttribute("data-comments"),
+		).toBe("on");
 		expect(container.querySelector("[data-timeline-view]")).toBeNull();
 		expect(window.location.search).toBe("");
 
@@ -362,7 +379,9 @@ describe("Share", () => {
 
 		expect(container.querySelector("[data-timeline-view]")).not.toBeNull();
 		expect(container.querySelector("[data-share-video]")).not.toBeNull();
-		expect(container.querySelector("[data-sidebar]")).toBeNull();
+		expect(
+			container.querySelector("[data-sidebar]")?.getAttribute("data-comments"),
+		).toBe("off");
 
 		await act(async () => {
 			root.unmount();

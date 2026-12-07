@@ -129,10 +129,13 @@ const openNewApp = async () => {
 };
 
 const createApp = async (name: string) => {
-	const input = document.querySelector<HTMLInputElement>(
-		'input[placeholder^="App name"]',
+	const label = [...document.querySelectorAll("label")].find(
+		(element) => element.textContent?.trim() === "App name",
 	);
-	if (!input) throw new Error("Name input not found");
+	const input = label ? document.getElementById(label.htmlFor) : null;
+	if (!(input instanceof HTMLInputElement)) {
+		throw new Error("Name input not found");
+	}
 	await type(input, name);
 	await click(button("Create app"));
 	await until(() => text().includes("Secret key"), "the one-time key");

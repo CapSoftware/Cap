@@ -167,7 +167,8 @@ describe("space members dialog", () => {
 		await click("Save");
 
 		expect(mocks.setSpaceMembers).toHaveBeenCalledTimes(1);
-		expect(document.body.textContent).toContain("Space Members");
+		const dialog = document.querySelector('[role="dialog"]');
+		expect(dialog?.querySelector("h2")?.textContent).toContain("Members");
 		expect(listed("Bob")).toBe(false);
 	});
 });

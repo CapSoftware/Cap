@@ -125,7 +125,9 @@ async function openSwitcher() {
 		root.render(createElement(AdminNavItems));
 	});
 	await act(async () => {
-		document.querySelector<HTMLElement>('[role="combobox"]')?.click();
+		document
+			.querySelector<HTMLElement>('button[aria-label^="Switch organization"]')
+			?.click();
 	});
 	await settle();
 }

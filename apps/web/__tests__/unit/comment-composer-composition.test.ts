@@ -284,7 +284,7 @@ it.each(["success", "failure"])(
 			);
 		});
 		const reaction = container.querySelector<HTMLButtonElement>(
-			'button[aria-label="up"]',
+			'button[aria-label="Like"]',
 		);
 		if (!reaction) throw new Error("Missing reaction button");
 		await act(async () => reaction.click());
@@ -475,13 +475,21 @@ it("says so when a toolbar reaction fails to post", async () => {
 		root.render(createElement(Toolbar, { data: video }));
 	});
 	const reaction = container.querySelector<HTMLButtonElement>(
-		'button[aria-label="up"]',
+		'button[aria-label="Like"]',
 	);
 	if (!reaction) throw new Error("Missing reaction button");
 	await act(async () => reaction.click());
 
 	expect(newComment).toHaveBeenCalledOnce();
 	expect(showError).toHaveBeenCalledExactlyOnceWith(
-		"Couldn't add your reaction. Please try again.",
+		"Couldn't add your reaction.",
+		{ action: { label: "Retry", onClick: expect.any(Function) } },
+	);
+
+	const [, options] = showError.mock.calls[0] ?? [];
+	await act(async () => options.action.onClick());
+	expect(newComment).toHaveBeenCalledTimes(2);
+	expect(vi.mocked(newComment).mock.calls[1]?.[0]).toEqual(
+		vi.mocked(newComment).mock.calls[0]?.[0],
 	);
 });

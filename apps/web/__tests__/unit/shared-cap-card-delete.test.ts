@@ -140,7 +140,9 @@ describe("CapCardContent title edit", () => {
 		container.remove();
 	});
 
-	const title = () => container.querySelector("p")?.textContent;
+	const renameButton = () =>
+		container.querySelector<HTMLButtonElement>('button[aria-label^="Rename"]');
+	const title = () => renameButton()?.textContent;
 	const editor = () => container.querySelector("textarea");
 
 	const mount = () =>
@@ -159,7 +161,7 @@ describe("CapCardContent title edit", () => {
 	const type = async (value: string) => {
 		if (!editor()) {
 			act(() => {
-				container.querySelector("p")?.click();
+				renameButton()?.click();
 			});
 		}
 		const textarea = editor();

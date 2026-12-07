@@ -15,7 +15,10 @@ vi.mock("@fortawesome/free-solid-svg-icons", () => ({
 	faRectangleList: {},
 	faRotateRight: {},
 }));
-vi.mock("lucide-react", () => ({ Edit3: () => null }));
+vi.mock("lucide-react", async (importOriginal) => ({
+	...(await importOriginal<typeof import("lucide-react")>()),
+	Edit3: () => null,
+}));
 vi.mock("react-markdown", () => ({
 	default: ({ children }: { children?: string }) =>
 		React.createElement("div", null, children),
@@ -111,8 +114,8 @@ describe.each(chapterViews)("%s chapter timestamps", (_name, view) => {
 		]);
 
 		expect(rendered).toEqual([
-			"00:00Intro",
-			"01:35Middle",
+			"0:00Intro",
+			"1:35Middle",
 			"59:59Just under",
 			"1:00:00On the hour",
 			"1:05:05Past the hour",
@@ -150,7 +153,7 @@ describe("Summary tab chapter settings", () => {
 				}),
 			);
 		});
-		expect(container.textContent).toContain("No summary available");
+		expect(container.textContent).toContain("No summary for this video");
 		expect(container.textContent).not.toContain("Hidden chapter");
 	});
 

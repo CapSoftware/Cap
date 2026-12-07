@@ -21,6 +21,12 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/app/(org)/dashboard/_components/Navbar/server", () => ({
 	updateActiveOrganization: vi.fn(),
 }));
+vi.mock("@/components/forms/NewOrganization", () => ({
+	NewOrganization: () => null,
+}));
+vi.mock("@/app/(org)/dashboard/_components/Navbar/NewCapMenu", () => ({
+	NewCapMenu: () => null,
+}));
 vi.mock("@/components/SignedImageUrl", () => ({
 	SignedImageUrl: () => null,
 }));
@@ -68,7 +74,7 @@ describe("dashboard mobile tabs", () => {
 		expect(
 			container
 				.querySelector('a[href="/dashboard/infra"]')
-				?.getAttribute("aria-label"),
+				?.textContent?.trim(),
 		).toBe("Infra");
 	});
 

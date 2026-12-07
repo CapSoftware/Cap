@@ -164,13 +164,15 @@ it.each(["addition", "removal"])(
 		await flushUpdates();
 		await act(async () => button(newId).click());
 		await act(async () => button(existingId).click());
-		await act(async () => button("Update videos").click());
+		await act(async () => button("Save 2 changes").click());
 		await flushUpdates();
 		expect([...membership]).toEqual(
 			failure === "addition" ? [] : [existingId, newId],
 		);
 		expect(onClose).not.toHaveBeenCalled();
-		await act(async () => button("Update videos").click());
+		await act(async () =>
+			button(failure === "addition" ? "Add 1 video" : "Remove 1 video").click(),
+		);
 		await flushUpdates();
 		expect([...membership]).toEqual([newId]);
 		expect(addVideos).toHaveBeenCalledTimes(failure === "addition" ? 2 : 1);
@@ -221,7 +223,7 @@ it.each([false, true])(
 		await flushUpdates();
 		await act(async () => button(newId).click());
 		await act(async () => button(existingId).click());
-		await act(async () => button("Update videos").click());
+		await act(async () => button("Save 2 changes").click());
 		await flushUpdates();
 		expect(removeVideos).toHaveBeenCalledOnce();
 		await act(async () => button("Cancel").click());
@@ -235,7 +237,7 @@ it.each([false, true])(
 		expect(document.body.textContent).toContain("1 video selected");
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(onVideosAdded).toHaveBeenCalledTimes(success ? 1 : 0);
-		await act(async () => button("Update videos").click());
+		await act(async () => button("Remove 1 video").click());
 		await flushUpdates();
 		expect([...membership]).toEqual(success ? [] : [existingId]);
 		expect(addVideos).toHaveBeenCalledOnce();

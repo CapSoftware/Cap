@@ -43,6 +43,12 @@ vi.mock("@cap/ui", () => {
 		CardDescription: container,
 		CardHeader: container,
 		CardTitle: container,
+		SelectContent: container,
+		SelectItem: container,
+		SelectRoot: container,
+		SelectSeparator: () => null,
+		SelectTrigger: container,
+		SelectValue: () => null,
 		Switch: () => null,
 	};
 });

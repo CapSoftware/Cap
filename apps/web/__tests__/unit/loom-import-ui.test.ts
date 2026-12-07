@@ -197,7 +197,7 @@ function loomCsvRow(index: number) {
 }
 async function uploadCsv(rows: string[]) {
 	await act(async () => {
-		fireEvent.click(getByRole(container, "button", { name: "Bulk Import" }));
+		fireEvent.click(getByRole(container, "button", { name: "Bulk import" }));
 	});
 	const csv = ["loom_video_url,user_email,space_name", ...rows].join("\n");
 	const file = new File([csv], "loom.csv", { type: "text/csv" });
@@ -226,23 +226,23 @@ async function startCsvImport() {
 		expect(
 			(
 				getByRole(container, "button", {
-					name: "Review Import",
+					name: "Review import",
 				}) as HTMLButtonElement
 			).disabled,
 		).toBe(false),
 	);
 	await act(async () => {
-		fireEvent.click(getByRole(container, "button", { name: "Review Import" }));
+		fireEvent.click(getByRole(container, "button", { name: "Review import" }));
 	});
 	await waitFor(() =>
 		expect(
-			queryByRole(document.body, "button", { name: "Start Import" }),
+			queryByRole(document.body, "button", { name: "Start import" }),
 		).not.toBeNull(),
 	);
 	vi.useFakeTimers();
 	await act(async () => {
 		fireEvent.click(
-			getByRole(document.body, "button", { name: "Start Import" }),
+			getByRole(document.body, "button", { name: "Start import" }),
 		);
 	});
 }
@@ -394,7 +394,7 @@ describe("Loom importer component", () => {
 		expect(
 			(
 				getByRole(container, "button", {
-					name: "Review Import",
+					name: "Review import",
 				}) as HTMLButtonElement
 			).disabled,
 		).toBe(true);
