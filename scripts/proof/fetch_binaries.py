@@ -98,25 +98,28 @@ def run_info(run_id):
     return _runs[run_id]
 
 
-def run_trusted(origin, run, workflows, allow_pr=True):
+def run_trusted(origin, run, workflows, allow_pr=True, branches=None):
     """origin is an artifact's workflow_run, run that run's details. Trusted
     only when this repository's own branch ran one of workflows: a fork's
-    run, or any other workflow, can upload the same name."""
+    run, or any other workflow, can upload the same name. With branches, only
+    runs on those branches count (main's baselines come from main)."""
     if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
         return False
     if run.get("path", "").split("@")[0] not in workflows:
         return False
+    if branches is not None and run.get("head_branch") not in branches:
+        return False
     return allow_pr or run.get("event") != "pull_request"
 
 
-def trusted(artifact, workflows, allow_pr=True):
+def trusted(artifact, workflows, allow_pr=True, branches=None):
     origin = artifact.get("workflow_run") or {}
     if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
         return False
-    return run_trusted(origin, run_info(origin["id"]), workflows, allow_pr)
+    return run_trusted(origin, run_info(origin["id"]), workflows, allow_pr, branches)
 
 
-def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
+def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5, branches=None):
     # Newest first, through enough pages that uploads by others cannot bury
     # a trusted one.
     for page in range(1, pages + 1):
@@ -130,7 +133,7 @@ def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
         found = (data or {}).get("artifacts", [])
         live = sorted((a for a in found if not a.get("expired")), key=lambda a: a.get("created_at", ""), reverse=True)
         for artifact in live:
-            if trusted(artifact, workflows, allow_pr):
+            if trusted(artifact, workflows, allow_pr, branches):
                 return artifact
         if len(found) < 100:
             break
@@ -336,6 +339,7 @@ def main(argv=None):
     parser.add_argument("--from-workflows", default=",".join(BUILD_WORKFLOWS),
                         help="with --find: comma-separated workflow files that may have made it")
     parser.add_argument("--no-pr", action="store_true", help="with --find: not from a pull request run")
+    parser.add_argument("--main-only", action="store_true", help="with --find: only from a run on main")
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
@@ -347,7 +351,8 @@ def main(argv=None):
 
     target = TARGET_ALIASES.get(args.target, args.target) if args.target else host_target()
     if args.find:
-        artifact = find_artifact(args.find, tuple(args.from_workflows.split(",")), allow_pr=not args.no_pr)
+        artifact = find_artifact(args.find, tuple(args.from_workflows.split(",")), allow_pr=not args.no_pr,
+                                 branches=("main",) if args.main_only else None)
         print(artifact["workflow_run"]["id"] if artifact else "")
         return 0
     if args.await_keys:

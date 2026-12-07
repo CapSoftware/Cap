@@ -253,6 +253,10 @@ class StageAndVerifyTest(unittest.TestCase):
         self.assertFalse(fetch_binaries.run_trusted(mine, {}, build))
         self.assertTrue(fetch_binaries.run_trusted(mine, pr, build))
         self.assertFalse(fetch_binaries.run_trusted(mine, pr, build, allow_pr=False))
+        on_main = dict(push, head_branch="main")
+        on_branch = dict(push, head_branch="proof-kit/x")
+        self.assertTrue(fetch_binaries.run_trusted(mine, on_main, build, branches=("main",)))
+        self.assertFalse(fetch_binaries.run_trusted(mine, on_branch, build, branches=("main",)))
 
     def test_missing_binary_fails_staging(self):
         with tempfile.TemporaryDirectory() as tmp:

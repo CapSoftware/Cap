@@ -69,7 +69,8 @@ def resolve(args):
         pr = gh_json("api", "repos/{}/pulls/{}".format(GH_REPO, args.pr))
         head = pr["head"]["sha"]
         run(["git", "-C", repo, "fetch", "--quiet", "--filter=blob:none", "origin", head, "main"])
-        branch = pr["head"]["ref"]
+        # A fork's branch name means nothing here: never start Notes on it.
+        branch = pr["head"]["ref"] if (pr["head"].get("repo") or {}).get("full_name") == GH_REPO else None
     else:
         run(["git", "-C", repo, "fetch", "--quiet", "--filter=blob:none", "origin", "main"])
         head = fetch_binaries.ensure_commit(repo, args.head)
@@ -102,7 +103,7 @@ BASELINE_WORKFLOWS = (".github/workflows/proof-baseline.yml", ".github/workflows
 def find_artifact(name):
     # Main's baselines come only from this repository's baseline and kit runs,
     # never from a pull request's run.
-    return fetch_binaries.find_artifact(name, BASELINE_WORKFLOWS, allow_pr=False)
+    return fetch_binaries.find_artifact(name, BASELINE_WORKFLOWS, allow_pr=False, branches=("main",))
 
 
 def download(artifact, dest):
@@ -236,7 +237,8 @@ def prove_notes(args, head, branch, base_key, out):
                 continue
             data = gh_json("api", "repos/{}/actions/runs/{}/artifacts?per_page=100".format(GH_REPO, run["id"]))
             found = [a for a in (data or {}).get("artifacts", []) if a["name"].endswith("-meetings-reliability")
-                     and not a["expired"] and fetch_binaries.trusted(a, BASELINE_WORKFLOWS, allow_pr=False)]
+                     and not a["expired"] and fetch_binaries.trusted(a, BASELINE_WORKFLOWS, allow_pr=False,
+                                                                     branches=("main",))]
             if found:
                 artifact = found[0]
                 break

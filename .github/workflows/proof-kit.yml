@@ -190,7 +190,7 @@ jobs:
         if: always() && steps.measured.outputs.name != ''
         with:
           # A pull request run's measurements never stand in for main's stored ones.
-          name: ${{ steps.measured.outputs.name }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
+          name: ${{ steps.measured.outputs.name }}${{ github.ref != 'refs/heads/main' && '-pr' || '' }}
           path: ${{ runner.temp }}/report/${{ matrix.row }}/measured-baseline/baseline.json
           retention-days: 90
 
