@@ -315,7 +315,7 @@ pub fn open(cx: &mut App) {
     open_new(cx);
 }
 
-/// `CAP_GPUI_AUTO_LIBRARY=home|recordings|screenshots|notes|smart|editor`:
+/// `CAP_GPUI_AUTO_LIBRARY=home|recordings|screenshots|notes|smart|editor|new-menu|screenshots-menu`:
 /// open the library on that page, for the screenshot harness.
 pub fn auto_open_from_env(cx: &mut App) {
     let Ok(page) = std::env::var("CAP_GPUI_AUTO_LIBRARY") else {
@@ -1136,6 +1136,17 @@ impl LibraryWindow {
         .detach();
     }
 
+    /// Under the New button, the menu's right edge on the button's.
+    fn new_menu_at(&self, window: &Window) -> gpui::Point<gpui::Pixels> {
+        let inset = if self.direction == Direction::Calm {
+            style::PAGE_INSET
+        } else {
+            0.
+        };
+        let right = f32::from(window.viewport_size().width) - inset - (style::CONTENT_PAD - 6.);
+        gpui::point(px(right - 200.), px(inset + style::TOOLBAR_HEIGHT - 6.))
+    }
+
     fn open_new_menu(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.menu = Some(menu::OpenMenu {
             id: "library-new-menu",
@@ -1493,6 +1504,43 @@ impl LibraryWindow {
             "notes" => self.section = Section::Kind(KindView::Notes),
             "trash" => self.section = Section::Trash,
             "list" => self.section = Section::Kind(KindView::Notes),
+            "new-menu" => {
+                let at = self.new_menu_at(window);
+                self.open_new_menu(at, cx);
+            }
+            // The first screenshot on disk with its menu open, once scanned.
+            "screenshots-menu" => {
+                self.section = Section::Kind(KindView::Screenshots);
+                cx.spawn_in(window, async move |this, cx| {
+                    for _ in 0..300 {
+                        let found = this
+                            .update(cx, |this, _| {
+                                this.visible.iter().copied().find(|&i| {
+                                    matches!(
+                                        &this.scan.items[i as usize].key,
+                                        ItemKey::Path(path) if path.exists()
+                                    )
+                                })
+                            })
+                            .ok()
+                            .flatten();
+                        if let Some(index) = found {
+                            this.update_in(cx, |this, window, cx| {
+                                let width = f32::from(window.viewport_size().width);
+                                let at =
+                                    gpui::point(px(width - 250.), px(style::TOOLBAR_HEIGHT + 44.));
+                                this.open_item_menu(index, at, window, cx);
+                            })
+                            .ok();
+                            return;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                    }
+                })
+                .detach();
+            }
             "editor" => self.open_editor(
                 Some(SmartFolder {
                     id: String::new(),
@@ -1812,14 +1860,7 @@ impl LibraryWindow {
             .menu
             .as_ref()
             .is_some_and(|menu| menu.id == "library-new-menu");
-        let inset = if self.direction == Direction::Calm {
-            style::PAGE_INSET
-        } else {
-            0.
-        };
-        let new_right =
-            f32::from(window.viewport_size().width) - inset - (style::CONTENT_PAD - 6.) - 200.;
-        let new_bottom = inset + style::TOOLBAR_HEIGHT - 6.;
+        let new_menu_at = self.new_menu_at(window);
         let seg = |id: &'static str,
                    icon: &'static str,
                    on: bool,
@@ -1951,8 +1992,7 @@ impl LibraryWindow {
                         if new_open {
                             this.close_menu(cx);
                         } else {
-                            // Under the button, its right edges lined up.
-                            this.open_new_menu(gpui::point(px(new_right), px(new_bottom)), cx);
+                            this.open_new_menu(new_menu_at, cx);
                         }
                     })),
             )
