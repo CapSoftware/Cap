@@ -161,6 +161,16 @@ class StageAndVerifyTest(unittest.TestCase):
 
         chain = [link("sub/up", ".."), link("esc", "sub/up/.."), tarfile.TarInfo("esc/OUTSIDE")]
         self.assertIsNotNone(fetch_binaries.unsafe_members(chain))
+        self.assertIsNotNone(fetch_binaries.unsafe_members([link("sub/up", ".."), link("esc", "a/../sub/up/..")]))
+        hard = tarfile.TarInfo("h")
+        hard.type = tarfile.LNKTYPE
+        hard.linkname = "sub/up/../x"
+        self.assertIsNotNone(fetch_binaries.unsafe_members([link("sub/up", ".."), hard]))
+        hard_via = tarfile.TarInfo("h2")
+        hard_via.type = tarfile.LNKTYPE
+        hard_via.linkname = "d/x"
+        self.assertIsNotNone(fetch_binaries.unsafe_members([link("d", "sub"), tarfile.TarInfo("sub/x"), hard_via]))
+        self.assertIsNotNone(fetch_binaries.unsafe_members([link("loop", "loop/x")]))
         self.assertIsNotNone(fetch_binaries.unsafe_members([link("d", "."), tarfile.TarInfo("d/x")]))
         framework = [tarfile.TarInfo("Frameworks/X.framework/Versions/A/X"),
                      link("Frameworks/X.framework/Versions/Current", "A"),

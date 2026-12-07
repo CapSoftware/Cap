@@ -105,13 +105,18 @@ def trusted(artifact, workflows, allow_pr=True):
     return allow_pr or run.get("event") != "pull_request"
 
 
-def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True):
-    data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=20".format(GH_REPO, name))
-    live = [a for a in (data or {}).get("artifacts", []) if not a.get("expired")]
-    live.sort(key=lambda a: a.get("created_at", ""), reverse=True)
-    for artifact in live:
-        if trusted(artifact, workflows, allow_pr):
-            return artifact
+def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
+    # Newest first, through enough pages that uploads by others cannot bury
+    # a trusted one.
+    for page in range(1, pages + 1):
+        data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=100&page={}".format(GH_REPO, name, page))
+        found = (data or {}).get("artifacts", [])
+        live = sorted((a for a in found if not a.get("expired")), key=lambda a: a.get("created_at", ""), reverse=True)
+        for artifact in live:
+            if trusted(artifact, workflows, allow_pr):
+                return artifact
+        if len(found) < 100:
+            break
     return None
 
 
@@ -182,7 +187,7 @@ def smoke(root, target):
         for name in ("cap-gpui", "cap", "cap-muxer"):
             for dep in macos_unresolved_libraries(bin_dir / name):
                 problems.append("{} cannot load {}".format(name, dep))
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     if sys.platform.startswith("linux"):
         env["LD_LIBRARY_PATH"] = str(bin_dir) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
     cli = bin_dir / ("cap.exe" if "windows" in target else "cap")
@@ -422,24 +427,49 @@ def unsafe_member(member):
     return None
 
 
+def resolve_in_archive(parts, links, depth=0):
+    """Walk parts from the archive root the way the filesystem will after
+    extraction, following the archive's own symlinks. None when the walk
+    leaves the root, loops, or meets an absolute link."""
+    if depth > 40:
+        return None
+    out = []
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not out:
+                return None
+            out.pop()
+            continue
+        out.append(part)
+        target = links.get("/".join(out))
+        if target is not None:
+            if os.path.isabs(target):
+                return None
+            out = resolve_in_archive(out[:-1] + list(Path(target).parts), links, depth + 1)
+            if out is None:
+                return None
+    return out
+
+
 def unsafe_members(members):
-    """unsafe_member for each entry, plus paths that run through a link the
-    archive itself made (a chain of links can climb out one hop at a time)."""
-    links = {os.path.normpath(m.name) for m in members if m.issym()}
+    """unsafe_member for each entry, then every link resolved through the
+    archive's other links: a chain can climb out one hop at a time."""
+    links = {"/".join(Path(m.name).parts): m.linkname for m in members if m.issym()}
     for member in members:
         problem = unsafe_member(member)
         if problem:
             return problem
-        parts = Path(os.path.normpath(member.name)).parts
-        if any(str(Path(*parts[:i])) in links for i in range(1, len(parts))):
+        parts = list(Path(member.name).parts)
+        if resolve_in_archive(parts[:-1], links) != [p for p in parts[:-1] if p not in ("", ".")]:
             return "path through a link " + member.name
-        if member.issym():
-            # Descending through a link stays inside (every link is checked);
-            # ".." after one climbs from wherever that link points.
-            joined = Path(member.name).parent.parts + Path(member.linkname).parts
-            for i in range(1, len(joined)):
-                if str(Path(*joined[:i])) in links and ".." in joined[i:]:
-                    return "link climbs through a link {} -> {}".format(member.name, member.linkname)
+        if member.issym() and resolve_in_archive(parts[:-1] + list(Path(member.linkname).parts), links) is None:
+            return "link leaves the folder {} -> {}".format(member.name, member.linkname)
+        if member.islnk():
+            target = list(Path(member.linkname).parts)
+            if ".." in target or resolve_in_archive(target, links) != [p for p in target if p not in ("", ".")]:
+                return "hard link through a link or upward {} -> {}".format(member.name, member.linkname)
     return None
 
 
