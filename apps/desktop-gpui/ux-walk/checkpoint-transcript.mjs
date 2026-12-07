@@ -55,7 +55,7 @@ export async function reuseCheckpointTranscript(
 		if (
 			!fs.existsSync(path.join(root, "identity.json")) ||
 			cfg.liveTranscription === false ||
-			!["elevenlabs", "assemblyai", "cloudflare"].includes(cfg.transcriber)
+			!["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(cfg.transcriber)
 		)
 			return { handled: false };
 		if (sealedNoAudioCapture(directory, cfg))
@@ -301,14 +301,14 @@ export async function reuseCheckpointTranscript(
 function liveProvider(cfg) {
 	return (
 		cfg.liveTranscription !== false &&
-		["elevenlabs", "assemblyai", "cloudflare"].includes(cfg.transcriber)
+		["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(cfg.transcriber)
 	);
 }
 
 function verifiedZeroJobSeal(directory, cfg, allowFullOwner = false) {
 	if (
 		cfg.liveTranscription === false ||
-		!["elevenlabs", "assemblyai", "cloudflare"].includes(cfg.transcriber)
+		!["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(cfg.transcriber)
 	)
 		return false;
 	const root = path.join(directory, "checkpoints");

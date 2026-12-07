@@ -3,8 +3,9 @@
 //   elevenlabs  ElevenLabs Scribe: one upload, diarized words back in the same call (about $0.27 an hour)
 //   assemblyai  AssemblyAI Universal: upload, submit, poll (about $0.28 an hour)
 //   cloudflare  Cloudflare Workers AI Whisper (large-v3-turbo): 5-minute chunks, no speaker labels (about $0.03 an hour)
+//   fal         ElevenLabs Scribe v2 run by fal.ai: the same diarized words as elevenlabs, billed to fal credits (about $0.48 an hour)
 //   descript    a private Descript project per chapter (src/descript.mjs)
-// Keys: env (ELEVENLABS_API_KEY, ASSEMBLYAI_API_KEY, DESCRIPT_API_TOKEN), else the login Keychain item named in
+// Keys: env (ELEVENLABS_API_KEY, ASSEMBLYAI_API_KEY, CLOUDFLARE_API_TOKEN, FAL_KEY, DESCRIPT_API_TOKEN), else the login Keychain item named in
 // config, stored by `ux-walk setup` or the app's Settings.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +20,7 @@ export const PROVIDERS = {
   elevenlabs: { name: 'ElevenLabs', env: 'ELEVENLABS_API_KEY', item: (cfg) => cfg.elevenlabsKeychainItem, keyUrl: 'https://elevenlabs.io/app/settings/api-keys' },
   assemblyai: { name: 'AssemblyAI', env: 'ASSEMBLYAI_API_KEY', item: (cfg) => cfg.assemblyaiKeychainItem, keyUrl: 'https://www.assemblyai.com/dashboard/api-keys' },
   cloudflare: { name: 'Cloudflare', env: 'CLOUDFLARE_API_TOKEN', item: (cfg) => cfg.cloudflareKeychainItem || 'ux-walk-cloudflare', keyUrl: 'Cloudflare dashboard > My Profile > API Tokens (Workers AI)' },
+  fal: { name: 'fal.ai', env: 'FAL_KEY', item: (cfg) => cfg.falKeychainItem || 'fal-api-key', keyUrl: 'https://fal.ai/dashboard/keys' },
   descript: { name: 'Descript', env: 'DESCRIPT_API_TOKEN', item: (cfg) => cfg.descriptKeychainItem, keyUrl: 'Descript > Settings > API' },
 };
 for (const p of Object.values(PROVIDERS)) p.keychainItem = p.item;
@@ -118,6 +120,74 @@ async function cloudflare(audio, { key, terms, cfg, log, signal }) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+// ElevenLabs Scribe v2 on fal.ai: upload to fal storage, queue the job, poll, then the same word list as elevenlabs.
+// Once fal has accepted the job it is billed: a later failure is marked `submitted` so nothing submits the
+// audio again, a dropped status read is tried again on the same job, and an abort cancels the job.
+const FAL_MODEL = 'fal-ai/elevenlabs/speech-to-text/scribe-v2';
+// A sleep the signal cuts short, so a stop or timeout is noticed at once.
+const waitFor = (ms, signal) => new Promise((resolve) => {
+  if (signal?.aborted) return resolve();
+  let t;
+  function done() { clearTimeout(t); signal?.removeEventListener('abort', done); resolve(); }
+  signal?.addEventListener('abort', done, { once: true });
+  t = setTimeout(done, ms);
+});
+async function fal(audio, { key, terms, cfg, log, signal }) {
+  const auth = { authorization: `Key ${key}` };
+  const call = async (what, url, init = {}) => {
+    const r = await fetch(url, { ...init, headers: { ...auth, ...(init.body ? { 'content-type': 'application/json' } : {}), ...init.headers }, signal });
+    // A submit fal answered 2xx is accepted (and billed) even if its body is then lost.
+    const accepted = what === 'submit' && r.ok;
+    let text;
+    try { text = await r.text(); } catch (e) { throw Object.assign(new Error(`fal.ai ${what}: ${e?.message || e}`, { cause: e }), accepted ? { submitted: true } : {}); }
+    if (!r.ok) throw Object.assign(new Error(`fal.ai ${what} ${r.status}: ${text.slice(0, 300)}`), { status: r.status });
+    try { return JSON.parse(text); } catch { throw Object.assign(new Error(`fal.ai ${what} returned non-JSON: ${text.slice(0, 120)}`), accepted ? { submitted: true } : {}); }
+  };
+  const type = path.extname(audio).toLowerCase() === '.wav' ? 'audio/wav' : 'audio/mp4';
+  log(`uploading to fal.ai (${(fs.statSync(audio).size / 1e6).toFixed(1)} MB)`);
+  const up = await call('upload', 'https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3', { method: 'POST', body: JSON.stringify({ content_type: type, file_name: path.basename(audio) }) });
+  const put = await fetch(up.upload_url, { method: 'PUT', headers: { 'content-type': type }, body: await fs.openAsBlob(audio, { type }), signal });
+  if (!put.ok) throw new Error(`fal.ai upload ${put.status}: ${(await put.text()).slice(0, 300)}`);
+  const kt = hints(terms, 5).filter((t) => t.length <= 50).slice(0, 100);
+  const job = await call('submit', `https://queue.fal.run/${FAL_MODEL}`, { method: 'POST', body: JSON.stringify({
+    audio_url: up.file_url, diarize: true, tag_audio_events: false, language_code: cfg.language || 'en', ...(kt.length ? { keyterms: kt } : {}),
+  }) });
+  log(`fal.ai job ${job.request_id} queued`);
+  const cancel = () => { if (job.cancel_url) fetch(job.cancel_url, { method: 'PUT', headers: auth }).catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+  // A read of the same job, tried again on a dropped connection, a 5xx, 408 or 429; never a new submission.
+  const read = async (what, url) => {
+    for (let attempt = 1; ; attempt++) {
+      try { return await call(what, url); }
+      catch (e) {
+        const transient = !e.status || e.status >= 500 || e.status === 408 || e.status === 429;
+        if (signal?.aborted || !transient || attempt >= 5) throw e;
+        await waitFor(3000 * attempt, signal);
+      }
+    }
+  };
+  try {
+    for (let i = 0; i < 1200; i++) {
+      const st = await read('status', job.status_url);
+      if (st.status === 'COMPLETED') {
+        const res = await read('result', job.response_url);
+        return (res.words || []).filter((w) => w.type === 'word').map((w) => ({ text: w.text, start: w.start, end: w.end, speaker: w.speaker_id }));
+      }
+      if (!['IN_QUEUE', 'IN_PROGRESS'].includes(st.status)) throw new Error(`fal.ai job ${job.request_id}: ${JSON.stringify(st).slice(0, 300)}`);
+      await waitFor(3000, signal);
+    }
+    cancel();
+    throw new Error(`fal.ai job ${job.request_id} still running after an hour`);
+  } catch (e) {
+    // Abort and timeout errors (DOMException) have a read-only message: wrap rather than edit.
+    const msg = String(e?.message ?? e);
+    throw Object.assign(new Error(msg.includes(job.request_id) ? msg : `${msg} (fal.ai job ${job.request_id})`, { cause: e }), { submitted: true, ...(e?.name ? { name: e.name } : {}) });
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
 async function elevenlabs(audio, { key, terms, cfg, log, signal }) {
   const form = new FormData();
   form.append('file', await fs.openAsBlob(audio, { type: path.extname(audio).toLowerCase() === '.wav' ? 'audio/wav' : 'audio/mp4' }), path.basename(audio));
@@ -163,24 +233,30 @@ async function assemblyai(audio, { key, terms, cfg, log, signal }) {
   throw new Error(`AssemblyAI job ${job.id} still running after an hour`);
 }
 
-const IMPLS = { elevenlabs, assemblyai, cloudflare };
+const IMPLS = { elevenlabs, assemblyai, cloudflare, fal };
 export const LIVE_PROVIDERS = Object.keys(IMPLS);
 
-// ElevenLabs out of credits: the same audio goes to Cloudflare once, only when a Cloudflare token is
-// configured. Never a second submission to the billable provider. The result says which provider answered.
+// ElevenLabs out of credits: the same audio goes once to fal.ai (the same Scribe model, with speaker labels)
+// when a fal key is present, else to Cloudflare when a Cloudflare token is. Never a second submission to
+// ElevenLabs. The result says which provider answered.
+const MODELS = { cloudflare: 'whisper-large-v3-turbo', fal: 'scribe_v2 (fal.ai)' };
+// Where an out-of-credits ElevenLabs job goes instead, in order of preference.
+export function quotaFallback(cfg) { return ['fal', 'cloudflare'].find((id) => providerKeyPresent(cfg, id)) || null; }
+
 async function words(audio, cfg, { terms, log, retry = true, signal }) {
   const id = cfg.transcriber;
   const key = providerKey(cfg, id);
   const fn = IMPLS[id];
   if (!fn) throw new Error(`${PROVIDERS[id]?.name || id} has no word transcription`);
   // provider/model ride on the array without being enumerable, so the words compare and serialize as before.
-  const done = (w, provider) => Object.defineProperties(w, { provider: { value: provider, configurable: true }, ...(provider === 'cloudflare' ? { model: { value: 'whisper-large-v3-turbo', configurable: true } } : {}) });
+  const done = (w, provider) => Object.defineProperties(w, { provider: { value: provider, configurable: true }, ...(MODELS[provider] ? { model: { value: MODELS[provider], configurable: true } } : {}) });
   // One retry: a dropped connection on a long upload is the usual failure.
   const withRetry = async (f) => {
     if (!retry) return f();
     try { return await f(); }
     catch (e) {
       if (/\b4\d\d:/.test(e.message)) throw e; // a bad key or request (or no credits) fails the same way twice
+      if (e.submitted) throw e; // the provider already accepted (and bills) this audio
       log(`${PROVIDERS[id].name} failed (${e.message}); retrying once`);
       await sleep(5000);
       return f();
@@ -188,16 +264,19 @@ async function words(audio, cfg, { terms, log, retry = true, signal }) {
   };
   try { return done(await withRetry(() => fn(audio, { key, terms, cfg, log, signal })), id); }
   catch (e) {
-    if (!(id === 'elevenlabs' && e.quota && providerKeyPresent(cfg, 'cloudflare'))) throw e;
-    // One attempt, outside the retry above: no second ElevenLabs request, no repeated Cloudflare chunks.
-    log('ElevenLabs is out of credits; transcribing with Cloudflare Workers AI instead (speaker labels are not available)');
-    return done(await cloudflare(audio, { key: providerKey(cfg, 'cloudflare'), terms, cfg, log, signal }), 'cloudflare');
+    const fallback = id === 'elevenlabs' && e.quota ? quotaFallback(cfg) : null;
+    if (!fallback) throw e;
+    // One attempt, outside the retry above: no second ElevenLabs request, no repeated fallback submissions.
+    log(fallback === 'fal'
+      ? 'ElevenLabs is out of credits; transcribing with the same model on fal.ai instead'
+      : 'ElevenLabs is out of credits; transcribing with Cloudflare Workers AI instead (speaker labels are not available)');
+    return done(await IMPLS[fallback](audio, { key: providerKey(cfg, fallback), terms, cfg, log, signal }), fallback);
   }
 }
 
 export async function transcribeWords(audio, cfg, { terms = [], log = console.log, signal } = {}) {
   if (cfg.transcriber === 'none') return [];
-  if (!LIVE_PROVIDERS.includes(cfg.transcriber)) throw new Error('Live word transcription is supported by ElevenLabs, AssemblyAI and Cloudflare only');
+  if (!LIVE_PROVIDERS.includes(cfg.transcriber)) throw new Error('Live word transcription is supported by ElevenLabs, AssemblyAI, Cloudflare and fal.ai only');
   return words(audio, cfg, { terms, log, retry: false, signal });
 }
 

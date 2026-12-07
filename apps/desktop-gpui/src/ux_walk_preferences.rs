@@ -40,6 +40,13 @@ pub const PROVIDERS: &[Provider] = &[
         keychain_default: "ux-walk-cloudflare",
     },
     Provider {
+        id: "fal",
+        label: "fal.ai (ElevenLabs Scribe)",
+        environment: "FAL_KEY",
+        keychain_setting: "falKeychainItem",
+        keychain_default: "fal-api-key",
+    },
+    Provider {
         id: "descript",
         label: "Descript",
         environment: "DESCRIPT_API_TOKEN",

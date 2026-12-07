@@ -133,7 +133,9 @@ export class CheckpointJobs {
 					? (this.cfg.assemblyaiModel ?? "universal-3-5-pro")
 					: this.cfg.transcriber === "cloudflare"
 						? "whisper-large-v3-turbo"
-						: (this.cfg.elevenlabsModel ?? "scribe_v2"),
+						: this.cfg.transcriber === "fal"
+							? "scribe_v2 (fal.ai)"
+							: (this.cfg.elevenlabsModel ?? "scribe_v2"),
 			language: this.cfg.language ?? "en",
 			glossary: this.cfg.glossary ?? "",
 			terms: glossaryTerms(resolveGlossaries(this.cfg.glossary)),
@@ -269,7 +271,7 @@ export class CheckpointJobs {
 		if (
 			this.cfg.transcriber === "none" ||
 			this.cfg.liveTranscription === false ||
-			!["elevenlabs", "assemblyai", "cloudflare"].includes(this.cfg.transcriber)
+			!["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(this.cfg.transcriber)
 		)
 			return;
 		if (!this.requeuedNotSent) {

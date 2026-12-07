@@ -59,6 +59,14 @@
 		{
 			"id": "\"worm\"",
 			"why": "walk mode value Z3 sends in start_walk links and cap-cli walk --mode"
+		},
+		{
+			"id": "med.jacks.worm-relay",
+			"why": "launchd label of the installed Studio review relay; renaming orphans the running job"
+		},
+		{
+			"id": "worm-relay.log",
+			"why": "log file the installed relay already writes"
 		}
 	],
 	"prose_docs": [

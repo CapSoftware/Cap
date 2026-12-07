@@ -150,7 +150,7 @@ export class CheckpointWorker {
 			}),
 		);
 		const supported =
-			["elevenlabs", "assemblyai", "cloudflare"].includes(this.cfg.transcriber) &&
+			["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(this.cfg.transcriber) &&
 			this.cfg.liveTranscription !== false;
 		const jobs = this.jobs.all();
 		const pendingAudio = Object.values(sources).some(
@@ -613,7 +613,7 @@ export class CheckpointWorker {
 			return;
 		if (
 			this.cfg.liveTranscription === false ||
-			!["elevenlabs", "assemblyai", "cloudflare"].includes(this.cfg.transcriber)
+			!["elevenlabs", "assemblyai", "cloudflare", "fal"].includes(this.cfg.transcriber)
 		)
 			return;
 		const configFile = path.join(
