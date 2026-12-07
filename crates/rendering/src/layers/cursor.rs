@@ -478,7 +478,12 @@ impl CursorLayer {
             .clamp(0.0, CURSOR_MAX_STRENGTH);
         // How far the cursor moved on the frame since the previous frame:
         // its own travel over the screen plus however far the screen carried
-        // it (a pan, a zoom).
+        // it (a pan, a zoom). A pan the screen smears is left out: the
+        // shader lays that smear over the cursor, so the cursor's own would
+        // add the pan a second time.
+        let carrying_motion = uniforms
+            .display_motion
+            .filter(|_| !screen_smears_pan(&uniforms.display));
         let frame_motion = uniforms
             .prev_cursor
             .as_ref()
@@ -489,7 +494,7 @@ impl CursorLayer {
                     .source_uv_to_target(interpolated_cursor.position.coord);
                 let previous = uniforms.display.source_uv_to_target(prev.position.coord);
                 let own = (current - previous).map(|value| value as f32);
-                let carried = uniforms.display_motion.map_or(XY::new(0.0, 0.0), |motion| {
+                let carried = carrying_motion.map_or(XY::new(0.0, 0.0), |motion| {
                     motion.carried(previous.map(|value| value as f32))
                 });
                 own + carried
@@ -501,9 +506,7 @@ impl CursorLayer {
         } else {
             cursor_own_motion(
                 frame_motion,
-                uniforms
-                    .display_motion
-                    .map_or(XY::new(0.0, 0.0), |motion| motion.size_delta),
+                carrying_motion.map_or(XY::new(0.0, 0.0), |motion| motion.size_delta),
             )
         };
 
@@ -881,6 +884,10 @@ fn screen_blur_over_cursor(
         card,
         reach * 1.25 + 2.0,
     )
+}
+
+fn screen_smears_pan(display: &crate::composite_frame::CompositeVideoFrameUniforms) -> bool {
+    screen_blur_over_cursor(display, [0.0; 4]).0[0] == 1.0
 }
 
 fn cursor_blur_vector(motion: XY<f32>, strength: f32) -> XY<f32> {
@@ -1434,8 +1441,7 @@ mod tests {
 
     #[test]
     fn a_pan_smears_the_cursor_with_the_screen() {
-        // The cursor holds still on a screen panning 30px right: it moves
-        // 30px on the frame, so it smears 30px like the screen under it.
+        // A still cursor on a screen panning 30px right moves 30px on the frame.
         assert_eq!(
             cursor_own_motion(XY::new(30.0, 0.0), XY::new(0.0, 0.0)),
             XY::new(30.0, 0.0)
@@ -1499,6 +1505,201 @@ mod tests {
             (reach - (2.0f32.sqrt() * 40.0 * 0.04 * 1.25 + 2.0)).abs() < 1e-3,
             "{reach}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pan_smears_a_still_cursor_as_far_as_the_screen_under_it() {
+        use crate::{
+            DecodedFrame, FrameRenderer, RenderOptions, RenderedFrame, RendererLayers,
+            ZoomTransformTimeline,
+        };
+        use std::sync::Arc;
+
+        const FPS: u32 = 30;
+        const DURATION: f64 = 4.0;
+
+        /// Variance along x of a per-pixel weight (by byte offset) over the
+        /// rows: a smear of length L adds L * L / 12 to it.
+        fn spread(
+            frame: &RenderedFrame,
+            rows: std::ops::Range<u32>,
+            weight: impl Fn(usize) -> f64,
+        ) -> f64 {
+            let (mut total, mut first, mut second) = (0.0, 0.0, 0.0);
+            for y in rows {
+                for x in 0..frame.width {
+                    let weight = weight((y * frame.padded_bytes_per_row + x * 4) as usize);
+                    let x = f64::from(x);
+                    total += weight;
+                    first += weight * x;
+                    second += weight * x * x;
+                }
+            }
+            second / total - (first / total).powi(2)
+        }
+        fn smear_length(blurred: f64, sharp: f64) -> f64 {
+            (12.0 * (blurred - sharp).max(0.0)).sqrt()
+        }
+
+        let size = XY::new(640u32, 360u32);
+        let recording_meta: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "cursor-pan",
+            "display": { "path": "display.mp4", "fps": FPS },
+            "camera": null, "audio": null, "cursor": null
+        }))
+        .expect("metadata");
+        let meta = recording_meta.studio_meta().expect("studio").clone();
+        let constants = RenderVideoConstants::new_with_options(
+            RenderOptions {
+                screen_size: size,
+                camera_size: None,
+                preserve_screen_alpha: false,
+            },
+            recording_meta,
+            meta,
+        )
+        .await
+        .expect("graphics device");
+
+        // A white bar on a black screen, with the pointer at rest on the
+        // black below it, under a 2x view that pans from left to right.
+        let mut screen = [0u8, 0, 0, 255].repeat((size.x * size.y) as usize);
+        for y in 110..160 {
+            for x in 314..326 {
+                let offset = (y * size.x as usize + x) * 4;
+                screen[offset..offset + 3].fill(255);
+            }
+        }
+        let cursor = CursorEvents {
+            clicks: vec![],
+            moves: (0..=FPS * DURATION as u32)
+                .map(|frame| move_event(f64::from(frame) * 1000.0 / f64::from(FPS), 0.5, 0.62))
+                .collect(),
+        };
+        let project = |path_kernel: bool, blur: f32, hide_cursor: bool| {
+            let mut project = ProjectConfiguration::default();
+            project.background.source = BackgroundSource::Color {
+                value: [0, 0, 0],
+                alpha: 255,
+            };
+            project.background.padding = 0.0;
+            project.background.rounding = 0.0;
+            project.background.shadow = 0.0;
+            project.cursor.set_cursor_type(CursorType::Circle);
+            project.cursor.hide = hide_cursor;
+            project.cursor.motion_blur = blur;
+            project.screen_motion_blur = blur;
+            if path_kernel {
+                project.screen_motion_version = SCREEN_MOTION_VERSION;
+            }
+            project.timeline = Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [{ "start": 0.0, "end": DURATION, "timescale": 1.0 }],
+                    "zoomSegments": [
+                        {
+                            "start": 0.0, "end": 2.0, "amount": 2.0,
+                            "mode": { "manual": { "x": 0.3, "y": 0.5 } }
+                        },
+                        {
+                            "start": 2.0, "end": DURATION, "amount": 2.0,
+                            "mode": { "manual": { "x": 0.7, "y": 0.5 } }
+                        }
+                    ]
+                }))
+                .expect("timeline"),
+            );
+            Arc::new(project)
+        };
+        let frames_at = |frame: u32| DecodedSegmentFrames {
+            screen_size: size,
+            screen_frame: Some(DecodedFrame::new(screen.clone(), size.x, size.y)),
+            camera_frame: None,
+            segment_time: frame as f32 / FPS as f32,
+            recording_time: frame as f32 / FPS as f32,
+            segment_has_camera: false,
+            display_placeholder: false,
+        };
+        let uniforms_at = |project: &Arc<ProjectConfiguration>, frame: u32| {
+            let mut zoom = ZoomTransformTimeline::from_project(project, &cursor, DURATION, size);
+            zoom.precompute();
+            ProjectUniforms::new(
+                &constants,
+                project,
+                frame,
+                FPS,
+                size,
+                &cursor,
+                &frames_at(frame),
+                DURATION,
+                &zoom,
+            )
+        };
+
+        for path_kernel in [false, true] {
+            let pan_smear = |frame: &u32| {
+                let display = uniforms_at(&project(path_kernel, 1.0, false), *frame).display;
+                let (blur, _, _) = screen_blur_over_cursor(&display, [0.0; 4]);
+                if blur[0] == 1.0 { blur[1].abs() } else { 0.0 }
+            };
+            let pan_frame = (FPS * 2..FPS * 3)
+                .max_by(|a, b| pan_smear(a).total_cmp(&pan_smear(b)))
+                .expect("frames");
+            assert!(
+                pan_smear(&pan_frame) > 8.0,
+                "the screen pans with blur at frame {pan_frame}"
+            );
+
+            let mut shots = Vec::new();
+            for (blur, hide_cursor) in [(1.0, false), (1.0, true), (0.0, false), (0.0, true)] {
+                let project = project(path_kernel, blur, hide_cursor);
+                let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+                shots.push(
+                    FrameRenderer::new(&constants)
+                        .render_immediate(
+                            frames_at(pan_frame),
+                            uniforms_at(&project, pan_frame),
+                            &cursor,
+                            true,
+                            &mut layers,
+                        )
+                        .await
+                        .expect("frame"),
+                );
+            }
+            let [blurred, blurred_screen, sharp, sharp_screen] = &shots[..] else {
+                unreachable!()
+            };
+
+            let bar_rows = 0..blurred.height / 2;
+            let cursor_rows = blurred.height / 2..blurred.height;
+            let bar = |frame: &RenderedFrame| {
+                spread(frame, bar_rows.clone(), |offset| {
+                    f64::from(frame.data[offset + 1])
+                })
+            };
+            let pointer = |shown: &RenderedFrame, hidden: &RenderedFrame| {
+                spread(shown, cursor_rows.clone(), |offset| {
+                    (0..3)
+                        .map(|channel| {
+                            f64::from(shown.data[offset + channel])
+                                - f64::from(hidden.data[offset + channel])
+                        })
+                        .map(f64::abs)
+                        .sum()
+                })
+            };
+            let screen_smear = smear_length(bar(blurred_screen), bar(sharp_screen));
+            let cursor_smear = smear_length(
+                pointer(blurred, blurred_screen),
+                pointer(sharp, sharp_screen),
+            );
+            assert!(screen_smear > 8.0, "the bar smears: {screen_smear}");
+            assert!(
+                (cursor_smear - screen_smear).abs() < 1.5,
+                "path_kernel={path_kernel}: the cursor smears {cursor_smear:.2}px over a screen \
+                 that smears {screen_smear:.2}px"
+            );
+        }
     }
 
     fn alpha_coverage(level: &CursorMipLevel) -> f64 {
