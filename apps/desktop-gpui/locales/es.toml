@@ -4797,6 +4797,7 @@ set_up = "Configurar"
 title = "¿Usar Cap para capturas de pantalla?"
 
 [url_api.notice]
+first_images = "Cap abrió las primeras {number} imágenes"
 image = "Otra app abrió una imagen en Cap"
 open_failed = "No se pudo abrir la imagen: {error}"
 opening = "Otra app pidió a Cap que abra «{name}»"
