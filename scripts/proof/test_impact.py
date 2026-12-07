@@ -136,6 +136,10 @@ class MapTest(unittest.TestCase):
         rows = kit_and_box(self.plan(["crates/camera-effects/src/blur_pipeline.rs"]))
         self.assertTrue({"export.reference", "playback.reference", "golden.frames"} <= rows)
 
+    def test_media_info_keeps_the_engine_rows(self):
+        rows = kit_and_box(self.plan(["crates/media-info/src/lib.rs"]))
+        self.assertTrue({"export.reference", "playback.reference", "recording.studio", "golden.frames"} <= rows)
+
     def test_gpu_adapter_choice_needs_both_windows_boxes(self):
         rows = kit_and_box(self.plan(["crates/d3d-adapter/src/lib.rs"]))
         self.assertTrue({"box.windows-gpu", "box.no-gpu"} <= rows)

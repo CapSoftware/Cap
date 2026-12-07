@@ -416,6 +416,12 @@
 			"timing": true
 		},
 		{
+			"paths": ["crates/media-info/**"],
+			"rows": ["ci.tests", "export.reference", "playback.reference", "recording.studio", "golden.frames", "golden.project"],
+			"evidence": "stream and format info that editor, export, rendering, recording, decode and the encoders all read",
+			"timing": true
+		},
+		{
 			"paths": ["crates/d3d-adapter/**"],
 			"rows": ["box.no-gpu"],
 			"evidence": "picks the Windows GPU for capture, encode and decode and skips the WARP and Basic Render adapters a no-GPU machine falls back to",
