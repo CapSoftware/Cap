@@ -133,6 +133,7 @@ describe("the Billing page", () => {
 		);
 		expect(group?.items.map((item) => item.slug)).toEqual([
 			"api/get-started",
+			"api/agent-quickstart",
 			"api/rest-api",
 			"api/billing",
 			"api/webhooks",

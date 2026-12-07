@@ -130,6 +130,9 @@ describe("/infra as Markdown", () => {
 			"https://cap.so/.well-known/mcp/infra/server-card.json",
 			"https://cap.so/llms.txt",
 			"npx -y @cap.so/infra-mcp",
+			"https://cap.so/docs/api/agent-quickstart",
+			"npx -y @cap.so/infra-mcp quickstart --json",
+			"https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs",
 		]) {
 			expect(markdown).toContain(link);
 		}
@@ -166,6 +169,9 @@ describe("/infra/llms.txt", () => {
 			"https://cap.so/infra.md",
 			"https://cap.so/api/developer/mcp",
 			"https://cap.so/.well-known/mcp/infra/server-card.json",
+			"https://cap.so/docs/api/agent-quickstart.md",
+			"https://github.com/CapSoftware/Cap/tree/main/examples/infra-nextjs",
+			"`npx -y @cap.so/infra-mcp quickstart --json`",
 		]) {
 			expect(text).toContain(link);
 		}
@@ -200,6 +206,7 @@ describe("/infra/llms-full.txt", () => {
 		expect([...positions].sort((a, b) => a - b)).toEqual(positions);
 
 		for (const heading of [
+			"# Agent Quickstart",
 			"# Get Started",
 			"# REST API",
 			"# Webhooks",
