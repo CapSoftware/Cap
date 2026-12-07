@@ -889,18 +889,18 @@ pub(crate) async fn share_capture(
     shown: PathBuf,
     cx: &mut gpui::AsyncApp,
 ) -> Result<crate::recordings_overlay::ShareOutcome, String> {
-    let source = AppShare(cx.clone(), None).source(&bundle, &shown).await;
-    if let Some(link) = source.link {
-        return Ok(crate::recordings_overlay::ShareOutcome::Link(link));
+    use crate::recordings_overlay::ShareOutcome;
+    take_open_edits(&bundle, cx).await?;
+    let slot = upload_slot(&bundle);
+    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone(), None)).await? {
+        Shared::Link(link) => Ok(ShareOutcome::Link(link)),
+        Shared::Superseded => Ok(ShareOutcome::Superseded),
+        Shared::SignIn => Ok(ShareOutcome::SignIn),
+        Shared::Upgrade => Ok(ShareOutcome::Upgrade),
+        Shared::Gone | Shared::NoLink => {
+            Err("The screenshot's record no longer exists.".to_string())
+        }
     }
-    crate::recordings_overlay::share_screenshot(
-        source.image,
-        bundle,
-        source.video_id,
-        source.content_hash,
-        cx,
-    )
-    .await
 }
 
 impl ShareOps for AppShare {

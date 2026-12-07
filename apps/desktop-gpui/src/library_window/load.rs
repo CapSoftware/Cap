@@ -247,10 +247,10 @@ pub fn scan(library: Option<Library>) -> Scan {
             ItemFacts {
                 // Never the capture itself in place of an edit still being
                 // drawn again: that would show what the edit redacts.
-                thumbnail: shot.thumbnail.clone().or_else(|| {
-                    (!crate::screenshot_canvas::stale_edit::is_stale(&shot.bundle))
-                        .then(|| shot.path.clone())
-                }),
+                thumbnail: shot
+                    .thumbnail
+                    .clone()
+                    .or_else(|| crate::screenshot_canvas::output::display_image(&shot.bundle)),
                 ..Default::default()
             },
         ));

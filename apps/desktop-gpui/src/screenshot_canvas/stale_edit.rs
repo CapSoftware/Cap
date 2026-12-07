@@ -17,7 +17,6 @@ use crate::i18n::tr;
 const KEYWORD: &str = "Cap render";
 const VERSION: &str = "2";
 
-/// `png`, an edit's encoded image, with the marker.
 pub fn mark(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(png, KEYWORD, VERSION)
 }
@@ -242,7 +241,6 @@ pub fn when_ready(bundle: &Path, cx: &mut App, then: impl FnOnce(&mut App) + 'st
     .detach();
 }
 
-/// A redraw for the worker, and whether a person asked for the capture.
 type Job = (PathBuf, bool);
 
 fn queue() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<Job>> {

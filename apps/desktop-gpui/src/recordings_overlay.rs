@@ -1041,7 +1041,9 @@ impl Overlay {
         }
 
         let auth = crate::store::auth_snapshot();
-        if !auth.signed_in() {
+        // A screenshot's saved link needs no sign-in or plan: the share below
+        // asks for those only when it has to upload.
+        if kind == MediaKind::Recording && !auth.signed_in() {
             if self.entry(id).is_some_and(|entry| !entry.state.is_busy()) {
                 self.set_state(
                     id,
@@ -1061,7 +1063,7 @@ impl Overlay {
             MediaKind::Recording => {
                 !auth.is_upgraded() && duration.is_some_and(|secs| secs >= FREE_SHARE_LIMIT_SECS)
             }
-            MediaKind::Screenshot => !auth.is_upgraded(),
+            MediaKind::Screenshot => false,
         };
         if needs_upgrade {
             if self.entry(id).is_some_and(|entry| !entry.state.is_busy()) {
@@ -1117,6 +1119,7 @@ impl Overlay {
                     });
                     Ok(())
                 }
+                Ok(ShareOutcome::Superseded) => Ok(()),
                 Ok(ShareOutcome::SignIn) => {
                     cx.update(|cx| {
                         crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
@@ -1142,6 +1145,8 @@ impl Overlay {
 
 pub(crate) enum ShareOutcome {
     Link(String),
+    /// A newer Get link for the same capture took over and hands out the link.
+    Superseded,
     SignIn,
     Upgrade,
 }
@@ -1391,29 +1396,6 @@ async fn share_recording(
         Ok(Err(error)) => Err(error),
         Err(error) => Err(format!("Upload task failed: {error}")),
     }
-}
-
-/// The screenshot file itself, the Tauri overlay's `upload_screenshot`. With
-/// `video_id` it goes into that saved record, whose link stays the same.
-/// `content_hash` (the edit's fingerprint, if any) is saved with the link, so
-/// a later share knows whether the link shows the current edit.
-pub(crate) async fn share_screenshot(
-    png: PathBuf,
-    bundle: PathBuf,
-    video_id: Option<String>,
-    content_hash: Option<String>,
-    cx: &mut AsyncApp,
-) -> Result<ShareOutcome, String> {
-    let upload = upload_screenshot_file(png, video_id, false, cx).await?;
-    Ok(match upload {
-        ScreenshotUpload::Uploaded { id, link } => {
-            save_share_link(&bundle, id, link.clone(), content_hash);
-            ShareOutcome::Link(link)
-        }
-        ScreenshotUpload::SignIn => ShareOutcome::SignIn,
-        ScreenshotUpload::Upgrade => ShareOutcome::Upgrade,
-        ScreenshotUpload::Gone => return Err("The screenshot's record no longer exists.".into()),
-    })
 }
 
 /// A screenshot file's upload, before its link is saved on the bundle.
