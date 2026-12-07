@@ -416,6 +416,7 @@ impl MaskLayer {
 
     /// Fills `region` of the reduced copy `level` from `frame`, through every
     /// copy above it.
+    #[allow(clippy::too_many_arguments)]
     fn reduce(
         &mut self,
         device: &wgpu::Device,

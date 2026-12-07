@@ -9,8 +9,8 @@ use crate::{MaskRenderMode, PreparedMask};
 const MASK_EFFECT_BASE_HEIGHT: f32 = 1080.0;
 /// A sensitive mask's effect is sized from its box's shorter side as well as
 /// from the chosen amount.
-const BLUR_SIGMA_PER_SHORT_SIDE: f32 = 0.3;
-const PIXEL_CELL_PER_SHORT_SIDE: f32 = 0.5;
+const BLUR_SIGMA_PER_SHORT_SIDE: f32 = 0.38;
+const PIXEL_CELL_PER_SHORT_SIDE: f32 = 0.32;
 /// The blur shader's reach in standard deviations.
 pub(crate) const BLUR_REACH_SIGMAS: f32 = 3.0;
 
@@ -506,9 +506,15 @@ mod tests {
         assert_eq!(smaller.len(), 1);
         assert_eq!(low.len(), 1);
         assert_eq!(high.len(), 1);
-        assert_eq!(smaller[0].effect_size, 12.0 + 0.5 * 180.0);
-        assert_eq!(low[0].effect_size, 18.0 + 0.5 * 270.0);
-        assert_eq!(high[0].effect_size, 36.0 + 0.5 * 540.0);
+        assert_eq!(
+            smaller[0].effect_size,
+            12.0 + PIXEL_CELL_PER_SHORT_SIDE * 180.0
+        );
+        assert_eq!(low[0].effect_size, 18.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0);
+        assert_eq!(
+            high[0].effect_size,
+            36.0 + PIXEL_CELL_PER_SHORT_SIDE * 540.0
+        );
     }
 
     #[test]
@@ -549,9 +555,9 @@ mod tests {
                 .effect_size
         });
 
-        assert_eq!(sizes[0], 18.0 + 0.5 * 54.0);
+        assert_eq!(sizes[0], 18.0 + PIXEL_CELL_PER_SHORT_SIDE * 54.0);
         assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2]);
-        assert_eq!(sizes[2], 18.0 + 0.5 * 270.0);
+        assert_eq!(sizes[2], 18.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0);
     }
 
     #[test]
@@ -627,6 +633,9 @@ mod tests {
         let masks = interpolate_masks(XY::new(1920, 1080), 1.0, &[segment]);
 
         assert_eq!(masks[0].mode, MaskRenderMode::Pixelate);
-        assert_eq!(masks[0].effect_size, 16.0 + 0.5 * 270.0);
+        assert_eq!(
+            masks[0].effect_size,
+            16.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0
+        );
     }
 }
