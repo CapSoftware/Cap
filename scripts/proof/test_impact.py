@@ -124,6 +124,18 @@ class MapTest(unittest.TestCase):
         self.assertEqual({r["id"] for r in plan["rows"]["box"]}, {"ui.screenshots"})
         self.assertEqual({r["id"] for r in plan["rows"]["ci"]}, {"ci.tests"})
 
+    def test_app_shell_runs_the_app_without_cli_rows(self):
+        plan = self.plan(["apps/desktop-gpui/src/store.rs", "apps/desktop-gpui/src/tray/menu.rs"])
+        self.assertEqual(plan["unmapped"], [])
+        self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
+        self.assertEqual(plan["timing_areas"], [])
+
+    def test_capture_overlays_need_no_kit_rows(self):
+        plan = self.plan(["apps/desktop-gpui/src/target_overlay.rs", "apps/desktop-gpui/src/screenshot_editor.rs",
+                          "apps/desktop-gpui/src/picker_ui_benchmark.rs"])
+        self.assertEqual(plan["unmapped"], [])
+        self.assertEqual(plan["rows"]["kit"], [])
+
     def test_web_and_docs_need_no_desktop_rows(self):
         plan = self.plan(["apps/web/app/page.tsx", "docs/x.md", ".github/workflows/ci.yml"])
         self.assertEqual(plan["areas"], [])

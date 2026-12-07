@@ -572,6 +572,96 @@
 			"timing": true
 		},
 		{
+			"paths": [
+				"apps/desktop-gpui/src/main.rs",
+				"apps/desktop-gpui/src/startup.rs",
+				"apps/desktop-gpui/src/store.rs",
+				"apps/desktop-gpui/src/single_instance.rs",
+				"apps/desktop-gpui/src/updates.rs",
+				"apps/desktop-gpui/src/installer.rs",
+				"apps/desktop-gpui/src/permission*",
+				"apps/desktop-gpui/src/permissions/**",
+				"apps/desktop-gpui/src/media_access.rs",
+				"apps/desktop-gpui/src/power.rs",
+				"apps/desktop-gpui/src/hotkeys.rs",
+				"apps/desktop-gpui/src/presets.rs",
+				"apps/desktop-gpui/src/style_presets.rs",
+				"apps/desktop-gpui/src/project_save.rs",
+				"apps/desktop-gpui/src/snapshot.rs",
+				"apps/desktop-gpui/src/dev_restore.rs",
+				"apps/desktop-gpui/src/crash_capture.rs",
+				"apps/desktop-gpui/src/diagnostics.rs",
+				"apps/desktop-gpui/src/local_page.rs",
+				"apps/desktop-gpui/src/app_sounds*",
+				"apps/desktop-gpui/src/app_sounds/**",
+				"apps/desktop-gpui/src/app_windows/**",
+				"apps/desktop-gpui/src/auth/**",
+				"apps/desktop-gpui/src/tray/**",
+				"apps/desktop-gpui/src/platform/**",
+				"apps/desktop-gpui/src/linux_*.rs"
+			],
+			"rows": ["ci.tests", "playback.reference", "ui.screenshots"],
+			"evidence": "app startup, stored state and shell code: only the app links it (export, golden and recording rows run the CLI), so the app launching into the editor and playing to the end is the kit row",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/target_overlay*",
+				"apps/desktop-gpui/src/target_overlay/**",
+				"apps/desktop-gpui/src/target_thumbnails.rs",
+				"apps/desktop-gpui/src/all_in_one*",
+				"apps/desktop-gpui/src/all_in_one/**",
+				"apps/desktop-gpui/src/overlay_backdrop.rs",
+				"apps/desktop-gpui/src/window_arrange.rs",
+				"apps/desktop-gpui/src/recordings_overlay*",
+				"apps/desktop-gpui/src/recordings_overlay/**",
+				"apps/desktop-gpui/src/screenshot*",
+				"apps/desktop-gpui/src/screenshot/**",
+				"apps/desktop-gpui/src/screenshot_*/**",
+				"apps/desktop-gpui/src/doodle.rs",
+				"apps/desktop-gpui/src/live_draw.rs",
+				"apps/desktop-gpui/src/camera_loading*",
+				"apps/desktop-gpui/src/camera_loading/**",
+				"apps/desktop-gpui/src/camera_picture.rs",
+				"apps/desktop-gpui/src/unused_media*",
+				"apps/desktop-gpui/src/unused_media/**",
+				"apps/desktop-gpui/src/script_text.rs",
+				"apps/desktop-gpui/src/jpeg_thumbnail.rs"
+			],
+			"rows": ["ci.tests", "ui.screenshots"],
+			"evidence": "capture overlays, the screenshot editor and other app windows: no kit row runs this code (the kit's recording and export rows use the CLI)",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/*bench*.rs",
+				"apps/desktop-gpui/src/*_probe.rs",
+				"apps/desktop-gpui/src/*_probe/**",
+				"apps/desktop-gpui/src/keylat.rs",
+				"apps/desktop-gpui/src/automation.rs",
+				"apps/desktop-gpui/src/automation/**",
+				"apps/desktop-gpui/tests/**",
+				"apps/desktop-gpui/examples/**",
+				"apps/desktop-gpui/gpui-benches/**",
+				"apps/desktop-gpui/docs/**",
+				"apps/desktop-gpui/dev.sh"
+			],
+			"rows": ["ci.tests"],
+			"evidence": "benchmarks, probes, tests and docs: nothing ships through them",
+			"timing": false
+		},
+		{
+			"paths": [
+				"crates/verify/**",
+				"crates/verify-expect/**",
+				"crates/verify-stimulus/**",
+				"crates/cap-test/**"
+			],
+			"rows": ["ci.tests", "ci.engine-verify", "ci.recording-verify"],
+			"evidence": "the verify harnesses: their own suites are the proof",
+			"timing": false
+		},
+		{
 			"paths": [".github/**", "scripts/**", "docs/**", "*.md", "**/*.md"],
 			"rows": [],
 			"evidence": "#4586 #4649: CI and docs changes are proven by their own runs",
