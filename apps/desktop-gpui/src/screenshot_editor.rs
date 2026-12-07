@@ -115,6 +115,7 @@ pub struct LoadedSource {
     pub config: ProjectConfiguration,
     pub meta: RecordingMeta,
     pub studio_meta: StudioRecordingMeta,
+    pub project_lost: bool,
 }
 
 /// The bundle's source PNG: `original.png`, or the first PNG the directory
@@ -166,7 +167,9 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
             return Err(tr::screenshot_editor::error::not_screenshot().to_string());
         }
     };
-    let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let loaded = ProjectConfiguration::load(bundle);
+    let project_lost = crate::screenshot_canvas::stale_edit::project_lost(bundle, &loaded);
+    let mut config = loaded.unwrap_or_default();
     crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
     crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
@@ -183,6 +186,7 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
         config,
         meta,
         studio_meta,
+        project_lost,
     })
 }
 
@@ -979,6 +983,7 @@ pub struct ScreenshotEditorWindow {
 
     toasts: Vec<Toast>,
     next_toast: u64,
+    pub(crate) notice: Option<gpui::SharedString>,
     toast_tasks: HashMap<u64, gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
     pub(crate) canvas: crate::screenshot_canvas::CanvasUi,
@@ -1073,6 +1078,7 @@ impl ScreenshotEditorWindow {
 
             toasts: Vec::new(),
             next_toast: 0,
+            notice: None,
             toast_tasks: HashMap::new(),
             focus: cx.focus_handle(),
             canvas: crate::screenshot_canvas::CanvasUi::new(),
@@ -1431,6 +1437,95 @@ impl ScreenshotEditorWindow {
             self.dismiss_after(id, window, cx);
         }
         cx.notify();
+    }
+
+    fn close_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn show_notice(&mut self, message: impl Into<gpui::SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(message.into());
+        cx.notify();
+    }
+
+    /// Over the top of the preview, clear of the toolbar and the bottom bar's
+    /// buttons, for as long as the editor is open.
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let message = self.notice.clone()?;
+        let theme = self.theme;
+        Some(
+            div()
+                .absolute()
+                .top(px(12.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        // Presses on it never reach the preview under it.
+                        .id("screenshot-editor-notice")
+                        .occlude()
+                        .w(px(360.))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_color(theme.gray_200_legacy)
+                        .bg(theme.gray_1)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: Theme::with_alpha(gpui::rgb(0x000000), 0.12),
+                            offset: gpui::point(px(0.), px(4.)),
+                            blur_radius: px(14.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                        .text_size(px(14.))
+                        .text_color(theme.gray_12)
+                        .child(
+                            svg()
+                                .path("icons/info.svg")
+                                .size(px(16.))
+                                .mt(px(1.))
+                                .flex_shrink_0()
+                                .text_color(theme.gray_11),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(message))
+                        .child(
+                            div()
+                                .id("screenshot-editor-notice-close")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .size(px(24.))
+                                .mt(px(-3.))
+                                .mr(px(-4.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.gray_3))
+                                .child(
+                                    svg()
+                                        .path("icons/x.svg")
+                                        .size(px(14.))
+                                        .text_color(theme.gray_11),
+                                )
+                                .tooltip(move |_window, cx| {
+                                    ui::Tooltip::new(&theme, tr::common::close()).view(cx)
+                                })
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_notice(cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn toast_success(
@@ -4286,6 +4381,7 @@ impl Render for ScreenshotEditorWindow {
         .children((!crop_mode).then(|| self.render_properties_row(cx)).flatten())
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_row()
                     .flex_1()
@@ -4305,7 +4401,8 @@ impl Render for ScreenshotEditorWindow {
                         self.render_crop_canvas(cx)
                     } else {
                         self.render_preview(cx).into_any_element()
-                    }),
+                    })
+                    .children(self.render_notice(cx)),
             )
             .children((!crop_mode).then(|| self.render_annotation_config_bar(cx)).flatten())
             .child(self.render_bottom_bar(window, cx))
@@ -4674,6 +4771,7 @@ pub(crate) async fn run_renderer(
     let (setup_tx, setup_rx) = flume::bounded(1);
 
     let image_size = (source.width, source.height);
+    let project_lost = source.project_lost;
     if handle
         .update(cx, |view, window, cx| {
             let loaded = LoadedScreenshot {
@@ -4686,6 +4784,9 @@ pub(crate) async fn run_renderer(
                 view.renderer_restarted(loaded, window, cx);
             } else {
                 view.set_loaded(loaded, window, cx);
+                if project_lost {
+                    view.show_notice(tr::screenshot_editor::project_lost(), cx);
+                }
             }
         })
         .is_err()
@@ -5276,6 +5377,7 @@ mod tests {
             config,
             meta,
             studio_meta,
+            project_lost: false,
         }
     }
 

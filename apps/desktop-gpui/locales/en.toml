@@ -1865,6 +1865,7 @@ system_settings = "Waiting for System Settings"
 loading_preview = "Loading preview..."
 zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
+project_lost = "Cap couldn't read this capture's edits. Its redactions aren't shown, so add them again before sharing."
 
 [screenshot_editor.annotation]
 done = "Done"

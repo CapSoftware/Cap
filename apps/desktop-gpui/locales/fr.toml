@@ -1863,6 +1863,7 @@ system_settings = "En attente de Réglages Système"
 loading_preview = "Chargement de l'aperçu..."
 zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"
+project_lost = "Cap n'a pas pu lire les modifications de cette capture. Ses masquages ne sont pas affichés, ajoutez-les à nouveau avant de la partager."
 
 [screenshot_editor.annotation]
 done = "Terminé"

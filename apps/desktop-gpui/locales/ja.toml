@@ -1863,6 +1863,7 @@ system_settings = "システム設定を待っています"
 loading_preview = "プレビューを読み込み中..."
 zoom_in = "拡大"
 zoom_out = "縮小"
+project_lost = "このスクリーンショットの編集内容を読み込めませんでした。墨消しは表示されていないため、共有する前にもう一度追加してください。"
 
 [screenshot_editor.annotation]
 done = "完了"
