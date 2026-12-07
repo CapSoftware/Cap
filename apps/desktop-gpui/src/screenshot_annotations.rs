@@ -6780,11 +6780,11 @@ mod tests {
         }
 
         #[gpui::test]
-        fn only_redactions_stay_selected_after_drawing(cx: &mut gpui::TestAppContext) {
+        fn shapes_and_redactions_stay_selected_after_drawing(cx: &mut gpui::TestAppContext) {
             for (tool, selected) in [
-                (Tool::Rectangle, false),
-                (Tool::Circle, false),
-                (Tool::Arrow, false),
+                (Tool::Rectangle, true),
+                (Tool::Circle, true),
+                (Tool::Arrow, true),
                 (Tool::Mask, true),
             ] {
                 let (editor, cx) = fixture(cx, Vec::new());
