@@ -271,7 +271,7 @@ jobs:
             find reports -name report.md -not -path '*/rows/*' | sort | while read -r f; do cat "$f"; echo; done
           } > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
-          [[ "$verdict" != FAIL && "$verdict" != NOT* ]]
+          [[ "$verdict" == PASS || "$verdict" == "NOTHING TO MEASURE" ]]
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
