@@ -4908,8 +4908,6 @@ impl SettingsWindow {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    // A result, not a field: no fill, muted ink, a quiet
-                    // outline, so it never reads as a second input.
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(8.))
@@ -5263,7 +5261,6 @@ impl SettingsWindow {
                 Some(tr::settings::general::updates::channel::description()),
                 channel.into_any_element(),
             ))
-            // The channel's note stays inside the card, under its row.
             .child(
                 div().px(px(12.)).pb(px(12.)).child(
                     self.note_box()

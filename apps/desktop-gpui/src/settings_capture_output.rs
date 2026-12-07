@@ -301,7 +301,6 @@ impl SettingsWindow {
             description,
             background.into_any_element(),
         );
-        // The desktop-icon and notch rows share one card under the window rows.
         let desktop_rows: Vec<AnyElement> = self
             .desktop_icons_row(cx)
             .into_iter()

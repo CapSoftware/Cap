@@ -3056,8 +3056,8 @@ impl SettingsWindow {
             .split_once(COMMAND_MARKER)
             .unwrap_or((installs_command.as_str(), ""));
 
-        // One run of text, so the sentence wraps as a sentence; `cap` keeps
-        // the full ink of `<code class="text-gray-12">`.
+        // Separate flex children wrapped as blocks and began a line with the
+        // space after `cap`; one text run wraps as a sentence.
         let command_start = before_command.len();
         let installs_command_text = format!("{before_command}cap{after_command}");
         let installs_command_text =
@@ -4471,8 +4471,6 @@ impl SettingsWindow {
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(theme.settings_text())
                                                 })
-                                                // A hanging bullet, so wrapped
-                                                // lines stay under the text.
                                                 .when(paragraph.bullet, |this| {
                                                     this.pl(px(2.)).child(
                                                         div().flex_shrink_0().child("•"),
@@ -5768,7 +5766,6 @@ impl SettingsWindow {
         title: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // Back sits before the page title, the way a pushed page reads.
         div()
             .flex()
             .flex_row()
@@ -7900,7 +7897,7 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// `<GroupLabel>`: a sentence-case label over each block of the editor.
+    /// `<GroupLabel>`.
     fn group_label(&self, text: &'static str) -> impl IntoElement {
         div()
             .text_size(px(12.))
