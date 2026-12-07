@@ -5123,6 +5123,7 @@ failed = "No se encontró texto ahí"
 initializing = "Preparando el reconocimiento de texto. Esto ocurre tras una instalación o una actualización de macOS."
 keep_lines = "Mantener líneas"
 paragraphs = "Párrafos"
+reading = "Leyendo el texto…"
 undo = "Deshacer"
 unreadable = "No se pudo leer esa zona"
 

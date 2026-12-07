@@ -12,6 +12,7 @@ use super::format::Recognized;
 pub const ARG: &str = "--cap-text-recognition";
 const LANGUAGE_ARG: &str = "--language";
 const BACKGROUND_ARG: &str = "--background";
+const CODES_ONLY_ARG: &str = "--codes-only";
 
 /// In the copy: recognise the image named after [`ARG`], print the result as
 /// one JSON line and return the exit code. `None` in every other process.
@@ -33,7 +34,13 @@ pub fn run_from_args() -> Option<i32> {
         .position(|arg| arg == LANGUAGE_ARG)
         .and_then(|index| args.get(index + 1))
         .map(String::as_str);
-    match super::engine::recognize_file(Path::new(path), language) {
+    let path = Path::new(path);
+    let found = if args.iter().any(|arg| arg == CODES_ONLY_ARG) {
+        super::engine::recognize_codes(path)
+    } else {
+        super::engine::recognize_file(path, language)
+    };
+    match found {
         Ok(found) => match serde_json::to_string(&found) {
             Ok(json) => {
                 println!("{json}");
@@ -52,16 +59,31 @@ pub fn run_from_args() -> Option<i32> {
 }
 
 pub fn recognize(path: &Path, language: Option<&str>, background: bool) -> Result<Recognized, String> {
-    let exe = std::env::current_exe()
-        .map_err(|error| format!("Could not find Cap to read the text: {error}"))?;
-    let mut command = Command::new(exe);
-    command.arg(ARG).arg(path);
+    let mut command = command(path)?;
     if let Some(language) = language {
         command.arg(LANGUAGE_ARG).arg(language);
     }
     if background {
         command.arg(BACKGROUND_ARG);
     }
+    run(command)
+}
+
+pub fn recognize_codes(path: &Path) -> Result<Recognized, String> {
+    let mut command = command(path)?;
+    command.arg(CODES_ONLY_ARG);
+    run(command)
+}
+
+fn command(path: &Path) -> Result<Command, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Could not find Cap to read the text: {error}"))?;
+    let mut command = Command::new(exe);
+    command.arg(ARG).arg(path);
+    Ok(command)
+}
+
+fn run(mut command: Command) -> Result<Recognized, String> {
     let output = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

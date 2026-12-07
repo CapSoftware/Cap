@@ -5123,6 +5123,7 @@ failed = "そこにテキストは見つかりませんでした"
 initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"
 keep_lines = "改行を保持"
 paragraphs = "段落"
+reading = "テキストを読み取っています…"
 undo = "取り消す"
 unreadable = "その範囲を読み取れませんでした"
 

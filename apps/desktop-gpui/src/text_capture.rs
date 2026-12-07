@@ -14,6 +14,10 @@ pub use toast::LinkNotice;
 #[cfg(target_os = "macos")]
 mod child;
 #[cfg(target_os = "macos")]
+mod live_text;
+#[cfg(target_os = "macos")]
+mod reader_macos;
+#[cfg(target_os = "macos")]
 #[path = "text_capture/engine_macos.rs"]
 mod engine;
 #[cfg(windows)]
@@ -30,6 +34,7 @@ mod qr;
 mod tests;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -54,7 +59,6 @@ pub const KEEP_LINE_BREAKS_KEY: &str = "keepLineBreaks";
 pub const DETECT_LINKS_KEY: &str = "detectLinks";
 pub const LANGUAGE_KEY: &str = "language";
 pub const NEVER_OPEN_LINKS_KEY: &str = "neverOpenLinks";
-pub const WARMED_FOR_KEY: &str = "warmedForOs";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -97,14 +101,6 @@ impl Settings {
     pub fn load() -> Self {
         Self::from_map(&store::store_section(STORE_SECTION))
     }
-
-    #[cfg(target_os = "macos")]
-    fn warmed_for() -> Option<String> {
-        store::store_section(STORE_SECTION)
-            .get(WARMED_FOR_KEY)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    }
 }
 
 pub fn save(key: &str, value: Value) -> bool {
@@ -146,10 +142,12 @@ pub fn start(line_breaks: LineBreaks, cx: &mut App) {
         return;
     }
     tracing::info!(?line_breaks, "capture text");
-    // The last result's bubble would sit over the new picker.
+    // The last result's bubble, or a read's notice still to come, would sit
+    // over the new picker.
+    READS.fetch_add(1, Ordering::Relaxed);
     toast::close(cx);
     #[cfg(target_os = "macos")]
-    warm_up_if_cold();
+    reader_macos::warm_up();
     app_windows::arm_screenshot_picker(TargetType::Area, cx);
     // After arming: arming drops whatever was pending before.
     set_pending(Some(line_breaks));
@@ -161,66 +159,7 @@ pub fn cancel_pending() {
     }
 }
 
-/// Vision compiles its accurate text model on its first use by an app, once
-/// per macOS build, and caches it per app: measured 24 s on an M4 mini (a
-/// system compiler busy on one core, out of Cap's process), then under 0.1 s.
-/// The older engine (21 s) and CPU-only (24 s) compile too, and the fast level
-/// misreads words, so the compile is done once in the background instead, from
-/// launch and from the picker if it has not run yet. A launch that finds the
-/// marker for this macOS build does nothing.
-#[cfg(target_os = "macos")]
-pub fn warm_up_after_launch(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(Duration::from_secs(1))
-            .await;
-        warm_up_if_cold();
-    })
-    .detach();
-}
-
-#[cfg(target_os = "macos")]
-static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(target_os = "macos")]
-fn warm_up_if_cold() {
-    use std::sync::atomic::Ordering;
-
-    let Some(os) = os_build() else {
-        return;
-    };
-    if Settings::warmed_for().as_deref() == Some(os.as_str())
-        || WARMING.swap(true, Ordering::AcqRel)
-    {
-        return;
-    }
-    let spawned = std::thread::Builder::new()
-        .name("text-capture-warm-up".into())
-        .spawn(move || {
-            // SAFETY: sets this thread's own QoS class.
-            unsafe {
-                libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-            }
-            let started = std::time::Instant::now();
-            match warm_up() {
-                Ok(()) => {
-                    mark_warm();
-                    tracing::info!(
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        os,
-                        "text recognition warmed up"
-                    );
-                }
-                Err(error) => tracing::warn!("text recognition warm-up failed: {error}"),
-            }
-            WARMING.store(false, Ordering::Release);
-        });
-    if let Err(error) = spawned {
-        WARMING.store(false, Ordering::Release);
-        tracing::warn!("could not start the text recognition warm-up: {error}");
-    }
-}
-
+/// One read of the bundled image, which compiles Vision's model if it is not.
 #[cfg(target_os = "macos")]
 fn warm_up() -> Result<(), String> {
     const IMAGE: &[u8] = include_bytes!("text_capture/warmup.png");
@@ -256,44 +195,61 @@ fn recognize_path(path: &Path, language: Option<&str>, background: bool) -> Resu
     }
 }
 
+/// Only the codes in the image, without compiling the text model.
 #[cfg(target_os = "macos")]
-fn is_warm() -> bool {
-    os_build().is_some_and(|os| Settings::warmed_for().as_deref() == Some(os.as_str()))
-}
-
-#[cfg(target_os = "macos")]
-fn mark_warm() {
-    if let Some(os) = os_build()
-        && Settings::warmed_for().as_deref() != Some(os.as_str())
+fn recognize_codes(path: &Path) -> Result<Recognized, String> {
+    #[cfg(test)]
     {
-        save(WARMED_FOR_KEY, Value::String(os));
+        engine::recognize_codes(path)
+    }
+    #[cfg(not(test))]
+    {
+        child::recognize_codes(path)
     }
 }
 
-/// `kern.osversion`, the macOS build (`26A434`), which Vision's compiled
-/// models are keyed on.
-#[cfg(target_os = "macos")]
-fn os_build() -> Option<String> {
-    let mut buffer = [0u8; 64];
-    let mut size = buffer.len();
-    // SAFETY: the name is NUL-terminated and the buffer and its size match.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"kern.osversion".as_ptr(),
-            buffer.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if status != 0 || size == 0 {
-        return None;
+/// Bumped by every read's end and every new picker, so a notice meant for an
+/// earlier read never shows.
+static READS: AtomicU64 = AtomicU64::new(0);
+
+/// Recognition still going this long after it started says so in its bubble;
+/// a read of a compiled model takes about 0.2 s.
+const READING_NOTICE_AFTER: Duration = Duration::from_millis(300);
+
+/// Starts a read's notice: at once when it waits for Vision's compile, else
+/// only if recognition is still going [`READING_NOTICE_AFTER`] after
+/// `started` fires (dropped unsent: the capture failed, no notice). Returns
+/// the read, for [`end_read`].
+fn begin_read(
+    anchor: Option<toast::Anchor>,
+    started: Option<tokio::sync::oneshot::Receiver<()>>,
+    cx: &mut App,
+) -> u64 {
+    let read = READS.fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(target_os = "macos")]
+    if reader_macos::waits_for_compile() {
+        toast::show(toast::Kind::Initializing, anchor, cx);
+        return read;
     }
-    let end = buffer[..size].iter().position(|b| *b == 0).unwrap_or(size);
-    std::str::from_utf8(&buffer[..end])
-        .ok()
-        .map(str::to_string)
-        .filter(|build| !build.is_empty())
+    cx.spawn(async move |cx| {
+        if let Some(started) = started
+            && started.await.is_err()
+        {
+            return;
+        }
+        cx.background_executor().timer(READING_NOTICE_AFTER).await;
+        cx.update(|cx| {
+            if READS.load(Ordering::Relaxed) == read {
+                toast::show(toast::Kind::Reading, anchor, cx);
+            }
+        });
+    })
+    .detach();
+    read
+}
+
+fn end_read(read: u64) {
+    let _ = READS.compare_exchange(read, read + 1, Ordering::Relaxed, Ordering::Relaxed);
 }
 
 /// Said in the same bubble as a text capture's result, where the pointer is.
@@ -354,18 +310,13 @@ fn recognise(
     cx: &mut App,
 ) {
     let anchor = toast::Anchor::for_target(&target, cx);
-    // Before the one-time model compile for this macOS build has finished, the
-    // first recognition waits for it (up to ~25 s), so say so.
-    #[cfg(target_os = "macos")]
-    if !is_warm() {
-        toast::show(toast::Kind::Initializing, anchor, cx);
-    }
     let bar_hold = crate::controls_window::hide_for_capture(cx);
     let settle = (!picker_held && app_windows::prepare_for_screenshot_capture(cx))
         | crate::pinned_screenshots::hide_chrome_for_capture(cx)
         | bar_hold.was_up;
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
+    let (started, started_receiver) = tokio::sync::oneshot::channel();
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if settle {
             // The closed overlays need the same beat a screenshot gives them to
@@ -375,14 +326,13 @@ fn recognise(
         let image = crate::screenshot::capture_screen(target)
             .await
             .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))?;
+        let _ = started.send(());
         let started = std::time::Instant::now();
         let found = tokio::task::spawn_blocking(move || {
             let found = recognize_image(image, settings.language.as_deref());
             #[cfg(target_os = "macos")]
             release_freed_frames();
             let found = found?;
-            #[cfg(target_os = "macos")]
-            mark_warm();
             Ok::<_, String>(Found {
                 recognized: found,
                 keep_line_breaks,
@@ -399,9 +349,11 @@ fn recognise(
         );
         Ok(found)
     });
+    let read = begin_read(anchor, Some(started_receiver), cx);
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
+            end_read(read);
             crate::controls_window::show_after_capture(bar_hold, cx);
             let written = if picker_held {
                 let written = write_while_focused(&result, cx);
@@ -527,21 +479,16 @@ pub fn recognize_file(path: std::path::PathBuf, cx: &mut App) {
     if !SUPPORTED {
         return;
     }
-    #[cfg(target_os = "macos")]
-    if !is_warm() {
-        toast::show(toast::Kind::Initializing, None, cx);
-    }
-    let task = cx.background_executor().spawn(async move {
-        let found = found_from_file(&path);
-        #[cfg(target_os = "macos")]
-        if found.is_ok() {
-            mark_warm();
-        }
-        found
-    });
+    let read = begin_read(None, None, cx);
+    let task = cx
+        .background_executor()
+        .spawn(async move { found_from_file(&path) });
     cx.spawn(async move |cx| {
         let result = task.await.map_err(anyhow::Error::msg);
-        cx.update(|cx| deliver(result, None, None, cx));
+        cx.update(|cx| {
+            end_read(read);
+            deliver(result, None, None, cx)
+        });
     })
     .detach();
 }
@@ -553,7 +500,10 @@ fn found_from_file(path: &Path) -> Result<Found, String> {
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
-        let recognized = recognize_path(path, settings.language.as_deref(), false)?;
+        let recognized = reader_macos::read(
+            reader_macos::Source::File(path.to_path_buf()),
+            settings.language.as_deref(),
+        )?;
         #[cfg(any(windows, target_os = "linux"))]
         let recognized = engine::recognize_file(path, settings.language.as_deref())?;
         Ok(Found {
@@ -596,7 +546,7 @@ fn recognize_image(
         height = image.height(),
         "text capture staged the selection"
     );
-    recognize_path(file.path(), language, false)
+    reader_macos::read(reader_macos::Source::Staged(std::sync::Arc::new(file)), language)
 }
 
 /// The capture frees two full-display frames, and macOS malloc keeps freed
@@ -644,7 +594,10 @@ pub(crate) fn clip_from_file_with(path: &Path, settings: &Settings) -> Result<Op
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     {
         #[cfg(target_os = "macos")]
-        let found = recognize_path(path, settings.language.as_deref(), false)?;
+        let found = reader_macos::read(
+            reader_macos::Source::File(path.to_path_buf()),
+            settings.language.as_deref(),
+        )?;
         #[cfg(any(windows, target_os = "linux"))]
         let found = engine::recognize_file(path, settings.language.as_deref())?;
         Ok(clip_for(
