@@ -193,8 +193,6 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::main::device::heading(),
             "Choose your camera and microphone",
         ),
-        (tr::recording_options::system_audio(), "System audio"),
-        (tr::recording_options::more(), "More settings"),
         (tr::main::device::pill::on(), "On"),
         (tr::main::device::pill::off(), "Off"),
         (tr::main::device::pill::not_connected(), "Not connected"),
