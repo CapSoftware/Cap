@@ -215,6 +215,29 @@ describe("sharing dialog link access", () => {
 		);
 	});
 
+	it("moves the access choice with arrow keys from one tab stop", async () => {
+		await render({ allowedEmailDomain: null, allowLinkOverride: true });
+		const radios = () =>
+			Array.from(
+				document.querySelectorAll<HTMLButtonElement>("[role='radio']"),
+			);
+		expect(radios().map((radio) => radio.tabIndex)).toEqual([0, -1]);
+
+		const group = document.querySelector<HTMLElement>("[role='radiogroup']");
+		if (!group) throw new Error("Missing link access group");
+		await act(async () => {
+			group.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+			);
+		});
+		await flushUpdates();
+		expect(
+			option("Only people with access")?.getAttribute("aria-checked"),
+		).toBe("true");
+		expect(document.activeElement).toBe(option("Only people with access"));
+		expect(radios().map((radio) => radio.tabIndex)).toEqual([-1, 0]);
+	});
+
 	it("sends no link access when an opened link is left untouched", async () => {
 		await render({
 			allowedEmailDomain: "company.com",

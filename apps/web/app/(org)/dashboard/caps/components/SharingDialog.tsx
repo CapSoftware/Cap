@@ -16,6 +16,7 @@ import clsx from "clsx";
 import { Check, Copy, Lock, Search, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
+	forwardRef,
 	type KeyboardEvent,
 	useEffect,
 	useId,
@@ -528,6 +529,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		: linkRestricted
 			? "matching"
 			: "anyone";
+	const accessRefs = useRef(new Map<AccessKey, HTMLButtonElement>());
 	const selectAccess = (key: AccessKey) => {
 		if (key === "private") {
 			setPublicToggle(false);
@@ -622,10 +624,35 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 										role="radiogroup"
 										aria-label="Link access"
 										className="flex flex-col gap-0.5 -mx-2.5"
+										onKeyDown={(event) => {
+											const step =
+												event.key === "ArrowDown" || event.key === "ArrowRight"
+													? 1
+													: event.key === "ArrowUp" || event.key === "ArrowLeft"
+														? -1
+														: 0;
+											if (!step) return;
+											event.preventDefault();
+											const index = accessOptions.findIndex(
+												(option) => option.key === currentAccess,
+											);
+											const next =
+												accessOptions[
+													(index + step + accessOptions.length) %
+														accessOptions.length
+												];
+											if (!next) return;
+											selectAccess(next.key);
+											accessRefs.current.get(next.key)?.focus();
+										}}
 									>
 										{accessOptions.map((option) => (
 											<AccessOption
 												key={option.key}
+												ref={(node) => {
+													if (node) accessRefs.current.set(option.key, node);
+													else accessRefs.current.delete(option.key);
+												}}
 												label={option.label}
 												hint={option.hint}
 												checked={currentAccess === option.key}
@@ -885,22 +912,24 @@ const SPACE_SEARCH_THRESHOLD = 6;
 
 type AccessKey = "anyone" | "matching" | "private";
 
-const AccessOption = ({
-	label,
-	hint,
-	checked,
-	onSelect,
-}: {
-	label: string;
-	hint: string;
-	checked: boolean;
-	onSelect: () => void;
-}) => (
+// One radio of the link access group: a single tab stop (the checked one),
+// arrow keys move the choice from the group.
+const AccessOption = forwardRef<
+	HTMLButtonElement,
+	{
+		label: string;
+		hint: string;
+		checked: boolean;
+		onSelect: () => void;
+	}
+>(({ label, hint, checked, onSelect }, ref) => (
 	// biome-ignore lint/a11y/useSemanticElements: a full-row button that acts as one radio of the group.
 	<button
+		ref={ref}
 		type="button"
 		role="radio"
 		aria-checked={checked}
+		tabIndex={checked ? 0 : -1}
 		onClick={onSelect}
 		className="flex gap-3 items-start px-2.5 py-2 w-full text-left rounded-lg transition-colors duration-150 hover:bg-app-hover focus-ring"
 	>
@@ -920,7 +949,8 @@ const AccessOption = ({
 			<span className="block text-caption text-fg-2">{hint}</span>
 		</span>
 	</button>
-);
+));
+AccessOption.displayName = "AccessOption";
 
 // The whole row is the switch's label, so the title and caption are part of
 // the target and name the switch.
