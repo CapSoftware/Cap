@@ -43,33 +43,53 @@ fn has_redaction(bundle: &Path) -> Option<bool> {
     }))
 }
 
-fn seen() -> &'static Mutex<HashMap<PathBuf, (SystemTime, bool)>> {
-    static SEEN: OnceLock<Mutex<HashMap<PathBuf, (SystemTime, bool)>>> = OnceLock::new();
+/// The project could not be read once (its loader kept a copy aside): what
+/// it held is gone, so a project read since says nothing about the edit.
+fn lost_project(bundle: &Path) -> bool {
+    std::fs::read_dir(bundle).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("project-config.json.unreadable-")
+        })
+    })
+}
+
+/// The edit's and the project's modification times.
+type Seen = (SystemTime, Option<SystemTime>);
+
+fn seen() -> &'static Mutex<HashMap<PathBuf, (Seen, bool)>> {
+    static SEEN: OnceLock<Mutex<HashMap<PathBuf, (Seen, bool)>>> = OnceLock::new();
     SEEN.get_or_init(Default::default)
 }
 
-/// The capture's edit predates the marker and covers a redaction, so handing
-/// it out would hand out a redaction drawn the old way. Remembered per edit
-/// file and modification time: history asks while it draws.
+/// The capture's edit predates the marker and covers a redaction (or its
+/// project was lost), so handing it out would hand out a redaction drawn the
+/// old way. Remembered per edit and project modification time: history asks
+/// while it draws.
 pub fn is_stale(bundle: &Path) -> bool {
     let edited = super::output::edited_path(bundle);
-    let Some(modified) = std::fs::metadata(&edited)
-        .and_then(|meta| meta.modified())
-        .ok()
-    else {
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    let Some(edit_time) = modified(&edited) else {
         return false;
     };
+    let key = (edit_time, modified(&bundle.join("project-config.json")));
     if let Some((at, stale)) = seen()
         .lock()
         .ok()
         .and_then(|seen| seen.get(&edited).copied())
-        && at == modified
+        && at == key
     {
         return stale;
     }
-    let stale = !marked(&edited) && has_redaction(bundle) != Some(false);
+    let stale = !marked(&edited) && (lost_project(bundle) || has_redaction(bundle) != Some(false));
     if let Ok(mut seen) = seen().lock() {
-        seen.insert(edited, (modified, stale));
+        seen.insert(edited, (key, stale));
     }
     stale
 }
@@ -443,6 +463,16 @@ mod tests {
         assert!(
             is_stale(unreadable.path()),
             "an unreadable project is never trusted"
+        );
+        // Written again without its redactions (the editor opens a project
+        // that does not read as an empty one): still not trusted.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        crate::screenshot_output::capture_config()
+            .write(unreadable.path())
+            .unwrap();
+        assert!(
+            is_stale(unreadable.path()),
+            "a project read again after it was lost is never trusted"
         );
     }
 
