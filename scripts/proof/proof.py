@@ -423,7 +423,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
             if verdict == "CHANGED":
                 failed.append("psnr_vs_main_db")
             lines.append(("psnr_vs_main_db", ">= {:.0f}".format(rowlib.PSNR_FLOOR_DB),
-                          "{:.1f}".format(value) if value is not None else "-", "encoded file", verdict))
+                          "{:.1f}".format(value) if value is not None else "-", "worst frame", verdict))
         if not ctx.keep:
             for r in head_vals + base_now + base_reps:
                 if r.get("_output"):
