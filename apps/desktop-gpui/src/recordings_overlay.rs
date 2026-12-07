@@ -1023,8 +1023,11 @@ impl Overlay {
         let bundle = entry.bundle();
         let duration = entry.details.and_then(|details| details.duration_secs);
 
-        let existing = RecordingMeta::load_for_project(&bundle)
-            .ok()
+        // A screenshot's saved link is handed out only by the card's rule
+        // (when it shows the current edit), in the share below.
+        let existing = (kind != MediaKind::Screenshot)
+            .then(|| RecordingMeta::load_for_project(&bundle).ok())
+            .flatten()
             .and_then(|meta| meta.sharing)
             .map(|sharing| sharing.link);
         if let Some(link) = existing {
@@ -1103,7 +1106,9 @@ impl Overlay {
                 MediaKind::Recording => {
                     share_recording(&this, id, path, organization_id, &cancel, cx).await
                 }
-                MediaKind::Screenshot => share_screenshot(path, bundle, None, None, cx).await,
+                MediaKind::Screenshot => {
+                    crate::screenshot_card::share_capture(bundle, path, cx).await
+                }
             };
             let result = match result {
                 Ok(ShareOutcome::Link(link)) => {

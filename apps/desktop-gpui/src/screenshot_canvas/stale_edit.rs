@@ -29,13 +29,15 @@ fn marked(edited: &Path) -> bool {
         && image_meta::read_text(&head, KEYWORD).as_deref() == Some(VERSION)
 }
 
-fn has_redaction(bundle: &Path) -> bool {
-    ProjectConfiguration::load(bundle).is_ok_and(|config| {
-        config.annotations.iter().any(|annotation| {
-            annotation.annotation_type == AnnotationType::Mask
-                && crate::screenshot_tools::kernel_redaction(annotation).is_some()
-        })
-    })
+/// Whether the project covers anything with a redaction; `None` when the
+/// project cannot be read, which counts as yes: an edit that may hide
+/// something is never handed out on a guess.
+fn has_redaction(bundle: &Path) -> Option<bool> {
+    let config = ProjectConfiguration::load(bundle).ok()?;
+    Some(config.annotations.iter().any(|annotation| {
+        annotation.annotation_type == AnnotationType::Mask
+            && crate::screenshot_tools::kernel_redaction(annotation).is_some()
+    }))
 }
 
 fn seen() -> &'static Mutex<HashMap<PathBuf, (SystemTime, bool)>> {
@@ -62,7 +64,7 @@ pub fn is_stale(bundle: &Path) -> bool {
     {
         return stale;
     }
-    let stale = !marked(&edited) && has_redaction(bundle);
+    let stale = !marked(&edited) && has_redaction(bundle) != Some(false);
     if let Ok(mut seen) = seen().lock() {
         seen.insert(edited, (modified, stale));
     }
@@ -116,6 +118,16 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
     let Some(before) = before else {
         return Ok(false);
     };
+    // Drawn only from a project that reads: without it the render would be
+    // the capture itself, redactions and all left out.
+    let readable = bundle.to_path_buf();
+    if tokio::task::spawn_blocking(move || has_redaction(&readable))
+        .await
+        .map_err(|error| error.to_string())?
+        != Some(true)
+    {
+        return Err("The capture's project cannot be read".into());
+    }
     let started = Instant::now();
     let image = crate::screenshot_output::render_bundle_unedited(bundle.to_path_buf()).await?;
     let target = bundle.to_path_buf();
@@ -292,6 +304,14 @@ mod tests {
         }
         let empty = tempfile::tempdir().unwrap();
         assert!(!is_stale(empty.path()));
+
+        let unreadable = tempfile::tempdir().unwrap();
+        bundle_with(unreadable.path(), Some(RedactStyle::Pixelate), false);
+        std::fs::write(unreadable.path().join("project-config.json"), b"{ not json").unwrap();
+        assert!(
+            is_stale(unreadable.path()),
+            "an unreadable project is never trusted"
+        );
     }
 
     #[test]

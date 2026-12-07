@@ -881,6 +881,28 @@ trait ShareOps {
 
 struct AppShare(gpui::AsyncApp, Option<LinkOptions>);
 
+/// Get link for a capture from outside the card stack, by the card's rule:
+/// its saved link only when that link shows the current edit, else the edit
+/// uploaded into the same record. An older edit is drawn again first.
+pub(crate) async fn share_capture(
+    bundle: PathBuf,
+    shown: PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> Result<crate::recordings_overlay::ShareOutcome, String> {
+    let source = AppShare(cx.clone(), None).source(&bundle, &shown).await;
+    if let Some(link) = source.link {
+        return Ok(crate::recordings_overlay::ShareOutcome::Link(link));
+    }
+    crate::recordings_overlay::share_screenshot(
+        source.image,
+        bundle,
+        source.video_id,
+        source.content_hash,
+        cx,
+    )
+    .await
+}
+
 impl ShareOps for AppShare {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
         let mut cx = self.0.clone();
