@@ -146,6 +146,13 @@ class CompareTest(unittest.TestCase):
         self.assertIn("psnr_vs_main_db", failed)
 
 
+class SegmentOrderTest(unittest.TestCase):
+    def test_fragments_join_in_recording_order(self):
+        names = ["segment_1000.m4s", "segment_999.m4s", "segment_001.m4s", "segment_010.m4s"]
+        self.assertEqual([Path(p).name for p in rowlib.segment_order(names)],
+                         ["segment_001.m4s", "segment_010.m4s", "segment_999.m4s", "segment_1000.m4s"])
+
+
 class HostedResourceTest(unittest.TestCase):
     def test_resource_use_is_reported_not_gated_on_hosted_runners(self):
         row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower", "fps": "higher"}, None)

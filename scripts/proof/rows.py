@@ -273,6 +273,31 @@ def screen_frames(event):
     return frames, None
 
 
+def segment_order(paths):
+    """Fragments in recording order: segment_1000 after segment_999."""
+    def index(path):
+        digits = re.sub(r"\D", "", Path(path).stem)
+        return int(digits) if digits else -1
+    return sorted(paths, key=index)
+
+
+def recorded_frames(ffmpeg, path):
+    """Frames in a recording's video: its output.mp4, or its fragmented
+    display stream (init.mp4 then each segment) joined in order."""
+    outputs = sorted(Path(path).glob("**/output.mp4"))
+    if outputs:
+        return frame_checksums(ffmpeg, outputs[0])[0]
+    inits = sorted(Path(path).glob("**/init.mp4"))
+    if not inits:
+        return None
+    folder = inits[0].parent
+    joined = folder.parent / "frames-joined.mp4"
+    with open(joined, "wb") as out:
+        for part in [inits[0]] + segment_order(folder.glob("segment_*.m4s")):
+            out.write(part.read_bytes())
+    return frame_checksums(ffmpeg, joined)[0]
+
+
 def recording_row(mode, seconds=10, fps=60):
     def run(ctx, bins, rep_dir):
         path = rep_dir / "rec.cap"
@@ -335,10 +360,12 @@ def recording_row(mode, seconds=10, fps=60):
         written, lost = screen_frames(stopped)
         if written is None and code == 0:
             # Instant recordings report no frame breakdown: count the file's.
-            media = sorted(path.glob("**/*.mp4"))
-            if media and ctx.ffmpeg:
-                written = frame_checksums(ctx.ffmpeg, media[0])[0]
-            else:
+            try:
+                written = recorded_frames(ctx.ffmpeg, path) if ctx.ffmpeg else None
+            except subprocess.CalledProcessError as error:
+                written = None
+                result["error"] = "could not count the recording's frames: {}".format(error.stderr or error)
+            if written is None and "error" not in result:
                 result["error"] = "no frame count for the recording"
         if written is not None:
             result["frames"] = written
