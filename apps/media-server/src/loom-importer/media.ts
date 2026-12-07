@@ -66,6 +66,7 @@ interface ProbeStream {
 	duration?: string;
 	channels?: number;
 	sample_rate?: string;
+	level?: number;
 }
 
 interface ProbeOutput {
@@ -77,6 +78,68 @@ export interface SourceCodecs {
 	video: string | null;
 	audio: string | null;
 	duration: number | null;
+	// The H.264 level to write into the copied stream when the source claims a
+	// level phones refuse to play. The frames are unchanged.
+	h264Level: string | null;
+}
+
+// Phone-playable H.264 levels with their frame size and macroblock rate limits
+// (ITU-T H.264 Table A-1).
+const MOBILE_H264_LEVELS = [
+	{
+		value: 42,
+		ffmpegValue: "4.2",
+		maxFrameMbs: 8_704,
+		maxMbsPerSecond: 522_240,
+	},
+	{
+		value: 51,
+		ffmpegValue: "5.1",
+		maxFrameMbs: 36_864,
+		maxMbsPerSecond: 983_040,
+	},
+	{
+		value: 52,
+		ffmpegValue: "5.2",
+		maxFrameMbs: 36_864,
+		maxMbsPerSecond: 2_073_600,
+	},
+];
+
+export function mobileSafeH264LevelFor(
+	stream: Pick<
+		ProbeStream,
+		| "codec_name"
+		| "level"
+		| "width"
+		| "height"
+		| "avg_frame_rate"
+		| "r_frame_rate"
+	>,
+): string | null {
+	if (stream.codec_name !== "h264" || !stream.level || stream.level <= 0)
+		return null;
+	if (!stream.width || !stream.height) return null;
+	// Probes of variable-rate sources can report a timebase as a rate, so the
+	// highest believable rate is used.
+	const fps = Math.max(
+		0,
+		...[stream.avg_frame_rate, stream.r_frame_rate]
+			.map(parseRate)
+			.filter((rate) => rate > 0 && rate <= 240),
+	);
+	if (fps === 0) return null;
+	const widthMbs = Math.ceil(stream.width / 16);
+	const heightMbs = Math.ceil(stream.height / 16);
+	const frameMbs = widthMbs * heightMbs;
+	const target = MOBILE_H264_LEVELS.find(
+		(level) =>
+			frameMbs <= level.maxFrameMbs &&
+			widthMbs ** 2 <= 8 * level.maxFrameMbs &&
+			heightMbs ** 2 <= 8 * level.maxFrameMbs &&
+			frameMbs * fps <= level.maxMbsPerSecond,
+	);
+	return target && stream.level > target.value ? target.ffmpegValue : null;
 }
 
 export async function probeCodecs(
@@ -92,7 +155,7 @@ export async function probeCodecs(
 				"error",
 				...inputArgs,
 				"-show_entries",
-				"stream=codec_type,codec_name:format=duration",
+				"stream=codec_type,codec_name,level,width,height,avg_frame_rate,r_frame_rate:format=duration",
 				"-of",
 				"json",
 				input,
@@ -103,14 +166,14 @@ export async function probeCodecs(
 	) as ProbeOutput;
 	const streams = output.streams ?? [];
 	const duration = Number(output.format?.duration);
+	const video = streams.find((stream) => stream.codec_type === "video");
 	return {
-		video:
-			streams.find((stream) => stream.codec_type === "video")?.codec_name ??
-			null,
+		video: video?.codec_name ?? null,
 		audio:
 			streams.find((stream) => stream.codec_type === "audio")?.codec_name ??
 			null,
 		duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+		h264Level: video ? mobileSafeH264LevelFor(video) : null,
 	};
 }
 
@@ -227,6 +290,7 @@ export function buildRemuxArgs(
 	container: ImportContainer,
 	hasAudio: boolean,
 	audio: AudioHandling = "copy",
+	h264Level: string | null = null,
 ): string[] {
 	return [
 		"ffmpeg",
@@ -245,6 +309,9 @@ export function buildRemuxArgs(
 		...(hasAudio && audio === "encode"
 			? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
 			: ["-c", "copy"]),
+		...(container === "mp4" && h264Level
+			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
+			: []),
 		...(container === "mp4"
 			? ["-movflags", "+faststart", "-f", "mp4"]
 			: ["-f", "webm"]),

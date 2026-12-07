@@ -3,7 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { useStripeContext } from "@/app/Layout/StripeContext";
-import { type CheckoutPlan, checkoutPath } from "@/lib/checkout/plans";
+import {
+	type CheckoutPlan,
+	type CheckoutSource,
+	checkoutPath,
+} from "@/lib/checkout/plans";
 
 // Opens /checkout with a client-side navigation instead of the billing API
 // round trips and a full page load, and starts Stripe.js on hover or touch so
@@ -22,7 +26,11 @@ export function useInAppCheckout() {
 				getStripe(checkoutKey),
 			);
 		},
-		open: (input: { plan: CheckoutPlan; seats: number; promo?: string }) =>
-			startTransition(() => router.push(checkoutPath(input))),
+		open: (input: {
+			plan: CheckoutPlan;
+			seats: number;
+			promo?: string;
+			source?: CheckoutSource;
+		}) => startTransition(() => router.push(checkoutPath(input))),
 	};
 }

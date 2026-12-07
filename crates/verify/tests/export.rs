@@ -115,45 +115,18 @@ fn run_project(
                             common::check_faststart(&mut case, &path);
                         }
                         if determinism {
-                            let second = dir.path().join(format!("b.{ext}"));
-                            match rt.block_on(common::export(&project, config, &run, &second)) {
-                                Err(e) => {
-                                    case.problem("error", format!("second export failed: {e}"))
-                                }
-                                Ok(path) => {
-                                    let again = common::read_output(&path, None);
-                                    let differing: Vec<usize> = frames
-                                        .iter()
-                                        .zip(&again)
-                                        .enumerate()
-                                        .filter(|(_, (a, b))| a.hash != b.hash)
-                                        .map(|(i, _)| i)
-                                        .collect();
-                                    if !differing.is_empty() || frames.len() != again.len() {
-                                        case.count(
-                                            "nondeterministic",
-                                            "frames",
-                                            differing.len() as f64,
-                                        );
-                                        case.measure(
-                                            "nondeterministic",
-                                            "length-difference",
-                                            again.len() as f64 - frames.len() as f64,
-                                        );
-                                        for &i in &differing {
-                                            case.measure("nondeterministic", "frame", i as f64);
-                                        }
-                                        case.problem(
-                                            "nondeterministic",
-                                            format!(
-                                            "nondeterministic: {} of {} frames differ between two exports (first {:?})",
-                                            differing.len(),
-                                            frames.len(),
-                                            &differing[..differing.len().min(5)]
-                                        ));
-                                    }
-                                }
-                            }
+                            let first = Export {
+                                x264: x264_output(format, &path),
+                                hashes: frames.iter().map(|f| f.hash).collect(),
+                            };
+                            check_determinism(
+                                &mut case,
+                                &rt,
+                                (&project, &config, &run),
+                                dir.path(),
+                                ext,
+                                first,
+                            );
                         }
                     }
                 }
@@ -164,6 +137,97 @@ fn run_project(
         }
     }
     failures
+}
+
+struct Export {
+    x264: bool,
+    hashes: Vec<u64>,
+}
+
+fn x264_output(format: Format, path: &std::path::Path) -> bool {
+    matches!(format, Format::Mp4 | Format::Mp4Turbo { .. }) && common::written_by_x264(path)
+}
+
+fn encoder_name(x264: bool) -> &'static str {
+    if x264 {
+        "libx264"
+    } else {
+        "the default encoder"
+    }
+}
+
+/// Exports again and requires the same decoded pictures. When the hardware
+/// encoder fails mid-export, the MP4 export starts over on libx264
+/// (`cap_export::mp4`), whose pictures differ from the hardware encoder's.
+/// Only two exports written by the same encoder are compared: after a
+/// mismatch one more export is made, and two of the three share an encoder.
+fn check_determinism(
+    case: &mut Case,
+    rt: &tokio::runtime::Runtime,
+    (project, config, run): (&common::Project, &ProjectConfiguration, &ExportRun),
+    dir: &std::path::Path,
+    ext: &str,
+    first: Export,
+) {
+    let mut exports = vec![first];
+    for name in ["b", "c"] {
+        let out = dir.join(format!("{name}.{ext}"));
+        let path = match rt.block_on(common::export(project, config.clone(), run, &out)) {
+            Ok(path) => path,
+            Err(e) => {
+                case.problem("error", format!("export {name} failed: {e}"));
+                return;
+            }
+        };
+        let again = Export {
+            x264: x264_output(run.format, &path),
+            hashes: common::read_output(&path, None)
+                .iter()
+                .map(|f| f.hash)
+                .collect(),
+        };
+        if let Some(earlier) = exports.iter().find(|e| e.x264 == again.x264) {
+            compare_exports(case, &earlier.hashes, &again.hashes);
+            return;
+        }
+        case.note(format!(
+            "export {name} was written by {}, export a by {}: exporting once more",
+            encoder_name(again.x264),
+            encoder_name(exports[0].x264)
+        ));
+        exports.push(again);
+    }
+}
+
+fn compare_exports(case: &mut Case, frames: &[u64], again: &[u64]) {
+    let differing: Vec<usize> = frames
+        .iter()
+        .zip(again)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| i)
+        .collect();
+    if differing.is_empty() && frames.len() == again.len() {
+        return;
+    }
+    case.count("nondeterministic", "frames", differing.len() as f64);
+    case.measure(
+        "nondeterministic",
+        "length-difference",
+        again.len() as f64 - frames.len() as f64,
+    );
+    for &i in &differing {
+        case.measure("nondeterministic", "frame", i as f64);
+    }
+    case.problem(
+        "nondeterministic",
+        format!(
+            "nondeterministic: {} of {} frames differ between two exports (first {:?})",
+            differing.len(),
+            frames.len(),
+            &differing[..differing.len().min(5)]
+        ),
+    );
 }
 
 const RES: (u32, u32) = (480, 270);

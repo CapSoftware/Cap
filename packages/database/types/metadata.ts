@@ -102,7 +102,11 @@ export interface VideoMetadata {
 	 * Title of the captured monitor or window
 	 */
 	sourceName?: string;
-	desktopClient?: { version: string; gpui: boolean };
+	desktopClient?: {
+		version: string;
+		gpui: boolean;
+		stopsAtFreeLimit?: true;
+	};
 	/**
 	 * AI generated title for the video
 	 */
