@@ -4803,6 +4803,7 @@ mod tests {
     fn an_edited_screenshot_shows_its_edit_and_keeps_its_capture() {
         let root = temp_dir("screenshot-edited");
         let bundle = write_screenshot_bundle(&root, "shot");
+        crate::screenshot_output::capture_config().write(&bundle).unwrap();
         let png = bundle.join("shot.png");
         let edited = bundle.join("edited.png");
         std::fs::write(&edited, b"edited").unwrap();

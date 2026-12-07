@@ -3636,6 +3636,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Mi TV (Area) 2026-12-04 11.28 PM.cap");
         std::fs::create_dir_all(&bundle).unwrap();
+        crate::screenshot_output::capture_config().write(&bundle).unwrap();
         let original = bundle.join("original.png");
         std::fs::write(&original, b"original").unwrap();
         std::fs::write(
@@ -3792,6 +3793,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Shot.cap");
         std::fs::create_dir_all(&bundle).unwrap();
+        crate::screenshot_output::capture_config().write(&bundle).unwrap();
         let original = bundle.join("original.png");
         std::fs::write(&original, b"original").unwrap();
         let shot = HistoryItem {
