@@ -2729,6 +2729,7 @@ impl EditorWindow {
             if window.is_window_active() {
                 this.wake_blank_start(cx);
             } else {
+                this.blank_start_backgrounded();
                 if let Some(crop) = this.crop.as_mut()
                     && crop.keys.release()
                 {

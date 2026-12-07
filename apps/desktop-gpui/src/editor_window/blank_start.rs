@@ -21,6 +21,8 @@ const PANEL_REVEAL: Duration = Duration::from_millis(260);
 const COLUMN_WIDTH: f32 = 380.;
 const SLATE_PADDING: f32 = 32.;
 const BUTTON_HEIGHT: f32 = 36.;
+/// A quick switch away and back does not replay the picture.
+const REPLAY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BlankStart {
@@ -39,12 +41,11 @@ pub(super) struct BlankPanel {
     reveals: usize,
 }
 
-/// The empty state's moving parts: the picture, made on first show, and the
-/// files being dragged over the window, if any.
 #[derive(Default)]
 pub(super) struct BlankDrop {
     art: Option<Entity<art::BlankStartArt>>,
     files: Option<Vec<PathBuf>>,
+    backgrounded: Option<Instant>,
 }
 
 /// Whether a blank project still holds only the canvas it started with and
@@ -204,7 +205,7 @@ impl EditorWindow {
             .get()
             .map_or(600., |bounds| f32::from(bounds.size.height));
         let compact = height < 460.;
-        let hot = !leaving && self.blank_drop.files.is_some();
+        let hot = !leaving && self.blank_drop.files.is_some() && !self.clip_import_running();
         let art = self
             .blank_drop
             .art
@@ -235,6 +236,7 @@ impl EditorWindow {
             )
             .child(
                 div()
+                    .when(hot, |body| body.opacity(0.4))
                     .mt(px(6.))
                     .text_size(px(13.))
                     .line_height(px(18.))
@@ -243,6 +245,7 @@ impl EditorWindow {
             )
             .child(
                 div()
+                    .when(hot, |actions| actions.opacity(0.4))
                     .mt(px(if compact { 18. } else { 22. }))
                     .flex()
                     .flex_row()
@@ -375,8 +378,13 @@ impl EditorWindow {
         }
     }
 
+    pub(super) fn blank_start_backgrounded(&mut self) {
+        self.blank_drop.backgrounded = Some(Instant::now());
+    }
+
     pub(super) fn wake_blank_start(&mut self, cx: &mut Context<Self>) {
-        if !self.blank_start_shown() {
+        let away = self.blank_drop.backgrounded.take();
+        if !self.blank_start_shown() || away.is_none_or(|since| since.elapsed() < REPLAY_AFTER) {
             return;
         }
         if let Some(art) = self.blank_drop.art.clone() {
