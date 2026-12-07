@@ -39,7 +39,7 @@ describe("notification read state", () => {
 				[expect.any(String), "user-1", notificationId],
 				"execute",
 			);
-			expect(mocks.revalidatePath).not.toHaveBeenCalled();
+			expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
 		},
 	);
 
@@ -53,7 +53,7 @@ describe("notification read state", () => {
 			[expect.any(String), "user-1", "org-1"],
 			"execute",
 		);
-		expect(mocks.revalidatePath).not.toHaveBeenCalled();
+		expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
 	});
 
 	it("succeeds without exposing whether a notification matched", async () => {
@@ -63,7 +63,7 @@ describe("notification read state", () => {
 
 		await expect(markAsRead("missing-notification")).resolves.toBeUndefined();
 
-		expect(mocks.revalidatePath).not.toHaveBeenCalled();
+		expect(mocks.revalidatePath).toHaveBeenCalledWith("/dashboard", "layout");
 	});
 
 	it("does not write when the requester is not authenticated", async () => {
