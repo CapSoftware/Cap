@@ -2608,17 +2608,21 @@ impl ScreenshotEditorWindow {
 
     /// `AnnotationTools.tsx:20-75`: the layers toggle, a divider, then the
     /// seven tool buttons.
-    fn render_annotation_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_annotation_tools(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.))
-            .child(self.render_tool_group(cx))
+            .child(self.render_tool_group(window, cx))
     }
 
     /// `Header.tsx:109-216`.
-    fn render_header(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let crop_enabled = self.image_size.is_some();
         let exporting = self.exporting;
@@ -2645,7 +2649,7 @@ impl ScreenshotEditorWindow {
                     })),
             )
             .children(self.render_canvas_header_buttons(cx))
-            .child(self.render_annotation_tools(cx));
+            .child(self.render_annotation_tools(window, cx));
         let tools = div()
             .id("screenshot-header-tools")
             .flex()
@@ -2677,12 +2681,8 @@ impl ScreenshotEditorWindow {
             })
             .flex_shrink_0()
             .border_b_1()
-            .border_color(theme.gray_3)
-            .bg(if theme.is_dark() {
-                theme.gray_2
-            } else {
-                theme.gray_1
-            })
+            .border_color(crate::screenshot_canvas::chrome_line(&theme))
+            .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .when(!cfg!(target_os = "windows"), |header| {
                 header.child(crate::screenshot_canvas::window::title_drag_layer())
             })
@@ -2713,8 +2713,8 @@ impl ScreenshotEditorWindow {
         #[cfg(target_os = "windows")]
         let header = header.child(ui::windows_caption_controls(
             theme,
-            _window.is_window_active(),
-            _window.is_maximized(),
+            window.is_window_active(),
+            window.is_maximized(),
             true,
             true,
         ));
@@ -2734,12 +2734,8 @@ impl ScreenshotEditorWindow {
             .w(px(LAYERS_PANEL_WIDTH))
             .flex_shrink_0()
             .border_r_1()
-            .border_color(theme.gray_3)
-            .bg(if theme.is_dark() {
-                theme.gray_2
-            } else {
-                theme.gray_1
-            })
+            .border_color(crate::screenshot_canvas::chrome_line(&theme))
+            .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .child(
                 div()
                     .flex()
@@ -2843,12 +2839,8 @@ impl ScreenshotEditorWindow {
                 .right_0()
                 .h(px(CONFIG_BAR_HEIGHT))
                 .border_b_1()
-                .border_color(theme.gray_3)
-                .bg(if theme.is_dark() {
-                    theme.gray_2
-                } else {
-                    theme.gray_1
-                })
+                .border_color(crate::screenshot_canvas::chrome_line(&theme))
+                .bg(crate::screenshot_canvas::chrome_bg(&theme))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -4167,12 +4159,8 @@ impl ScreenshotEditorWindow {
             })
             .flex_shrink_0()
             .border_b_1()
-            .border_color(theme.gray_3)
-            .bg(if theme.is_dark() {
-                theme.gray_2
-            } else {
-                theme.gray_1
-            })
+            .border_color(crate::screenshot_canvas::chrome_line(&theme))
+            .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .when(!cfg!(target_os = "windows"), |header| {
                 header.child(div().w(px(56.)))
             })
@@ -4208,11 +4196,7 @@ impl ScreenshotEditorWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(if theme.is_dark() {
-                    theme.gray_3
-                } else {
-                    theme.gray_2
-                })
+                .bg(crate::screenshot_canvas::canvas_color(&theme))
                 .child(
                     div()
                         .absolute()
@@ -4274,11 +4258,7 @@ impl Render for ScreenshotEditorWindow {
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             .font_weight(FontWeight::MEDIUM)
-            .bg(if theme.is_dark() {
-                theme.gray_1
-            } else {
-                theme.gray_2
-            })
+            .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .text_color(theme.gray_12);
 
         if !self.ready {

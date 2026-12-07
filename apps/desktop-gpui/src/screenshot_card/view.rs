@@ -529,9 +529,15 @@ impl CardView {
         {
             return words;
         }
+        // Get link reads Update link on a card whose link shows an earlier
+        // version: the longer of the two decides, so every card agrees.
         let widths: Vec<f32> = StripAction::here(pro)
             .iter()
-            .map(|action| strip_text_width(action.label(), window))
+            .map(|action| match action {
+                StripAction::GetLink => strip_text_width(action.label(), window)
+                    .max(strip_text_width(tr::screenshot_card::update_link(), window)),
+                _ => strip_text_width(action.label(), window),
+            })
             .collect();
         let words = strip_words(card_width, &widths, menu_opens());
         self.strip_words = Some((at, words));
@@ -1089,6 +1095,7 @@ impl CardView {
         &self,
         id: u64,
         pro: bool,
+        link_earlier: bool,
         words: bool,
         done: impl Fn(Job) -> bool,
         cx: &mut Context<Self>,
@@ -1132,10 +1139,17 @@ impl CardView {
                     StripAction::Pin => this.update_stack(cx, |stack, cx| stack.pin(id, cx)),
                 }
             });
+            let (label, tooltip) = match action {
+                StripAction::GetLink if link_earlier => (
+                    tr::screenshot_card::update_link(),
+                    tr::screenshot_card::update_link(),
+                ),
+                _ => (action.label(), action.tooltip()),
+            };
             strip = strip.child(self.strip_cell(
                 (action.element_id(), id).into(),
-                action.label(),
-                action.tooltip(),
+                label,
+                tooltip,
                 action.icon(),
                 words,
                 action.job().is_some_and(&done),
@@ -1371,7 +1385,7 @@ impl CardView {
                     )),
             )
             .child(top_right)
-            .child(self.strip(id, pro, words, checked, cx));
+            .child(self.strip(id, pro, card.link_earlier, words, checked, cx));
 
         animating |= !reduce && card.state == CardState::Busy(Job::Upload);
         // Copy and Save answer in their pill; only Upload and failures take
@@ -1471,6 +1485,9 @@ impl CardView {
             .shadow_lg()
             .opacity(appear * opacity)
             .children(image)
+            .when(card.link_earlier && idle, |this| {
+                this.child(earlier_link_chip(1. - hover))
+            })
             .child(controls)
             .when_some(status, |this, status| this.child(status))
             // The edge is drawn over the image, never over the card's own
@@ -1984,6 +2001,46 @@ fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
     }
 }
 
+fn earlier_link_chip(opacity: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(6.))
+        .right(px(6.))
+        .bottom(px(6.))
+        .flex()
+        .opacity(opacity)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(5.))
+                .min_w(px(0.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .bg(gpui::black().opacity(0.72))
+                .text_color(gpui::white())
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(
+                    svg()
+                        .path("icons/link.svg")
+                        .size(px(11.))
+                        .mt(px(2.))
+                        .flex_shrink_0()
+                        .text_color(gpui::white()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .line_clamp(2)
+                        .child(tr::screenshot_card::link_earlier()),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod strip_tests {
     use super::*;
@@ -2208,6 +2265,7 @@ struct CardSnapshot {
     /// last edited, or nothing while an older edit is drawn again.
     shown: Option<std::path::PathBuf>,
     sharp: Option<std::path::PathBuf>,
+    link_earlier: bool,
     state: CardState,
     link_copied: bool,
     /// Its capture is saved as a file, which the card can move to the Trash.
@@ -2229,6 +2287,7 @@ impl From<&Card> for CardSnapshot {
             id: card.id,
             shown: card.ready_content().map(std::path::Path::to_path_buf),
             sharp: card.sharp.clone(),
+            link_earlier: card.link_earlier,
             state: card.state.clone(),
             link_copied: card.link_copied,
             saved: card.has_saved_file(),

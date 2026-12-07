@@ -40,6 +40,7 @@ pub fn recognize(image: image::RgbaImage, language: Option<&str>) -> Result<Reco
         return Ok(Recognized {
             lines: Vec::new(),
             codes,
+            transcript: false,
         });
     }
     let language = pick_language(language, &languages);
@@ -56,6 +57,7 @@ pub fn recognize(image: image::RgbaImage, language: Option<&str>) -> Result<Reco
             return Ok(Recognized {
                 lines: Vec::new(),
                 codes,
+                transcript: false,
             });
         }
         Err(_) => {}
@@ -229,6 +231,7 @@ pub(super) fn parse_tsv(tsv: &str) -> Recognized {
             })
             .collect(),
         codes: Vec::new(),
+        transcript: false,
     }
 }
 

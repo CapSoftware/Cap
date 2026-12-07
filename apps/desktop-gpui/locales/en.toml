@@ -1051,8 +1051,6 @@ no_matching_cameras = "No matching cameras"
 no_matching_microphones = "No matching microphones"
 no_microphone = { text = "No Microphone", max_px = 180, size = 14 }
 no_microphones = "No microphones found"
-system_audio_off = { text = "No System Audio", max_px = 180, size = 14 }
-system_audio_on = { text = "Record System Audio", max_px = 180, size = 14 }
 
 [main.device.picture]
 label = { text = "Picture", max_px = 180, size = 14, context = "The camera row label when a still picture is used instead of a camera." }
@@ -1702,7 +1700,6 @@ locked_body = "Click to unlock it, so it can be moved, resized or drawn again."
 choose_source = "Choose a microphone or turn on system audio"
 description = "Record your microphone and your computer's sound, without the screen or camera"
 meter_hint = "Say something to check your level"
-system_audio = "System audio"
 system_audio_only = "Recording system audio only"
 
 [overlay.camera_only]
@@ -3792,7 +3789,7 @@ open_sentence = "Open your notes."
 
 [meeting.tray]
 new_note = "New note"
-start = "Start notes"
+start = "Start note"
 stop = { text = "Stop recording · {time}", context = "{time} is the elapsed time, such as 12:04." }
 open_notes = "Open Notes"
 next = { text = "{time} {title}", context = "Menu row for the next event. {time} is a time of day, {title} the event title." }
@@ -4147,9 +4144,9 @@ record_detail = "Cap listens and writes the summary"
 blank_detail = "A blank page, nothing recorded"
 more = "More ways to start"
 recording = { text = "Recording {elapsed}", context = "The start button while a meeting records: {elapsed} is how long it has been recording, like 2:47. A click opens that meeting." }
-replace_label = "Start new notes"
+replace_label = "Start a new note"
 replace_detail = "Stops the meeting being recorded first"
-replace_confirm = { text = "Stop this meeting and start new notes", context = "Shown after one click on Start new notes while a meeting records; a second click stops that meeting and starts new notes." }
+replace_confirm = { text = "Stop this meeting and start a new note", context = "Shown after one click on Start a new note while a meeting records; a second click stops that meeting and starts a new note." }
 
 [documents.sidebar]
 recent = "Recent"
@@ -4463,11 +4460,11 @@ no_calendar = "Connect a calendar to see your meetings here."
 meeting_mode_off = "Turn on meeting detection to see what's coming up."
 calendar_settings = "Calendar settings"
 empty_title = "Your notes will appear here"
-empty_body = "Press Start notes when a meeting begins. Cap listens and writes it up when you stop."
+empty_body = "Press Start note when a meeting begins. Cap listens and writes it up when you stop."
 just_you = "Just you"
 people = { one = "{count} person", other = "{count} people", context = "Notes list, a meeting note with no call app and no names: how many people the transcript heard (two or more)." }
 note = "Note"
-start_notes = { text = "Start notes", context = "Primary button on the notes home: starts recording a new meeting note right away." }
+start_notes = { text = "Start note", context = "Primary button on the notes home: starts recording a new meeting note right away." }
 
 [documents.panel]
 hide = "Hide transcript"
@@ -4552,9 +4549,6 @@ welcome_title = "You're on Cap Pro"
 [meeting.row]
 recording = { text = "Recording · {title} · {time}", context = "Main window row while a meeting is recorded. {title} is the note title, {time} the elapsed time such as 12:04." }
 untitled = "Meeting"
-starts_in = { text = "{title} · in {minutes} min", context = "Main window row for a meeting about to start. {minutes} is a whole number." }
-now = { text = "{title} · now", context = "Main window row for a meeting or call happening now." }
-record = "Record"
 stop = "Stop"
 
 [settings.dictionary]
@@ -4955,6 +4949,8 @@ moved_to_recycle_bin = "Moved to the Recycle Bin"
 trash_failed = "Couldn't move it to the Trash"
 no_recycle_bin = "This drive has no Recycle Bin, so nothing was deleted."
 undo = "Undo"
+link_earlier = "Link shows an earlier version"
+update_link = "Update link"
 
 [screenshot_card.menu]
 close = "Close"
@@ -5126,6 +5122,7 @@ failed = "No text found there"
 initializing = "Getting text recognition ready. This happens after an install or macOS update."
 keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
 paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
+reading = { text = "Reading text…", context = "Shown next to the area while Copy Text from Screen is still reading it." }
 undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }
 unreadable = { text = "Couldn't read that area", context = "Copy Text from Screen could not capture or read the area, as opposed to finding no text in it." }
 
@@ -5576,3 +5573,8 @@ upgrade = { text = "Upgrade", context = "Dialog button that opens the plans page
 [screenshot_output.notch_crop]
 label = "Leave out the notch strip"
 description = "Display screenshots of an app in full screen skip the black strip beside the camera notch."
+
+[recording_options]
+settings = { text = "Recording settings", context = "Tooltip and accessible name of the gear button beside the system audio switch; opens a small list of recording settings." }
+system_audio = "System audio"
+more = { text = "More settings", context = "Last row of the recording settings popover beside the system audio switch; opens Settings at the Recording section." }

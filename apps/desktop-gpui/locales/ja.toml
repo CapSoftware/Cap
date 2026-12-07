@@ -1049,8 +1049,6 @@ no_matching_cameras = "一致するカメラはありません"
 no_matching_microphones = "一致するマイクはありません"
 no_microphone = "マイクなし"
 no_microphones = "マイクが見つかりません"
-system_audio_off = "システム音声なし"
-system_audio_on = "システム音声を録音"
 
 [main.device.picture]
 label = "画像"
@@ -1700,7 +1698,6 @@ locked_body = "クリックしてロックを解除すると、移動、サイ�
 choose_source = "マイクを選択するか、システム音声をオンにしてください"
 description = "画面やカメラは使わず、マイクとコンピュータの音を録音します"
 meter_hint = "何か話してレベルを確認してください"
-system_audio = "システム音声"
 system_audio_only = "システム音声のみを録音します"
 
 [overlay.camera_only]
@@ -4550,9 +4547,6 @@ welcome_title = "Cap Proへようこそ"
 [meeting.row]
 recording = "録音中・{title}・{time}"
 untitled = "会議"
-starts_in = "{title}・{minutes}分後"
-now = "{title}・開催中"
-record = "録音"
 stop = "停止"
 
 [settings.dictionary]
@@ -4953,6 +4947,8 @@ moved_to_recycle_bin = "ごみ箱に移動しました"
 trash_failed = "ゴミ箱に入れられませんでした"
 no_recycle_bin = "このドライブにはごみ箱がないため、何も削除していません。"
 undo = "取り消す"
+link_earlier = "リンクは以前のバージョンです"
+update_link = "リンクを更新"
 
 [screenshot_card.menu]
 close = "閉じる"
@@ -5124,6 +5120,7 @@ failed = "そこにテキストは見つかりませんでした"
 initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"
 keep_lines = "改行を保持"
 paragraphs = "段落"
+reading = "テキストを読み取っています…"
 undo = "取り消す"
 unreadable = "その範囲を読み取れませんでした"
 
@@ -5574,3 +5571,8 @@ upgrade = "アップグレード"
 [screenshot_output.notch_crop]
 label = "ノッチ横の帯を除く"
 description = "フルスクリーン表示のアプリをディスプレイごと撮るとき、カメラのノッチ横の黒い帯を除きます。"
+
+[recording_options]
+settings = "録画の設定"
+system_audio = "システム音声"
+more = "その他の設定"

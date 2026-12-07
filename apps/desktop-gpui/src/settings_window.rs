@@ -909,6 +909,10 @@ pub struct SettingsWindow {
     /// Shortcuts' Screenshots group, which Set up in the main window opens at.
     pub(crate) screenshot_shortcuts_anchor: ScrollAnchor,
     pub(crate) screenshot_shortcuts_scroll_request: bool,
+    /// General's Recording section, which the recording settings popover's
+    /// More settings opens at.
+    recording_anchor: ScrollAnchor,
+    recording_scroll_request: bool,
     has_cap_pro: bool,
     pub(crate) open_at_login: bool,
     pub(crate) plan_refresh_pending: bool,
@@ -1106,6 +1110,8 @@ impl SettingsWindow {
             studio_quality_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             screenshot_shortcuts_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             screenshot_shortcuts_scroll_request: false,
+            recording_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            recording_scroll_request: false,
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
@@ -1179,10 +1185,12 @@ impl SettingsWindow {
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.screenshot_shortcuts_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.recording_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
         self.screenshot_shortcuts_scroll_request = false;
+        self.recording_scroll_request = false;
         self.instant_quality_notice = None;
         self.studio_quality_save_failed = false;
         #[cfg(not(target_os = "linux"))]
@@ -1199,6 +1207,15 @@ impl SettingsWindow {
         // window position).
         self.settings = GeneralSettings::load();
         self.page_shown(window, cx);
+        cx.notify();
+    }
+
+    /// General, scrolled to its Recording section.
+    pub fn show_recording_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General {
+            self.set_page(Page::General, window, cx);
+        }
+        self.recording_scroll_request = true;
         cx.notify();
     }
 
@@ -2070,6 +2087,10 @@ impl Render for SettingsWindow {
             && std::mem::take(&mut self.screenshot_shortcuts_scroll_request)
         {
             self.screenshot_shortcuts_anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
+        if self.page == Page::General && std::mem::take(&mut self.recording_scroll_request) {
+            self.recording_anchor.scroll_to(window, cx);
             window.request_animation_frame();
         }
         if self.page == Page::Screenshots
@@ -3650,7 +3671,11 @@ impl SettingsWindow {
         sections.push(self.render_language(cx).into_any_element());
         sections.push(self.render_app_section(cx).into_any_element());
         sections.extend([
-            self.render_recording(cx).into_any_element(),
+            div()
+                .id("settings-recording-section")
+                .anchor_scroll(Some(self.recording_anchor.clone()))
+                .child(self.render_recording(cx))
+                .into_any_element(),
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
             self.render_excluded_windows(cx).into_any_element(),

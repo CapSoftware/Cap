@@ -721,6 +721,19 @@ struct HistoryWindows {
 
 impl Global for HistoryWindows {}
 
+/// `bundle`'s saved link shows its current edit now: an open Recent drops its
+/// mark.
+pub(crate) fn link_caught_up(bundle: &Path, cx: &mut App) {
+    if let Some(band) = band_window(cx) {
+        let _ = band.update(cx, |view, _, cx| {
+            view.caught_up.insert(bundle.to_path_buf());
+            if view.earlier_links.remove(bundle) {
+                cx.notify();
+            }
+        });
+    }
+}
+
 fn band_window(cx: &App) -> Option<WindowHandle<HistoryView>> {
     cx.try_global::<HistoryWindows>()
         .and_then(|windows| windows.band)
@@ -1425,6 +1438,10 @@ pub struct HistoryView {
     /// Before removed items are hidden, so the hidden list can be pruned.
     in_window: Vec<HistoryItem>,
     items: Vec<HistoryItem>,
+    earlier_links: std::collections::HashSet<PathBuf>,
+    /// Links that caught up while the marks were being worked out: the pass
+    /// must not mark them again.
+    caught_up: std::collections::HashSet<PathBuf>,
     loaded: bool,
     filter: Filter,
     selected: usize,
@@ -1498,6 +1515,8 @@ impl HistoryView {
             display,
             prefs: Prefs::load(),
             in_window: Vec::new(),
+            earlier_links: Default::default(),
+            caught_up: Default::default(),
             items: Vec::new(),
             loaded: false,
             filter: Filter::All,
@@ -1537,6 +1556,7 @@ impl HistoryView {
         self.scan += 1;
         let generation = self.scan;
         let prefs = self.prefs.clone();
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let now = now_millis();
             let items = cx
@@ -1548,6 +1568,12 @@ impl HistoryView {
                     scan(&prefs, now, limit)
                 })
                 .await;
+            // The marks hash edits, so they come in after the band shows.
+            let shared: Vec<PathBuf> = items
+                .iter()
+                .filter(|item| item.kind == Kind::Screenshot)
+                .map(|item| item.bundle.clone())
+                .collect();
             this.update(cx, |view, cx| {
                 if view.scan != generation {
                     return;
@@ -1555,8 +1581,37 @@ impl HistoryView {
                 view.loaded = true;
                 view.now = now;
                 view.in_window = items;
+                view.caught_up.clear();
                 view.apply_prefs(cx);
                 view.prepare_drag(cx);
+                tracing::info!(
+                    count = view.in_window.len(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "capture history items loaded"
+                );
+            })
+            .ok();
+            let earlier = cx
+                .background_executor()
+                .spawn(async move {
+                    shared
+                        .into_iter()
+                        .filter(|bundle| crate::screenshot_card::link_shows_earlier(bundle))
+                        .collect::<std::collections::HashSet<PathBuf>>()
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.scan == generation {
+                    let mut earlier = earlier;
+                    earlier.retain(|bundle| !view.caught_up.contains(bundle));
+                    tracing::info!(
+                        count = earlier.len(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "capture history earlier links marked"
+                    );
+                    view.earlier_links = earlier;
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -2709,6 +2764,39 @@ impl HistoryView {
                                 inset: false,
                             }])
                             .child(body)
+                            .when(self.earlier_links.contains(&item.bundle), |card| {
+                                let theme = if self.dark {
+                                    crate::theme::Theme::dark()
+                                } else {
+                                    crate::theme::Theme::light()
+                                };
+                                card.child(
+                                    div()
+                                        .id(SharedString::from(format!("history-earlier-{slot}")))
+                                        .absolute()
+                                        .right(px(6.))
+                                        .top(px(6.))
+                                        .size(px(22.))
+                                        .rounded_full()
+                                        .bg(rgba(0x000000a6))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .path("icons/refresh-cw.svg")
+                                                .size(px(12.))
+                                                .text_color(rgba(0xffffffff)),
+                                        )
+                                        .tooltip(move |_, cx| {
+                                            crate::ui::Tooltip::new(
+                                                &theme,
+                                                tr::screenshot_card::link_earlier(),
+                                            )
+                                            .view(cx)
+                                        }),
+                                )
+                            })
                             .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
                             .when(item.kind != Kind::Screenshot, |card| {
                                 // A recording shows its length once read.

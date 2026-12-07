@@ -30,6 +30,14 @@ use crate::screenshot_editor::ScreenshotEditorWindow;
 use crate::ui;
 use model::{Affine, CanvasEdit};
 
+pub(crate) fn chrome_bg(theme: &crate::theme::Theme) -> gpui::Hsla {
+    theme.editor.window.into()
+}
+
+pub(crate) fn chrome_line(theme: &crate::theme::Theme) -> gpui::Hsla {
+    theme.editor.line.into()
+}
+
 pub(crate) fn canvas_color(theme: &crate::theme::Theme) -> gpui::Rgba {
     if theme.is_dark() {
         gpui::rgb(0x121316)
@@ -347,7 +355,7 @@ pub(crate) fn pill(theme: &crate::theme::Theme, child: impl gpui::IntoElement) -
     div()
         .flex_shrink_0()
         .rounded(px(7.))
-        .bg(theme.gray_3)
+        .bg(gpui::Hsla::from(theme.editor.ctl_hover))
         .child(child)
         .into_any_element()
 }
