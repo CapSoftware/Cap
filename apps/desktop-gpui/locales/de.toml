@@ -3321,7 +3321,7 @@ save_failed = "{path} konnte nicht gespeichert werden. Lassen Sie den Editor ge�
 undo = "Rückgängig"
 
 [editor.window.add_track]
-button = "Spur hinzufügen"
+button = "Neue Spur"
 hide_3d = "Die 3D-Spur ausblenden."
 hint = "Wählen Sie eine Spur, die Sie Ihrer Zeitleiste hinzufügen möchten."
 

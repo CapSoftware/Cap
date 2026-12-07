@@ -3321,7 +3321,7 @@ save_failed = "{path}を保存できませんでした。エディタを開い�
 undo = "取り消す"
 
 [editor.window.add_track]
-button = "トラックを追加"
+button = "トラック追加"
 hide_3d = "3Dトラックを非表示にします。"
 hint = "タイムラインに追加するトラックを選んでください。"
 

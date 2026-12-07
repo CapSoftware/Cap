@@ -3321,7 +3321,7 @@ save_failed = "Impossible d'enregistrer {path}. Gardez l'éditeur ouvert et rée
 undo = "Annuler"
 
 [editor.window.add_track]
-button = "Ajouter une piste"
+button = "Ajouter"
 hide_3d = "Masquer la piste 3D."
 hint = "Choisissez une piste à ajouter à votre timeline."
 
