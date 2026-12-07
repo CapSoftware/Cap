@@ -1396,6 +1396,7 @@ pub enum MaskKind {
 #[serde(rename_all = "camelCase")]
 pub struct MaskEffectContract {
     pub blur_encoding_offset: f64,
+    pub solid_encoding_offset: f64,
     pub default_amount: f64,
     pub min_amount: f64,
     pub max_amount: f64,

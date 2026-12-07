@@ -77,6 +77,7 @@ const LIST_FIELDS = [
 	"id",
 	"name",
 	"state",
+	"test",
 ];
 
 beforeEach(() => {
@@ -103,6 +104,7 @@ describe("console video list", () => {
 			"processing",
 			"status",
 			"takenDown",
+			"test",
 			"width",
 		]);
 		expect(query(selection?.legacy).sql).toMatch(
