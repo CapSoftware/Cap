@@ -3475,6 +3475,9 @@ impl Stack {
         };
         let visible = self.card(id).is_some_and(|card| card.visible);
         let state = if failed {
+            // A check made while it ran was set aside: the link is still the
+            // earlier one, so look again.
+            self.recheck_link(id, cx);
             CardState::Failed(
                 Job::Upload,
                 tr::screenshot_card::link_update_failed().to_string(),
@@ -3497,6 +3500,33 @@ impl Stack {
         card.link_epoch += 1;
         let bundle = card.bundle.clone();
         cx.defer(move |cx| crate::capture_history::link_caught_up(&bundle, cx));
+    }
+
+    fn recheck_link(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(card) = self.card(id) else {
+            return;
+        };
+        let (bundle, epoch) = (card.bundle.clone(), card.link_epoch);
+        cx.spawn(async move |this, cx| {
+            let earlier = cx
+                .background_executor()
+                .spawn(async move { link_shows_earlier(&bundle) })
+                .await;
+            this.update(cx, |stack, cx| {
+                if stack.updating_link.contains(&id) {
+                    return;
+                }
+                if let Some(card) = stack
+                    .card_mut(id)
+                    .filter(|card| card.link_epoch == epoch)
+                {
+                    card.link_earlier = earlier;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn begin(&mut self, id: u64, job: Job, cx: &mut Context<Self>) -> bool {
