@@ -4797,6 +4797,7 @@ set_up = "设置"
 title = "使用 Cap 截图吗？"
 
 [url_api.notice]
+first_images = "Cap 打开了前 {number} 张图片"
 image = "另一个应用在 Cap 中打开了图片"
 open_failed = "无法打开该图片：{error}"
 opening = "另一个应用请求 Cap 打开“{name}”"
@@ -5461,6 +5462,10 @@ white = "白色"
 add_screenshot = "添加图片"
 background = "添加背景 (B)"
 crop_resize = "裁剪和调整大小 (K)"
+
+[screenshot_canvas.redraw]
+failed = "Cap 无法重新绘制这张截图的遮盖，因此没有复制、保存或分享任何内容。请在编辑器中打开它并重新添加遮盖。"
+failed_title = "无法准备截图"
 
 [screenshot_canvas.save]
 done_tooltip = "完成 (Ctrl+S)"

@@ -197,6 +197,16 @@ impl Card {
     fn content(&self) -> &Path {
         self.edited.as_deref().unwrap_or(&self.png)
     }
+
+    /// [`Card::content`] for handing to another app or window, or `None`
+    /// while an edit drawn before redactions followed the text is drawn again.
+    fn ready_content(&self) -> Option<&Path> {
+        if crate::screenshot_canvas::stale_edit::is_stale(&self.bundle) {
+            crate::screenshot_canvas::stale_edit::request(&self.bundle);
+            return None;
+        }
+        Some(self.content())
+    }
 }
 
 /// A control's tooltip with its shortcut in brackets: "Copy (⌘C)", or
@@ -761,6 +771,9 @@ async fn upload_with_options(
 ) -> Result<crate::recordings_overlay::ScreenshotUpload, String> {
     use crate::recordings_overlay::ScreenshotUpload;
     use crate::upload::ScreenshotShareOutcome;
+    if let Some(bundle) = png.parent() {
+        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await?;
+    }
     let bytes = cx
         .background_executor()
         .spawn(async move { std::fs::read(&png) })
@@ -868,8 +881,45 @@ trait ShareOps {
 
 struct AppShare(gpui::AsyncApp, Option<LinkOptions>);
 
+/// Get link for a capture from outside the card stack, by the card's rule:
+/// its saved link only when that link shows the current edit, else the edit
+/// uploaded into the same record. An older edit is drawn again first.
+pub(crate) async fn share_capture(
+    bundle: PathBuf,
+    shown: PathBuf,
+    cx: &mut gpui::AsyncApp,
+) -> Result<crate::recordings_overlay::ShareOutcome, String> {
+    use crate::recordings_overlay::ShareOutcome;
+    take_open_edits(&bundle, cx).await?;
+    let slot = upload_slot(&bundle);
+    match share_turn(&slot, &bundle, &shown, &AppShare(cx.clone(), None)).await? {
+        Shared::Link(link) => Ok(ShareOutcome::Link(link)),
+        Shared::Superseded => Ok(ShareOutcome::Superseded),
+        Shared::SignIn => Ok(ShareOutcome::SignIn),
+        Shared::Upgrade => Ok(ShareOutcome::Upgrade),
+        Shared::Gone | Shared::NoLink => {
+            Err("The screenshot's record no longer exists.".to_string())
+        }
+    }
+}
+
 impl ShareOps for AppShare {
     async fn source(&self, bundle: &Path, shown: &Path) -> ShareSource {
+        let mut cx = self.0.clone();
+        if crate::screenshot_canvas::stale_edit::ensure(bundle, &mut cx)
+            .await
+            .is_err()
+        {
+            // No saved link and no record to update: the upload, which
+            // refuses a stale edit, is the only way on.
+            return ShareSource {
+                image: crate::screenshot_canvas::output::edited_path(bundle),
+                link: None,
+                video_id: None,
+                saved_id: None,
+                content_hash: None,
+            };
+        }
         let (bundle, shown) = (bundle.to_path_buf(), shown.to_path_buf());
         self.0
             .background_executor()
@@ -2984,12 +3034,24 @@ impl Stack {
         let bundle = card.bundle.clone();
         // Sized to the card as it is now; a bigger card size makes new ones.
         let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
-        let task = cx.background_executor().spawn(async move {
-            let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
-            write_thumbnails(&png, &dir, &drag_name, width)
-        });
         cx.spawn(async move |this, cx| {
-            let made = task.await;
+            // An edit drawn before redactions followed the text is drawn
+            // again before the thumbnails and the drag copy are made from it.
+            if crate::screenshot_canvas::stale_edit::ensure(&bundle, cx)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let refreshed = png.clone();
+            let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
+            let made = cx
+                .background_executor()
+                .spawn(async move {
+                    let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
+                    write_thumbnails(&png, &dir, &drag_name, width)
+                })
+                .await;
             this.update(cx, |stack, cx| {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
@@ -3832,6 +3894,9 @@ impl Stack {
     }
 
     pub fn toggle_preview(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.wait_on_stack(id, cx, move |stack, cx| stack.toggle_preview(id, cx)) {
+            return;
+        }
         let was_open = self.preview.map(|(open, _)| open).or(self.preview_opening);
         self.close_preview(cx);
         if was_open == Some(id) {
@@ -3843,7 +3908,11 @@ impl Stack {
         let Some(card) = self.card_rect(id, placed.bounds) else {
             return;
         };
-        let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) else {
+        let Some(png) = self
+            .card(id)
+            .and_then(|card| card.ready_content())
+            .map(Path::to_path_buf)
+        else {
             return;
         };
         let side = self.prefs.side;
@@ -4121,16 +4190,56 @@ impl Stack {
     /// the capture itself.
     pub fn hand_off(&self, id: u64) -> Option<PathBuf> {
         let card = self.card(id)?;
+        let content = card.ready_content()?;
         Some(
             self.saved_file(id)
                 .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
-                .unwrap_or_else(|| card.content().to_path_buf()),
+                .unwrap_or_else(|| content.to_path_buf()),
         )
+    }
+
+    /// Whether the card's capture waits for its older edit to be drawn
+    /// again; if so, `retry` runs once it is (or the person is told why not),
+    /// outside any update.
+    pub(crate) fn wait_for_edit(
+        &self,
+        id: u64,
+        cx: &mut App,
+        retry: impl FnOnce(&mut App) + 'static,
+    ) -> bool {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return false;
+        };
+        if !crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+            return false;
+        }
+        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, retry);
+        true
+    }
+
+    /// [`Self::wait_for_edit`] with `retry` run on the stack.
+    fn wait_on_stack(
+        &self,
+        id: u64,
+        cx: &mut Context<Self>,
+        retry: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let stack = cx.weak_entity();
+        self.wait_for_edit(id, cx, move |cx| {
+            stack.update(cx, retry).ok();
+        })
     }
 
     /// Pins the capture above other windows; the card stays.
     pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(png) = self.card(id).map(|card| card.content().to_path_buf()) {
+        if self.wait_on_stack(id, cx, move |stack, cx| stack.pin(id, cx)) {
+            return;
+        }
+        if let Some(png) = self
+            .card(id)
+            .and_then(|card| card.ready_content())
+            .map(Path::to_path_buf)
+        {
             crate::pinned_screenshots::pin_screenshot(png, cx);
         }
     }
@@ -4250,11 +4359,15 @@ impl Stack {
             }
         }
         let card = &*card;
+        let Some(content) = card.ready_content().map(Path::to_path_buf) else {
+            crate::screenshot_canvas::stale_edit::asked(&card.bundle);
+            return None;
+        };
         let file = card
             .drag_file
             .clone()
             .filter(|file| file.exists())
-            .unwrap_or_else(|| card.content().to_path_buf());
+            .unwrap_or(content);
         let image = card.sharp.clone().unwrap_or_else(|| card.content().to_path_buf());
         let aspect = f64::from(card.aspect.unwrap_or(1. / settings::CARD_ASPECT).max(0.1));
         Some((file, image, (DRAG_WIDTH, (DRAG_WIDTH / aspect).round())))
@@ -4843,6 +4956,9 @@ mod editor_done_tests {
     #[gpui::test]
     fn done_in_the_editor_keeps_the_card_open_on_the_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
         let original = dir.path().join("original.png");
         let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
         image::RgbaImage::new(4, 4).save(&original).unwrap();
@@ -4878,6 +4994,9 @@ mod editor_done_tests {
     #[gpui::test]
     fn a_card_brought_back_after_an_edit_stands_for_the_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
         let original = dir.path().join("original.png");
         let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
         image::RgbaImage::new(4, 4).save(&original).unwrap();
@@ -5109,6 +5228,9 @@ mod share_turn_tests {
     fn capture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().to_path_buf();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
         let original = bundle.join("original.png");
         image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
             .save(&original)

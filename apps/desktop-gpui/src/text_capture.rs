@@ -853,3 +853,8 @@ pub fn show_image_open_failed(reason: String, cx: &mut App) {
 pub fn show_link_opening(name: String, cx: &mut App) {
     toast::show(toast::Kind::LinkOpening(name), None, cx);
 }
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn show_services_limit(opened: usize, cx: &mut App) {
+    toast::show(toast::Kind::ServicesLimit(opened), None, cx);
+}

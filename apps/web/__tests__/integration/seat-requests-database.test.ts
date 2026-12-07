@@ -247,7 +247,7 @@ const seat = async (
 const waitForLockWait = async () => {
 	for (let attempt = 0; attempt < 2000; attempt++) {
 		const [rows] = (await pool().query(
-			"SELECT COUNT(*) AS waiting FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'",
+			"SELECT COUNT(*) AS waiting FROM performance_schema.data_lock_waits",
 		)) as unknown as [{ waiting: number }[]];
 		if (Number(rows[0]?.waiting) > 0) return;
 	}

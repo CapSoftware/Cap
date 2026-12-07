@@ -272,8 +272,12 @@ fn begin_in(target: ScreenCaptureTarget, phase: Phase, cx: &mut App) {
             #[cfg(target_os = "windows")]
             hide_pickers_from_frames(cx);
             open(region, target, phase, first, cx);
-            if cx.has_global::<SessionWindows>() {
+            if let Some(session) = cx
+                .try_global::<SessionWindows>()
+                .map(|windows| windows.session.clone())
+            {
                 hold_desktop_icons(cx);
+                session.update(cx, |session, _| session.holds_bar = true);
                 crate::controls_window::hold_for_scrolling(true, cx);
             }
             if !cx.has_global::<SessionWindows>() {
@@ -1706,6 +1710,9 @@ pub struct ScrollSession {
     panels_in_region: bool,
     counter_below: bool,
     finish_on_return: Option<Task<()>>,
+    /// This session holds the recording bar off screen
+    /// (`controls_window::hold_for_scrolling`) and lets go of it once.
+    holds_bar: bool,
     _tick: Task<()>,
 }
 
@@ -1914,6 +1921,7 @@ fn open(
             panels_in_region: panels_excluded,
             counter_below,
             finish_on_return: None,
+            holds_bar: false,
             _tick: tick,
         }
     });
@@ -2459,7 +2467,9 @@ fn cancel(cx: &mut App) {
     };
     FROM_LINK.store(false, Ordering::Release);
     release_desktop_icons(cx);
-    crate::controls_window::hold_for_scrolling(false, cx);
+    if session.update(cx, |session, _| std::mem::take(&mut session.holds_bar)) {
+        crate::controls_window::hold_for_scrolling(false, cx);
+    }
     session.update(cx, |session, _| {
         session.shared.stop.store(true, Ordering::Release);
         session.worker.take();
@@ -2491,6 +2501,7 @@ fn done(cx: &mut App) {
         return;
     };
     let target = session.read(cx).target.clone();
+    let holds_bar = session.update(cx, |session, _| std::mem::take(&mut session.holds_bar));
     let task = cx.background_executor().spawn(async move {
         let stitcher = worker.join().ok()?;
         let stitched = stitcher.finish()?;
@@ -2510,7 +2521,9 @@ fn done(cx: &mut App) {
         let image = task.await;
         cx.update(|cx| {
             release_desktop_icons(cx);
-            crate::controls_window::hold_for_scrolling(false, cx);
+            if holds_bar {
+                crate::controls_window::hold_for_scrolling(false, cx);
+            }
         });
         cx.update(|cx| match image {
             Some(image) => crate::screenshot::save_captured(

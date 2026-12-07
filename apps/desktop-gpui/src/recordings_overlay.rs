@@ -1023,8 +1023,11 @@ impl Overlay {
         let bundle = entry.bundle();
         let duration = entry.details.and_then(|details| details.duration_secs);
 
-        let existing = RecordingMeta::load_for_project(&bundle)
-            .ok()
+        // A screenshot's saved link is handed out only by the card's rule
+        // (when it shows the current edit), in the share below.
+        let existing = (kind != MediaKind::Screenshot)
+            .then(|| RecordingMeta::load_for_project(&bundle).ok())
+            .flatten()
             .and_then(|meta| meta.sharing)
             .map(|sharing| sharing.link);
         if let Some(link) = existing {
@@ -1038,7 +1041,9 @@ impl Overlay {
         }
 
         let auth = crate::store::auth_snapshot();
-        if !auth.signed_in() {
+        // A screenshot's saved link needs no sign-in or plan: the share below
+        // asks for those only when it has to upload.
+        if kind == MediaKind::Recording && !auth.signed_in() {
             if self.entry(id).is_some_and(|entry| !entry.state.is_busy()) {
                 self.set_state(
                     id,
@@ -1058,7 +1063,7 @@ impl Overlay {
             MediaKind::Recording => {
                 !auth.is_upgraded() && duration.is_some_and(|secs| secs >= FREE_SHARE_LIMIT_SECS)
             }
-            MediaKind::Screenshot => !auth.is_upgraded(),
+            MediaKind::Screenshot => false,
         };
         if needs_upgrade {
             if self.entry(id).is_some_and(|entry| !entry.state.is_busy()) {
@@ -1103,7 +1108,9 @@ impl Overlay {
                 MediaKind::Recording => {
                     share_recording(&this, id, path, organization_id, &cancel, cx).await
                 }
-                MediaKind::Screenshot => share_screenshot(path, bundle, None, None, cx).await,
+                MediaKind::Screenshot => {
+                    crate::screenshot_card::share_capture(bundle, path, cx).await
+                }
             };
             let result = match result {
                 Ok(ShareOutcome::Link(link)) => {
@@ -1112,6 +1119,7 @@ impl Overlay {
                     });
                     Ok(())
                 }
+                Ok(ShareOutcome::Superseded) => Ok(()),
                 Ok(ShareOutcome::SignIn) => {
                     cx.update(|cx| {
                         crate::sign_in::SignIn::global(cx).update(cx, |sign_in, cx| {
@@ -1137,6 +1145,8 @@ impl Overlay {
 
 pub(crate) enum ShareOutcome {
     Link(String),
+    /// A newer Get link for the same capture took over and hands out the link.
+    Superseded,
     SignIn,
     Upgrade,
 }
@@ -1388,29 +1398,6 @@ async fn share_recording(
     }
 }
 
-/// The screenshot file itself, the Tauri overlay's `upload_screenshot`. With
-/// `video_id` it goes into that saved record, whose link stays the same.
-/// `content_hash` (the edit's fingerprint, if any) is saved with the link, so
-/// a later share knows whether the link shows the current edit.
-pub(crate) async fn share_screenshot(
-    png: PathBuf,
-    bundle: PathBuf,
-    video_id: Option<String>,
-    content_hash: Option<String>,
-    cx: &mut AsyncApp,
-) -> Result<ShareOutcome, String> {
-    let upload = upload_screenshot_file(png, video_id, false, cx).await?;
-    Ok(match upload {
-        ScreenshotUpload::Uploaded { id, link } => {
-            save_share_link(&bundle, id, link.clone(), content_hash);
-            ShareOutcome::Link(link)
-        }
-        ScreenshotUpload::SignIn => ShareOutcome::SignIn,
-        ScreenshotUpload::Upgrade => ShareOutcome::Upgrade,
-        ScreenshotUpload::Gone => return Err("The screenshot's record no longer exists.".into()),
-    })
-}
-
 /// A screenshot file's upload, before its link is saved on the bundle.
 pub(crate) enum ScreenshotUpload {
     Uploaded {
@@ -1432,6 +1419,9 @@ pub(crate) async fn upload_screenshot_file(
     update: bool,
     cx: &mut AsyncApp,
 ) -> Result<ScreenshotUpload, String> {
+    if let Some(bundle) = png.parent() {
+        crate::screenshot_canvas::stale_edit::ensure(bundle, cx).await?;
+    }
     let bytes = cx
         .background_executor()
         .spawn(async move { std::fs::read(&png) })

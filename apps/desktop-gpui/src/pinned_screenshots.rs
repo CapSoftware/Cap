@@ -589,6 +589,26 @@ pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut 
     }
     let png = image_path(&path);
     cx.spawn(async move |cx| {
+        // A capture pins as last edited, so a redaction stays on the pin; an
+        // older edit is drawn again first.
+        let png = match owning_bundle(&png) {
+            Some(bundle) => {
+                // On failure the person is told why there is no pin.
+                if crate::screenshot_canvas::stale_edit::ensure(&bundle, cx)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                match png.file_name() {
+                    Some(name) if name == "original.png" => {
+                        crate::screenshot_canvas::output::edited_image(&bundle).unwrap_or(png)
+                    }
+                    _ => png,
+                }
+            }
+            None => png,
+        };
         let probe = png.clone();
         let dimensions = cx
             .background_executor()

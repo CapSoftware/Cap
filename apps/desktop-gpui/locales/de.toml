@@ -4797,6 +4797,7 @@ set_up = "Einrichten"
 title = "Cap für Bildschirmfotos verwenden?"
 
 [url_api.notice]
+first_images = "Cap hat die ersten {number} Bilder geöffnet"
 image = "Eine andere App hat ein Bild in Cap geöffnet"
 open_failed = "Bild konnte nicht geöffnet werden: {error}"
 opening = "Eine andere App möchte, dass Cap „{name}“ öffnet"
@@ -5461,6 +5462,10 @@ white = "Weiß"
 add_screenshot = "Bild hinzufügen"
 background = "Hintergrund hinzufügen (B)"
 crop_resize = "Zuschneiden & Größe ändern (K)"
+
+[screenshot_canvas.redraw]
+failed = "Cap konnte die Schwärzungen dieses Bildschirmfotos nicht neu zeichnen, daher wurde nichts kopiert, gesichert oder geteilt. Öffnen Sie es im Editor, um sie neu anzulegen."
+failed_title = "Bildschirmfoto konnte nicht vorbereitet werden"
 
 [screenshot_canvas.save]
 done_tooltip = "Fertig (Strg+S)"

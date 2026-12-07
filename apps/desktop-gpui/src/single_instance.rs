@@ -770,9 +770,13 @@ fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlA
             "Invalid forwarded Cap action URL",
         )
     };
-    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES
-        || !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://"))
-    {
+    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES {
+        return Err(invalid());
+    }
+    if let Some(path) = crate::deeplink::image_file_url(raw) {
+        return Ok(crate::deeplink::UrlAction::OpenImage(path));
+    }
+    if !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://")) {
         return Err(invalid());
     }
     let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
@@ -1101,7 +1105,11 @@ fn closed_without_queueing(error: &std::io::Error) -> bool {
 
 #[cfg(target_os = "linux")]
 fn forward_linux_reopen(path: &Path, pid: u32) -> std::io::Result<()> {
-    let actions = linux_reopen_action_payload(std::env::args().skip(1))?;
+    let actions = linux_reopen_action_payload(
+        std::env::args()
+            .skip(1)
+            .map(crate::deeplink::launch_argument),
+    )?;
     let owner = linux_instance_identity(pid)?;
     let address = linux_reopen_address(path, owner)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -1549,6 +1557,7 @@ fn forward_windows_deep_links(path: &Path, pid: u32) -> bool {
 
     let urls = std::env::args()
         .skip(1)
+        .map(crate::deeplink::launch_argument)
         .filter(|argument| is_forwardable_deep_link(argument))
         .collect::<Vec<_>>();
     if urls.is_empty() {
@@ -1645,8 +1654,9 @@ fn parse_forwarding_endpoint(contents: &str) -> Option<ForwardingEndpoint> {
 fn is_forwardable_deep_link(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= MAX_FORWARDED_DEEP_LINK_BYTES
-        && reqwest::Url::parse(url)
+        && (reqwest::Url::parse(url)
             .is_ok_and(|parsed| matches!(parsed.scheme(), "cap-desktop" | "cap"))
+            || crate::deeplink::image_file_url(url).is_some())
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -2078,6 +2088,14 @@ mod tests {
         assert!(is_forwardable_deep_link("cap://action?value=test"));
         assert!(!is_forwardable_deep_link("https://cap.so"));
         assert!(!is_forwardable_deep_link("cap-desktop-evil://auth"));
+        let image = if cfg!(windows) {
+            "file:///C:/Shots/shot.png"
+        } else {
+            "file:///Shots/shot.png"
+        };
+        assert!(is_forwardable_deep_link(image));
+        assert!(!is_forwardable_deep_link("file:///Shots/notes.txt"));
+        assert!(!is_forwardable_deep_link("file://server/Shots/shot.png"));
         assert!(!is_forwardable_deep_link(&format!(
             "cap://action?value={}",
             "x".repeat(MAX_FORWARDED_DEEP_LINK_BYTES)
@@ -3225,6 +3243,25 @@ mod linux_reopen_tests {
             assert!(!error.to_string().contains("private-secret"));
             assert!(received.is_empty());
         }
+    }
+
+    #[test]
+    fn an_image_in_the_arguments_is_forwarded_as_a_file_open() {
+        let path = "/Shots/My Shot.png";
+        let argument = crate::deeplink::launch_argument(path.into());
+        assert_eq!(
+            parse_linux_reopen_action(&argument).unwrap(),
+            UrlAction::OpenImage(path.into())
+        );
+        assert!(!linux_reopen_action_payload([argument]).unwrap().is_empty());
+        assert!(
+            linux_reopen_action_payload(
+                ["/Shots/notes.txt".into(), "Shots/shot.png".into()]
+                    .map(crate::deeplink::launch_argument)
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]

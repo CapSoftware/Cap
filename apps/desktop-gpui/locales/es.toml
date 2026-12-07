@@ -4797,6 +4797,7 @@ set_up = "Configurar"
 title = "¿Usar Cap para capturas de pantalla?"
 
 [url_api.notice]
+first_images = "Cap abrió las primeras {number} imágenes"
 image = "Otra app abrió una imagen en Cap"
 open_failed = "No se pudo abrir la imagen: {error}"
 opening = "Otra app pidió a Cap que abra «{name}»"
@@ -5461,6 +5462,10 @@ white = "Blanco"
 add_screenshot = "Añadir imagen"
 background = "Añadir fondo (B)"
 crop_resize = "Recortar y redimensionar (K)"
+
+[screenshot_canvas.redraw]
+failed = "Cap no pudo volver a dibujar las censuras de esta captura, así que no se copió, guardó ni compartió nada. Ábrela en el editor para rehacerlas."
+failed_title = "No se pudo preparar la captura"
 
 [screenshot_canvas.save]
 done_tooltip = "Listo (Ctrl+S)"

@@ -4797,6 +4797,7 @@ set_up = "設定する"
 title = "スクリーンショットにCapを使いますか？"
 
 [url_api.notice]
+first_images = "Capは最初の{number}枚の画像を開きました"
 image = "別のアプリがCapで画像を開きました"
 open_failed = "画像を開けませんでした：{error}"
 opening = "別のアプリがCapに「{name}」を開くよう求めています"
@@ -5461,6 +5462,10 @@ white = "白"
 add_screenshot = "画像を追加"
 background = "背景を追加 (B)"
 crop_resize = "切り取りとサイズ変更 (K)"
+
+[screenshot_canvas.redraw]
+failed = "このスクリーンショットの墨消しを描き直せなかったため、コピー、保存、共有は行われていません。エディタで開いて墨消しをやり直してください。"
+failed_title = "スクリーンショットを準備できませんでした"
 
 [screenshot_canvas.save]
 done_tooltip = "完了 (Ctrl+S)"

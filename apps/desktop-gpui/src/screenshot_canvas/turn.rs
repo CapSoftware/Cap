@@ -76,17 +76,7 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
     let written = async {
         let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
         let target = bundle.clone();
-        tokio::task::spawn_blocking(move || {
-            let path = super::output::edited_path(&target);
-            let part = target.join(".edited.png.part");
-            let meta = super::output::file_meta(&target);
-            super::output::write_image(&image, super::output::SaveFormat::Png, &part, &meta)?;
-            std::fs::rename(&part, &path).map_err(|error| {
-                let _ = std::fs::remove_file(&part);
-                error.to_string()
-            })?;
-            Ok(path)
-        })
+        tokio::task::spawn_blocking(move || super::output::write_edit(&image, &target))
         .await
         .map_err(|error| error.to_string())?
     }

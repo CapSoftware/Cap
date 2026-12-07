@@ -15,6 +15,7 @@ import path from "node:path";
 import { test } from "node:test";
 import {
 	notifyStartupInDesktopEntries,
+	withImageOpen,
 	withKwinScreenshotAccess,
 	withStartupNotify,
 } from "./finalize-linux-appimage.mjs";
@@ -720,6 +721,26 @@ Type=Application
 	assert.equal(withKwinScreenshotAccess(allowed, "/usr/bin/Cap"), allowed);
 	// An AppImage keeps its own Exec; only the interface line is added.
 	assert.match(withKwinScreenshotAccess(shipped), /^Exec=Cap$/m);
+
+	const opens = withImageOpen(allowed);
+	assert.match(opens, /^Exec=\/usr\/bin\/Cap %U$/m);
+	assert.match(
+		opens,
+		/^MimeType=image\/png;image\/jpeg;image\/webp;image\/tiff;$/m,
+	);
+	assert.equal(withImageOpen(opens), opens);
+	const withLinks = withImageOpen(
+		`${shipped}MimeType=application/x-cap-project;x-scheme-handler/cap-desktop\n`,
+	);
+	assert.match(
+		withLinks,
+		/^MimeType=application\/x-cap-project;x-scheme-handler\/cap-desktop;image\/png;image\/jpeg;image\/webp;image\/tiff;$/m,
+	);
+	assert.equal(withLinks.match(/^MimeType=/gm).length, 1);
+	assert.match(
+		withImageOpen(shipped.replace("Exec=Cap\n", "Exec=Cap %u\n")),
+		/^Exec=Cap %u$/m,
+	);
 
 	const root = await mkdtemp(path.join(tmpdir(), "cap-desktop-entry-"));
 	t.after(() => rm(root, { recursive: true, force: true }));

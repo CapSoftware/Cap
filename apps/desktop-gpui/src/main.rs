@@ -89,6 +89,8 @@ mod live_draw;
 mod local_page;
 mod login_item;
 mod looks;
+#[cfg(target_os = "macos")]
+mod mac_services;
 mod main_window;
 mod media_access;
 mod meetings;
@@ -392,6 +394,7 @@ fn capture_startup(cx: &mut gpui::App) {
     desktop_icons::init(cx);
     screenshot_wiring::init(cx);
     screenshot_canvas::output::register_save_hook(screenshot_output::save_image, cx);
+    screenshot_canvas::stale_edit::init(cx);
     screenshot_canvas::output::register_pin_hook(pinned_screenshots::pin_screenshot, cx);
     // The editor's Done: an open card or pin of the capture shows the edit.
     crate::screenshot_canvas::output::register_card_hook(crate::screenshot_wiring::editor_done, cx);
