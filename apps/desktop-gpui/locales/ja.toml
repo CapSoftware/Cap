@@ -685,7 +685,7 @@ title = "サインインが必要です"
 [settings.changelog]
 fetch_failed = "変更履歴を取得できませんでした"
 loading = "変更履歴を読み込み中..."
-new = "NEW"
+new = "新着"
 version = "バージョン{version} - {date}"
 
 [settings.license]
@@ -5227,6 +5227,9 @@ keep_one_month = "1か月"
 other_title = "その他"
 reset_warnings = "「今後確認しない」にした質問をすべて再表示"
 reset_warnings_done = "完了"
+reset_warnings_button = "再表示"
+reset_warnings_description = "非表示にした質問をすべて再び表示します。"
+reset_warnings_label = "「今後確認しない」にした質問"
 
 [scrolling_capture]
 menu = "スクロールスクリーンショット"

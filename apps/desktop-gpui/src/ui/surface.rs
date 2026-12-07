@@ -187,6 +187,9 @@ impl RenderOnce for SettingRow {
     }
 }
 
+/// About 90 characters of 12px copy.
+const SECTION_DESCRIPTION_MAX_WIDTH: f32 = 560.;
+
 /// `<Section>`: a title (with an optional `Pro` pill), an optional description
 /// and an optional right-aligned slot, above the section's children.
 #[derive(IntoElement)]
@@ -287,7 +290,9 @@ impl RenderOnce for Section {
                                     }),
                             )
                             .children(description.map(|description| {
+                                // A readable measure once the window is widened.
                                 div()
+                                    .max_w(px(SECTION_DESCRIPTION_MAX_WIDTH))
                                     .text_size(px(12.))
                                     .line_height(px(18.))
                                     .text_color(muted)

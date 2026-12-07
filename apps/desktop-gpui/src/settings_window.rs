@@ -4908,10 +4908,11 @@ impl SettingsWindow {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
+                    // A result, not a field: no fill, muted ink, a quiet
+                    // outline, so it never reads as a second input.
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(8.))
-                    .bg(theme.settings_fill())
                     .border_dashed()
                     .border_1()
                     .border_color(theme.settings_border())
@@ -4921,6 +4922,7 @@ impl SettingsWindow {
                             .min_w_0()
                             .truncate()
                             .text_size(px(12.))
+                            .text_color(theme.settings_muted())
                             .child(format_project_name(&draft)),
                     ),
             )
@@ -5207,128 +5209,75 @@ impl SettingsWindow {
             .map(|(_, description)| description())
             .unwrap_or_default();
 
+        let policy = self.segmented_raw(
+            "update-download-policy",
+            vec![
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::auto(),
+                    current_policy == UpdateDownloadPolicy::Auto,
+                ),
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::manual(),
+                    current_policy == UpdateDownloadPolicy::Manual,
+                ),
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::never(),
+                    current_policy == UpdateDownloadPolicy::Never,
+                ),
+            ],
+            cx,
+            |this, index, cx| {
+                let value = match index {
+                    0 => UpdateDownloadPolicy::Auto,
+                    1 => UpdateDownloadPolicy::Manual,
+                    _ => UpdateDownloadPolicy::Never,
+                };
+                if this.settings.update_download_policy == value {
+                    return;
+                }
+                this.settings.update_download_policy = value;
+                this.write_enum("updateDownloadPolicy", value, cx);
+                crate::updates::update_download_policy_changed(value, cx);
+            },
+        );
+        let channel =
+            self.segmented::<UpdateChannel>("update-channel", current, cx, |this, value, cx| {
+                if this.settings.update_channel == value {
+                    return;
+                }
+                this.settings.update_channel = value;
+                this.write_enum("updateChannel", value, cx);
+                crate::updates::update_channel_changed(this.settings.update_channel, cx);
+            });
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(16.))
+            .child(self.setting_row(
+                tr::settings::general::updates::download_policy::label(),
+                Some(tr::settings::general::updates::download_policy::description()),
+                policy.into_any_element(),
+            ))
+            .child(ui::Card::settings_divider(&theme))
+            .child(self.setting_row(
+                tr::settings::general::updates::channel::label(),
+                Some(tr::settings::general::updates::channel::description()),
+                channel.into_any_element(),
+            ))
+            // The channel's note stays inside the card, under its row.
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .min_w_0()
-                            .child(
+                div().px(px(12.)).pb(px(12.)).child(
+                    self.note_box()
+                        .child(div().text_size(px(12.)).child(description))
+                        .when(current == UpdateChannel::Nightly, |this| {
+                            this.child(
                                 div()
-                                    .text_size(px(13.))
-                                    .child(tr::settings::general::updates::download_policy::label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
                                     .text_color(theme.settings_muted())
-                                    .child(
-                                        tr::settings::general::updates::download_policy::description(),
-                                    ),
-                            ),
-                    )
-                    .child(self.segmented_raw(
-                        "update-download-policy",
-                        vec![
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::auto(),
-                                current_policy == UpdateDownloadPolicy::Auto,
-                            ),
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::manual(),
-                                current_policy == UpdateDownloadPolicy::Manual,
-                            ),
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::never(),
-                                current_policy == UpdateDownloadPolicy::Never,
-                            ),
-                        ],
-                        cx,
-                        |this, index, cx| {
-                            let value = match index {
-                                0 => UpdateDownloadPolicy::Auto,
-                                1 => UpdateDownloadPolicy::Manual,
-                                _ => UpdateDownloadPolicy::Never,
-                            };
-                            if this.settings.update_download_policy == value {
-                                return;
-                            }
-                            this.settings.update_download_policy = value;
-                            this.write_enum("updateDownloadPolicy", value, cx);
-                            crate::updates::update_download_policy_changed(value, cx);
-                        },
-                    )),
-            )
-            .child(div().h(px(1.)).bg(theme.settings_border()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child(tr::settings::general::updates::channel::label()),
+                                    .child(tr::settings::general::updates::nightly_switch_back()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(theme.settings_muted())
-                                    .child(tr::settings::general::updates::channel::description()),
-                            ),
-                    )
-                    .child(self.segmented::<UpdateChannel>(
-                        "update-channel",
-                        current,
-                        cx,
-                        |this, value, cx| {
-                            if this.settings.update_channel == value {
-                                return;
-                            }
-                            this.settings.update_channel = value;
-                            this.write_enum("updateChannel", value, cx);
-                            crate::updates::update_channel_changed(
-                                this.settings.update_channel,
-                                cx,
-                            );
-                        },
-                    )),
-            )
-            .child(
-                self.note_box()
-                    .child(div().text_size(px(12.)).child(description))
-                    .when(current == UpdateChannel::Nightly, |this| {
-                        this.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(theme.settings_muted())
-                                .child(tr::settings::general::updates::nightly_switch_back()),
-                        )
-                    }),
+                        }),
+                ),
             );
 
         self.section(
@@ -5472,7 +5421,9 @@ impl SettingsWindow {
             tr::settings::capture_history::other_title(),
             None,
             None,
-            vec![
+            vec![self.rows(vec![self.setting_row(
+                tr::settings::capture_history::reset_warnings_label(),
+                Some(tr::settings::capture_history::reset_warnings_description()),
                 div()
                     .flex()
                     .flex_row()
@@ -5501,7 +5452,7 @@ impl SettingsWindow {
                     .child(self.button(
                         "reset-warning-dialogs",
                         (ui::ButtonVariant::Gray, None),
-                        tr::settings::capture_history::reset_warnings(),
+                        tr::settings::capture_history::reset_warnings_button(),
                         false,
                         cx,
                         |this, _, cx| {
@@ -5521,7 +5472,8 @@ impl SettingsWindow {
                         },
                     ))
                     .into_any_element(),
-            ],
+            )])
+            .into_any_element()],
         )
     }
 
