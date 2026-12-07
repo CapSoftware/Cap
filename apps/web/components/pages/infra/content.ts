@@ -86,6 +86,7 @@ export const ANCHORS = {
 	video: "video",
 	speech: "speech",
 	player: "player",
+	pipeline: "pipeline",
 	pricing: "pricing",
 	pro: "pro",
 	faq: "faq",
@@ -343,6 +344,32 @@ export const VIDEO_OUTPUTS = [
 ] as const;
 
 export const LADDER = ["4K", "1440p", "1080p", "720p", "360p"] as const;
+
+export const sourceUrl = (path: string) => `${LINKS.github}/blob/main/${path}`;
+
+export const CAP_PIPELINE: readonly {
+	name: string;
+	detail: string;
+	path?: string;
+}[] = [
+	{
+		name: "Encoding",
+		detail:
+			"Your uploads are encoded on the same NVIDIA GPU media servers as Cap's own recordings, with the same encoder.",
+		path: "apps/media-server/src/lib/nvenc-encoder.ts",
+	},
+	{
+		name: "Speech",
+		detail:
+			"Transcripts go to the same speech model as transcripts in Cap, with the same settings.",
+	},
+	{
+		name: "Delivery",
+		detail:
+			"Videos are stored and streamed from the same storage and CDN as Cap's own videos, through the same signed URLs.",
+		path: "apps/web/lib/developer-video-storage.ts",
+	},
+];
 
 export type Faq = { question: string; answer: string };
 
