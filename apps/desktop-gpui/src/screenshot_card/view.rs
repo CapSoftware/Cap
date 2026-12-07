@@ -128,9 +128,9 @@ impl StripAction {
     }
 }
 
-/// Whether the strip names its actions in words: when every label, with
-/// its padding and divider, fits beside ⋯ on a card `card_width` wide. Otherwise the
-/// actions show as icons and name themselves in their tooltips.
+/// Whether the strip names its actions in words: when every label, with its
+/// padding and divider, fits beside ⋯ on a card `card_width` wide. Otherwise
+/// the actions show as icons and name themselves in their tooltips.
 fn strip_words(card_width: f32, label_widths: &[f32]) -> bool {
     let needed: f32 = label_widths
         .iter()
@@ -1032,7 +1032,13 @@ impl CardView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let divider = || div().w(px(DIVIDER)).h(px(14.)).flex_shrink_0().bg(theme.gray_5);
+        let divider = || {
+            div()
+                .w(px(DIVIDER))
+                .h(px(14.))
+                .flex_shrink_0()
+                .bg(theme.gray_5)
+        };
         let mut strip = div()
             .absolute()
             .left_0()
