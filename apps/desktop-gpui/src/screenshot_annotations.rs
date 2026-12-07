@@ -621,7 +621,10 @@ const DEFAULT_STROKE_WIDTH: f64 = 4.;
 const TRANSPARENT: &str = "transparent";
 /// `handleSize` (`:611-614`): ten **screen** pixels, expressed in frame units
 /// at the zoom in force.
-const HANDLE_SCREEN_SIZE: f64 = 10.;
+pub(crate) const HANDLE_SCREEN_SIZE: f64 = 10.;
+/// A grip takes a press within this many screen pixels of its centre: the painted grip (16 px
+/// across with its ring) plus a margin, so the whole visible grip and a little more is live.
+const GRIP_HIT_RADIUS: f64 = 11.;
 /// The selection blue -- `#3b82f6`, hardcoded in the source rather than themed.
 const SELECTION_BLUE: u32 = 0x3b82f6;
 /// A creation smaller than this in both axes is discarded on mouse-up
@@ -798,14 +801,27 @@ pub fn handles(annotation: &Annotation, handle_size: f64) -> Vec<(Handle, (f64, 
 /// The grip under a pointer, if any. The handles are `<circle r={half()}>`, so
 /// the hit area is the circle itself.
 pub fn hit_handle(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> Option<Handle> {
-    let radius = handle_size / 2.;
+    let radius = grip_hit_radius(annotation, handle_size);
+    // The nearest grip wins where two hit areas overlap on a small shape.
     handles(annotation, handle_size)
         .into_iter()
-        .find(|(_, (x, y))| {
-            let (dx, dy) = (point.0 - x, point.1 - y);
-            dx * dx + dy * dy <= radius * radius
-        })
+        .map(|(handle, (x, y))| (handle, (point.0 - x).powi(2) + (point.1 - y).powi(2)))
+        .filter(|(_, distance)| *distance <= radius * radius)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(handle, _)| handle)
+}
+
+/// A third of the shape's span, so a small shape keeps a middle that moves it, between the painted
+/// grip's own radius and [`GRIP_HIT_RADIUS`].
+fn grip_hit_radius(annotation: &Annotation, handle_size: f64) -> f64 {
+    let rect = normalized_rect(annotation);
+    let span = if annotation.annotation_type == AnnotationType::Arrow {
+        rect.width.hypot(rect.height)
+    } else {
+        rect.width.min(rect.height)
+    };
+    let screen_px = handle_size / HANDLE_SCREEN_SIZE;
+    (span / 3.).clamp(handle_size / 2., GRIP_HIT_RADIUS * screen_px)
 }
 
 /// The annotation under a pointer, topmost first -- later siblings paint over
@@ -824,7 +840,9 @@ pub fn hit_test(annotations: &[Annotation], point: (f64, f64), handle_size: f64)
 /// its line, and the mask's invisible rect takes a press anywhere inside it.
 pub fn hit_annotation(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     let stroke = (annotation.stroke_width / 2.).max(0.);
-    if let Some(hit) = crate::screenshot_tools::hit_styled(annotation, point, stroke.max(2.)) {
+    // Lines take a press a few screen pixels beside them at any zoom.
+    let reach = stroke + crate::screenshot_tools::grab_reach(handle_size);
+    if let Some(hit) = crate::screenshot_tools::hit_styled(annotation, point, reach) {
         return hit;
     }
     match annotation.annotation_type {
@@ -873,7 +891,7 @@ pub fn hit_annotation(annotation: &Annotation, point: (f64, f64), handle_size: f
             );
             let angle = (end.1 - annotation.y).atan2(end.0 - annotation.x);
             let head = arrow_head_points(end.0, end.1, angle, annotation.stroke_width);
-            let tolerance = stroke.max(2.);
+            let tolerance = reach;
             distance_to_segment(point, (annotation.x, annotation.y), head.base) <= tolerance
                 || point_in_triangle(point, head.points)
         }
@@ -882,7 +900,7 @@ pub fn hit_annotation(annotation: &Annotation, point: (f64, f64), handle_size: f
             if points.len() < 2 {
                 return false;
             }
-            let tolerance = stroke.max(2.);
+            let tolerance = reach;
             // The line itself, and -- because `pointer-events: all` ignores
             // `fill="none"` -- whatever the path would have enclosed. Without
             // the second half a scribble is only selectable within half a
@@ -1590,23 +1608,6 @@ impl ScreenshotEditorWindow {
         hit_annotation(annotation, point, handle_size)
     }
 
-    /// [`hit_test`] through [`Self::hit_annotation_measured`].
-    fn hit_test_measured(
-        &self,
-        point: (f64, f64),
-        handle_size: f64,
-        window: &Window,
-    ) -> Option<usize> {
-        crate::screenshot_tools::hit_order(&self.project.annotations).into_iter().find(|index| {
-            self.hit_annotation_measured(
-                &self.project.annotations[*index],
-                point,
-                handle_size,
-                window,
-            )
-        })
-    }
-
     /// `getSvgPoint` (`:144-156`). The viewBox's origin is always `0 0` here,
     /// so the mapping is the layer's rect and the scale.
     fn frame_point(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
@@ -1803,30 +1804,40 @@ impl ScreenshotEditorWindow {
         true
     }
 
-    /// A drawing tool grabs an object only by a grip of the selection or by an edge; anywhere
-    /// else it starts a new annotation, even over a filled shape or inside a spotlight. Text
-    /// still grabs existing text, so a click on it edits it.
+    /// A drawing tool grabs a grip of the selection, a label, the body of what it makes itself,
+    /// or the outline of anything else ([`crate::screenshot_tools::grab_for`]); anywhere else it
+    /// starts a new annotation, so new ones still draw inside boxes and spotlights.
     fn drawing_press_grabs(&self, point: (f64, f64), window: &Window) -> bool {
-        let locked = self.annotation_state.tools.lock_canvas
-            && matches!(self.tool, Tool::Draw | Tool::Highlighter);
-        if locked {
+        if self.canvas_locked() {
             return false;
         }
         let handle_size = self.handle_size();
-        if self
-            .selected()
+        self.selected()
             .is_some_and(|annotation| hit_handle(annotation, point, handle_size).is_some())
-        {
-            return true;
+            || self.press_target(point, window).is_some()
+    }
+
+    /// Lock canvas: the pens draw over everything.
+    fn canvas_locked(&self) -> bool {
+        self.annotation_state.tools.lock_canvas
+            && matches!(self.tool, Tool::Draw | Tool::Highlighter)
+    }
+
+    /// The annotation a press at `point` takes with the armed tool, topmost first.
+    fn press_target(&self, point: (f64, f64), window: &Window) -> Option<usize> {
+        let drawing = self.tool != Tool::Select;
+        if drawing && self.canvas_locked() {
+            return None;
         }
+        let handle_size = self.handle_size();
         crate::screenshot_tools::hit_order(&self.project.annotations)
             .into_iter()
-            .any(|index| {
+            .find(|index| {
                 self.press_takes(
-                    &self.project.annotations[index],
+                    &self.project.annotations[*index],
                     point,
                     handle_size,
-                    true,
+                    drawing,
                     window,
                 )
             })
@@ -1842,14 +1853,14 @@ impl ScreenshotEditorWindow {
         drawing: bool,
         window: &Window,
     ) -> bool {
+        use crate::screenshot_tools::Grab;
         if !drawing {
             return self.hit_annotation_measured(annotation, point, handle_size, window);
         }
-        if annotation.annotation_type == AnnotationType::Text {
-            self.tool == Tool::Text
-                && self.hit_annotation_measured(annotation, point, handle_size, window)
-        } else {
-            crate::screenshot_tools::edge_hit(annotation, point, handle_size)
+        match crate::screenshot_tools::grab_for(self.tool, annotation) {
+            Grab::Body => self.hit_annotation_measured(annotation, point, handle_size, window),
+            Grab::Edge => crate::screenshot_tools::edge_hit(annotation, point, handle_size),
+            Grab::Never => false,
         }
     }
 
@@ -1871,30 +1882,28 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let handle_size = self.handle_size();
-        let selected = self.selected_annotation.clone();
 
-        // Document order settles every tie. The grips live *inside* the
-        // selected annotation's own `<g>` (`:760-765`), so they paint -- and
-        // therefore hit -- over its shape but under any annotation later in the
-        // list. One top-down walk expresses both.
+        // The selection's grips paint over every annotation, so they take the
+        // press first, even where another annotation sits on top.
+        if let Some(annotation) = self.selected()
+            && let Some(handle) = hit_handle(annotation, point, handle_size)
+        {
+            let id = annotation.id.clone();
+            let original = annotation.clone();
+            self.annotation_state.gesture = Some(Gesture::Resize(Dragging {
+                id,
+                handle: Some(handle),
+                start: point,
+                original,
+                moved: false,
+                duplicate: false,
+            }));
+            cx.notify();
+            return true;
+        }
+
         for index in crate::screenshot_tools::hit_order(&self.project.annotations) {
             let annotation = &self.project.annotations[index];
-            if selected.as_deref() == Some(annotation.id.as_str())
-                && let Some(handle) = hit_handle(annotation, point, handle_size)
-            {
-                let id = annotation.id.clone();
-                let original = annotation.clone();
-                self.annotation_state.gesture = Some(Gesture::Resize(Dragging {
-                    id,
-                    handle: Some(handle),
-                    start: point,
-                    original,
-                    moved: false,
-                    duplicate: false,
-                }));
-                cx.notify();
-                return true;
-            }
             if !self.press_takes(annotation, point, handle_size, drawing, window) {
                 continue;
             }
@@ -1918,6 +1927,8 @@ impl ScreenshotEditorWindow {
                 moved: false,
                 duplicate,
             }));
+            self.annotation_state.hover = None;
+            self.annotation_state.hover_cursor = Some(CursorStyle::ClosedHand);
             cx.notify();
             return true;
         }
@@ -2491,11 +2502,6 @@ impl ScreenshotEditorWindow {
 
         let id = annotation.id.clone();
         let is_text = annotation.annotation_type == AnnotationType::Text;
-        let keep_selected = !styled
-            || matches!(
-                annotation.annotation_type,
-                AnnotationType::Mask | AnnotationType::Text
-            );
         if creating.in_list {
             if let Some(live) = self.annotation_mut(&id) {
                 *live = annotation;
@@ -2506,7 +2512,10 @@ impl ScreenshotEditorWindow {
         if !styled {
             self.tool = Tool::Select;
         }
-        self.selected_annotation = keep_selected.then(|| id.clone());
+        // What was just drawn stays selected, so its grips and body are right
+        // there to adjust; the tool stays armed for the next one.
+        self.selected_annotation = Some(id.clone());
+        self.annotation_state.hover = None;
         self.commit_annotations(window, cx);
 
         if is_text && edit_text {
@@ -2567,6 +2576,9 @@ impl ScreenshotEditorWindow {
     }
 
     fn finish_drag(&mut self, dragging: Dragging, window: &mut Window, cx: &mut Context<Self>) {
+        if dragging.handle.is_none() {
+            self.annotation_state.hover_cursor = Some(CursorStyle::OpenHand);
+        }
         // A stroke dragged inside out keeps its samples by mirroring them
         // (`:531-558`).
         if dragging.handle.is_some()
@@ -2600,8 +2612,8 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    /// The text hover wash and the resize cursors, which the SVG gets from
-    /// `:641-647` and `cursor={...}` and gpui has to track itself.
+    /// The hover outline on what a press would take, and the cursors over
+    /// objects and grips, which gpui has to track itself.
     fn annotation_hover(
         &mut self,
         event: &MouseMoveEvent,
@@ -2618,13 +2630,15 @@ impl ScreenshotEditorWindow {
         let on_grip = self
             .selected()
             .is_some_and(|annotation| hit_handle(annotation, point, handle_size).is_some());
+        let target = if on_grip {
+            None
+        } else {
+            self.press_target(point, window)
+                .map(|index| self.project.annotations[index].id.clone())
+        };
         let on_object = !on_grip
-            && if self.tool == Tool::Select {
-                self.press_on_selection(point, window)
-                    || self.hit_test_measured(point, handle_size, window).is_some()
-            } else {
-                self.drawing_press_grabs(point, window)
-            };
+            && (target.is_some()
+                || (self.tool == Tool::Select && self.press_on_selection(point, window)));
         // On macOS the grip keeps gpui's own style, so gpui never resets the
         // badge cursor set over it; elsewhere the nearest system cursor is the arrow.
         let cursor = if on_object {
@@ -2642,8 +2656,11 @@ impl ScreenshotEditorWindow {
         } else if std::mem::take(&mut self.annotation_state.custom_cursor) && !on_object {
             tool_bar::set_system_cursor(!matches!(self.tool, Tool::Select | Tool::Counter));
         }
-        let changed = self.annotation_state.hover.take().is_some()
-            || cursor != self.annotation_state.hover_cursor;
+        // The selection already shows its own outline.
+        let hover = target.filter(|id| self.selected_annotation.as_ref() != Some(id));
+        let changed =
+            hover != self.annotation_state.hover || cursor != self.annotation_state.hover_cursor;
+        self.annotation_state.hover = hover;
         self.annotation_state.hover_cursor = cursor;
         if changed {
             cx.notify();
@@ -2714,6 +2731,26 @@ impl ScreenshotEditorWindow {
     }
 
     // -- Inline text ----------------------------------------------------------
+
+    /// Return on a selected text annotation opens it for typing, caret at the end.
+    pub(crate) fn edit_selected_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(annotation) = self.selected() else {
+            return false;
+        };
+        if annotation.annotation_type != AnnotationType::Text
+            || self.annotation_state.editing.is_some()
+        {
+            return false;
+        }
+        let id = annotation.id.clone();
+        self.begin_text_edit(id, window, cx);
+        cx.notify();
+        true
+    }
 
     /// The `foreignObject` editor (`:661-722`): transparent, at the
     /// annotation's own font size, focused and fully selected on open.
@@ -4379,7 +4416,7 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                     && paint.selected.as_deref() == Some(annotation.id.as_str())
                     && has_halo(annotation)
                 {
-                    paint_selection_halo(annotation, origin, scale, window);
+                    paint_selection_halo(annotation, origin, scale, SELECTION_ALPHA, window);
                 }
                 if annotation.style.is_some() {
                     paint_styled(
@@ -4401,9 +4438,9 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         }
     }
 
-    if paint.select_tool && paint.editing.is_none() {
-        // The hover wash, on an unselected text annotation only (`:730-751`).
-        if let Some(hovered) = paint
+    // What a press would take: a light version of the selection outline.
+    if paint.editing.is_none()
+        && let Some(hovered) = paint
             .hover
             .as_deref()
             .filter(|id| paint.selected.as_deref() != Some(id))
@@ -4413,25 +4450,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                     .iter()
                     .find(|annotation| annotation.id == id)
             })
-            && hovered.annotation_type == AnnotationType::Text
-        {
-            let rect = screen_rect(origin, scale, selection_rect(hovered, paint.handle_size));
-            let mut fill = PathBuilder::fill();
-            push_rounded_rect(&mut fill, rect, 4.);
-            paint_fill(
-                fill,
-                Theme::with_alpha(gpui::rgb(SELECTION_BLUE), 0.05),
-                window,
-            );
-            let mut stroke = PathBuilder::stroke(px(2.));
-            push_rounded_rect(&mut stroke, rect, 4.);
-            paint_fill(
-                stroke,
-                Theme::with_alpha(gpui::rgb(SELECTION_BLUE), 0.4),
-                window,
-            );
-        }
-
+    {
+        paint_hover(hovered, origin, scale, paint.handle_size, window);
     }
     let show_selection = paint.select_tool
         || paint
@@ -5149,13 +5169,14 @@ fn paint_selection_halo(
     annotation: &Annotation,
     origin: Point<Pixels>,
     scale: f32,
+    alpha: f32,
     window: &mut Window,
 ) {
     use crate::screenshot_tools::Op;
     let band = SELECTION_BAND * 2. / f64::from(scale.max(0.001));
     let color = (
         [TOOL_SELECTION.0, TOOL_SELECTION.1, TOOL_SELECTION.2],
-        0.45,
+        alpha,
     );
     for op in crate::screenshot_tools::shape_ops(annotation, 1.) {
         let halo = match op {
@@ -5176,6 +5197,29 @@ fn paint_selection_halo(
     }
 }
 
+const SELECTION_ALPHA: f32 = 0.45;
+const HOVER_ALPHA: f32 = 0.22;
+
+/// The outline under the pointer before a press: the selection's own outline,
+/// lighter and without grips.
+fn paint_hover(
+    annotation: &Annotation,
+    origin: Point<Pixels>,
+    scale: f32,
+    handle_size: f64,
+    window: &mut Window,
+) {
+    if has_halo(annotation) {
+        paint_selection_halo(annotation, origin, scale, HOVER_ALPHA, window);
+        return;
+    }
+    let blue = op_color(([TOOL_SELECTION.0, TOOL_SELECTION.1, TOOL_SELECTION.2], 1.));
+    let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
+    let mut outline = PathBuilder::stroke(px(2.));
+    push_rounded_rect(&mut outline, rect, 2.);
+    paint_fill(outline, blue.opacity(HOVER_ALPHA * 2.), window);
+}
+
 fn paint_tool_selection(
     annotation: &Annotation,
     origin: Point<Pixels>,
@@ -5191,7 +5235,7 @@ fn paint_tool_selection(
         let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
         let mut outline = PathBuilder::stroke(px(4.));
         push_rounded_rect(&mut outline, rect, 0.);
-        paint_fill(outline, blue.opacity(0.45), window);
+        paint_fill(outline, blue.opacity(SELECTION_ALPHA), window);
     }
     let radius = TOOL_GRIP / 2.;
     for (handle, (x, y)) in handles(annotation, handle_size) {
@@ -5843,6 +5887,18 @@ mod tests {
         assert_eq!(hit_handle(&rectangle, (100., 50.), 10.), Some(Handle::Se));
         assert_eq!(hit_handle(&rectangle, (52., 0.), 10.), Some(Handle::N));
         assert_eq!(hit_handle(&rectangle, (50., 25.), 10.), None);
+        // The whole painted grip (8 px radius with its ring) and a margin past it.
+        assert_eq!(hit_handle(&rectangle, (108., 57.), 10.), Some(Handle::Se));
+        assert_eq!(hit_handle(&rectangle, (112., 58.), 10.), None);
+        // The nearest grip wins where two overlap.
+        assert_eq!(hit_handle(&rectangle, (96., 2.), 10.), Some(Handle::Ne));
+    }
+
+    #[test]
+    fn a_small_shape_keeps_a_middle_that_moves_it() {
+        let small = shape(AnnotationType::Rectangle, 0., 0., 24., 24.);
+        assert_eq!(hit_handle(&small, (12., 12.), 10.), None);
+        assert_eq!(hit_handle(&small, (24., 24.), 10.), Some(Handle::Se));
     }
 
     /// `finalizeDrag` (`LayersPanel.tsx:93-124`). The panel is reversed, so
@@ -6882,6 +6938,143 @@ mod tests {
                 assert!(
                     editor.drawing_press_grabs((100., 150.), window),
                     "the box's edge grabs it"
+                );
+            });
+        }
+
+        #[gpui::test]
+        fn labels_and_redactions_are_grabbed_by_their_body(cx: &mut gpui::TestAppContext) {
+            let settings = crate::screenshot_tools::ToolSettings::default();
+            let make = |tool: Tool, id: &str, at: (f64, f64)| {
+                let mut annotation =
+                    crate::screenshot_tools::new_annotation(tool, &settings, at, id.into())
+                        .unwrap();
+                if tool == Tool::Mask {
+                    annotation.width = 200.;
+                    annotation.height = 100.;
+                }
+                annotation
+            };
+            let mut label = make(Tool::Text, "label", (100., 100.));
+            label.text = Some("hello".into());
+            let (editor, cx) = fixture(
+                cx,
+                vec![
+                    label,
+                    make(Tool::Counter, "badge", (500., 100.)),
+                    make(Tool::Mask, "redaction", (100., 300.)),
+                ],
+            );
+            editor.update_in(cx, |editor, window, cx| {
+                let label = editor.annotation("label").unwrap().clone();
+                let inside_label = (label.x + label.width / 2., label.y + label.height / 2.);
+                for tool in [Tool::Arrow, Tool::Rectangle, Tool::Counter, Tool::Draw] {
+                    editor.select_tool(tool, cx);
+                    assert!(editor.drawing_press_grabs(inside_label, window), "{tool:?}");
+                    assert!(editor.drawing_press_grabs((500., 100.), window), "{tool:?}");
+                }
+                editor.select_tool(Tool::Arrow, cx);
+                assert!(
+                    !editor.drawing_press_grabs((200., 350.), window),
+                    "an arrow still starts inside a redaction"
+                );
+                editor.select_tool(Tool::Mask, cx);
+                assert!(editor.drawing_tool_press((200., 350.), 1, false, window, cx));
+                let Some(Gesture::Move(dragging)) = editor.annotation_state.gesture.as_ref() else {
+                    panic!("Redact moves its own redaction");
+                };
+                assert_eq!(dragging.id, "redaction");
+                assert_eq!(editor.selected_annotation.as_deref(), Some("redaction"));
+            });
+        }
+
+        #[gpui::test]
+        fn what_was_just_drawn_stays_selected_and_the_tool_stays(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update_in(cx, |editor, window, cx| {
+                for tool in [Tool::Arrow, Tool::Rectangle, Tool::Spotlight, Tool::Counter] {
+                    editor.select_tool(tool, cx);
+                    editor.begin_test_stroke(tool, (100., 100.), (220., 180.), cx);
+                    assert!(editor.annotation_mouse_up(window, cx));
+                    let drawn = editor.project.annotations.last().unwrap().id.clone();
+                    assert_eq!(
+                        editor.selected_annotation.as_deref(),
+                        Some(drawn.as_str()),
+                        "{tool:?}"
+                    );
+                    assert_eq!(editor.tool, tool);
+                }
+                editor.select_tool(Tool::Draw, cx);
+                let before = editor.project.annotations.len();
+                editor.begin_create(Tool::Draw, (300., 300.), cx);
+                for step in 1..=12 {
+                    let Some(Gesture::Create(creating)) = editor.annotation_state.gesture.take()
+                    else {
+                        panic!("expected a stroke");
+                    };
+                    let at = (300. + f64::from(step) * 10., 300. + f64::from(step) * 5.);
+                    editor.annotation_state.gesture =
+                        Some(Gesture::Create(editor.drag_create(creating, at, false)));
+                }
+                assert!(editor.annotation_mouse_up(window, cx));
+                assert_eq!(editor.project.annotations.len(), before + 1);
+                assert_eq!(
+                    editor.selected_annotation, None,
+                    "pen strokes are not selected"
+                );
+            });
+        }
+
+        #[gpui::test]
+        fn the_selections_grips_win_over_an_object_above_it(cx: &mut gpui::TestAppContext) {
+            let settings = crate::screenshot_tools::ToolSettings::default();
+            let mut under = crate::screenshot_tools::new_annotation(
+                Tool::Rectangle,
+                &settings,
+                (100., 100.),
+                "under".into(),
+            )
+            .unwrap();
+            under.width = 200.;
+            under.height = 100.;
+            let mut over = under.clone();
+            over.id = "over".into();
+            over.x = 300.;
+            let (editor, cx) = fixture(cx, vec![under, over]);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.selected_annotation = Some("under".into());
+                assert!(editor.begin_select_gesture((300., 100.), 1, false, window, cx));
+                let Some(Gesture::Resize(dragging)) = editor.annotation_state.gesture.as_ref()
+                else {
+                    panic!("the grip takes the press");
+                };
+                assert_eq!(dragging.id, "under");
+            });
+        }
+
+        #[gpui::test]
+        fn return_opens_the_selected_text_for_typing(cx: &mut gpui::TestAppContext) {
+            let mut label = crate::screenshot_tools::new_annotation(
+                Tool::Text,
+                &crate::screenshot_tools::ToolSettings::default(),
+                (100., 100.),
+                "label".into(),
+            )
+            .unwrap();
+            label.text = Some("hello".into());
+            let (editor, cx) = fixture(cx, vec![label]);
+            editor.update(cx, |editor, _| {
+                editor.selected_annotation = Some("label".into())
+            });
+            cx.simulate_keystrokes("enter");
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(
+                    editor
+                        .annotation_state
+                        .editing
+                        .as_ref()
+                        .map(|edit| edit.id.as_str()),
+                    Some("label")
                 );
             });
         }

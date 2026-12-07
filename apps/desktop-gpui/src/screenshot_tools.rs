@@ -1749,9 +1749,50 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
 
 pub const STROKE_REACH: f64 = 3.;
 
-/// What a press with a drawing tool grabs instead of drawing: an outline, an arrow, a line or a
-/// pen stroke. Filled bodies, redaction regions, spotlight holes and highlighter bands take new
-/// annotations on top; moving them by their inside is the Move tool's job.
+/// How far beside a stroke or an outline a press still takes it, in screen pixels.
+pub const GRAB_SLOP: f64 = 6.;
+
+/// [`GRAB_SLOP`] in frame units. `handle_size` is the grip size in frame units at the zoom in
+/// force, so the reach stays the same on screen at every zoom, and never drops under the old
+/// frame-space reach.
+pub fn grab_reach(handle_size: f64) -> f64 {
+    let screen_px = handle_size / crate::screenshot_annotations::HANDLE_SCREEN_SIZE;
+    (screen_px * GRAB_SLOP).max(STROKE_REACH)
+}
+
+/// What a press with a drawing tool armed takes from an existing annotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grab {
+    /// Anywhere on it: labels, and whatever the armed tool itself makes.
+    Body,
+    /// Its outline or stroke only; a press inside draws.
+    Edge,
+    /// Nothing: the armed tool always draws over it.
+    Never,
+}
+
+/// Labels (text and counters) move with any tool, and a tool takes the body of what it makes
+/// itself (a redaction with Redact, a filled box with Filled Rectangle). Everything else is taken
+/// by its outline or stroke, so new annotations still draw inside boxes and spotlights.
+pub fn grab_for(tool: Tool, annotation: &Annotation) -> Grab {
+    let kind = kind_of(annotation);
+    if annotation.annotation_type == AnnotationType::Text || kind == Some(AnnotationKind::Counter) {
+        return Grab::Body;
+    }
+    if tool.annotation_type() == Some(annotation.annotation_type)
+        && tool.kind() == kind
+        && matches!(tool, Tool::Mask | Tool::FilledRectangle | Tool::Spotlight)
+    {
+        return Grab::Body;
+    }
+    match kind {
+        Some(AnnotationKind::Spotlight | AnnotationKind::Highlighter) => Grab::Never,
+        _ => Grab::Edge,
+    }
+}
+
+/// An annotation's outline or stroke under a drawing tool's press. Filled bodies, redaction
+/// regions and the inside of a pen loop take new annotations on top.
 pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     if matches!(
         kind_of(annotation),
@@ -1759,13 +1800,18 @@ pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) ->
     ) {
         return false;
     }
+    let reach = (annotation.stroke_width / 2.).max(0.) + grab_reach(handle_size);
     match annotation.annotation_type {
         AnnotationType::Rectangle | AnnotationType::Circle | AnnotationType::Mask => {
-            outline_distance(annotation, point)
-                <= (annotation.stroke_width / 2.).max(0.) + STROKE_REACH
+            outline_distance(annotation, point) <= reach
         }
         AnnotationType::Text => false,
-        _ => crate::screenshot_annotations::hit_annotation(annotation, point, handle_size),
+        AnnotationType::Draw => draw_points(annotation).windows(2).any(|pair| {
+            distance_to_segment(point, (pair[0][0], pair[0][1]), (pair[1][0], pair[1][1])) <= reach
+        }),
+        AnnotationType::Arrow => {
+            crate::screenshot_annotations::hit_annotation(annotation, point, handle_size)
+        }
     }
 }
 
@@ -1778,7 +1824,8 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
         );
     if outline_only {
         // An unfilled shape is hit on its stroke; a press inside draws.
-        return Some(outline_distance(annotation, point) <= annotation.stroke_width / 2. + STROKE_REACH);
+        let reach = tolerance.max(annotation.stroke_width / 2. + STROKE_REACH);
+        return Some(outline_distance(annotation, point) <= reach);
     }
     if annotation.annotation_type != AnnotationType::Arrow {
         return None;

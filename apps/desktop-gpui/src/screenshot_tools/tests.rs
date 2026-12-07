@@ -1046,6 +1046,66 @@ fn a_drawing_press_inside_an_object_draws_and_its_edge_grabs() {
 }
 
 #[test]
+fn labels_move_with_any_tool_and_each_tool_takes_what_it_makes() {
+    let text = create(Tool::Text, (0., 0.));
+    let badge = counter("badge");
+    let redaction = create(Tool::Mask, (0., 0.));
+    let filled = create(Tool::FilledRectangle, (0., 0.));
+    let spotlight = create(Tool::Spotlight, (0., 0.));
+    let band = create(Tool::Highlighter, (0., 0.));
+    let arrow = create(Tool::Arrow, (0., 0.));
+    for tool in [Tool::Arrow, Tool::Rectangle, Tool::Draw, Tool::Mask] {
+        assert_eq!(grab_for(tool, &text), Grab::Body, "{tool:?} text");
+        assert_eq!(grab_for(tool, &badge), Grab::Body, "{tool:?} counter");
+    }
+    assert_eq!(grab_for(Tool::Mask, &redaction), Grab::Body);
+    assert_eq!(grab_for(Tool::Arrow, &redaction), Grab::Edge);
+    assert_eq!(grab_for(Tool::FilledRectangle, &filled), Grab::Body);
+    assert_eq!(grab_for(Tool::Text, &filled), Grab::Edge);
+    assert_eq!(grab_for(Tool::Spotlight, &spotlight), Grab::Body);
+    assert_eq!(grab_for(Tool::Rectangle, &spotlight), Grab::Never);
+    assert_eq!(grab_for(Tool::Highlighter, &band), Grab::Never);
+    assert_eq!(grab_for(Tool::Arrow, &arrow), Grab::Edge);
+    assert_eq!(
+        grab_for(Tool::Rectangle, &create(Tool::Rectangle, (0., 0.))),
+        Grab::Edge
+    );
+}
+
+#[test]
+fn the_grab_reach_is_the_same_on_screen_at_every_zoom() {
+    // `handle_size` is ten screen pixels in frame units.
+    assert_eq!(grab_reach(10.), GRAB_SLOP);
+    assert_eq!(grab_reach(40.), GRAB_SLOP * 4.);
+    assert_eq!(grab_reach(2.), STROKE_REACH);
+
+    // A 2 px line on a capture shown at a quarter size: 20 frame px off the
+    // line is 5 screen px, close enough to take it.
+    let mut line = create(Tool::Line, (0., 0.));
+    line.width = 400.;
+    line.height = 0.;
+    line.stroke_width = 2.;
+    assert!(edge_hit(&line, (200., 20.), 40.));
+    assert!(!edge_hit(&line, (200., 40.), 40.));
+}
+
+#[test]
+fn a_pen_loop_is_taken_by_its_stroke_and_draws_inside() {
+    let mut loop_stroke = create(Tool::Draw, (0., 0.));
+    loop_stroke.x = 0.;
+    loop_stroke.y = 0.;
+    loop_stroke.width = 100.;
+    loop_stroke.height = 100.;
+    loop_stroke.stroke_width = 4.;
+    loop_stroke.points = Some(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]]);
+    assert!(edge_hit(&loop_stroke, (50., 3.), 10.), "on the stroke");
+    assert!(
+        !edge_hit(&loop_stroke, (50., 50.), 10.),
+        "inside the loop draws"
+    );
+}
+
+#[test]
 fn saved_colours_keep_their_order_once_the_writer_has_written_them() {
     let ops = [
         FavoriteOp::Replace("#AAAAAA".into(), "#BBBBBB".into()),
