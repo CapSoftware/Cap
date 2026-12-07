@@ -241,22 +241,18 @@ class StageAndVerifyTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(tree, "bin", "Frameworks", "X.framework", "X")))
 
     def test_only_this_repositorys_build_runs_count(self):
-        saved = fetch_binaries.run_info
-        runs = {1: {"path": ".github/workflows/prebuilt-binaries.yml", "event": "push"},
-                2: {"path": ".github/workflows/other.yml", "event": "push"},
-                3: {"path": ".github/workflows/prebuilt-binaries.yml", "event": "pull_request"}}
-        fetch_binaries.run_info = lambda run_id: runs.get(run_id, {})
-        try:
-            def art(run_id, head=7):
-                return {"workflow_run": {"id": run_id, "repository_id": 7, "head_repository_id": head}}
-            build = fetch_binaries.BUILD_WORKFLOWS
-            self.assertTrue(fetch_binaries.trusted(art(1), build))
-            self.assertFalse(fetch_binaries.trusted(art(1, head=8), build))
-            self.assertFalse(fetch_binaries.trusted(art(2), build))
-            self.assertTrue(fetch_binaries.trusted(art(3), build))
-            self.assertFalse(fetch_binaries.trusted(art(3), build, allow_pr=False))
-        finally:
-            fetch_binaries.run_info = saved
+        build = fetch_binaries.BUILD_WORKFLOWS
+        mine = {"id": 1, "repository_id": 7, "head_repository_id": 7}
+        fork = {"id": 1, "repository_id": 7, "head_repository_id": 8}
+        push = {"path": ".github/workflows/prebuilt-binaries.yml", "event": "push"}
+        other = {"path": ".github/workflows/other.yml", "event": "push"}
+        pr = {"path": ".github/workflows/prebuilt-binaries.yml@refs/pull/1/merge", "event": "pull_request"}
+        self.assertTrue(fetch_binaries.run_trusted(mine, push, build))
+        self.assertFalse(fetch_binaries.run_trusted(fork, push, build))
+        self.assertFalse(fetch_binaries.run_trusted(mine, other, build))
+        self.assertFalse(fetch_binaries.run_trusted(mine, {}, build))
+        self.assertTrue(fetch_binaries.run_trusted(mine, pr, build))
+        self.assertFalse(fetch_binaries.run_trusted(mine, pr, build, allow_pr=False))
 
     def test_missing_binary_fails_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -267,39 +263,21 @@ class StageAndVerifyTest(unittest.TestCase):
 
 
 class AwaitKeysTest(unittest.TestCase):
-    def run_await(self, artifacts, in_flight):
-        calls = {"checks": 0}
-        saved = (fetch_binaries.find_artifact, fetch_binaries.build_in_flight, fetch_binaries.log)
-
-        def find(name):
-            calls["checks"] += 1
-            return {"name": name} if artifacts(calls["checks"], name) else None
-        fetch_binaries.find_artifact = find
-        fetch_binaries.build_in_flight = lambda keys, target: in_flight(calls["checks"])
-        fetch_binaries.log = lambda message: None
-        try:
-            clock = iter(range(0, 10 ** 6, 60))
-            code = fetch_binaries.await_keys(["a", "b"], "aarch64-apple-darwin", 80, sleep=lambda s: None,
-                                             clock=lambda: next(clock))
-        finally:
-            fetch_binaries.find_artifact, fetch_binaries.build_in_flight, fetch_binaries.log = saved
-        return code, calls["checks"]
-
-    def test_ready_at_once(self):
-        self.assertEqual(self.run_await(lambda n, name: True, lambda n: False)[0], 0)
+    def test_ready_when_nothing_is_missing(self):
+        self.assertEqual(fetch_binaries.await_step([], False, 2, False), ("ready", 0))
 
     def test_waits_while_a_build_runs(self):
-        code, checks = self.run_await(lambda n, name: n > 20, lambda n: True)
-        self.assertEqual(code, 0)
-        self.assertGreater(checks, 20)
+        self.assertEqual(fetch_binaries.await_step(["a"], True, 2, False), ("wait", 0))
 
-    def test_fails_fast_when_nothing_builds(self):
-        code, checks = self.run_await(lambda n, name: False, lambda n: False)
-        self.assertEqual(code, 3)
-        self.assertLessEqual(checks, 6)
+    def test_gives_up_after_three_idle_polls(self):
+        idle, steps = 0, []
+        for _ in range(3):
+            step, idle = fetch_binaries.await_step(["a"], False, idle, False)
+            steps.append(step)
+        self.assertEqual(steps, ["wait", "wait", "idle"])
 
     def test_gives_up_at_the_deadline(self):
-        self.assertEqual(self.run_await(lambda n, name: False, lambda n: True)[0], 3)
+        self.assertEqual(fetch_binaries.await_step(["a"], True, 0, True)[0], "late")
 
 
 if __name__ == "__main__":

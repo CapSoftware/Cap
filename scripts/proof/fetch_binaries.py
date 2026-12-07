@@ -86,24 +86,34 @@ _runs = {}
 
 
 def run_info(run_id):
+    # Only answers are kept: a failed lookup is asked again on the next poll.
     if run_id not in _runs:
         try:
-            _runs[run_id] = gh_json("api", "repos/{}/actions/runs/{}".format(GH_REPO, run_id)) or {}
+            run = gh_json("api", "repos/{}/actions/runs/{}".format(GH_REPO, run_id))
         except subprocess.CalledProcessError:
-            _runs[run_id] = {}
+            return {}
+        if not run:
+            return {}
+        _runs[run_id] = run
     return _runs[run_id]
 
 
-def trusted(artifact, workflows, allow_pr=True):
-    """An artifact counts only when this repository's own branch ran one of
-    workflows; a fork's run, or any other workflow, can upload the same name."""
-    origin = artifact.get("workflow_run") or {}
+def run_trusted(origin, run, workflows, allow_pr=True):
+    """origin is an artifact's workflow_run, run that run's details. Trusted
+    only when this repository's own branch ran one of workflows: a fork's
+    run, or any other workflow, can upload the same name."""
     if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
         return False
-    run = run_info(origin["id"])
     if run.get("path", "").split("@")[0] not in workflows:
         return False
     return allow_pr or run.get("event") != "pull_request"
+
+
+def trusted(artifact, workflows, allow_pr=True):
+    origin = artifact.get("workflow_run") or {}
+    if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
+        return False
+    return run_trusted(origin, run_info(origin["id"]), workflows, allow_pr)
 
 
 def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
@@ -224,7 +234,7 @@ def request_build(repo, sha, target):
     covers source paths and the tools in use, so the result keys the same as
     the commit itself. Returns the pushed commit, or None."""
     if short_target(target) != "macos":
-        log("on-demand builds are macOS only; dispatch {} with targets={} on a branch".format(WORKFLOW, short_target(target)))
+        log("on-demand builds are macOS only; add the prebuilt-all-targets label to a pull request for {}".format(short_target(target)))
         return None
     root = HERE.parents[1]
     files = [p for p in HERE.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
@@ -278,27 +288,38 @@ def build_in_flight(keys, target):
     return False
 
 
-def await_keys(keys, target, wait_min, idle_limit=3, sleep=time.sleep, clock=time.time):
-    deadline = clock() + wait_min * 60
+def await_step(missing, in_flight, idle, out_of_time, idle_limit=3):
+    """One poll of --await-keys: ("ready" | "wait" | "idle" | "late", idle).
+    "idle" means nothing has been building a missing key for idle_limit polls."""
+    if not missing:
+        return "ready", 0
+    idle = 0 if in_flight else idle + 1
+    if idle >= idle_limit:
+        return "idle", idle
+    if out_of_time:
+        return "late", idle
+    return "wait", idle
+
+
+def await_keys(keys, target, wait_min):
+    deadline = time.time() + wait_min * 60
     idle = 0
     while True:
         missing = [key for key in keys if find_artifact(artifact_name(key, target)) is None]
-        if not missing:
+        step, idle = await_step(missing, bool(missing) and build_in_flight(missing, target), idle,
+                                time.time() >= deadline)
+        if step == "ready":
             log("builds ready for {}".format(", ".join(keys)))
             return 0
-        if build_in_flight(missing, target):
-            idle = 0
-        else:
-            idle += 1
-            if idle >= idle_limit:
-                log("no build exists or is running for {}: label the pull request proof-kit, or run "
-                    "fetch_binaries.py --build-if-missing <sha> for each commit".format(", ".join(missing)))
-                return 3
-        if clock() >= deadline:
+        if step == "idle":
+            log("no build exists or is running for {}: label the pull request proof-kit, or run "
+                "fetch_binaries.py --build-if-missing <sha> for each commit".format(", ".join(missing)))
+            return 3
+        if step == "late":
             log("not built within {} min: {}".format(wait_min, ", ".join(missing)))
             return 3
         log("waiting for {}".format(", ".join(missing)))
-        sleep(60)
+        time.sleep(60)
 
 
 def wait_for(name, wait_min):
@@ -323,7 +344,7 @@ def main(argv=None):
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
-    parser.add_argument("--build-if-missing", action="store_true", help="dispatch the build when there is none, then wait")
+    parser.add_argument("--build-if-missing", action="store_true", help="request the build when there is none, then wait")
     parser.add_argument("--wait", action="store_true", help="wait for a build already running (for example a push's own)")
     parser.add_argument("--wait-min", type=int, default=60)
     parser.add_argument("--no-smoke", action="store_true")
@@ -547,8 +568,9 @@ def install(artifact, out, key, target, args):
                 log("refusing archive: " + problem)
                 return 2
         problems = verify_tree(tree, manifest)
-        if not args.no_smoke:
-            problems += smoke(tree, target)
+        # A tree that failed its hashes is never run.
+        if not problems and not args.no_smoke:
+            problems = smoke(tree, target)
         if problems:
             for problem in problems:
                 log("verify: " + problem)

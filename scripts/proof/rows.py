@@ -219,6 +219,8 @@ def playback_row(fixture_name, seconds=12):
         if stats:
             result["frame_p99_ms"] = float(stats.group(3))
         result["errors"] = sum(1 for line in text.splitlines() if " ERROR " in line or "panicked" in line)
+        if not result["finished"]:
+            result["error"] = "playback did not finish"
         if play_start and play_end:
             window = sampler.window(play_start, play_end)
             for key in ("cpu_s_per_s", "rss_mb_median", "gpu_busy_pct"):
@@ -326,6 +328,13 @@ def recording_row(mode, seconds=10, fps=60):
             result["start_ms"] = round((started - launched) * 1000, 1)
             result["stop_ms"] = round((ended - started - seconds) * 1000, 1)
         written, lost = screen_frames(stopped)
+        if written is None and code == 0:
+            # Instant recordings report no frame breakdown: count the file's.
+            media = sorted(path.glob("**/*.mp4"))
+            if media and ctx.ffmpeg:
+                written = frame_checksums(ctx.ffmpeg, media[0])[0]
+            else:
+                result["error"] = "no frame count for the recording"
         if written is not None:
             result["frames"] = written
         if lost is not None:
@@ -358,7 +367,8 @@ def golden_frames_row():
         for name in GOLDEN_FIXTURES:
             project = fixtures.fresh_copy(ctx.fixtures[name], rep_dir / (name + ".cap"))
             per_fixture = []
-            for t in GOLDEN_TIMES:
+            length = fixtures.output_seconds(project)
+            for t in [t for t in GOLDEN_TIMES if length is None or t < length - 0.1]:
                 out = subprocess.run([cap, "export-preview", str(project), "--frame-time", str(t),
                                       "--settings-json", GOLDEN_SETTINGS],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -375,12 +385,13 @@ def golden_frames_row():
             if not ctx.keep:
                 shutil.rmtree(project, ignore_errors=True)
         result["frames_all"] = hashlib.sha256("|".join(digests).encode()).hexdigest()[:16]
-        result["render_errors"] = failures
+        if failures:
+            result["error"] = "{} golden frames did not render".format(failures)
         return result
     return run
 
 
-GOLDEN_FRAME_METRICS = dict({"frames_all": "equal", "render_errors": "equal"},
+GOLDEN_FRAME_METRICS = dict({"frames_all": "equal"},
                             **{"frames_" + n: "equal" for n in GOLDEN_FIXTURES})
 
 PATH_KEYS = {"path", "projectPath", "project_path", "recordingsDir", "prettyName", "modified", "created"}
@@ -409,7 +420,9 @@ def golden_project_row():
                 try:
                     parts.append(json.dumps(normalized(json.loads(out.stdout), project), sort_keys=True))
                 except ValueError:
-                    parts.append("exit {}".format(out.returncode))
+                    result["error"] = "cap {} gave no result for {} (exit {})".format(" ".join(args), name, out.returncode)
+                    continue
+                parts.append("exit {}".format(out.returncode))
             result["project_" + name] = hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
             if not ctx.keep:
                 shutil.rmtree(project, ignore_errors=True)
@@ -501,4 +514,4 @@ register(Row("recording.120fps", "8 s Studio recording at --fps 120 of a screen 
              "display where there is one, a 120 Hz virtual display otherwise", ["display", "screen-capture", "high-refresh"],
              HIGH_FPS_METRICS, high_fps_row()))
 register(Row("recording.instant", "10 s Instant recording through the CLI: start, stop, frames",
-             ["display", "screen-capture"], RECORDING_METRICS, recording_row("instant")))
+             ["display", "screen-capture", "ffmpeg"], RECORDING_METRICS, recording_row("instant")))

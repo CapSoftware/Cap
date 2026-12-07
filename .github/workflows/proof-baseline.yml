@@ -8,7 +8,8 @@ name: Proof baseline
 # control reps say the machine drifted.
 #
 # Runs on dispatch, on the commit it is dispatched on, once that commit's
-# release binaries exist (dispatch Prebuilt binaries on the same branch first).
+# release binaries exist (push the commit to prebuilt/<name> first, or label a
+# pull request proof-kit).
 # A key that already has a baseline on a machine is skipped unless the
 # dispatch sets force. Proof kits also store the main baselines they measure,
 # so most keys are filled that way. Notes rows come from the scripted-meeting
