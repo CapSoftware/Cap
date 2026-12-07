@@ -132,6 +132,17 @@ pub struct RecoverableSegment {
     pub cursor_path: Option<PathBuf>,
 }
 
+impl RecoverableSegment {
+    /// The segment kept sound but nothing of its display track that recovery
+    /// can read. [`RecoveryManager::salvage`] recovers it over a stand-in
+    /// picture; every other caller treats it as a segment that was not
+    /// collected.
+    fn has_sound_without_picture(&self) -> bool {
+        self.display_fragments.is_empty()
+            && (self.mic_fragments.is_some() || self.system_audio_fragments.is_some())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecoveredRecording {
     pub project_path: PathBuf,
@@ -252,6 +263,15 @@ fn persisted_start_times(segment_dir: &Path) -> Option<crate::studio_recording::
 }
 
 const EXPORT_SEEK_PROBE_SAMPLE_COUNT: usize = 8;
+
+/// Where a recovery that puts a stand-in picture in a segment keeps what the
+/// recording left of its own display track: the file it never indexed, and the
+/// fragment directory that closed no fragment.
+pub const INTERRUPTED_DISPLAY_FILE: &str = "display.interrupted.mp4";
+pub const INTERRUPTED_DISPLAY_DIR: &str = "display.interrupted";
+
+/// Less sound than this is not worth a recording of its own.
+const MIN_SOUND_WITHOUT_PICTURE: Duration = Duration::from_secs(1);
 
 impl RecoveryManager {
     fn require_no_track_failure(project_path: &Path) -> Result<(), RecoveryError> {
@@ -437,7 +457,11 @@ impl RecoveryManager {
             return Ok(false);
         };
 
-        if incomplete.recoverable_segments.is_empty() {
+        if incomplete
+            .recoverable_segments
+            .iter()
+            .all(RecoverableSegment::has_sound_without_picture)
+        {
             return Ok(false);
         }
 
@@ -579,10 +603,16 @@ impl RecoveryManager {
             let display_init_segment = display_info.init_segment;
 
             if display_fragments.is_empty() {
-                debug!(
-                    "No display fragments found for segment {} at {:?}",
-                    index, segment_path
-                );
+                match Self::sound_without_picture(index, &segment_path) {
+                    Some((segment, sound)) => {
+                        total_duration += sound;
+                        recoverable_segments.push(segment);
+                    }
+                    None => debug!(
+                        "No display fragments found for segment {} at {:?}",
+                        index, segment_path
+                    ),
+                }
                 continue;
             }
 
@@ -631,6 +661,107 @@ impl RecoveryManager {
             recoverable_segments,
             estimated_duration: total_duration,
         })
+    }
+
+    /// A segment with no readable display track that still holds sound, and
+    /// how long that sound is. Only tracks with sound in them are listed, so
+    /// one that never wrote any does not fail the others.
+    fn sound_without_picture(
+        index: u32,
+        segment_path: &Path,
+    ) -> Option<(RecoverableSegment, Duration)> {
+        let sound = |track: &str| {
+            let fragments = Self::find_audio_fragments(&segment_path.join(track))?;
+            let duration = Self::estimate_fragments_duration(&fragments)?;
+            Some((fragments, duration))
+        };
+        let mic = sound("audio-input");
+        let system_audio = sound("system_audio");
+        let longest = mic
+            .iter()
+            .chain(&system_audio)
+            .map(|(_, duration)| *duration)
+            .max()
+            .filter(|longest| *longest >= MIN_SOUND_WITHOUT_PICTURE)?;
+        let camera = Self::segment_track_fragments(segment_path, "camera", false);
+        Some((
+            RecoverableSegment {
+                index,
+                display_fragments: Vec::new(),
+                display_init_segment: None,
+                camera_fragments: (!camera.fragments.is_empty()).then_some(camera.fragments),
+                camera_init_segment: camera.init_segment,
+                mic_fragments: mic.map(|(fragments, _)| fragments),
+                system_audio_fragments: system_audio.map(|(fragments, _)| fragments),
+                cursor_path: Self::probe_cursor(&segment_path.join("cursor.json")),
+            },
+            longest,
+        ))
+    }
+
+    /// Where the segment's sound ends on its display track's clock.
+    fn sound_end_on_display_clock(
+        segment_dir: &Path,
+        segment: &RecoverableSegment,
+    ) -> Option<Duration> {
+        let times = persisted_start_times(segment_dir);
+        [
+            (
+                segment.mic_fragments.as_deref(),
+                times.and_then(|times| times.mic),
+            ),
+            (
+                segment.system_audio_fragments.as_deref(),
+                times.and_then(|times| times.system_audio),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(fragments, start)| {
+            let duration = Self::estimate_fragments_duration(fragments?)?;
+            let lead = times
+                .zip(start)
+                .map_or(0.0, |(times, start)| start - times.display);
+            let end = lead + duration.as_secs_f64();
+            (end.is_finite() && end > 0.0).then(|| Duration::from_secs_f64(end))
+        })
+        .max()
+    }
+
+    /// Gives a staged segment that kept sound but no picture a black display
+    /// track as long as that sound. What the recording left of its own display
+    /// track is all there is of the picture, so it is kept beside the stand-in
+    /// instead of being replaced by it.
+    fn stand_in_for_missing_picture(
+        project: &Path,
+        segment: &mut RecoverableSegment,
+    ) -> Result<(), RecoveryError> {
+        let segment_dir = project.join(format!("content/segments/segment-{}", segment.index));
+        let span = Self::sound_end_on_display_clock(&segment_dir, segment)
+            .ok_or(RecoveryError::NoRecoverableSegments)?;
+        for (left, kept) in [
+            ("display.mp4", INTERRUPTED_DISPLAY_FILE),
+            ("display", INTERRUPTED_DISPLAY_DIR),
+        ] {
+            let left = segment_dir.join(left);
+            match left.symlink_metadata() {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let kept = segment_dir.join(kept);
+            if kept.symlink_metadata().is_ok() {
+                return Err(RecoveryError::Validation(format!(
+                    "{} already exists",
+                    kept.display()
+                )));
+            }
+            rename_recovery_path(&left, &kept)?;
+        }
+        let display = segment_dir.join("display.mp4");
+        crate::sources::standin_for_span(&display, span)
+            .map_err(|error| RecoveryError::Validation(error.to_string()))?;
+        segment.display_fragments = vec![display];
+        Ok(())
     }
 
     /// An audio-only segment's display stand-in is written when the segment
@@ -1574,8 +1705,15 @@ impl RecoveryManager {
                 }
             }
             let analyzing = Instant::now();
-            let staged_recording = Self::analyze_incomplete(&staged, &staged_meta)
+            let mut staged_recording = Self::analyze_incomplete(&staged, &staged_meta)
                 .ok_or(RecoveryError::NoRecoverableSegments)?;
+            if !purpose.keeps_failed_tracks_out() {
+                for segment in &mut staged_recording.recoverable_segments {
+                    if segment.has_sound_without_picture() {
+                        Self::stand_in_for_missing_picture(&staged, segment)?;
+                    }
+                }
+            }
             if staged_recording.recoverable_segments.iter().any(|segment| {
                 segment
                     .display_fragments
@@ -1770,11 +1908,9 @@ impl RecoveryManager {
         if purpose.keeps_failed_tracks_out() {
             return Self::require_recoverable_tracks(recording);
         }
-        if recording
-            .recoverable_segments
-            .iter()
-            .all(|segment| segment.display_fragments.is_empty())
-        {
+        if recording.recoverable_segments.iter().all(|segment| {
+            segment.display_fragments.is_empty() && !segment.has_sound_without_picture()
+        }) {
             return Err(RecoveryError::NoRecoverableSegments);
         }
         Ok(())
@@ -1790,6 +1926,9 @@ impl RecoveryManager {
         let legacy_omitted = legacy_omitted_tracks(&recording.meta, &recording.project_path)?;
         let mut indexes = std::collections::BTreeSet::new();
         for segment in &recording.recoverable_segments {
+            if segment.has_sound_without_picture() {
+                continue;
+            }
             if !indexes.insert(segment.index) || segment.display_fragments.is_empty() {
                 return Err(RecoveryError::Validation(
                     "Missing or duplicate display segment".into(),
@@ -7425,7 +7564,7 @@ mod empty_orphan_segment_tests {
 
     /// Encode a short fragmented video track so the segment passes the same
     /// media probes a real recording does.
-    fn write_fragmented_track(segment_path: &Path, track: &str) {
+    pub(super) fn write_fragmented_track(segment_path: &Path, track: &str) {
         ffmpeg::init().unwrap();
         std::fs::create_dir_all(segment_path).unwrap();
 
@@ -7458,7 +7597,7 @@ mod empty_orphan_segment_tests {
         assert!(!encoder.completed_segments().is_empty());
     }
 
-    fn write_recording_meta(project: &Path, segment_count: usize) {
+    pub(super) fn write_recording_meta(project: &Path, segment_count: usize) {
         let segments = (0..segment_count)
             .map(|index| MultipleSegment {
                 display: VideoMeta {
@@ -7591,6 +7730,406 @@ mod empty_orphan_segment_tests {
                 .contains("Unrecoverable display segment 1"),
             "a segment holding camera media must still fail validation, got: {error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod sound_without_picture_tests {
+    use super::empty_orphan_segment_tests::{write_fragmented_track, write_recording_meta};
+    use super::*;
+    use cap_enc_ffmpeg::{fragmented_audio::FragmentedAudioFile, ogg::OggFile, opus::OpusEncoder};
+    use cap_media_info::AudioInfo;
+    use ffmpeg::{ChannelLayout, format::Sample, format::sample::Type};
+    use std::collections::BTreeMap;
+
+    const KILLED_WRITER: &str = "CAP_RECOVERY_KILLED_WRITER";
+    const KILLED_WRITER_READY: &str = "cap-recovery-killed-writer-ready";
+    const KILLED_WRITER_TEST: &str = "a_killed_camera_take_recovers_its_sound_over_a_stand_in";
+    const SOUND_SECS: usize = 8;
+    const TOLERANCE: Duration = Duration::from_millis(100);
+
+    fn mono() -> AudioInfo {
+        AudioInfo::new_raw(Sample::F32(Type::Packed), 48_000, 1)
+    }
+
+    fn tone(seconds: f64) -> impl Iterator<Item = (ffmpeg::frame::Audio, Duration)> {
+        let total = (seconds * 48_000.0) as usize;
+        (0..total).step_by(1024).map(move |written| {
+            let samples = 1024usize.min(total - written);
+            let mut frame =
+                ffmpeg::frame::Audio::new(Sample::F32(Type::Packed), samples, ChannelLayout::MONO);
+            frame.set_rate(48_000);
+            frame.set_pts(Some(written as i64));
+            for (index, value) in frame.data_mut(0)[..samples * 4]
+                .chunks_exact_mut(4)
+                .enumerate()
+            {
+                let position = (written + index) as f32 / 48_000.0;
+                let sample = (position * std::f32::consts::TAU * 440.0).sin() * 0.25;
+                value.copy_from_slice(&sample.to_ne_bytes());
+            }
+            (frame, Duration::from_secs_f64(written as f64 / 48_000.0))
+        })
+    }
+
+    fn park_until_killed() -> ! {
+        println!("{KILLED_WRITER_READY}");
+        loop {
+            std::thread::park();
+        }
+    }
+
+    fn write_sound_until_killed(path: PathBuf) -> ! {
+        ffmpeg::init().unwrap();
+        if path.extension().is_some_and(|extension| extension == "ogg") {
+            let mut file = OggFile::init(path, OpusEncoder::factory(mono())).unwrap();
+            for (frame, at) in tone(SOUND_SECS as f64) {
+                file.queue_frame(frame, at).unwrap();
+            }
+            park_until_killed()
+        } else {
+            let mut file = FragmentedAudioFile::init(path, mono()).unwrap();
+            for (frame, at) in tone(SOUND_SECS as f64) {
+                file.queue_frame(frame, at).unwrap();
+            }
+            park_until_killed()
+        }
+    }
+
+    /// Sound left by a writer process that was killed before it could finish.
+    fn killed_sound(path: &Path) {
+        use std::io::BufRead;
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([KILLED_WRITER_TEST, "--nocapture", "--test-threads=1"])
+            .env(KILLED_WRITER, path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ready = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains(KILLED_WRITER_READY));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(ready, "the writer never got ready");
+    }
+
+    fn finished_ogg(path: &Path, seconds: f64) {
+        ffmpeg::init().unwrap();
+        let mut file = OggFile::init(path.to_path_buf(), OpusEncoder::factory(mono())).unwrap();
+        for (frame, at) in tone(seconds) {
+            file.queue_frame(frame, at).unwrap();
+        }
+        file.finish().unwrap().unwrap();
+    }
+
+    /// What a killed writer leaves of an MP4 whose index is only written at
+    /// the end: the media bytes, and nothing that says how to read them.
+    fn unindexed_mp4(seed: u8) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0, 24];
+        bytes.extend_from_slice(b"ftypmp42\0\0\0\0mp42isom");
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        bytes.extend_from_slice(b"mdat");
+        bytes.extend((0..4096u32).map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed)));
+        bytes
+    }
+
+    fn write_in_progress_meta(project: &Path) {
+        RecordingMeta {
+            platform: None,
+            project_path: project.to_path_buf(),
+            pretty_name: "Interrupted recording".into(),
+            sharing: None,
+            upload: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::MultipleSegments {
+                inner: MultipleSegments {
+                    segments: Vec::new(),
+                    cursors: Cursors::default(),
+                    status: Some(StudioRecordingStatus::InProgress),
+                    cursor_shape_version: 0,
+                    audio_only: false,
+                },
+            })),
+        }
+        .save_for_project()
+        .unwrap();
+    }
+
+    fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.insert(
+                        path.strip_prefix(root).unwrap().to_path_buf(),
+                        std::fs::read(&path).unwrap(),
+                    );
+                }
+            }
+        }
+        files
+    }
+
+    fn decoded_sound(path: &Path) -> Duration {
+        let mut input = ffmpeg::format::input(path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let index = stream.index();
+        let mut decoder = ffmpeg::codec::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .audio()
+            .unwrap();
+        let mut frame = ffmpeg::frame::Audio::empty();
+        let mut seconds = 0.0;
+        let mut count = |frame: &ffmpeg::frame::Audio| {
+            seconds += frame.samples() as f64 / f64::from(frame.rate());
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            decoder.send_packet(&packet).unwrap();
+            while decoder.receive_frame(&mut frame).is_ok() {
+                count(&frame);
+            }
+        }
+        decoder.send_eof().unwrap();
+        while decoder.receive_frame(&mut frame).is_ok() {
+            count(&frame);
+        }
+        Duration::from_secs_f64(seconds)
+    }
+
+    fn recovery_backup(project: &Path) -> PathBuf {
+        std::fs::read_dir(project)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("original-segments"))
+            .find(|path| path.is_dir())
+            .expect("the files the recording left stay in the recovery backup")
+    }
+
+    fn recovered_segments(recovered: &RecoveredRecording) -> &[MultipleSegment] {
+        let StudioRecordingMeta::MultipleSegments { inner } = &recovered.meta else {
+            panic!("recovery writes segmented metadata");
+        };
+        &inner.segments
+    }
+
+    /// Runs twice: as the test, and as the writer process `killed_sound` kills.
+    #[test]
+    fn a_killed_camera_take_recovers_its_sound_over_a_stand_in() {
+        if let Some(path) = std::env::var_os(KILLED_WRITER) {
+            write_sound_until_killed(path.into());
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        let segment = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        std::fs::write(segment.join("display.mp4"), unindexed_mp4(1)).unwrap();
+        std::fs::write(segment.join("camera.mp4"), unindexed_mp4(2)).unwrap();
+        killed_sound(&segment.join("audio-input.ogg"));
+        finished_ogg(&segment.join("system_audio.ogg"), 0.0);
+        std::fs::write(
+            segment.join(SEGMENT_START_TIMES_FILE),
+            br#"{"display":0.25,"camera":0.25,"mic":0.5,"system_audio":null}"#,
+        )
+        .unwrap();
+        write_in_progress_meta(project);
+
+        let left_behind = files(&project.join("content/segments"));
+        let sound = decoded_sound(&segment.join("audio-input.ogg"));
+        assert!(
+            sound >= Duration::from_secs(SOUND_SECS as u64 - 3),
+            "{sound:?} of {SOUND_SECS}s reached the disk"
+        );
+
+        let incomplete = RecoveryManager::inspect_recording(project)
+            .expect("a recording that kept its sound must be offered");
+        assert_eq!(incomplete.recoverable_segments.len(), 1);
+        assert!(incomplete.estimated_duration.abs_diff(sound) <= TOLERANCE);
+        assert!(
+            RecoveryManager::recover(&incomplete).is_err(),
+            "only a salvage stands in for the picture"
+        );
+        assert!(
+            files(&project.join("content/segments")) == left_behind,
+            "offering a recording must not change it"
+        );
+
+        let recovered = RecoveryManager::salvage(&incomplete).unwrap();
+        let [recovered_segment] = recovered_segments(&recovered) else {
+            panic!("one segment was recorded");
+        };
+        assert!(recovered_segment.camera.is_none());
+        assert!(recovered_segment.system_audio.is_none());
+        assert!(recovered_segment.mic.is_some());
+
+        let display = segment.join("display.mp4");
+        assert!(probe_video_can_decode(&display).unwrap());
+        let picture = get_media_duration(&display).unwrap();
+        let sound_end = sound + Duration::from_millis(250);
+        assert!(
+            picture.abs_diff(sound_end) <= TOLERANCE,
+            "the stand-in lasts {picture:?}, the sound ends at {sound_end:?}"
+        );
+
+        let now = files(&segment);
+        let left = |name: &str| left_behind[&Path::new("segment-0").join(name)].clone();
+        assert!(now[Path::new(INTERRUPTED_DISPLAY_FILE)] == left("display.mp4"));
+        for untouched in ["camera.mp4", "audio-input.ogg", "system_audio.ogg"] {
+            assert!(now[Path::new(untouched)] == left(untouched), "{untouched}");
+        }
+        assert!(files(&recovery_backup(project)) == left_behind);
+    }
+
+    #[test]
+    fn a_take_killed_on_a_still_screen_recovers_its_sound_over_a_stand_in() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        let segment = project.join("content/segments/segment-0");
+        write_fragmented_track(&segment, "display");
+        let display_dir = segment.join("display");
+        for entry in std::fs::read_dir(&display_dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().is_some_and(|name| name != "init.mp4") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        std::fs::write(display_dir.join("segment_000.m4s.tmp"), [0u8; 24]).unwrap();
+        killed_sound(&segment.join("audio-input.m4a"));
+        write_in_progress_meta(project);
+        let left_behind = files(&project.join("content/segments"));
+
+        let incomplete = RecoveryManager::inspect_recording(project)
+            .expect("a recording that kept its sound must be offered");
+        assert!(
+            files(&project.join("content/segments")) == left_behind,
+            "offering a recording must not change it"
+        );
+
+        let recovered = RecoveryManager::salvage(&incomplete).unwrap();
+        let [recovered_segment] = recovered_segments(&recovered) else {
+            panic!("one segment was recorded");
+        };
+        let mic = recovered_segment
+            .mic
+            .as_ref()
+            .unwrap()
+            .path
+            .to_path(project);
+        let sound = decoded_sound(&mic);
+        assert!(
+            sound >= Duration::from_secs(SOUND_SECS as u64 - 3),
+            "{sound:?} of {SOUND_SECS}s was recovered"
+        );
+        let picture = get_media_duration(&segment.join("display.mp4")).unwrap();
+        assert!(
+            picture.abs_diff(sound) <= TOLERANCE,
+            "the stand-in lasts {picture:?}, the sound {sound:?}"
+        );
+        assert!(
+            files(&segment.join(INTERRUPTED_DISPLAY_DIR))
+                == files(&recovery_backup(project).join("segment-0/display"))
+        );
+        assert!(files(&recovery_backup(project)) == left_behind);
+    }
+
+    #[test]
+    fn a_later_segment_that_kept_only_sound_joins_the_recovered_recording() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        write_fragmented_track(&project.join("content/segments/segment-0"), "display");
+        let sound_only = project.join("content/segments/segment-1");
+        std::fs::create_dir_all(&sound_only).unwrap();
+        killed_sound(&sound_only.join("audio-input.ogg"));
+        write_recording_meta(project, 1);
+
+        let incomplete = RecoveryManager::inspect_recording(project).unwrap();
+        assert_eq!(incomplete.recoverable_segments.len(), 2);
+        let error = RecoveryManager::require_recoverable_tracks(&incomplete).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Unrecoverable display segment 1"),
+            "a finalize must still refuse to leave the segment out, got: {error}"
+        );
+
+        let recovered = RecoveryManager::salvage(&incomplete).unwrap();
+        let segments = recovered_segments(&recovered);
+        assert_eq!(segments.len(), 2);
+        assert!(segments[0].mic.is_none());
+        assert!(segments[1].mic.is_some());
+        for segment in segments {
+            assert!(probe_video_can_decode(&segment.display.path.to_path(project)).unwrap());
+        }
+        let sound = decoded_sound(&sound_only.join("audio-input.ogg"));
+        let picture = get_media_duration(&sound_only.join("display.mp4")).unwrap();
+        assert!(
+            picture.abs_diff(sound) <= TOLERANCE,
+            "{picture:?} {sound:?}"
+        );
+    }
+
+    #[test]
+    fn sound_cut_off_inside_a_page_is_still_recovered() {
+        let directory = tempfile::tempdir().unwrap();
+        let whole = directory.path().join("whole.ogg");
+        finished_ogg(&whole, 6.0);
+        let whole = std::fs::read(whole).unwrap();
+
+        for cut in [
+            whole.len() - 1,
+            whole.len() - 211,
+            whole.len() * 2 / 3,
+            whole.len() / 2 + 7,
+        ] {
+            let project = directory.path().join(format!("cut-{cut}"));
+            let segment = project.join("content/segments/segment-0");
+            std::fs::create_dir_all(&segment).unwrap();
+            std::fs::write(segment.join("display.mp4"), unindexed_mp4(3)).unwrap();
+            let sound = segment.join("audio-input.ogg");
+            std::fs::write(&sound, &whole[..cut]).unwrap();
+            write_in_progress_meta(&project);
+
+            assert!(probe_media_valid(&sound), "cut at {cut}");
+            let joined = directory.path().join(format!("joined-{cut}.ogg"));
+            concatenate_audio_to_ogg(std::slice::from_ref(&sound), &joined)
+                .unwrap_or_else(|error| panic!("cut at {cut}: {error}"));
+            assert!(
+                decoded_sound(&joined).abs_diff(decoded_sound(&sound)) <= TOLERANCE,
+                "cut at {cut}"
+            );
+
+            let incomplete = RecoveryManager::inspect_recording(&project)
+                .unwrap_or_else(|| panic!("cut at {cut}: not offered"));
+            RecoveryManager::salvage(&incomplete)
+                .unwrap_or_else(|error| panic!("cut at {cut}: {error}"));
+            let picture = get_media_duration(&segment.join("display.mp4")).unwrap();
+            assert!(
+                picture.abs_diff(decoded_sound(&sound)) <= TOLERANCE,
+                "cut at {cut}: {picture:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scrap_of_sound_without_picture_is_not_offered() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        let segment = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        std::fs::write(segment.join("display.mp4"), unindexed_mp4(4)).unwrap();
+        finished_ogg(&segment.join("audio-input.ogg"), 0.5);
+        write_in_progress_meta(project);
+
+        assert!(RecoveryManager::inspect_recording(project).is_none());
     }
 }
 
