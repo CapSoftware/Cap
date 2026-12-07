@@ -470,9 +470,12 @@ def unsafe_members(members):
     links = {fold("/".join(Path(m.name).parts)): m.linkname for m in members if m.issym()}
     seen = {}
     for member in members:
+        # A repeated name would swap what an earlier entry made; staging never
+        # writes one.
         name = "/".join(Path(member.name).parts)
-        if seen.setdefault(fold(name), name) != name:
-            return "names that one filesystem treats as the same {} and {}".format(seen[fold(name)], name)
+        if fold(name) in seen:
+            return "repeated or colliding name {} and {}".format(seen[fold(name)], name)
+        seen[fold(name)] = name
         problem = unsafe_member(member)
         if problem:
             return problem
@@ -501,6 +504,8 @@ def extract_safely(tar, members, tree):
 
     for member in members:
         dest = os.path.join(root, member.name)
+        if os.path.lexists(dest):
+            return "entry would replace one already extracted " + member.name
         if not inside(os.path.dirname(dest)):
             return "path leaves the folder " + member.name
         if member.issym() and not inside(os.path.join(os.path.dirname(dest), member.linkname)):
