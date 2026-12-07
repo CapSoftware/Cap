@@ -123,6 +123,20 @@ def merge_into(target, source, definitions):
     return target
 
 
+def keep_measured(local, fresh, definitions):
+    """Add rows just measured to this machine's cached baseline (dropping a
+    cached one measured with other rows or fixtures) and return its path."""
+    cached = json.loads(Path(local).read_text()) if Path(local).exists() else None
+    if cached is not None and cached.get("definitions") != definitions:
+        cached = None
+    merged = merge_into(cached, fresh, definitions)
+    if merged is None:
+        raise SystemExit("the baseline just measured has other definitions than these tools")
+    Path(local).parent.mkdir(parents=True, exist_ok=True)
+    Path(local).write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n")
+    return Path(local)
+
+
 def baseline_for(key, machine, rows, work, cache, definitions):
     """Main's stored rows for these inputs on this machine, merged from this
     machine's cache, the Proof baseline workflow's artifact and the per-row
@@ -154,8 +168,8 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
     def common(row_list):
         return ["--fixtures", args.fixtures, "--machine", args.machine, "--rows", ",".join(row_list),
                 "--reps", str(args.reps), "--have", args.have, "--work", str(Path(args.work) / "proof")]
-    baseline, missing = baseline_for(base_key, args.machine, rows, args.work, args.cache,
-                                     fixtures.definitions(args.fixtures))
+    definitions = fixtures.definitions(args.fixtures)
+    baseline, missing = baseline_for(base_key, args.machine, rows, args.work, args.cache, definitions)
     if missing:
         log("no stored main rows {} for inputs {} on {}: measuring them now (kept for the next proof)".format(
             missing, base_key, args.machine))
@@ -166,11 +180,7 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
         shared.mkdir(parents=True, exist_ok=True)
         shutil.copy2(fresh, shared / "baseline.json")
         (shared / "name.txt").write_text("proof-baseline-{}-{}-{}\n".format(base_key, args.machine, "+".join(missing)))
-        local = Path(args.cache) / "{}-{}.json".format(base_key, args.machine)
-        Path(args.cache).mkdir(parents=True, exist_ok=True)
-        merged = merge_into(json.loads(local.read_text()) if local.exists() else None, fresh)
-        local.write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n")
-        baseline = local
+        baseline = keep_measured(Path(args.cache) / "{}-{}.json".format(base_key, args.machine), fresh, definitions)
     code = subprocess.run(proof_cmd("compare", "--base-bins", base_bins, "--head-bins", head_bins,
                                     "--baseline", str(baseline), "--control", str(args.control),
                                     "--expect-change", args.expect_change, "--out", str(out),

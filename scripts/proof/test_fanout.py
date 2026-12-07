@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fanout  # noqa: E402
+import kit  # noqa: E402
 
 
 class OwnRunTest(unittest.TestCase):
@@ -30,6 +31,24 @@ class SharesTest(unittest.TestCase):
             fanout.MINI_ROWS["recording.mini"] + fanout.MINI_ROWS["playback.gpu-mini"]))
         self.assertEqual(fanout.mini_shares(plan, 3, "playback"), [["playback.reference"], ["playback.zoom"]])
         self.assertEqual(fanout.mini_shares(plan, 0), [])
+
+
+
+class KeepMeasuredTest(unittest.TestCase):
+    def test_measured_rows_join_the_cache_only_with_the_same_definitions(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            local, fresh = Path(tmp) / "cache" / "k-m.json", Path(tmp) / "fresh.json"
+            fresh.write_text(json.dumps({"definitions": "d1", "rows": {"export.reference": {"m": 1}}}))
+            kit.keep_measured(local, fresh, "d1")
+            self.assertEqual(set(json.loads(local.read_text())["rows"]), {"export.reference"})
+            fresh.write_text(json.dumps({"definitions": "d1", "rows": {"playback.zoom": {"m": 2}}}))
+            kit.keep_measured(local, fresh, "d1")
+            self.assertEqual(set(json.loads(local.read_text())["rows"]), {"export.reference", "playback.zoom"})
+            local.write_text(json.dumps({"definitions": "old", "rows": {"stale.row": {}}}))
+            kit.keep_measured(local, fresh, "d1")
+            self.assertEqual(set(json.loads(local.read_text())["rows"]), {"playback.zoom"})
 
 
 if __name__ == "__main__":
