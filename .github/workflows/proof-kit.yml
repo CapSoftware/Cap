@@ -40,9 +40,7 @@ concurrency:
 
 permissions:
   contents: read
-  # Dispatches the release build of a commit that has none yet, and the
-  # scripted meetings for a Notes change that has not run them.
-  actions: write
+  actions: read
 
 env:
   CAP_PROOF_MACHINE: blacksmith-macos-15
@@ -191,7 +189,8 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && steps.measured.outputs.name != ''
         with:
-          name: ${{ steps.measured.outputs.name }}
+          # A pull request run's measurements never stand in for main's stored ones.
+          name: ${{ steps.measured.outputs.name }}${{ github.event_name == 'pull_request' && '-pr' || '' }}
           path: ${{ runner.temp }}/report/${{ matrix.row }}/measured-baseline/baseline.json
           retention-days: 90
 
@@ -208,6 +207,10 @@ jobs:
     name: Notes
     needs: plan
     if: needs.plan.outputs.notes == 'true'
+    # Dispatches the scripted meetings for a Notes change that has not run them.
+    permissions:
+      contents: read
+      actions: write
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 90
     steps:

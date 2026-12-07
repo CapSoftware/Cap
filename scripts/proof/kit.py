@@ -93,11 +93,13 @@ def fetch(rev, args):
     return run(cmd).splitlines()[-1]
 
 
+BASELINE_WORKFLOWS = (".github/workflows/proof-baseline.yml", ".github/workflows/proof-kit.yml")
+
+
 def find_artifact(name):
-    data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=20".format(GH_REPO, name))
-    live = [a for a in (data or {}).get("artifacts", []) if not a.get("expired")]
-    live.sort(key=lambda a: a.get("created_at", ""), reverse=True)
-    return live[0] if live else None
+    # Main's baselines come only from this repository's baseline and kit runs,
+    # never from a pull request's run.
+    return fetch_binaries.find_artifact(name, BASELINE_WORKFLOWS, allow_pr=False)
 
 
 def download(artifact, dest):
