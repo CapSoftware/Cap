@@ -1128,12 +1128,33 @@ mod tests {
         assert_eq!(stream.run(&mut requests), [(2, Some(4))]);
     }
 
-    // A track of 45 samples whose reader refuses a seek past its end.
+    // A track of 45 samples read the way the hardware reader reads a recording: a read past the
+    // last sample fails with a stream error, and a seek past it is refused.
     fn refusing_stream() -> FakeStream {
         let mut stream = FakeStream::new(0..45, 15);
         stream.seek_past_end_fails = true;
+        stream.end_reads_as_an_error = true;
         stream.track_last_frame = Some(44);
         stream
+    }
+
+    #[test]
+    fn reading_on_past_the_end_of_the_track_holds_its_last_sample() {
+        let mut requests = FrameRequests::new(0);
+        let mut stream = refusing_stream();
+        for frame in 0..460u32 {
+            let mut answers: Vec<_> = requests.request(frame, 0).into_iter().collect();
+            answers.extend(stream.run(&mut requests));
+            assert_eq!(
+                answers,
+                [(0, Some(frame.min(44) as usize))],
+                "frame {frame}"
+            );
+        }
+        assert_eq!(
+            stream.seeks, 2,
+            "the first request and the one refused seek"
+        );
     }
 
     #[test]
