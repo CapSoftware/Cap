@@ -7,6 +7,7 @@
 //! stay aligned with each other and with the microphone.
 
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -172,6 +173,7 @@ struct Shared {
     stopped: AtomicBool,
     disconnected: AtomicBool,
     size_changed: AtomicBool,
+    audio_stamps: Mutex<AudioStamps>,
     video_frames: AtomicU64,
     video_dropped: AtomicU64,
     audio_frames: AtomicU64,
@@ -189,6 +191,7 @@ impl Shared {
             stopped: AtomicBool::new(false),
             disconnected: AtomicBool::new(false),
             size_changed: AtomicBool::new(false),
+            audio_stamps: Mutex::new(AudioStamps::new(android::AndroidSession::AUDIO_SAMPLE_RATE)),
             video_frames: AtomicU64::new(0),
             video_dropped: AtomicU64::new(0),
             audio_frames: AtomicU64::new(0),
@@ -324,6 +327,7 @@ fn start_android_session(
     let audio_rx = session.audio.take();
     let has_audio = audio_rx.is_some();
 
+    shared.disconnected.store(false, Ordering::Release);
     let mut threads = Vec::new();
     let video_shared = shared.clone();
     threads.push(
@@ -403,7 +407,7 @@ fn supervise(feed: Weak<DeviceFeed>, reconnect: Reconnect) {
                     if !present {
                         warn!("device unplugged during the recording");
                         shared.disconnected.store(true, Ordering::Release);
-                        stop_backend(take_backend(&feed));
+                        stop_current(&feed);
                     }
                     continue;
                 }
@@ -429,7 +433,7 @@ fn supervise(feed: Weak<DeviceFeed>, reconnect: Reconnect) {
             }
             Reconnect::Android { serial, options } => {
                 if shared.size_changed.load(Ordering::Acquire) {
-                    stop_backend(take_backend(&feed));
+                    stop_current(&feed);
                     return;
                 }
                 if !lost || !retry.due() {
@@ -442,7 +446,12 @@ fn supervise(feed: Weak<DeviceFeed>, reconnect: Reconnect) {
                 if !ready {
                     continue;
                 }
-                stop_backend(take_backend(&feed));
+                stop_current(&feed);
+                shared
+                    .clock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .relink();
                 match start_android_session(serial, *options, &shared) {
                     Ok((session, threads, _)) => {
                         if !resume(&feed, Backend::Android(session), threads) {
@@ -482,12 +491,19 @@ impl Retry {
     }
 }
 
-fn take_backend(feed: &Weak<DeviceFeed>) -> Option<Backend> {
-    let feed = feed.upgrade()?;
-    feed.backend
+/// Stops the running session while the feed is kept alive: were this the
+/// last reference, dropping it first would join capture threads that only end
+/// once that session is stopped.
+fn stop_current(feed: &Weak<DeviceFeed>) {
+    let Some(feed) = feed.upgrade() else {
+        return;
+    };
+    let backend = feed
+        .backend
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
+        .take();
+    stop_backend(backend);
 }
 
 fn stop_backend(backend: Option<Backend>) {
@@ -723,11 +739,13 @@ impl DeviceFeed {
             sinks.awaiting_keyframe = true;
         }
         self.shared.want_keyframe();
-        if self.shared.size_changed.load(Ordering::Acquire) {
-            return true;
+        #[cfg(target_os = "macos")]
+        if matches!(self.kind, DeviceVideoKind::Native) {
+            self.shared.disconnected.store(false, Ordering::Release);
         }
-        self.shared.disconnected.store(false, Ordering::Release);
-        info!(device = %self.descriptor.id, "device is back in the recording");
+        if !self.shared.disconnected.load(Ordering::Acquire) {
+            info!(device = %self.descriptor.id, "device is back in the recording");
+        }
         true
     }
 
@@ -925,7 +943,18 @@ impl DeviceFeed {
         sinks.start_gate = None;
     }
 
+    /// Ends the segment's device audio. Sound still held while a new run of
+    /// stamps settles goes to the segment first, at its own place.
     pub fn detach_audio(&self) {
+        let held = self
+            .shared
+            .audio_stamps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .flush();
+        for (audio, at) in held {
+            self.shared.send_audio(audio, Timestamp::Instant(at));
+        }
         self.shared.sinks().audio = None;
     }
 
@@ -1265,9 +1294,123 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
     debug!("device video stream ended");
 }
 
+const STAMP_HOLD: usize = 24;
+const STAMP_WINDOW: usize = 64;
+const STAMP_BREAK_S: f64 = 0.1;
+
+/// Lays a phone's audio packets out by sample count. Each packet carries the
+/// phone's stamp, but a session's first packets can be a packet or two off and
+/// later ones now and then, and the recording keeps whatever the first packet
+/// after a gap says for the rest of the take. So the timeline is anchored on
+/// the median of many stamps: a new run is held until it has enough of them.
+struct AudioStamps {
+    rate: f64,
+    start: Option<Instant>,
+    samples: u64,
+    offsets: VecDeque<f64>,
+    held: Vec<(StereoF32, f64)>,
+}
+
+impl AudioStamps {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            rate: f64::from(sample_rate.max(1)),
+            start: None,
+            samples: 0,
+            offsets: VecDeque::with_capacity(STAMP_WINDOW),
+            held: Vec::new(),
+        }
+    }
+
+    fn median(&self) -> Option<f64> {
+        if self.offsets.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<f64> = self.offsets.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        Some(sorted[sorted.len() / 2])
+    }
+
+    fn at(&self, counted: f64, offset: f64) -> Instant {
+        let start = self.start.unwrap_or_else(Instant::now);
+        let secs = counted + offset;
+        if secs >= 0.0 {
+            start + Duration::from_secs_f64(secs)
+        } else {
+            start
+                .checked_sub(Duration::from_secs_f64(-secs))
+                .unwrap_or(start)
+        }
+    }
+
+    /// Releases what is held, placed on the current anchor.
+    fn flush(&mut self) -> Vec<(StereoF32, Instant)> {
+        let offset = self.median().unwrap_or(0.0);
+        let held = std::mem::take(&mut self.held);
+        held.into_iter()
+            .map(|(audio, counted)| {
+                let at = self.at(counted, offset);
+                (audio, at)
+            })
+            .collect()
+    }
+
+    /// Takes one packet; returns the packets that are ready, with their place
+    /// on the timeline.
+    fn push(&mut self, audio: StereoF32, stamped: Instant) -> Vec<(StereoF32, Instant)> {
+        let start = *self.start.get_or_insert(stamped);
+        let counted = self.samples as f64 / self.rate;
+        let offset = match stamped.checked_duration_since(start) {
+            Some(after) => after.as_secs_f64(),
+            None => -start.duration_since(stamped).as_secs_f64(),
+        } - counted;
+
+        let mut ready = Vec::new();
+        if self
+            .median()
+            .is_some_and(|median| (offset - median).abs() > STAMP_BREAK_S)
+        {
+            ready = self.flush();
+            self.start = Some(stamped);
+            self.samples = 0;
+            self.offsets.clear();
+            return self.push_more(ready, audio, 0.0, 0.0);
+        }
+        self.push_more(ready, audio, counted, offset)
+    }
+
+    fn push_more(
+        &mut self,
+        mut ready: Vec<(StereoF32, Instant)>,
+        audio: StereoF32,
+        counted: f64,
+        offset: f64,
+    ) -> Vec<(StereoF32, Instant)> {
+        if self.offsets.len() == STAMP_WINDOW {
+            self.offsets.pop_front();
+        }
+        self.offsets.push_back(offset);
+        self.samples += audio.frames() as u64;
+        if !self.held.is_empty() || self.offsets.len() < STAMP_HOLD {
+            self.held.push((audio, counted));
+            if self.offsets.len() >= STAMP_HOLD {
+                ready.extend(self.flush());
+            }
+            return ready;
+        }
+        let at = self.at(counted, self.median().unwrap_or(offset));
+        ready.push((audio, at));
+        ready
+    }
+}
+
 fn android_audio_loop(rx: std::sync::mpsc::Receiver<android::AudioPacket>, shared: Arc<Shared>) {
     let format = PcmFormat::S16LE_STEREO_48K;
     let mut order = cap_device_capture::StreamOrder::default();
+    *shared
+        .audio_stamps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = AudioStamps::new(format.sample_rate);
     for packet in rx {
         if shared.stopped.load(Ordering::Relaxed) {
             break;
@@ -1280,8 +1423,23 @@ fn android_audio_loop(rx: std::sync::mpsc::Receiver<android::AudioPacket>, share
                 .observe_and_map(packet.pts_us, packet.arrival),
         );
         if let Some(audio) = cap_device_capture::pcm::to_stereo_f32(&format, &[&packet.data]) {
-            shared.send_audio(audio, Timestamp::Instant(mapped));
+            let ready = shared
+                .audio_stamps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(audio, mapped);
+            for (audio, at) in ready {
+                shared.send_audio(audio, Timestamp::Instant(at));
+            }
         }
+    }
+    let held = shared
+        .audio_stamps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .flush();
+    for (audio, at) in held {
+        shared.send_audio(audio, Timestamp::Instant(at));
     }
 }
 
@@ -1304,6 +1462,155 @@ fn keyframe_watchdog(feed: std::sync::Weak<DeviceFeed>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(frames: usize) -> StereoF32 {
+        StereoF32 {
+            sample_rate: 48_000,
+            left: vec![0.0; frames],
+            right: vec![0.0; frames],
+        }
+    }
+
+    fn run(
+        stamps: &mut AudioStamps,
+        base: Instant,
+        jitter_ms: &[(usize, f64)],
+        packets: usize,
+    ) -> Vec<f64> {
+        let mut out = Vec::new();
+        for i in 0..packets {
+            let true_s = i as f64 * 1024.0 / 48_000.0;
+            let jitter = jitter_ms
+                .iter()
+                .find(|(at, _)| *at == i)
+                .map_or(0.0, |(_, ms)| ms / 1000.0);
+            let stamped = base + Duration::from_secs_f64(1.0 + true_s + jitter);
+            for (_, at) in stamps.push(tone(1024), stamped) {
+                out.push(at.duration_since(base).as_secs_f64() - 1.0);
+            }
+        }
+        out.extend(
+            stamps
+                .flush()
+                .into_iter()
+                .map(|(_, at)| at.duration_since(base).as_secs_f64() - 1.0),
+        );
+        out
+    }
+
+    #[test]
+    fn device_audio_is_placed_by_its_median_stamp() {
+        let base = Instant::now();
+        let mut stamps = AudioStamps::new(48_000);
+        let out = run(
+            &mut stamps,
+            base,
+            &[(0, -21.3), (1, -21.3), (5, 38.8), (300, 21.3)],
+            400,
+        );
+        assert_eq!(out.len(), 400);
+        for (i, at) in out.iter().enumerate() {
+            let expected = i as f64 * 1024.0 / 48_000.0;
+            assert!(
+                (at - expected).abs() < 0.0005,
+                "packet {i} at {at} not {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_break_in_device_audio_moves_the_timeline() {
+        let base = Instant::now();
+        let mut stamps = AudioStamps::new(48_000);
+        let mut out = Vec::new();
+        for i in 0..100usize {
+            let gap = if i >= 50 { 1.5 } else { 0.0 };
+            let stamped = base + Duration::from_secs_f64(1.0 + i as f64 * 1024.0 / 48_000.0 + gap);
+            for (_, at) in stamps.push(tone(1024), stamped) {
+                out.push(at.duration_since(base).as_secs_f64() - 1.0);
+            }
+        }
+        out.extend(
+            stamps
+                .flush()
+                .into_iter()
+                .map(|(_, at)| at.duration_since(base).as_secs_f64() - 1.0),
+        );
+        assert_eq!(out.len(), 100);
+        let expected_51 = 51.0 * 1024.0 / 48_000.0 + 1.5;
+        assert!(
+            (out[51] - expected_51).abs() < 0.0005,
+            "after the break {}",
+            out[51]
+        );
+    }
+
+    fn feed_with_audio_sink() -> (DeviceFeed, mpsc::Receiver<AudioFrame>) {
+        let feed = DeviceFeed {
+            descriptor: DeviceDescriptor {
+                id: "android:held-audio-test".into(),
+                platform: DevicePlatform::Android,
+                name: "test".into(),
+                manufacturer: None,
+                model: None,
+                product_type: None,
+                screen_size: None,
+                screen_corner_radius_px: None,
+                tablet: false,
+                status: cap_device_capture::DeviceStatus::Ready,
+            },
+            kind: DeviceVideoKind::H264,
+            has_audio: true,
+            shared: Arc::new(Shared::new()),
+            backend: Mutex::new(None),
+            threads: Mutex::new(Vec::new()),
+        };
+        let rx = feed.attach_audio();
+        (feed, rx)
+    }
+
+    fn feed_packets(feed: &DeviceFeed, base: Instant, from: usize, count: usize, offset_s: f64) {
+        for i in from..from + count {
+            let stamped =
+                base + Duration::from_secs_f64(1.0 + offset_s + i as f64 * 1024.0 / 48_000.0);
+            let ready = feed
+                .shared
+                .audio_stamps
+                .lock()
+                .unwrap()
+                .push(tone(1024), stamped);
+            for (audio, at) in ready {
+                feed.shared.send_audio(audio, Timestamp::Instant(at));
+            }
+        }
+    }
+
+    fn received(rx: &mut mpsc::Receiver<AudioFrame>) -> usize {
+        let mut count = 0;
+        while let Ok(Some(_)) = rx.try_next() {
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn stopping_right_after_the_start_keeps_the_held_sound() {
+        let (feed, mut rx) = feed_with_audio_sink();
+        let base = Instant::now();
+        feed_packets(&feed, base, 0, 10, 0.0);
+        feed.detach_audio();
+        assert_eq!(received(&mut rx), 10);
+    }
+
+    #[test]
+    fn stopping_right_after_a_resume_keeps_the_held_sound() {
+        let (feed, mut rx) = feed_with_audio_sink();
+        let base = Instant::now();
+        feed_packets(&feed, base, 0, 100, 0.0);
+        feed_packets(&feed, base, 100, 10, 2.0);
+        feed.detach_audio();
+        assert_eq!(received(&mut rx), 110);
+    }
 
     #[test]
     fn a_lost_capture_stream_is_reported_until_stop() {
