@@ -400,6 +400,11 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
             export PATH="$debug_path:$PATH"
+            # cap-rendering only looks for DXC next to the test binary or in
+            # its profile dir, and setup.js fills the workspace target only.
+            profile="apps/desktop-gpui/target/${{ matrix.settings.target }}/debug"
+            mkdir -p "$profile"
+            cp target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$profile/"
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.settings.target }}/debug/Frameworks"
             mkdir -p "$frameworks"
