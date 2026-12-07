@@ -753,9 +753,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Copy, Save and Get link: brighter under the pointer, darker while
-    /// pressed, and ✓ in place of the label once done. `primary` draws it in
-    /// the accent (Get link, for Pro).
     #[allow(clippy::too_many_arguments)]
     fn pill(
         &self,
