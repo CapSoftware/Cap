@@ -328,10 +328,7 @@ impl SettingsWindow {
                 div().flex().justify_end().child(reset).into_any_element(),
             ]
             .into_iter()
-            .chain(
-                (!desktop_rows.is_empty())
-                    .then(|| self.rows(desktop_rows).into_any_element()),
-            )
+            .chain((!desktop_rows.is_empty()).then(|| self.rows(desktop_rows).into_any_element()))
             .collect(),
         )
     }

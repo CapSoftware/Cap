@@ -5414,63 +5414,65 @@ impl SettingsWindow {
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(10.))
+            .when(self.warnings_reset.is_some(), |row| {
+                row.child(
+                    div()
+                        .id("reset-warning-dialogs-done")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(12.))
+                                .text_color(theme.settings_muted()),
+                        )
+                        .child(tr::settings::capture_history::reset_warnings_done()),
+                )
+            })
+            .child(self.button(
+                "reset-warning-dialogs",
+                (ui::ButtonVariant::Gray, None),
+                tr::settings::capture_history::reset_warnings_button(),
+                false,
+                cx,
+                |this, _, cx| {
+                    if !crate::screenshot_wiring::reset_warning_dialogs() {
+                        tracing::error!("resetting warning dialogs failed");
+                        return;
+                    }
+                    this.warnings_reset = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        this.update(cx, |this, cx| {
+                            this.warnings_reset = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                    cx.notify();
+                },
+            ));
         self.section(
             tr::settings::capture_history::other_title(),
             None,
             None,
-            vec![self.rows(vec![self.setting_row(
-                tr::settings::capture_history::reset_warnings_label(),
-                Some(tr::settings::capture_history::reset_warnings_description()),
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(10.))
-                    .when(self.warnings_reset.is_some(), |row| {
-                        row.child(
-                            div()
-                                .id("reset-warning-dialogs-done")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(px(12.))
-                                .text_color(theme.settings_muted())
-                                .child(
-                                    svg()
-                                        .path("icons/check.svg")
-                                        .size(px(12.))
-                                        .text_color(theme.settings_muted()),
-                                )
-                                .child(tr::settings::capture_history::reset_warnings_done()),
-                        )
-                    })
-                    .child(self.button(
-                        "reset-warning-dialogs",
-                        (ui::ButtonVariant::Gray, None),
-                        tr::settings::capture_history::reset_warnings_button(),
-                        false,
-                        cx,
-                        |this, _, cx| {
-                            if !crate::screenshot_wiring::reset_warning_dialogs() {
-                                tracing::error!("resetting warning dialogs failed");
-                                return;
-                            }
-                            this.warnings_reset = Some(cx.spawn(async move |this, cx| {
-                                cx.background_executor().timer(Duration::from_secs(2)).await;
-                                this.update(cx, |this, cx| {
-                                    this.warnings_reset = None;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }));
-                            cx.notify();
-                        },
-                    ))
-                    .into_any_element(),
-            )])
-            .into_any_element()],
+            vec![
+                self.rows(vec![self.setting_row(
+                    tr::settings::capture_history::reset_warnings_label(),
+                    Some(tr::settings::capture_history::reset_warnings_description()),
+                    control.into_any_element(),
+                )])
+                .into_any_element(),
+            ],
         )
     }
 

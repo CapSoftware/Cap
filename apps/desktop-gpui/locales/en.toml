@@ -604,7 +604,7 @@ description = "Install the Cap command for terminals, agents, scripts, and local
 install = "Install CLI"
 installed = "Installed"
 installing = "Installing..."
-installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in a code font. Keep the non-breaking spaces around it." }
+installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in full-strength text. Keep the non-breaking spaces around it." }
 load_failed = { text = "Couldn't load CLI status: {error}", context = "{error} is a technical error message, usually in English." }
 not_installed = "Not installed"
 path_configured = "Added cap to your PATH. Restart your terminal to use it, or run this now:"

@@ -4472,15 +4472,11 @@ impl SettingsWindow {
                                                         .text_color(theme.settings_text())
                                                 })
                                                 .when(paragraph.bullet, |this| {
-                                                    this.pl(px(2.)).child(
-                                                        div().flex_shrink_0().child("•"),
-                                                    )
+                                                    this.pl(px(2.))
+                                                        .child(div().flex_shrink_0().child("•"))
                                                 })
                                                 .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .child(paragraph.text),
+                                                    div().flex_1().min_w_0().child(paragraph.text),
                                                 )
                                         },
                                     ),
@@ -4527,10 +4523,7 @@ fn markdown_paragraphs(content: &str) -> Vec<MarkdownParagraph> {
             if line.starts_with("![") {
                 return None;
             }
-            let (line, bullet) = match line
-                .strip_prefix("- ")
-                .or_else(|| line.strip_prefix("* "))
-            {
+            let (line, bullet) = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
                 Some(item) if !heading => (item.trim_start(), true),
                 _ => (line, false),
             };
