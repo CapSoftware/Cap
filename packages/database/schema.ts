@@ -124,6 +124,7 @@ export const users = mysqlTable(
 					pageSize?: number;
 				};
 				passkeyPromptDismissedAt?: string;
+				teamPathDismissedAt?: string;
 			} | null>()
 			.default(null),
 		activeOrganizationId: nanoId(
@@ -147,9 +148,17 @@ export const users = mysqlTable(
 		marketingOrigin: varchar("marketingOrigin", { length: 20 })
 			.notNull()
 			.default("unknown"),
+		emailDomain: varchar("emailDomain", { length: 255 }).generatedAlwaysAs(
+			sql.raw("LOWER(TRIM(SUBSTRING_INDEX(`email`, '@', -1)))"),
+			{ mode: "stored" },
+		),
 	},
 	(table) => ({
 		emailIndex: uniqueIndex("email_idx").on(table.email),
+		emailDomainVerifiedIndex: index("email_domain_verified_idx").on(
+			table.emailDomain,
+			table.emailVerified,
+		),
 	}),
 );
 
@@ -167,9 +176,49 @@ export const loopsSyncJobs = mysqlTable(
 		teammateJoinedAt: datetime("teammateJoinedAt", { mode: "date" }),
 		syncedEmail: varchar("syncedEmail", { length: 255 }),
 		lastSyncedAt: datetime("lastSyncedAt", { mode: "date" }),
+		payerSubscriptionId: varchar("payerSubscriptionId", { length: 255 }),
+		payerPaidAt: datetime("payerPaidAt", { mode: "date" }),
+		payerRenewsAt: datetime("payerRenewsAt", { mode: "date" }),
+		payerRevision: int("payerRevision"),
 	},
 	(table) => ({
 		dueIndex: index("loops_sync_due_idx").on(table.nextAttemptAt),
+	}),
+);
+
+export const checkoutRecoveryEmails = mysqlTable("checkout_recovery_emails", {
+	userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+	checkoutSessionId: varchar("checkoutSessionId", { length: 255 }).notNull(),
+	sentAt: datetime("sentAt", { mode: "date" }).notNull(),
+});
+
+export type PaymentRecoveryStep = "first" | "reminder" | "final";
+
+export const paymentRecoveries = mysqlTable(
+	"payment_recoveries",
+	{
+		invoiceId: varchar("invoiceId", { length: 255 }).notNull().primaryKey(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		customerId: varchar("customerId", { length: 255 }).notNull(),
+		subscriptionId: varchar("subscriptionId", { length: 255 }),
+		firstFailedAt: datetime("firstFailedAt", { mode: "date" }).notNull(),
+		nextStepAt: datetime("nextStepAt", { mode: "date" }),
+		firstSentAt: datetime("firstSentAt", { mode: "date" }),
+		reminderSentAt: datetime("reminderSentAt", { mode: "date" }),
+		finalSentAt: datetime("finalSentAt", { mode: "date" }),
+		leaseUntil: datetime("leaseUntil", { mode: "date" }),
+		clicks: int("clicks").notNull().default(0),
+		lastClickedAt: datetime("lastClickedAt", { mode: "date" }),
+		recoveredAt: datetime("recoveredAt", { mode: "date" }),
+		recoveredAfterStep: varchar("recoveredAfterStep", { length: 16 }).$type<
+			PaymentRecoveryStep | "none"
+		>(),
+		closedAt: datetime("closedAt", { mode: "date" }),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+	},
+	(table) => ({
+		nextStepIndex: index("payment_recovery_next_step_idx").on(table.nextStepAt),
+		userIndex: index("payment_recovery_user_idx").on(table.userId),
 	}),
 );
 
@@ -266,8 +315,19 @@ export const organizations = mysqlTable(
 		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
 		workosOrganizationId: varchar("workosOrganizationId", { length: 255 }),
 		workosConnectionId: varchar("workosConnectionId", { length: 255 }),
+		discoveryDomain: varchar("discoveryDomain", { length: 255 }),
+		discoveryAutoApprove: boolean("discoveryAutoApprove")
+			.notNull()
+			.default(false),
+		discoveryEnabledByUserId: nanoIdNullable(
+			"discoveryEnabledByUserId",
+		).$type<User.UserId>(),
+		discoveryEnabledAt: timestamp("discoveryEnabledAt"),
 	},
 	(table) => ({
+		discoveryDomainIndex: index("discovery_domain_idx").on(
+			table.discoveryDomain,
+		),
 		ownerIdTombstoneIndex: index("owner_id_tombstone_idx").on(
 			table.ownerId,
 			table.tombstoneAt,
@@ -405,6 +465,103 @@ export const integrationInstallations = mysqlTable(
 		organizationProviderDisplayNameIndex: index(
 			"organization_provider_display_name_idx",
 		).on(table.organizationId, table.provider, table.displayName),
+	}),
+);
+
+export type OrganizationJoinRequestStatus =
+	| "pending"
+	| "approved"
+	| "declined"
+	| "revoked";
+
+export const organizationJoinRequests = mysqlTable(
+	"organization_join_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		organizationId: nanoId("organizationId")
+			.notNull()
+			.$type<Organisation.OrganisationId>(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		status: varchar("status", { length: 16 })
+			.notNull()
+			.default("pending")
+			.$type<OrganizationJoinRequestStatus>(),
+		decidedByUserId: nanoIdNullable("decidedByUserId").$type<User.UserId>(),
+		decidedAt: timestamp("decidedAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		organizationUserIndex: uniqueIndex("join_request_org_user_idx").on(
+			table.organizationId,
+			table.userId,
+		),
+		organizationStatusIndex: index("join_request_org_status_idx").on(
+			table.organizationId,
+			table.status,
+		),
+	}),
+);
+
+export type OrganizationSeatRequestStatus =
+	| "pending"
+	| "approved"
+	| "declined"
+	| "cancelled";
+
+export const subscriptionRetention = mysqlTable(
+	"subscription_retention",
+	{
+		userId: nanoId("userId").notNull().primaryKey().$type<User.UserId>(),
+		discountOfferedAt: timestamp("discountOfferedAt"),
+		discountClaimedAt: timestamp("discountClaimedAt"),
+		discountRedeemedAt: timestamp("discountRedeemedAt"),
+		discountCouponId: varchar("discountCouponId", { length: 64 }),
+		pauseSubscriptionId: varchar("pauseSubscriptionId", { length: 255 }),
+		pauseStartsAt: timestamp("pauseStartsAt"),
+		pauseResumesAt: timestamp("pauseResumesAt"),
+		pauseReminderSentAt: timestamp("pauseReminderSentAt"),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		pauseReminderIndex: index("subscription_retention_pause_reminder_idx").on(
+			table.pauseReminderSentAt,
+			table.pauseResumesAt,
+		),
+	}),
+);
+
+export const organizationSeatRequests = mysqlTable(
+	"organization_seat_requests",
+	{
+		id: nanoId("id").notNull().primaryKey(),
+		organizationId: nanoId("organizationId")
+			.notNull()
+			.$type<Organisation.OrganisationId>(),
+		userId: nanoId("userId").notNull().$type<User.UserId>(),
+		status: varchar("status", { length: 16 })
+			.notNull()
+			.default("pending")
+			.$type<OrganizationSeatRequestStatus>(),
+		requestedAt: timestamp("requestedAt").notNull().defaultNow(),
+		notifiedAt: timestamp("notifiedAt"),
+		decidedByUserId: nanoIdNullable("decidedByUserId").$type<User.UserId>(),
+		decidedAt: timestamp("decidedAt"),
+		seatAdded: boolean("seatAdded").notNull().default(false),
+		createdAt: timestamp("createdAt").notNull().defaultNow(),
+		updatedAt: timestamp("updatedAt").notNull().defaultNow().onUpdateNow(),
+	},
+	(table) => ({
+		organizationUserIndex: uniqueIndex("seat_request_org_user_idx").on(
+			table.organizationId,
+			table.userId,
+		),
+		organizationStatusIndex: index("seat_request_org_status_idx").on(
+			table.organizationId,
+			table.status,
+			table.requestedAt,
+		),
 	}),
 );
 
