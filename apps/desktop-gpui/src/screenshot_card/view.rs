@@ -660,6 +660,8 @@ impl CardView {
     }
 
     fn context_menu(&mut self, id: u64, more: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The card's tooltip and key row sit above menus, so they go first.
+        self.update_stack(cx, |stack, cx| stack.close_tip_now(cx));
         let state = {
             let stack = self.model.read(cx);
             MenuState {
