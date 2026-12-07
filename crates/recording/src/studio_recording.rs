@@ -4218,7 +4218,13 @@ async fn create_segment_pipeline(
     let camera_active = base_inputs.camera_feed.is_some();
     let device_target = base_inputs.capture_target.device_id().is_some();
     #[cfg(target_os = "macos")]
-    let segment_fragmented = fragmented && !camera_active && !device_target;
+    let native_device_target = device_target
+        && base_inputs.device_feed.as_ref().is_some_and(|feed| {
+            matches!(feed.kind(), crate::feeds::device::DeviceVideoKind::Native)
+        });
+    #[cfg(target_os = "macos")]
+    let segment_fragmented =
+        fragmented && !camera_active && (!device_target || native_device_target);
     #[cfg(not(target_os = "macos"))]
     let segment_fragmented = fragmented && !device_target;
 
@@ -4297,7 +4303,8 @@ async fn create_segment_pipeline(
             crate::feeds::device::DeviceVideoKind::Native => {
                 #[cfg(target_os = "macos")]
                 {
-                    OutputPipeline::builder(screen_output_path.clone())
+                    if segment_fragmented {
+                        OutputPipeline::builder(dir.join("display"))
                         .with_video::<crate::feeds::device::DeviceVideoSource<
                             crate::output_pipeline::DeviceNativeFrame,
                         >>(crate::feeds::device::DeviceVideoSourceConfig {
@@ -4308,21 +4315,48 @@ async fn create_segment_pipeline(
                         })
                         .with_timestamps(start_time)
                         .with_start_gate(start_gate.clone())
-                        .build::<crate::output_pipeline::DeviceNativeMuxer>(
-                            crate::output_pipeline::DeviceNativeMuxerConfig {
-                                encoder: AVFoundationCameraMuxerConfig {
-                                    compatibility_quality: matches!(
-                                        quality,
-                                        crate::StudioQuality::Compatibility
-                                    ),
-                                    ..Default::default()
-                                },
-                                stop_mark: stop_mark.clone(),
+                        .build::<crate::output_pipeline::DeviceNativeMuxer<
+                            MacOSFragmentedM4SCameraMuxer,
+                        >>(crate::output_pipeline::DeviceNativeMuxerConfig {
+                            encoder: MacOSFragmentedM4SCameraMuxerConfig {
+                                shared_pause_state: shared_pause_state.clone(),
+                                ..Default::default()
                             },
-                        )
+                            stop_mark: stop_mark.clone(),
+                        })
                         .instrument(error_span!("screen-out"))
                         .await
                         .context("device screen pipeline setup")?
+                    } else {
+                        OutputPipeline::builder(screen_output_path.clone())
+                            .with_video::<crate::feeds::device::DeviceVideoSource<
+                                crate::output_pipeline::DeviceNativeFrame,
+                            >>(
+                                crate::feeds::device::DeviceVideoSourceConfig {
+                                    rx: device.attach_native(start_gate.clone()),
+                                    feed: device.clone(),
+                                    info,
+                                    stop_mark: stop_mark.clone(),
+                                },
+                            )
+                            .with_timestamps(start_time)
+                            .with_start_gate(start_gate.clone())
+                            .build::<crate::output_pipeline::DeviceNativeMuxer>(
+                                crate::output_pipeline::DeviceNativeMuxerConfig {
+                                    encoder: AVFoundationCameraMuxerConfig {
+                                        compatibility_quality: matches!(
+                                            quality,
+                                            crate::StudioQuality::Compatibility
+                                        ),
+                                        ..Default::default()
+                                    },
+                                    stop_mark: stop_mark.clone(),
+                                },
+                            )
+                            .instrument(error_span!("screen-out"))
+                            .await
+                            .context("device screen pipeline setup")?
+                    }
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -4688,6 +4722,24 @@ async fn create_segment_pipeline(
 
     let system_audio = match (system_audio, device_audio) {
         (Some(pipeline), _) => Some(pipeline),
+        (None, Some(config)) if segment_fragmented => Some(
+            OutputPipeline::builder(dir.join("system_audio.m4a"))
+                .with_audio_source::<crate::feeds::device::DeviceAudioSource>(config)
+                .with_timestamps(start_time)
+                .with_start_gate(start_gate.clone())
+                .with_audio_anchor(AudioAnchor::PipelineEpoch)
+                .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
+                    FragmentedAudioMuxerConfig {
+                        shared_pause_state: shared_pause_state.clone(),
+                        write_behind: cfg!(target_os = "macos"),
+                    },
+                    #[cfg(windows)]
+                    &encoder_preferences,
+                ))
+                .instrument(error_span!("device-audio-out"))
+                .await
+                .context("device audio pipeline setup")?,
+        ),
         (None, Some(config)) => Some(
             OutputPipeline::builder(dir.join("system_audio.ogg"))
                 .with_audio_source::<crate::feeds::device::DeviceAudioSource>(config)

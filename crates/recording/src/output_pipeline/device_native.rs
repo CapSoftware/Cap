@@ -30,8 +30,8 @@ impl VideoFrame for DeviceNativeFrame {
     }
 }
 
-pub struct DeviceNativeMuxerConfig {
-    pub encoder: AVFoundationCameraMuxerConfig,
+pub struct DeviceNativeMuxerConfig<C = AVFoundationCameraMuxerConfig> {
+    pub encoder: C,
     pub stop_mark: crate::feeds::device::StopMark,
 }
 
@@ -41,16 +41,23 @@ struct LastPicture {
     latest_sent: Duration,
 }
 
-pub struct DeviceNativeMuxer {
-    inner: AVFoundationCameraMuxer,
+/// Writes a device's pictures through `M`: the camera writer, or the
+/// fragmented camera writer when the recording is fragmented so a killed take
+/// keeps its video like the screen's.
+pub struct DeviceNativeMuxer<M = AVFoundationCameraMuxer> {
+    inner: M,
     stop_mark: crate::feeds::device::StopMark,
     last: Option<LastPicture>,
 }
 
 const HELD_PICTURE_MIN_GAP: Duration = Duration::from_millis(50);
 
-impl Muxer for DeviceNativeMuxer {
-    type Config = DeviceNativeMuxerConfig;
+impl<M> Muxer for DeviceNativeMuxer<M>
+where
+    M: Muxer + VideoMuxer<VideoFrame = NativeCameraFrame> + AudioMuxer,
+    M::Config: Send,
+{
+    type Config = DeviceNativeMuxerConfig<M::Config>;
 
     async fn setup(
         config: Self::Config,
@@ -60,7 +67,7 @@ impl Muxer for DeviceNativeMuxer {
         pause_flag: Arc<AtomicBool>,
         tasks: &mut TaskPool,
     ) -> anyhow::Result<Self> {
-        let inner = AVFoundationCameraMuxer::setup(
+        let inner = M::setup(
             config.encoder,
             output_path,
             video_config,
@@ -98,7 +105,11 @@ impl Muxer for DeviceNativeMuxer {
     }
 }
 
-impl VideoMuxer for DeviceNativeMuxer {
+impl<M> VideoMuxer for DeviceNativeMuxer<M>
+where
+    M: Muxer + VideoMuxer<VideoFrame = NativeCameraFrame> + AudioMuxer,
+    M::Config: Send,
+{
     type VideoFrame = DeviceNativeFrame;
 
     fn send_video_frame(
@@ -130,7 +141,11 @@ impl VideoMuxer for DeviceNativeMuxer {
     }
 }
 
-impl AudioMuxer for DeviceNativeMuxer {
+impl<M> AudioMuxer for DeviceNativeMuxer<M>
+where
+    M: Muxer + VideoMuxer<VideoFrame = NativeCameraFrame> + AudioMuxer,
+    M::Config: Send,
+{
     fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
         self.inner.send_audio_frame(frame, timestamp)
     }

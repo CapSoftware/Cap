@@ -85,6 +85,9 @@ async fn studio_records_a_connected_device_across_a_pause() {
         "device recordings carry no cursor track"
     );
 
+    cap_recording::recovery::RecoveryManager::remux_if_needed(&recording_dir)
+        .expect("the take finalizes like the app finalizes it");
+
     let device = cap_project::RecordedDevice::load(&recording_dir).expect("recorded device saved");
     eprintln!(
         "recorded device: {} -> frame {}",
