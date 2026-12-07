@@ -35,6 +35,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -427,6 +428,11 @@ def unsafe_member(member):
     return None
 
 
+def fold(path):
+    """A name as a case- and normalization-insensitive filesystem (APFS) sees it."""
+    return unicodedata.normalize("NFD", path).casefold()
+
+
 def resolve_in_archive(parts, links, depth=0):
     """Walk parts from the archive root the way the filesystem will after
     extraction, following the archive's own symlinks. None when the walk
@@ -443,7 +449,7 @@ def resolve_in_archive(parts, links, depth=0):
             out.pop()
             continue
         out.append(part)
-        target = links.get("/".join(out))
+        target = links.get(fold("/".join(out)))
         if target is not None:
             if os.path.isabs(target):
                 return None
@@ -453,23 +459,64 @@ def resolve_in_archive(parts, links, depth=0):
     return out
 
 
+def resolves_to_itself(parts, links):
+    resolved = resolve_in_archive(parts, links)
+    return resolved is not None and [fold(p) for p in resolved] == [fold(p) for p in parts if p not in ("", ".")]
+
+
 def unsafe_members(members):
     """unsafe_member for each entry, then every link resolved through the
     archive's other links: a chain can climb out one hop at a time."""
-    links = {"/".join(Path(m.name).parts): m.linkname for m in members if m.issym()}
+    links = {fold("/".join(Path(m.name).parts)): m.linkname for m in members if m.issym()}
+    seen = {}
     for member in members:
+        name = "/".join(Path(member.name).parts)
+        if seen.setdefault(fold(name), name) != name:
+            return "names that one filesystem treats as the same {} and {}".format(seen[fold(name)], name)
         problem = unsafe_member(member)
         if problem:
             return problem
         parts = list(Path(member.name).parts)
-        if resolve_in_archive(parts[:-1], links) != [p for p in parts[:-1] if p not in ("", ".")]:
+        if not resolves_to_itself(parts[:-1], links):
             return "path through a link " + member.name
         if member.issym() and resolve_in_archive(parts[:-1] + list(Path(member.linkname).parts), links) is None:
             return "link leaves the folder {} -> {}".format(member.name, member.linkname)
         if member.islnk():
             target = list(Path(member.linkname).parts)
-            if ".." in target or resolve_in_archive(target, links) != [p for p in target if p not in ("", ".")]:
+            if ".." in target or not resolves_to_itself(target, links):
                 return "hard link through a link or upward {} -> {}".format(member.name, member.linkname)
+    return None
+
+
+def extract_safely(tar, members, tree):
+    """Extract one member at a time, checking each against the filesystem as
+    it now is: whatever the name checks miss, nothing is written or linked
+    outside tree. Returns a problem or None."""
+    os.makedirs(str(tree), exist_ok=True)
+    root = os.path.realpath(str(tree))
+
+    def inside(path):
+        real = os.path.realpath(path)
+        return real == root or real.startswith(root + os.sep)
+
+    for member in members:
+        dest = os.path.join(root, member.name)
+        if not inside(os.path.dirname(dest)):
+            return "path leaves the folder " + member.name
+        if member.issym() and not inside(os.path.join(os.path.dirname(dest), member.linkname)):
+            return "link leaves the folder {} -> {}".format(member.name, member.linkname)
+        if member.islnk() and not inside(os.path.join(root, member.linkname)):
+            return "hard link leaves the folder {} -> {}".format(member.name, member.linkname)
+        if hasattr(tarfile, "data_filter"):
+            tar.extract(member, root, filter="data")
+        else:
+            tar.extract(member, root)
+    # A link made early can point through one made later.
+    for folder, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = os.path.join(folder, name)
+            if os.path.islink(path) and not inside(path):
+                return "link leaves the folder " + os.path.relpath(path, root)
     return None
 
 
@@ -490,10 +537,10 @@ def install(artifact, out, key, target, args):
             if problem:
                 log("refusing archive: " + problem)
                 return 2
-            if hasattr(tarfile, "data_filter"):
-                tar.extractall(tree, members=members, filter="data")
-            else:
-                tar.extractall(tree, members=members)
+            problem = extract_safely(tar, members, tree)
+            if problem:
+                log("refusing archive: " + problem)
+                return 2
         problems = verify_tree(tree, manifest)
         if not args.no_smoke:
             problems += smoke(tree, target)

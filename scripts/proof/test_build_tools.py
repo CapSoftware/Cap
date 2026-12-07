@@ -1,5 +1,6 @@
 """Tests for the prebuilt binary tools. Run: python3 -m unittest discover -s scripts/proof"""
 
+import io
 import json
 import os
 import subprocess
@@ -177,6 +178,47 @@ class StageAndVerifyTest(unittest.TestCase):
                      link("Frameworks/X.framework/X", "Versions/Current/X"),
                      link("bin/Frameworks", "../Frameworks")]
         self.assertIsNone(fetch_binaries.unsafe_members(framework))
+
+    def test_case_folded_link_cannot_leave_the_folder(self):
+        def link(name, target):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.SYMTYPE
+            member.linkname = target
+            return member
+
+        evil = [link("S", "."), link("s/s/t", "../../y"), tarfile.TarInfo("t/pwned")]
+        self.assertIsNotNone(fetch_binaries.unsafe_members(evil))
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "a.tar")
+            with tarfile.open(archive, "w") as tar:
+                for member in evil:
+                    tar.addfile(member, io.BytesIO(b"") if member.isfile() else None)
+            dest = os.path.join(tmp, "dest")
+            with tarfile.open(archive) as tar:
+                fetch_binaries.extract_safely(tar, tar.getmembers(), os.path.join(dest, "a", "b", "tree"))
+            self.assertFalse(os.path.exists(os.path.join(dest, "a", "y")))
+            self.assertFalse(os.path.exists(os.path.join(dest, "y")))
+
+    def test_extract_safely_keeps_a_framework(self):
+        def link(name, target):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.SYMTYPE
+            member.linkname = target
+            return member
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "a.tar")
+            members = [tarfile.TarInfo("Frameworks/X.framework/Versions/A/X"),
+                       link("Frameworks/X.framework/Versions/Current", "A"),
+                       link("Frameworks/X.framework/X", "Versions/Current/X"),
+                       link("bin/Frameworks", "../Frameworks")]
+            with tarfile.open(archive, "w") as tar:
+                for member in members:
+                    tar.addfile(member, io.BytesIO(b"") if member.isfile() else None)
+            tree = os.path.join(tmp, "tree")
+            with tarfile.open(archive) as tar:
+                self.assertIsNone(fetch_binaries.extract_safely(tar, tar.getmembers(), tree))
+            self.assertTrue(os.path.exists(os.path.join(tree, "bin", "Frameworks", "X.framework", "X")))
 
     def test_only_this_repositorys_build_runs_count(self):
         saved = fetch_binaries.run_info
