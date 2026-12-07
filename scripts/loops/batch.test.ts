@@ -253,6 +253,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				"v-team",
 				"team",
 				"0",
+				"0",
 				"15",
 				'{"type":"desktopMP4","outputKey":"team/v/result.mp4"}',
 				null,
