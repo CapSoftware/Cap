@@ -385,7 +385,14 @@ impl Hints {
         cx.notify();
     }
 
-    fn render_native(&self, window: &Window, showing: u64, hint: &Hint, dark: bool) -> AnyElement {
+    fn render_native(
+        &self,
+        window: &Window,
+        showing: u64,
+        hint: &Hint,
+        control: Bounds<Pixels>,
+        dark: bool,
+    ) -> AnyElement {
         let at = match self.native_at.get() {
             Some((shown, at)) if shown == showing => at,
             _ => {
@@ -447,9 +454,9 @@ impl Hints {
             label.shadow(shadow).into_any_element()
         };
         // A hint asked for above (its control is at the foot of the screen)
-        // rises from the pointer instead of dropping under it.
+        // rises clear of the control instead of dropping under the pointer.
         let (anchor, y) = if hint.side == Some(Side::Above) {
-            (gpui::Anchor::BottomLeft, at.y - px(6.))
+            (gpui::Anchor::BottomLeft, control.origin.y - px(8.))
         } else {
             (gpui::Anchor::TopLeft, at.y + px(18.))
         };
@@ -498,7 +505,13 @@ impl Hints {
             (anchor.bounds, anchor.hint.clone())
         };
         if self.native.is_some() {
-            return Some(self.render_native(window, active.showing, &hint, theme.is_dark()));
+            return Some(self.render_native(
+                window,
+                active.showing,
+                &hint,
+                bounds,
+                theme.is_dark(),
+            ));
         }
 
         let dark = theme.is_dark();
