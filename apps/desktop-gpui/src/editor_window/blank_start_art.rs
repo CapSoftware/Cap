@@ -8,8 +8,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, Corners, Edges, Hsla, IntoElement, Pixels, Render, Rgba, Window, div, point,
-    px, size,
+    Bounds, Context, Corners, Edges, Hsla, IntoElement, ParentElement as _, Pixels, Render, Rgba,
+    Styled as _, Window, div, point, px, size,
 };
 
 use crate::editor_timeline::track_color;
