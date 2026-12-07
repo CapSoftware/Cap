@@ -2,9 +2,12 @@ name: Proof kit
 run-name: ${{ inputs.marker && format('Proof kit #{0} {1}', inputs.pr, inputs.marker) || github.event.pull_request.title || github.event.head_commit.message || 'Proof kit' }}
 
 # Proves a pull request against main with scripts/proof/kit.py, one hosted Mac
-# per row. Start it with a dispatch (pr=<number>), the proof-kit label, or a
-# push of these tools to proof-kit/<pr>-<area> or
-# proof-kit/h<full head sha>-b<full base sha>-<area>.
+# per row. Start it with the proof-kit label (which also makes Prebuilt
+# binaries build the head and its merge base with main), a dispatch
+# (pr=<number>), or a push of these tools to proof-kit/<pr>-<area> or
+# proof-kit/h<full head sha>-b<full base sha>-<area>. A dispatch or push needs
+# both builds to exist or be under way: label the pull request, or run
+# scripts/proof/fetch_binaries.py --build-if-missing <sha> for each.
 
 on:
   workflow_dispatch:
@@ -30,8 +33,9 @@ on:
     branches:
       - "proof-kit/**"
 
+# Adding an unrelated label lands in its own group, so it never cancels a kit.
 concurrency:
-  group: proof-kit-${{ inputs.pr || github.event.pull_request.number || github.ref_name }}-${{ inputs.area }}
+  group: proof-kit-${{ inputs.pr || github.event.pull_request.number || github.ref_name }}-${{ inputs.area }}-${{ github.event.action == 'labeled' && github.event.label.name != 'proof-kit' && github.event.label.name || 'kit' }}
   cancel-in-progress: true
 
 permissions:
@@ -52,7 +56,7 @@ jobs:
       github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
       (github.event.label.name == 'proof-kit' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 15
+    timeout-minutes: 90
     outputs:
       target: ${{ steps.plan.outputs.target }}
       head: ${{ steps.plan.outputs.head }}
@@ -63,6 +67,8 @@ jobs:
       rows: ${{ steps.plan.outputs.rows }}
       any_rows: ${{ steps.plan.outputs.any_rows }}
       notes: ${{ steps.plan.outputs.notes }}
+      head_key: ${{ steps.plan.outputs.head_key }}
+      base_key: ${{ steps.plan.outputs.base_key }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +109,8 @@ jobs:
             echo "rows=$(jq -c .rows "$RUNNER_TEMP/plan.json")"
             echo "any_rows=$(jq -r 'if (.rows | length) > 0 then "true" else "false" end' "$RUNNER_TEMP/plan.json")"
             echo "notes=$(jq -r .notes "$RUNNER_TEMP/plan.json")"
+            echo "head_key=$(jq -r .head_key "$RUNNER_TEMP/plan.json")"
+            echo "base_key=$(jq -r .base_key "$RUNNER_TEMP/plan.json")"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Plan ($AREA): head $(jq -r '.head[:10]' "$RUNNER_TEMP/plan.json") vs main $(jq -r '.base[:10]' "$RUNNER_TEMP/plan.json")"
@@ -110,6 +118,16 @@ jobs:
             jq -r .impact "$RUNNER_TEMP/plan.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Rows take a Mac only once both builds exist. Waits here, on a small
+      # Linux runner, while a Prebuilt binaries run is planning or building
+      # them; fails fast when nothing is.
+      - name: Wait for the release builds
+        if: steps.plan.outputs.any_rows == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYS: ${{ steps.plan.outputs.head_key }} ${{ steps.plan.outputs.base_key }}
+        run: python3 scripts/proof/fetch_binaries.py --await-keys $KEYS --target macos --wait-min 80
 
   row:
     name: ${{ matrix.row }}
