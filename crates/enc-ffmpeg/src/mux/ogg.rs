@@ -355,6 +355,7 @@ mod tests {
 
     const KILLED_WRITER: &str = "CAP_OGG_KILLED_WRITER";
     const KILLED_WRITER_READY: &str = "cap-ogg-killed-writer-ready";
+    const KILLED_WRITER_LIMIT: Duration = Duration::from_secs(60);
 
     /// Runs twice: as the parent, and as the writer the parent kills.
     #[test]
@@ -389,15 +390,21 @@ mod tests {
                 command.env("CAP_OGG_KILLED_WRITER_BEHIND", "1");
             }
             let mut child = command.spawn().unwrap();
-            let ready = std::io::BufReader::new(child.stdout.take().unwrap())
-                .lines()
-                .map_while(Result::ok)
-                .any(|line| line.contains(KILLED_WRITER_READY));
+            let stdout = child.stdout.take().unwrap();
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let ready = std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                    .any(|line| line.contains(KILLED_WRITER_READY));
+                let _ = ready_tx.send(ready);
+            });
+            let ready = ready_rx.recv_timeout(KILLED_WRITER_LIMIT).unwrap_or(false);
             child.kill().unwrap();
             child.wait().unwrap();
             assert!(
                 ready,
-                "write_behind={write_behind}: the writer never got ready"
+                "write_behind={write_behind}: the writer was not ready within {KILLED_WRITER_LIMIT:?}"
             );
 
             let pages = pages(&std::fs::read(&path).unwrap());
