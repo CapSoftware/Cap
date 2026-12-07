@@ -809,50 +809,59 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
 /// fixture; the job summary counts them.
 const RERECORDED: &str = "re-recorded fixture";
 
-/// A missing screen slot at or next to which the test emitter handed its
-/// frame over more than half a frame late, with that lateness in seconds.
+/// When every missing screen slot sits at or next to a slot whose frame the
+/// test emitter had ready more than half a frame late (a starved test
+/// runtime, not a recorder waiting on its queue), the first missing slot and
+/// the worst such lateness in seconds.
 fn stalled_slot(emitted: &cap_verify::pipeline::Emitted, missing: &[u32]) -> Option<(u32, f64)> {
     let half_frame = 0.5 / f64::from(emitted.fps);
-    missing.iter().find_map(|&slot| {
+    let late_near = |slot: u32| {
         emitted
-            .screen_sent
+            .screen_ready
             .iter()
-            .filter(|(sent_slot, _)| sent_slot.abs_diff(slot) <= 1)
-            .filter_map(|&(sent_slot, sent)| {
-                let planned = emitted.screen.iter().find(|e| e.0 == sent_slot)?.1;
-                Some(sent - planned)
+            .filter(|(ready_slot, _)| ready_slot.abs_diff(slot) <= 1)
+            .filter_map(|&(ready_slot, ready)| {
+                let planned = emitted.screen.iter().find(|e| e.0 == ready_slot)?.1;
+                Some(ready - planned)
             })
             .filter(|late| *late > half_frame)
             .max_by(f64::total_cmp)
-            .map(|late| (slot, late))
-    })
+    };
+    let mut worst: Option<f64> = None;
+    for &slot in missing {
+        let late = late_near(slot)?;
+        worst = Some(worst.map_or(late, |w| w.max(late)));
+    }
+    Some((*missing.first()?, worst?))
 }
 
 #[test]
 fn instant_fixture_records_again_only_after_a_late_emitter() {
     use cap_verify::pipeline::Emitted;
     let emitted = |late_slot: u32, late: f64| Emitted {
-        screen: (0..40).map(|i| (i, f64::from(i) / 30.0)).collect(),
+        screen: (0..120).map(|i| (i, f64::from(i) / 30.0)).collect(),
         fps: 30,
-        audio: Vec::new(),
-        screen_sent: (0..40)
+        screen_ready: (0..120)
             .map(|i| {
                 let delay = if i == late_slot { late } else { 0.001 };
                 (i, f64::from(i) / 30.0 + delay)
             })
             .collect(),
+        ..Default::default()
     };
-    assert_eq!(
-        stalled_slot(&emitted(18, 0.026), &[18]).map(|(slot, _)| slot),
-        Some(18)
-    );
-    assert_eq!(
-        stalled_slot(&emitted(17, 0.026), &[18]).map(|(slot, _)| slot),
-        Some(18)
-    );
-    assert_eq!(stalled_slot(&emitted(18, 0.010), &[18]), None);
-    assert_eq!(stalled_slot(&emitted(10, 0.026), &[18]), None);
-    assert_eq!(stalled_slot(&emitted(18, 0.026), &[]), None);
+    let slot = |e: &Emitted, missing: &[u32]| stalled_slot(e, missing).map(|(slot, _)| slot);
+    assert_eq!(slot(&emitted(18, 0.026), &[18]), Some(18));
+    assert_eq!(slot(&emitted(17, 0.026), &[18]), Some(18));
+    assert_eq!(slot(&emitted(18, 0.010), &[18]), None);
+    assert_eq!(slot(&emitted(10, 0.026), &[18]), None);
+    assert_eq!(slot(&emitted(18, 0.026), &[]), None);
+    // A loss the stall does not explain keeps the first recording's report.
+    assert_eq!(slot(&emitted(18, 0.026), &[18, 90]), None);
+    // Only the frame being ready late counts: a late hand-over (a recorder
+    // whose queue was full) is the recorder's.
+    let mut queued = emitted(0, 0.0);
+    queued.screen_sent = vec![(18, 18.0 / 30.0 + 0.026)];
+    assert_eq!(slot(&queued, &[18]), None);
 }
 
 /// Checks an Instant fixture's output and returns the missing screen slot a
