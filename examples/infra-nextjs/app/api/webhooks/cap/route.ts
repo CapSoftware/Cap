@@ -1,5 +1,4 @@
-import { after } from "next/server";
-import { startCaptions } from "@/lib/cap";
+import { CapApiError, startCaptions } from "@/lib/cap";
 import { verifyCapWebhook } from "@/lib/verify-webhook";
 
 type CapEvent = {
@@ -27,11 +26,20 @@ export async function POST(request: Request) {
 	const event = JSON.parse(rawBody) as CapEvent;
 	if (event.type === "video.ready") {
 		console.log("Video ready:", event.data.id, event.data.name);
-		after(() =>
-			startCaptions(event.data.id).catch((error: unknown) =>
-				console.error("Captions did not start:", event.data.id, error),
-			),
-		);
+		try {
+			await startCaptions(event.data.id);
+		} catch (error) {
+			console.error("Captions did not start:", event.data.id, error);
+			// A refusal will not change on a retry, so it is acknowledged. Any
+			// other failure answers 500 so Cap sends the event again, and the
+			// shared Idempotency-Key keeps a retry to one transcript.
+			const permanent =
+				error instanceof CapApiError &&
+				error.status >= 400 &&
+				error.status < 500 &&
+				error.status !== 429;
+			if (!permanent) return new Response(null, { status: 500 });
+		}
 	} else if (event.type === "video.errored") {
 		console.error("Video failed:", event.data.id, event.data.errorReason);
 	}
