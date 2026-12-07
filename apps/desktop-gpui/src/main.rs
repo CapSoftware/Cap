@@ -509,8 +509,11 @@ fn main() {
                     window_min_size: Some(size(px(MAIN_WINDOW_WIDTH), px(MAIN_WINDOW_HEIGHT))),
                     #[cfg(target_os = "linux")]
                     window_decorations: Some(gpui::WindowDecorations::Client),
+                    // A non-activating panel. AppKit only lets a window join
+                    // another app's fullscreen Space when it is created that
+                    // way; `FullScreenAuxiliary` set afterwards is not enough.
                     #[cfg(target_os = "macos")]
-                    kind: gpui::WindowKind::Floating,
+                    kind: gpui::WindowKind::PopUp,
                     #[cfg(not(target_os = "macos"))]
                     kind: gpui::WindowKind::Normal,
                     // The header is dragged by the app via `start_window_move`
@@ -662,6 +665,7 @@ fn main() {
                         shadow: true,
                     },
                 );
+                platform::take_key_only_when_active(window);
                 #[cfg(target_os = "linux")]
                 if let Err(error) = platform::remove_x11_window_decorations(window) {
                     tracing::warn!(%error, "could not remove X11 main window decorations");
