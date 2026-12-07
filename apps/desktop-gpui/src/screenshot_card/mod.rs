@@ -3516,10 +3516,7 @@ impl Stack {
                 if stack.updating_link.contains(&id) {
                     return;
                 }
-                if let Some(card) = stack
-                    .card_mut(id)
-                    .filter(|card| card.link_epoch == epoch)
-                {
+                if let Some(card) = stack.card_mut(id).filter(|card| card.link_epoch == epoch) {
                     card.link_earlier = earlier;
                     cx.notify();
                 }
