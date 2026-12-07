@@ -37,6 +37,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import build_key  # noqa: E402
 import fetch_binaries  # noqa: E402
+import fixtures  # noqa: E402
 import impact  # noqa: E402
 import measure  # noqa: E402
 
@@ -110,8 +111,11 @@ def download(artifact, dest):
     return Path(dest) / "baseline.json"
 
 
-def merge_into(target, source):
+def merge_into(target, source, definitions):
+    # Rows measured with other row code or fixtures are not main's numbers now.
     data = json.loads(Path(source).read_text())
+    if data.get("definitions") != definitions:
+        return target
     if target is None:
         return data
     for row_id, row in data.get("rows", {}).items():
@@ -119,12 +123,14 @@ def merge_into(target, source):
     return target
 
 
-def baseline_for(key, machine, rows, work, cache):
+def baseline_for(key, machine, rows, work, cache, definitions):
     """Main's stored rows for these inputs on this machine, merged from this
     machine's cache, the Proof baseline workflow's artifact and the per-row
     artifacts fan-out runs leave. Returns (merged file or None, rows missing)."""
     local = Path(cache) / "{}-{}.json".format(key, machine)
     merged = json.loads(local.read_text()) if local.exists() else None
+    if merged is not None and merged.get("definitions") != definitions:
+        merged = None
     names = ["proof-baseline-{}-{}".format(key, machine)] + ["proof-baseline-{}-{}-{}".format(key, machine, r) for r in rows]
     for name in names:
         if merged is not None and all(r in merged["rows"] for r in rows):
@@ -132,7 +138,7 @@ def baseline_for(key, machine, rows, work, cache):
         artifact = find_artifact(name)
         if artifact:
             log("baseline rows from {} (run {})".format(name, artifact["workflow_run"]["id"]))
-            merged = merge_into(merged, download(artifact, Path(work) / ("dl-" + name)))
+            merged = merge_into(merged, download(artifact, Path(work) / ("dl-" + name)), definitions)
     if merged is None:
         return None, list(rows)
     Path(cache).mkdir(parents=True, exist_ok=True)
@@ -148,7 +154,8 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
     def common(row_list):
         return ["--fixtures", args.fixtures, "--machine", args.machine, "--rows", ",".join(row_list),
                 "--reps", str(args.reps), "--have", args.have, "--work", str(Path(args.work) / "proof")]
-    baseline, missing = baseline_for(base_key, args.machine, rows, args.work, args.cache)
+    baseline, missing = baseline_for(base_key, args.machine, rows, args.work, args.cache,
+                                     fixtures.definitions(args.fixtures))
     if missing:
         log("no stored main rows {} for inputs {} on {}: measuring them now (kept for the next proof)".format(
             missing, base_key, args.machine))
