@@ -599,13 +599,16 @@ struct LidTrial {
     moving_on: bool,
 }
 
-/// The note stays on `on`, which showed no real signal, because the closed
-/// lid had no other input to move it to: `built_in` is cut off for as long
-/// as the lid is closed, and `on` may be a microphone that only sends once
-/// it is spoken into.
+/// The note stays on `on`, which the closed lid chose, until the lid is open
+/// and it can go back to `built_in`. `with_line`: `on` opened but showed no
+/// real signal and there was no other input, so it stays with the lid line
+/// (it may be a microphone that only sends once it is spoken into), and a
+/// real signal ends the stay. Without it: `on` did not open, the lid is
+/// already open, and a screen recording holds the feed for now.
 struct LidStay {
     on: String,
     built_in: String,
+    with_line: bool,
 }
 
 struct MicPick {
@@ -2703,7 +2706,8 @@ impl Meetings {
     /// `to`, which the closed lid chose, did not open: the note moves on to
     /// the next input not tried, and with none left goes back to `built_in`
     /// with the lid line, as it cannot stay on an input that is not open.
-    /// With the lid open by then it goes back to `built_in` without the line.
+    /// With the lid open by then it goes back to `built_in` without the line,
+    /// as soon as the feed is free.
     fn lid_open_failed(
         &mut self,
         doc_id: &str,
@@ -2759,12 +2763,13 @@ impl Meetings {
                     if !this.lid_back_to_built_in(&built_in, cx)
                         && let Some(recording) = this.recording.as_mut()
                     {
-                        // The feed is held, so nothing moves now: the built-in
-                        // microphone is the note's own again, which is where
-                        // the watch takes a note whose input has stalled.
-                        recording.mic_own = Some(built_in);
-                        recording.mic_moved = None;
+                        // Nothing can move now: it is tried again each second.
                         recording.lid_trial = None;
+                        recording.lid_stay = Some(LidStay {
+                            on: to,
+                            built_in,
+                            with_line: false,
+                        });
                     }
                     return;
                 }
@@ -2960,7 +2965,11 @@ impl Meetings {
                     None => {
                         tracing::info!(%on, "no other input for the closed lid: the note stays");
                         recording.lid_trial = None;
-                        recording.lid_stay = Some(LidStay { on, built_in });
+                        recording.lid_stay = Some(LidStay {
+                            on,
+                            built_in,
+                            with_line: true,
+                        });
                         this.show_lid_line(cx);
                     }
                 }
@@ -2970,11 +2979,12 @@ impl Meetings {
         .detach();
     }
 
-    /// Once a second while a note stays on a silent input with the lid line
+    /// Once a second while a note stays where the closed lid left it
     /// ([`LidStay`]): once the lid is open the built-in microphone hears
     /// again, so the note goes back to it, once no screen recording holds
-    /// the feed. A pick, a move by the watch or a real signal on that input
-    /// ends the watching, and with it this watch's reads of the lid.
+    /// the feed. A pick, a move by the watch or, for a stay with the lid
+    /// line, a real signal on that input ends the watching, and with it this
+    /// watch's reads of the lid.
     fn watch_lid_stay(&mut self, cx: &mut Context<Self>) {
         let Some(stay) = self.recording.as_ref().and_then(|r| r.lid_stay.as_ref()) else {
             return;
@@ -2982,9 +2992,10 @@ impl Meetings {
         let feeds = crate::feeds::Feeds::global(cx).read(cx);
         let on_it = self.settings.recording.microphone == Microphone::Auto
             && feeds.microphone.as_deref() == Some(stay.on.as_str());
-        let lined = self.active.as_ref().is_some_and(|active| active.lid_closed);
+        let waiting =
+            !stay.with_line || self.active.as_ref().is_some_and(|active| active.lid_closed);
         let built_in = stay.built_in.clone();
-        match input_kind::lid_stay_step(on_it, lined, input_kind::lid) {
+        match input_kind::lid_stay_step(on_it, waiting, input_kind::lid) {
             input_kind::LidStayStep::Keep => {}
             input_kind::LidStayStep::Forget => {
                 if let Some(recording) = self.recording.as_mut() {

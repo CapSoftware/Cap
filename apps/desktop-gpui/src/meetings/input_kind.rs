@@ -187,8 +187,8 @@ pub fn lid_closed_move(
     }
 }
 
-/// A note left, with the lid line, on an input that showed no real signal
-/// because a closed lid had nowhere else to move it.
+/// A note left on an input a closed lid chose, waiting to go back to the
+/// built-in microphone once the lid is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LidStayStep {
     /// Still so, or the lid can't be read: it is read again at the next look.
@@ -200,7 +200,8 @@ pub enum LidStayStep {
 }
 
 /// What that note does at a look. `on_it`: the feed is still on that input
-/// and the setting is still Automatic. `lined`: the lid line still shows (it
+/// and the setting is still Automatic. `waiting`: it still has a reason to
+/// go back (where it stays with the lid line, that the line still shows: it
 /// goes once the input carries a real signal). The lid is only read while
 /// both hold.
 pub fn lid_stay_step(on_it: bool, lined: bool, lid: impl FnOnce() -> Option<bool>) -> LidStayStep {
