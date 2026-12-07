@@ -205,8 +205,8 @@ impl ScreenshotEditorWindow {
             .px(px(12.))
             .flex_shrink_0()
             .border_t_1()
-            .border_color(theme.gray_3)
-            .bg(if theme.is_dark() { theme.gray_2 } else { theme.gray_1 })
+            .border_color(crate::screenshot_canvas::chrome_line(&theme))
+            .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .child(
                 div()
                     .id("screenshot-canvas-bottom-drag")
@@ -265,8 +265,11 @@ impl ScreenshotEditorWindow {
             .w(px(117.))
             .rounded_full()
             .border_1()
-            .border_color(theme.gray_5)
-            .bg(theme.gray_3)
+            .border_color(gpui::Hsla::from(theme.editor.line_strong))
+            .bg(gpui::Hsla::from(theme.editor.ctl))
+            .when(ready, |pill| {
+                pill.hover(|style| style.bg(gpui::Hsla::from(theme.editor.ctl_hover)))
+            })
             .cursor(if ready {
                 gpui::CursorStyle::OpenHand
             } else {

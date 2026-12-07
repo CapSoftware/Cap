@@ -1747,11 +1747,41 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
     setting != option_held
 }
 
-pub const STROKE_REACH: f64 = 3.;
+/// Screen pixels.
+pub const GRAB_SLOP: f64 = 6.;
 
-/// What a press with a drawing tool grabs instead of drawing: an outline, an arrow, a line or a
-/// pen stroke. Filled bodies, redaction regions, spotlight holes and highlighter bands take new
-/// annotations on top; moving them by their inside is the Move tool's job.
+/// `handle_size` is in frame units at the zoom in force, which keeps the reach
+/// the same on screen at every zoom.
+pub fn grab_reach(handle_size: f64) -> f64 {
+    handle_size / crate::screenshot_annotations::HANDLE_SCREEN_SIZE * GRAB_SLOP
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grab {
+    Body,
+    Edge,
+    Never,
+}
+
+/// Only the outline is taken elsewhere so new annotations still draw inside
+/// boxes and spotlights (#4952).
+pub fn grab_for(tool: Tool, annotation: &Annotation) -> Grab {
+    let kind = kind_of(annotation);
+    if annotation.annotation_type == AnnotationType::Text || kind == Some(AnnotationKind::Counter) {
+        return Grab::Body;
+    }
+    if tool.annotation_type() == Some(annotation.annotation_type)
+        && tool.kind() == kind
+        && matches!(tool, Tool::Mask | Tool::FilledRectangle | Tool::Spotlight)
+    {
+        return Grab::Body;
+    }
+    match kind {
+        Some(AnnotationKind::Spotlight | AnnotationKind::Highlighter) => Grab::Never,
+        _ => Grab::Edge,
+    }
+}
+
 pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
     if matches!(
         kind_of(annotation),
@@ -1759,13 +1789,30 @@ pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) ->
     ) {
         return false;
     }
+    let reach = (annotation.stroke_width / 2.).max(0.) + grab_reach(handle_size);
     match annotation.annotation_type {
         AnnotationType::Rectangle | AnnotationType::Circle | AnnotationType::Mask => {
-            outline_distance(annotation, point)
-                <= (annotation.stroke_width / 2.).max(0.) + STROKE_REACH
+            outline_distance(annotation, point) <= reach
         }
         AnnotationType::Text => false,
-        _ => crate::screenshot_annotations::hit_annotation(annotation, point, handle_size),
+        AnnotationType::Draw => {
+            // The painted curve stays inside its samples' box, so a press
+            // outside it never needs the curve built.
+            let rect = normalized_rect(annotation);
+            if point.0 < rect.x - reach
+                || point.0 > rect.x + rect.width + reach
+                || point.1 < rect.y - reach
+                || point.1 > rect.y + rect.height + reach
+            {
+                return false;
+            }
+            crate::screenshot_annotations::smooth_path_points(&draw_points(annotation))
+                .windows(2)
+                .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach)
+        }
+        AnnotationType::Arrow => {
+            crate::screenshot_annotations::hit_annotation(annotation, point, handle_size)
+        }
     }
 }
 
@@ -1778,7 +1825,7 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
         );
     if outline_only {
         // An unfilled shape is hit on its stroke; a press inside draws.
-        return Some(outline_distance(annotation, point) <= annotation.stroke_width / 2. + STROKE_REACH);
+        return Some(outline_distance(annotation, point) <= tolerance);
     }
     if annotation.annotation_type != AnnotationType::Arrow {
         return None;
