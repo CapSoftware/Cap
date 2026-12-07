@@ -57,7 +57,7 @@ impl Thumbs {
     /// missing or unreadable file). Queued on first ask.
     pub fn picture(&self, path: &Path) -> Picture {
         if let Some((image, version)) = self.ready.get(path) {
-            if self.is_stale(path, *version)
+            if is_stale(&self.versions, path, *version)
                 && !self.loading.contains_key(path)
                 && !self.failed.contains(path)
             {
@@ -72,12 +72,6 @@ impl Thumbs {
             self.wanted.borrow_mut().push(path.to_path_buf());
         }
         Picture::Loading
-    }
-
-    fn is_stale(&self, path: &Path, version: Option<u128>) -> bool {
-        self.versions
-            .get(path)
-            .is_some_and(|current| version != Some(*current))
     }
 
     /// The picture files' versions from a new scan. Pictures decoded for an
@@ -95,7 +89,7 @@ impl Thumbs {
             let fresh = self
                 .ready
                 .get(p)
-                .is_some_and(|(_, version)| !self.is_stale(p, *version));
+                .is_some_and(|(_, version)| !is_stale(&self.versions, p, *version));
             if fresh || self.loading.contains_key(p) {
                 return false;
             }
@@ -145,6 +139,13 @@ impl Thumbs {
     fn len(&self) -> usize {
         self.ready.len()
     }
+}
+
+/// Decoded for another version than the last scan found on disk.
+fn is_stale(versions: &HashMap<PathBuf, u128>, path: &Path, version: Option<u128>) -> bool {
+    versions
+        .get(path)
+        .is_some_and(|current| version != Some(*current))
 }
 
 #[cfg(test)]
