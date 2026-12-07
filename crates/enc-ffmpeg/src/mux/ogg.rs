@@ -212,8 +212,10 @@ mod tests {
         without_stream_identity: Vec<u8>,
     }
 
-    /// The muxer picks a random serial number per stream and each page's
-    /// checksum covers it, so both are blanked before two files are compared.
+    /// The muxer gives every file a random stream serial and each page's
+    /// checksum covers it, so no two files of the same sound match in those
+    /// eight bytes of a page, with or without the page flush. They are blanked
+    /// here; every other byte has to be equal.
     fn pages(bytes: &[u8]) -> Vec<Page> {
         let mut pages = Vec::new();
         let mut rest = bytes;
