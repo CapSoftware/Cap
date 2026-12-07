@@ -195,13 +195,22 @@ def prove_notes(args, head, branch, base_key, out):
     run_id = done[0]["id"]
     artifact = find_artifact("proof-baseline-{}-meetings-reliability".format(base_key))
     if artifact is None:
-        data = gh_json("api", "repos/{}/actions/artifacts?per_page=100".format(GH_REPO))
-        # The newest trusted Notes baseline of any key: the Notes rows read the
-        # scripted meetings, not the build, so an older main's rows still apply.
-        stored = [a for a in (data or {}).get("artifacts", []) if a["name"].endswith("-meetings-reliability")
-                  and not a["expired"] and fetch_binaries.trusted(a, BASELINE_WORKFLOWS, allow_pr=False)]
-        stored.sort(key=lambda a: a["created_at"], reverse=True)
-        artifact = stored[0] if stored else None
+        # The newest trusted Notes baseline of any key, from recent baseline
+        # runs: the Notes rows read the scripted meetings, not the build, so an
+        # older main's rows still apply.
+        try:
+            runs = gh_json("api", "repos/{}/actions/workflows/proof-baseline.yml/runs?status=success&per_page=30".format(GH_REPO))
+        except subprocess.CalledProcessError:
+            runs = None
+        for run in (runs or {}).get("workflow_runs", []):
+            if run.get("event") == "pull_request":
+                continue
+            data = gh_json("api", "repos/{}/actions/runs/{}/artifacts?per_page=100".format(GH_REPO, run["id"]))
+            found = [a for a in (data or {}).get("artifacts", []) if a["name"].endswith("-meetings-reliability")
+                     and not a["expired"] and fetch_binaries.trusted(a, BASELINE_WORKFLOWS, allow_pr=False)]
+            if found:
+                artifact = found[0]
+                break
     if artifact is None:
         return 2, "| notes | | | | | | INCOMPLETE: no stored Notes baseline |"
     baseline = download(artifact, Path(args.work) / "notes-baseline")
