@@ -19,31 +19,12 @@ name: Prebuilt binaries
 # There is no dispatch: nothing here runs in the default branch's context.
 
 on:
+  # No paths filter: a build request is often a commit whose tree matches
+  # its parent's, which a filter would never start. Only build requests push
+  # here, and the plan reuses any build that exists.
   push:
     branches:
       - "prebuilt/**"
-    paths:
-      - ".cargo/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "crates/**"
-      - "vendor/**"
-      - "licenses/**"
-      - "apps/cli/**"
-      - "apps/desktop-gpui/**"
-      - "apps/web/public/backgrounds/**"
-      - "apps/media-server/src/__tests__/fixtures/**"
-      - "scripts/setup.js"
-      - "scripts/diagnostic-build.rs"
-      - "scripts/build-desktop-binaries.sh"
-      - "scripts/build-gpui-binary.sh"
-      - "scripts/build-macos-packages.mjs"
-      - "scripts/prepare-gpui-dependency.sh"
-      - "scripts/sync-desktop-versions.mjs"
-      - "scripts/proof/**"
-      - ".github/actions/install-desktop-deps/**"
-      - ".github/workflows/prebuilt-binaries.yml"
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
