@@ -393,20 +393,19 @@ fn software_adapters_unusable() -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn software_adapter_refused_error() -> RenderingError {
+fn missing_bundled_dxc_error() -> Option<RenderingError> {
     #[cfg(target_os = "windows")]
-    let error = match DX12_SHADER_COMPILER.get() {
-        Some((_, Dx12Shaders::FxcWithoutBundledDxc)) => {
-            RenderingError::BundledShaderCompilerMissing {
-                directory: executable_dir()
-                    .map(|dir| dir.display().to_string())
-                    .unwrap_or_else(|| "its folder".to_string()),
-            }
-        }
-        _ => RenderingError::NoAdapter,
-    };
+    let error = matches!(
+        DX12_SHADER_COMPILER.get(),
+        Some((_, Dx12Shaders::FxcWithoutBundledDxc))
+    )
+    .then(|| RenderingError::BundledShaderCompilerMissing {
+        directory: executable_dir()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_else(|| "its folder".to_string()),
+    });
     #[cfg(not(target_os = "windows"))]
-    let error = RenderingError::NoAdapter;
+    let error = None;
 
     error
 }
@@ -1079,7 +1078,7 @@ pub enum RenderingError {
     NoAdapter,
     #[cfg(target_os = "windows")]
     #[error(
-        "No GPU adapter found. This computer has no hardware GPU, and Cap can only use the software adapter when dxcompiler.dll and dxil.dll are next to its executable. They were not found in {directory}. Reinstall Cap to restore them."
+        "No GPU adapter found. dxcompiler.dll and dxil.dll are missing from {directory}, and Cap needs both next to its executable to render without a hardware GPU. Reinstall Cap to restore them."
     )]
     BundledShaderCompilerMissing { directory: String },
     #[error("Project overlays require ordinary editor loading")]
@@ -3071,13 +3070,12 @@ pub async fn create_shared_device() -> Result<SharedWgpuDevice, RenderingError> 
     }
     let Some((adapter, device, queue)) = created else {
         device_phase.finish("failed");
-        return Err(match last_error {
-            Some(error) => error.into(),
-            None if software_adapter_refused.load(Ordering::Relaxed) => {
-                software_adapter_refused_error()
-            }
-            None => RenderingError::NoAdapter,
-        });
+        if software_adapter_refused.load(Ordering::Relaxed)
+            && let Some(error) = missing_bundled_dxc_error()
+        {
+            return Err(error);
+        }
+        return Err(last_error.map_or(RenderingError::NoAdapter, Into::into));
     };
     device_phase.finish("returned");
 
