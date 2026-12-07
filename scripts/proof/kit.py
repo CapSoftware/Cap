@@ -174,20 +174,27 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
         log("no stored main rows {} for inputs {} on {}: measuring them now (kept for the next proof)".format(
             missing, base_key, args.machine))
         fresh = Path(args.work) / "measured-baseline.json"
-        subprocess.run(proof_cmd("baseline", "--bins", base_bins, "--out", str(fresh), "--key", base_key,
-                                 "--sha", base_sha, *common(missing)), check=True)
-        shared = Path(out).parent / "measured-baseline"
-        shared.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(fresh, shared / "baseline.json")
-        (shared / "name.txt").write_text("proof-baseline-{}-{}-{}\n".format(base_key, args.machine, "+".join(missing)))
-        baseline = keep_measured(Path(args.cache) / "{}-{}.json".format(base_key, args.machine), fresh, definitions)
+        # A baseline that could not be measured whole (rows this machine cannot
+        # run, or main erroring) is not kept: compare then measures main beside
+        # the head and reports those rows in its table.
+        measured = subprocess.run(proof_cmd("baseline", "--bins", base_bins, "--out", str(fresh), "--key", base_key,
+                                            "--sha", base_sha, *common(missing))).returncode == 0
+        if measured:
+            shared = Path(out).parent / "measured-baseline"
+            shared.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fresh, shared / "baseline.json")
+            (shared / "name.txt").write_text("proof-baseline-{}-{}-{}\n".format(base_key, args.machine, "+".join(missing)))
+            baseline = keep_measured(Path(args.cache) / "{}-{}.json".format(base_key, args.machine), fresh, definitions)
     code = subprocess.run(proof_cmd("compare", "--base-bins", base_bins, "--head-bins", head_bins,
-                                    "--baseline", str(baseline), "--control", str(args.control),
+                                    *(["--baseline", str(baseline)] if baseline else []), "--control", str(args.control),
                                     "--expect-change", args.expect_change, "--out", str(out),
                                     *(["--golden", "--timing-rows", args.timing_rows] if not args.no_golden else []),
                                     *(["--sequential"] if not args.fixed_reps else []),
                                     *common(rows))).returncode
-    return code, (Path(out) / "report.md").read_text()
+    report = Path(out) / "report.md"
+    if not report.exists():
+        return 2, "INCOMPLETE: the comparison wrote no report (exit {})".format(code)
+    return code, report.read_text()
 
 
 def prove_notes(args, head, branch, base_key, out):

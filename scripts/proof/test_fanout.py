@@ -51,5 +51,28 @@ class KeepMeasuredTest(unittest.TestCase):
             self.assertEqual(set(json.loads(local.read_text())["rows"]), {"playback.zoom"})
 
 
+class ColdBaseTest(unittest.TestCase):
+    def test_rows_this_machine_cannot_run_are_reported_not_crashed(self):
+        import json
+        import tempfile
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            reference = tmp / "fixtures" / kit.fixtures.REFERENCE
+            reference.mkdir(parents=True)
+            (reference / "project-config.json").write_text(json.dumps(
+                {"timeline": {"segments": [{"start": 0.0, "end": 10.0, "timescale": 1.0, "recordingSegment": 0}]}}))
+            for bins in ("base", "head"):
+                (tmp / bins / "bin").mkdir(parents=True)
+            args = types.SimpleNamespace(fixtures=str(tmp / "fixtures"), machine="test-box", reps=1, have="",
+                                         work=str(tmp / "work"), cache=str(tmp / "cache"), control=1,
+                                         expect_change="", timing_rows="", no_golden=False, fixed_reps=True)
+            code, table = kit.prove_machine_rows(args, ["recording.studio"], str(tmp / "base"), str(tmp / "head"),
+                                                 "key", "0" * 40, tmp / "out" / "rows")
+            self.assertNotEqual(code, 0)
+            self.assertIn("NOT RUN", table)
+            self.assertFalse((tmp / "out" / "measured-baseline").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
