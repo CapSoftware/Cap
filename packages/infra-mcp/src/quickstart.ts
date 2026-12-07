@@ -8,6 +8,7 @@ import {
 	creditNotice,
 	isCancelled,
 	isCreditError,
+	LocalError,
 	type ToolError,
 	toToolError,
 } from "./errors";
@@ -24,6 +25,9 @@ export const TEMPLATE_URL =
 export const QUICKSTART_DOCS_PATH = "/docs/api/agent-quickstart";
 
 const KEY_PAGE = "https://cap.so/dashboard/infra";
+
+const QUICKSTART_USAGE =
+	"npx -y @cap.so/infra-mcp quickstart [file or https URL] [--name <name>] [--json]";
 
 export const QUICKSTART_HELP = `Upload a video to Cap Infra and get a player link back.
 
@@ -98,10 +102,10 @@ export function embedHtml(
 
 const isUrl = (value: string) => /^https?:\/\//i.test(value);
 
-async function readKey(io: QuickstartIo): Promise<Config> {
+async function readKey(io: QuickstartIo, json: boolean): Promise<Config> {
 	const fromEnv = io.env.CAP_SECRET_KEY?.trim();
 	if (fromEnv) return readConfig(io.env);
-	if (io.askKey === null) {
+	if (io.askKey === null || json) {
 		throw new ConfigError(
 			`CAP_SECRET_KEY is not set. Get a secret key at ${KEY_PAGE} (a test key to try it free, a live key for production), then run: CAP_SECRET_KEY=csk_... npx -y @cap.so/infra-mcp quickstart`,
 		);
@@ -141,8 +145,22 @@ export async function runQuickstart(
 	try {
 		parsed = parseQuickstartArgs(argv);
 	} catch (error) {
-		io.err(`${error instanceof Error ? error.message : String(error)}\n\n`);
-		io.err(QUICKSTART_HELP);
+		const message = error instanceof Error ? error.message : String(error);
+		if (argv.includes("--json")) {
+			reportFailure(
+				{
+					error: new LocalError("invalid_arguments", message, QUICKSTART_USAGE),
+					videoId: null,
+					creditUrl: null,
+				},
+				true,
+				io,
+				(line) => line,
+			);
+		} else {
+			io.err(`${message}\n\n`);
+			io.err(QUICKSTART_HELP);
+		}
 		return 2;
 	}
 	if (parsed.help) {
@@ -152,13 +170,29 @@ export async function runQuickstart(
 
 	let config: Config;
 	try {
-		config = await readKey(io);
+		config = await readKey(io, parsed.json);
 	} catch (error) {
-		if (error instanceof ConfigError) {
-			io.err(`${error.message}\n`);
-			return 1;
+		if (isCancelled(error)) {
+			io.err("Stopped.\n");
+			return 130;
 		}
-		throw error;
+		if (!(error instanceof ConfigError)) throw error;
+		reportFailure(
+			{
+				error: new LocalError(
+					io.env.CAP_SECRET_KEY?.trim()
+						? "invalid_config"
+						: "missing_secret_key",
+					error.message,
+				),
+				videoId: null,
+				creditUrl: null,
+			},
+			parsed.json,
+			io,
+			(line) => line,
+		);
+		return 1;
 	}
 
 	const redact = createRedactor(config.secretKey);
@@ -197,8 +231,10 @@ export async function runQuickstart(
 		} else {
 			const path = source === null ? io.samplePath : resolve(source);
 			if (source === null && !existsSync(path)) {
-				throw new ConfigError(
-					"The sample clip is missing from this install. Pass a video file or an https link to one instead.",
+				throw new LocalError(
+					"sample_missing",
+					"The sample clip is missing from this install",
+					"Pass a video file or an https link to one instead.",
 				);
 			}
 			name = parsed.name ?? (source === null ? SAMPLE_NAME : "");
@@ -233,16 +269,17 @@ export async function runQuickstart(
 		);
 		const status = text(waited.status) ?? "unknown";
 		if (status !== "ready") {
-			const reason =
+			const stillProcessing = waited.timedOut === true;
+			throw new LocalError(
+				stillProcessing ? "video_still_processing" : "video_not_ready",
 				text(waited.errorReason) ??
-				(waited.timedOut === true
-					? "It is still processing. Check it later with videos_get."
-					: `It ended as ${status}.`);
-			say(`The video did not become ready. ${reason}\n`);
-			if (parsed.json) {
-				io.out(`${JSON.stringify({ videoId, status, error: reason })}\n`);
-			}
-			return 1;
+					(stillProcessing
+						? "The video is still processing"
+						: `The video ended as ${status}`),
+				stillProcessing
+					? "Check it later with videos_get, or run the delete command to remove it."
+					: null,
+			);
 		}
 
 		const detail = asRecord(
@@ -284,10 +321,6 @@ export async function runQuickstart(
 		}
 		return 0;
 	} catch (thrown) {
-		if (thrown instanceof ConfigError) {
-			io.err(`${thrown.message}\n`);
-			return 1;
-		}
 		const error = toToolError(thrown);
 		const contextId = text(error.context.videoId);
 		reportFailure(
@@ -407,7 +440,7 @@ export function promptHidden(
 				}
 				if (char === "\u0003" || char === "\u0004") {
 					finish();
-					fail(new ConfigError("Stopped."));
+					fail(new LocalError("cancelled", "Stopped"));
 					return;
 				}
 				if (char === "\u007f" || char === "\b") {

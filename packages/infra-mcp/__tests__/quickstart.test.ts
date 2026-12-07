@@ -84,8 +84,9 @@ describe("quickstart", () => {
 	it("asks for the key in a terminal when it is not set", async () => {
 		const run = io({ askKey: async () => stub.secretKey });
 		run.io.env = { CAP_API_URL: stub.url };
-		expect(await runQuickstart(["--json"], run.io)).toBe(0);
+		expect(await runQuickstart([], run.io)).toBe(0);
 		expect(run.err.join("")).toContain("a test key to try it free");
+		expect(run.out.join("")).toContain("Watch     ");
 		expectNoSecrets(stub, [...run.out, ...run.err]);
 	});
 
@@ -94,9 +95,44 @@ describe("quickstart", () => {
 		run.io.env = { CAP_API_URL: stub.url };
 		expect(await runQuickstart([], run.io)).toBe(1);
 		expect(run.err.join("")).toMatch(
-			/^CAP_SECRET_KEY is not set\. Get a secret key at https:\/\/cap\.so\/dashboard\/infra/,
+			/^Failed: CAP_SECRET_KEY is not set\. Get a secret key at https:\/\/cap\.so\/dashboard\/infra/,
 		);
 		expect(stub.requests).toHaveLength(0);
+	});
+
+	it("answers in JSON and never prompts when --json has no key", async () => {
+		let asked = false;
+		const run = io({
+			askKey: async () => {
+				asked = true;
+				return stub.secretKey;
+			},
+		});
+		run.io.env = { CAP_API_URL: stub.url };
+		expect(await runQuickstart(["--json"], run.io)).toBe(1);
+		expect(asked).toBe(false);
+		expect(run.err).toEqual([]);
+		expect(JSON.parse(run.out.join("")).error.code).toBe("missing_secret_key");
+	});
+
+	it("answers in JSON when the arguments are wrong", async () => {
+		const run = io();
+		expect(await runQuickstart(["--json", "a.mp4", "b.mp4"], run.io)).toBe(2);
+		expect(run.err).toEqual([]);
+		expect(JSON.parse(run.out.join("")).error).toMatchObject({
+			code: "invalid_arguments",
+			message: "Pass one file or URL at a time.",
+		});
+	});
+
+	it("reports a video that fails to process as an error object", async () => {
+		stub.state.videoOutcome = "errored";
+		const run = io();
+		expect(await runQuickstart(["--json"], run.io)).toBe(1);
+		expect(run.err).toEqual([]);
+		const result = JSON.parse(run.out.join(""));
+		expect(result.error.code).toBe("video_not_ready");
+		expect(result.videoId).toBe([...stub.videos.values()][0]?.id);
 	});
 
 	it("sends a link to the import endpoint instead of uploading", async () => {
