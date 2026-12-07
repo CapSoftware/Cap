@@ -4126,7 +4126,7 @@ impl SettingsWindow {
             );
         }
         form = form.child(
-            div().child(
+            div().flex().flex_row().justify_end().child(
                 ui::Button::settings(
                     &theme,
                     "feedback-submit",
@@ -4143,7 +4143,7 @@ impl SettingsWindow {
             ),
         );
 
-        let discord = div().child(
+        let discord = div().flex().flex_row().child(
             ui::Button::settings(
                 &theme,
                 "feedback-discord",
@@ -4164,7 +4164,7 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(6.))
             .child(
-                div().child(
+                div().flex().flex_row().child(
                     ui::Button::settings(
                         &theme,
                         "feedback-upload-logs",
@@ -4980,54 +4980,50 @@ impl SettingsWindow {
             input.set_placeholder(tr::settings::license::placeholder())
         });
 
-        div()
+        let row = div()
             .flex()
-            .flex_col()
-            .gap(px(12.))
-            .w_full()
-            .max_w(px(700.))
-            .p(px(24.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.settings_border())
-            .bg(theme.settings_card_bg())
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(20.))
-                    .text_center()
-                    .mb(px(8.))
-                    .child(tr::settings::license::have_key()),
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.pages_input("license-key-input", &self.pages.license_input)),
             )
-            .child(self.pages_input("license-key-input", &self.pages.license_input))
-            .child(
-                div()
+            .child(self.button(
+                "license-activate",
+                (ui::ButtonVariant::Primary, None),
+                if activating {
+                    tr::settings::license::activating()
+                } else {
+                    tr::settings::license::activate()
+                },
+                disabled,
+                cx,
+                |this, window, cx| this.license_activate(window, cx),
+            ));
+        self.section(
+            tr::settings::license::have_key(),
+            None,
+            None,
+            vec![
+                self.card(true)
                     .flex()
-                    .flex_row()
-                    .justify_center()
-                    .mt(px(16.))
-                    .child(self.button(
-                        "license-activate",
-                        (ui::ButtonVariant::Primary, None),
-                        if activating {
-                            tr::settings::license::activating()
-                        } else {
-                            tr::settings::license::activate()
-                        },
-                        disabled,
-                        cx,
-                        |this, window, cx| this.license_activate(window, cx),
-                    )),
-            )
-            .when_some(self.pages.license_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(13.))
-                        .text_center()
-                        .text_color(Hsla::from(theme.red_9))
-                        .child(error),
-                )
-            })
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(row)
+                    .when_some(self.pages.license_error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(Hsla::from(theme.red_9))
+                                .child(error),
+                        )
+                    })
+                    .into_any_element(),
+            ],
+        )
     }
 }
 
