@@ -20,7 +20,15 @@ import clsx from "clsx";
 import { Option } from "effect";
 import { Folder, FolderPlus, FolderRoot, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type FormEvent,
+	type KeyboardEvent,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
 import {
 	getMoveFolderDestinations,
@@ -42,6 +50,7 @@ import {
 } from "@/app/(org)/dashboard/_components/library-doodles";
 import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import {
 	buildMoveFolderDestinationRows,
@@ -78,6 +87,33 @@ interface MoveItemsDialogProps {
 const SEARCH_THRESHOLD = 6;
 const LOCATION_SEARCH_THRESHOLD = 6;
 
+// Radio rows: arrow keys move between options and pick them, as native
+// radios do; only the checked row (or the first) sits in the tab order.
+function moveRadioFocus(event: KeyboardEvent<HTMLElement>) {
+	const step =
+		event.key === "ArrowDown" || event.key === "ArrowRight"
+			? 1
+			: event.key === "ArrowUp" || event.key === "ArrowLeft"
+				? -1
+				: 0;
+	if (step === 0) return;
+	const radios = Array.from(
+		event.currentTarget.querySelectorAll<HTMLButtonElement>(
+			'[role="radio"]:not(:disabled)',
+		),
+	);
+	if (radios.length === 0) return;
+	event.preventDefault();
+	const index = radios.indexOf(document.activeElement as HTMLButtonElement);
+	const next =
+		radios[(index + step + radios.length) % radios.length] ?? radios[0];
+	next?.focus();
+	next?.click();
+}
+
+const RADIO_ROW =
+	"outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]";
+
 const LOCATIONS = {
 	personal: { Doodle: PersonDoodle, hint: "Only you" },
 	organization: { Doodle: TeamDoodle, hint: "Everyone on the team" },
@@ -109,6 +145,7 @@ export function MoveItemsDialog({
 	const [search, setSearch] = useState("");
 	const [locationSearch, setLocationSearch] = useState("");
 	const contentRef = useRef<HTMLDivElement>(null);
+	const whereLabelId = useId();
 	const [newFolderName, setNewFolderName] = useState<string | null>(null);
 	const browsedOrganizationId =
 		organizationId ?? activeOrganization?.organization.id;
@@ -314,6 +351,22 @@ export function MoveItemsDialog({
 	const busy = moveMutation.isPending || createFolder.isPending;
 	const rootSelectable = !sameLocation || currentDestinationId !== null;
 	const rootSelected = selectedFolderId === null && rootSelectable;
+	// The one folder radio in the tab order: the checked row, or else the
+	// first row that can be picked.
+	const folderTabStop: FolderDomain.FolderId | "root" | undefined = rootSelected
+		? "root"
+		: (filteredRows.find(
+				(row) =>
+					row.id === selectedFolderId &&
+					!(sameLocation && row.id === currentDestinationId),
+			)?.id ??
+			(!normalizedSearch && rootSelectable
+				? "root"
+				: filteredRows.find(
+						(row) =>
+							!row.disabled &&
+							!(sameLocation && row.id === currentDestinationId),
+					)?.id));
 
 	return (
 		<Dialog
@@ -330,7 +383,7 @@ export function MoveItemsDialog({
 					event.preventDefault();
 					contentRef.current?.focus();
 				}}
-				className="flex flex-col p-0 w-[calc(100%-20px)] max-w-lg max-h-[min(640px,calc(100vh-40px))] rounded-xl border bg-gray-2 border-gray-4"
+				className="flex flex-col p-0 w-[calc(100%-20px)] max-w-lg max-h-[min(640px,calc(100dvh-40px))] rounded-xl border outline-none bg-gray-2 border-gray-4"
 			>
 				<DialogHeader
 					className={clsx(libraryDoodleHost, "shrink-0")}
@@ -348,45 +401,64 @@ export function MoveItemsDialog({
 
 				<div className="flex overflow-y-auto flex-col flex-1 gap-3 p-5 min-h-0 custom-scroll">
 					{ownedVideos && destinations.data && (
-						<fieldset className="flex flex-col min-w-0 shrink-0">
-							<legend className="mb-2 text-sm font-medium text-gray-12">
+						<div className="flex flex-col min-w-0 shrink-0">
+							<p
+								id={whereLabelId}
+								className="mb-2 font-medium text-ui text-fg-1"
+							>
 								Where to
-							</legend>
+							</p>
 							{manyLocations && (
 								<div className="relative mb-2">
-									<Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 pointer-events-none text-gray-9" />
+									<Icon
+										icon={Search}
+										size={16}
+										className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-fg-3"
+									/>
 									<Input
 										value={locationSearch}
 										onChange={(event) => setLocationSearch(event.target.value)}
 										placeholder={`Search ${destinations.data.length} places`}
 										aria-label="Search places"
-										className="pl-9 h-9"
+										className="pl-9"
 									/>
 								</div>
 							)}
 							<div
+								role="radiogroup"
+								aria-labelledby={whereLabelId}
+								onKeyDown={moveRadioFocus}
 								className={clsx(
-									"grid overflow-y-auto grid-cols-2 gap-2 p-0.5 sm:grid-cols-3 custom-scroll",
-									manyLocations
-										? "max-h-[176px] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)] pb-4"
-										: "max-h-[236px]",
+									"flex overflow-y-auto flex-col gap-0.5 custom-scroll",
+									manyLocations && "max-h-[188px]",
 								)}
 							>
 								{visibleGroups.length === 0 && (
-									<p className="col-span-full py-4 text-sm text-center text-gray-10">
+									<p className="py-4 text-center text-ui text-fg-2">
 										Nothing matches "{locationSearch.trim()}"
 									</p>
 								)}
-								{visibleGroups.map((group) => {
+								{visibleGroups.map((group, index) => {
 									const key = moveLocationKey(group.location);
 									const { Doodle, hint } = LOCATIONS[group.location.type];
 									const active = key === selectedLocationKey;
+									const tabStop =
+										active ||
+										(index === 0 &&
+											!visibleGroups.some(
+												(candidate) =>
+													moveLocationKey(candidate.location) ===
+													selectedLocationKey,
+											));
 									return (
+										// biome-ignore lint/a11y/useSemanticElements: tiles in an ARIA radiogroup with roving focus.
 										<button
 											type="button"
+											role="radio"
 											key={key}
 											title={group.name}
-											aria-pressed={active}
+											aria-checked={active}
+											tabIndex={tabStop ? 0 : -1}
 											disabled={busy}
 											onClick={() => {
 												if (active) return;
@@ -401,43 +473,36 @@ export function MoveItemsDialog({
 											}}
 											className={clsx(
 												libraryDoodleHost,
-												"flex relative flex-col gap-2 items-start p-3 min-w-0 text-left rounded-xl border transition-[border-color,background-color,box-shadow] duration-200",
-												active
-													? "shadow-sm border-gray-12 bg-gray-1"
-													: "border-gray-4 bg-gray-1/60 hover:border-gray-6 hover:bg-gray-1",
+												RADIO_ROW,
+												"flex gap-3 items-center px-3 h-9 text-left rounded-lg transition-colors duration-150 ease-snap shrink-0",
+												active ? "bg-app-sunken" : "hover:bg-app-hover",
 											)}
 										>
-											<span className="flex justify-center items-center rounded-lg size-9 bg-gray-3">
-												<Doodle size={24} />
+											<Doodle size={20} />
+											<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
+												{group.name}
 											</span>
-											<span className="flex flex-col min-w-0 max-w-full">
-												<span className="text-sm font-medium truncate text-gray-12">
-													{group.name}
-												</span>
-												<span className="text-xs truncate text-gray-10">
-													{hint}
-												</span>
+											<span className="truncate text-caption text-fg-2 max-w-[45%] shrink-0">
+												{hint}
 											</span>
-											{active && (
-												<span className="absolute top-2.5 right-2.5">
-													<CheckDoodle size={16} />
-												</span>
-											)}
+											<span className="flex justify-center items-center size-4 shrink-0">
+												{active && <CheckDoodle size={16} />}
+											</span>
 										</button>
 									);
 								})}
 							</div>
-						</fieldset>
+						</div>
 					)}
 					{sharing && (
 						<div
 							className={clsx(
 								libraryDoodleHost,
-								"flex gap-3 items-center p-3 rounded-xl border shrink-0 border-gray-4 bg-gray-1",
+								"flex gap-3 items-center p-3 rounded-xl border shrink-0 border-app-line bg-app-surface",
 							)}
 						>
 							<EyeDoodle size={22} />
-							<p className="text-[13px] leading-5 text-gray-11 text-pretty">
+							<p className="text-ui text-fg-2 text-pretty">
 								People in {selectedGroup?.name} will be able to watch{" "}
 								{plural ? "them" : "it"}.{" "}
 								{plural ? "They also stay" : "It also stays"} in My Caps, and
@@ -446,10 +511,14 @@ export function MoveItemsDialog({
 						</div>
 					)}
 
-					<div className="flex overflow-hidden flex-col flex-1 min-h-52 rounded-lg border transition-colors shrink-0 bg-gray-1 border-gray-4 focus-within:border-gray-7 sm:shrink">
+					<div className="flex overflow-hidden flex-col flex-1 min-h-52 rounded-lg border transition-colors duration-150 shrink-0 bg-app-surface border-app-line-strong [&:has(input:focus)]:border-app-accent sm:shrink">
 						{rows.length > SEARCH_THRESHOLD && (
-							<div className="relative border-b shrink-0 border-gray-4">
-								<Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 pointer-events-none text-gray-9" />
+							<div className="relative border-b shrink-0 border-app-line">
+								<Icon
+									icon={Search}
+									size={16}
+									className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-fg-3"
+								/>
 								<Input
 									value={search}
 									onChange={(event) => setSearch(event.target.value)}
@@ -466,9 +535,7 @@ export function MoveItemsDialog({
 								</div>
 							) : destinations.isError ? (
 								<div className="flex flex-col gap-3 justify-center items-center px-6 h-56 text-center">
-									<p className="text-sm text-gray-11">
-										Unable to load folders.
-									</p>
+									<p className="text-ui text-fg-2">Unable to load folders.</p>
 									<Button
 										variant="gray"
 										size="sm"
@@ -479,93 +546,121 @@ export function MoveItemsDialog({
 								</div>
 							) : (
 								<div className="py-1">
-									{!normalizedSearch && (
-										<button
-											type="button"
-											disabled={busy || !rootSelectable}
-											title={selectedGroup?.name ?? rootLabel}
-											onClick={() => setSelectedFolderId(null)}
-											className={clsx(
-												"flex gap-3 items-center px-3 w-full h-11 text-left transition-colors",
-												rootSelectable ? "hover:bg-gray-3" : "cursor-default",
-												rootSelected && "bg-gray-3",
-											)}
-										>
-											<FolderRoot className="shrink-0 size-4 text-gray-10" />
-											<span
-												className={clsx(
-													"flex-1 min-w-0 text-sm truncate",
-													rootSelectable ? "text-gray-12" : "text-gray-11",
-												)}
-											>
-												{selectedGroup?.name ?? rootLabel}
-											</span>
-											{rootSelected ? (
-												<CheckDoodle key="root" />
-											) : rootSelectable ? (
-												<span className="text-xs shrink-0 text-gray-10">
-													No folder
-												</span>
-											) : (
-												<CurrentBadge />
-											)}
-										</button>
-									)}
-
-									{filteredRows.map((row) => {
-										const isCurrent =
-											sameLocation && row.id === currentDestinationId;
-										const isDisabled = busy || row.disabled || isCurrent;
-										const isSelected =
-											row.id === selectedFolderId && !isCurrent;
-
-										return (
+									<div
+										role="radiogroup"
+										aria-label="Folder"
+										onKeyDown={moveRadioFocus}
+									>
+										{!normalizedSearch && (
+											// biome-ignore lint/a11y/useSemanticElements: rows in an ARIA radiogroup with roving focus.
 											<button
 												type="button"
-												key={row.id}
-												title={row.path}
-												disabled={isDisabled}
-												onClick={() => setSelectedFolderId(row.id)}
+												role="radio"
+												aria-checked={rootSelected}
+												aria-current={rootSelectable ? undefined : "true"}
+												tabIndex={folderTabStop === "root" ? 0 : -1}
+												disabled={busy || !rootSelectable}
+												title={selectedGroup?.name ?? rootLabel}
+												onClick={() => setSelectedFolderId(null)}
 												className={clsx(
-													"flex gap-3 items-center pr-3 w-full h-11 text-left transition-colors",
-													isCurrent
-														? "cursor-default"
-														: isDisabled
-															? "cursor-not-allowed opacity-50"
-															: "hover:bg-gray-3",
-													isSelected && "bg-gray-3",
+													RADIO_ROW,
+													"flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 ease-snap",
+													rootSelected
+														? "bg-app-accent-soft"
+														: rootSelectable
+															? "hover:bg-app-hover"
+															: "cursor-default",
 												)}
-												style={{
-													paddingLeft: `${12 + Math.min(row.depth, 8) * 16}px`,
-												}}
 											>
-												<Folder
-													className="shrink-0 size-4 text-gray-10"
-													fill={FOLDER_TINTS[row.color ?? "normal"]}
+												<Icon
+													icon={FolderRoot}
+													size={16}
+													className="shrink-0 text-fg-3"
 												/>
-												<span className="flex-1 min-w-0">
-													<span
-														className={clsx(
-															"block text-sm truncate",
-															isCurrent ? "text-gray-11" : "text-gray-12",
-														)}
-													>
-														{row.name}
-													</span>
-													{normalizedSearch && row.path !== row.name && (
-														<span className="block text-xs truncate text-gray-10">
-															{row.path}
-														</span>
+												<span
+													className={clsx(
+														"flex-1 min-w-0 truncate text-ui",
+														rootSelectable ? "text-fg-1" : "text-fg-2",
 													)}
+												>
+													{selectedGroup?.name ?? rootLabel}
 												</span>
-												{isSelected ? (
-													<CheckDoodle key={row.id} />
+												{rootSelected ? (
+													<CheckDoodle key="root" />
+												) : rootSelectable ? (
+													<span className="shrink-0 text-caption text-fg-2">
+														No folder
+													</span>
 												) : (
-													isCurrent && <CurrentBadge />
+													<CurrentBadge />
 												)}
 											</button>
-										);
-									})}
+										)}
+
+										{filteredRows.map((row) => {
+											const isCurrent =
+												sameLocation && row.id === currentDestinationId;
+											const isDisabled = busy || row.disabled || isCurrent;
+											const isSelected =
+												row.id === selectedFolderId && !isCurrent;
+
+											return (
+												// biome-ignore lint/a11y/useSemanticElements: rows in an ARIA radiogroup with roving focus.
+												<button
+													type="button"
+													role="radio"
+													aria-checked={isSelected}
+													aria-current={isCurrent ? "true" : undefined}
+													tabIndex={folderTabStop === row.id ? 0 : -1}
+													key={row.id}
+													title={row.path}
+													disabled={isDisabled}
+													onClick={() => setSelectedFolderId(row.id)}
+													className={clsx(
+														RADIO_ROW,
+														"flex gap-3 items-center pr-3 w-full h-10 text-left transition-colors duration-150 ease-snap",
+														isSelected
+															? "bg-app-accent-soft"
+															: isCurrent
+																? "cursor-default"
+																: isDisabled
+																	? "cursor-not-allowed opacity-50"
+																	: "hover:bg-app-hover",
+													)}
+													style={{
+														paddingLeft: `${12 + Math.min(row.depth, 8) * 16}px`,
+													}}
+												>
+													<Icon
+														icon={Folder}
+														size={16}
+														className="shrink-0 text-fg-3"
+														fill={FOLDER_TINTS[row.color ?? "normal"]}
+													/>
+													<span className="flex-1 min-w-0">
+														<span
+															className={clsx(
+																"block truncate text-ui",
+																isCurrent ? "text-fg-2" : "text-fg-1",
+															)}
+														>
+															{row.name}
+														</span>
+														{normalizedSearch && row.path !== row.name && (
+															<span className="block truncate text-caption text-fg-2">
+																{row.path}
+															</span>
+														)}
+													</span>
+													{isSelected ? (
+														<CheckDoodle key={row.id} />
+													) : (
+														isCurrent && <CurrentBadge />
+													)}
+												</button>
+											);
+										})}
+									</div>
 
 									{rows.length === 0 && !normalizedSearch && (
 										<div
@@ -575,14 +670,14 @@ export function MoveItemsDialog({
 											)}
 										>
 											<FolderDoodle size={40} />
-											<p className="text-sm text-gray-10">
+											<p className="text-ui text-fg-2">
 												No folders in {selectedGroup?.name ?? rootLabel} yet.
 											</p>
 										</div>
 									)}
 
 									{filteredRows.length === 0 && normalizedSearch && (
-										<div className="flex justify-center items-center px-5 h-24 text-sm text-gray-10">
+										<div className="flex justify-center items-center px-5 h-24 text-ui text-fg-2">
 											No folders found
 										</div>
 									)}
@@ -594,9 +689,13 @@ export function MoveItemsDialog({
 												type="button"
 												disabled={busy}
 												onClick={() => setNewFolderName("")}
-												className="flex gap-3 items-center px-3 w-full h-11 text-sm text-left transition-colors text-gray-11 hover:bg-gray-3 hover:text-gray-12"
+												className="flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 ease-snap outline-none text-ui text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
 											>
-												<FolderPlus className="shrink-0 size-4 text-gray-10" />
+												<Icon
+													icon={FolderPlus}
+													size={16}
+													className="shrink-0 text-fg-3"
+												/>
 												New folder
 											</button>
 										) : (
@@ -604,7 +703,11 @@ export function MoveItemsDialog({
 												onSubmit={submitNewFolder}
 												className="flex gap-2 items-center px-3 py-1.5"
 											>
-												<FolderPlus className="shrink-0 size-4 text-gray-10" />
+												<Icon
+													icon={FolderPlus}
+													size={16}
+													className="shrink-0 text-fg-3"
+												/>
 												<Input
 													autoFocus
 													value={newFolderName}
@@ -686,7 +789,7 @@ export function MoveItemsDialog({
 
 function CurrentBadge() {
 	return (
-		<span className="px-2 py-0.5 text-xs font-medium rounded-full shrink-0 bg-gray-3 text-gray-11">
+		<span className="px-2 py-0.5 font-medium rounded-full shrink-0 text-caption bg-app-sunken text-fg-2">
 			Current
 		</span>
 	);

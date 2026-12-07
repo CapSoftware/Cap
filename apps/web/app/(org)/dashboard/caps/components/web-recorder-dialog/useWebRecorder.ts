@@ -35,7 +35,7 @@ import {
 	RecordingSpool,
 } from "@cap/recorder-core/recording-spool";
 import { moveRecordingSpoolToInMemoryBackup } from "@cap/recorder-core/recording-spool-fallback";
-import { Organisation } from "@cap/web-domain";
+import { type Folder, Organisation } from "@cap/web-domain";
 import { Cause, Exit, Option } from "effect";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -60,6 +60,7 @@ import {
 
 interface UseWebRecorderOptions {
 	organisationId: string | undefined;
+	folderId?: Folder.FolderId;
 	selectedMicId: string | null;
 	micEnabled: boolean;
 	systemAudioEnabled: boolean;
@@ -123,6 +124,7 @@ const recoveredToastId = (id: string) => `recovered-${id}`;
 
 export const useWebRecorder = ({
 	organisationId,
+	folderId,
 	selectedMicId,
 	micEnabled,
 	systemAudioEnabled,
@@ -1049,7 +1051,7 @@ export const useWebRecorder = ({
 				const creation = unwrapExitOrThrow(
 					await videoInstantCreate.mutateAsync({
 						orgId: Organisation.OrganisationId.make(organisationId),
-						folderId: Option.none(),
+						folderId: Option.fromNullable(folderId),
 						resolution,
 						width,
 						height,

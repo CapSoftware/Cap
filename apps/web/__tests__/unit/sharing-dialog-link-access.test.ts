@@ -121,13 +121,10 @@ describe("sharing dialog link access", () => {
 		expect(button("Matching emails only")).toBeUndefined();
 		expect(button("Anyone with the link")).toBeUndefined();
 
+		// Nothing changed yet, so there is nothing to save.
+		expect(button("Save")?.disabled).toBe(true);
 		await click("Save");
-		expect(mocks.share).toHaveBeenCalledOnce();
-		expect(mocks.share.mock.calls[0]?.[0]).toEqual({
-			capId: "video-id",
-			spaceIds: [],
-			public: true,
-		});
+		expect(mocks.share).not.toHaveBeenCalled();
 	});
 
 	it("offers no choice when the organization has no restriction", async () => {
@@ -190,18 +187,15 @@ describe("sharing dialog link access", () => {
 		);
 	});
 
-	it("sends no link access when an opened link is saved untouched", async () => {
+	it("sends no link access when an opened link is left untouched", async () => {
 		await render({
 			allowedEmailDomain: "company.com",
 			allowLinkOverride: true,
 			linkOpenToAnyone: true,
 		});
+		expect(button("Save")?.disabled).toBe(true);
 		await click("Save");
-		expect(mocks.share.mock.calls[0]?.[0]).toEqual({
-			capId: "video-id",
-			spaceIds: [],
-			public: true,
-		});
+		expect(mocks.share).not.toHaveBeenCalled();
 	});
 
 	it("keeps unsaved link and password edits through a page refresh", async () => {

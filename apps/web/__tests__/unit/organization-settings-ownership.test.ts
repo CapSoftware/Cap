@@ -51,8 +51,12 @@ vi.mock("@cap/ui", () => {
 		Label: ({ children }: { children?: ReactNode }) =>
 			createElement("label", null, children),
 		Input: (props: ComponentProps<"input">) => createElement("input", props),
-		Button: ({ children, disabled, onClick }: ComponentProps<"button">) =>
-			createElement("button", { disabled, onClick, type: "button" }, children),
+		Button: ({ children, disabled, onClick, type }: ComponentProps<"button">) =>
+			createElement(
+				"button",
+				{ disabled, onClick, type: type ?? "button" },
+				children,
+			),
 	};
 });
 vi.mock("@/components/FontAwesomeIcon", () => ({

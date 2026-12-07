@@ -1,62 +1,36 @@
 "use client";
 
-import { Button } from "@cap/ui";
-import { faDownload } from "@fortawesome/free-solid-svg-icons/faDownload";
-import { useCapChromeExtension } from "hooks/useCapChromeExtension";
+import { Download, Monitor } from "lucide-react";
+import Link from "next/link";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { ChromeRecorderButton } from "@/components/ChromeRecorderButton";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
-import { CHROME_EXTENSION_BUTTON_CLASS } from "@/lib/chrome-extension";
-import { useRive } from "@/lib/rive";
-import { useTheme } from "../../Contexts";
 import { UploadCapButton } from "./UploadCapButton";
 import { WebRecorderDialog } from "./web-recorder-dialog/web-recorder-dialog";
 
-interface EmptyCapStateProps {
-	userName?: string;
-}
-
-export const EmptyCapState: React.FC<EmptyCapStateProps> = ({ userName }) => {
-	const { theme } = useTheme();
-	const { isChromeBrowser, isInstalled } = useCapChromeExtension();
-	const showChromeButton = isChromeBrowser || isInstalled;
-	const { RiveComponent: EmptyCap } = useRive({
-		src: "/rive/main.riv",
-		artboard: theme === "light" ? "empty" : "darkempty",
-		autoplay: true,
-	});
-	return (
-		<div className="flex flex-col flex-1 justify-center items-center w-full h-full">
-			<div className="flex flex-col gap-3 justify-center items-center h-full text-center">
-				<div className="mx-auto w-full mb-10 max-w-[450px] flex justify-center items-center">
-					<EmptyCap key={`${theme}empty-cap`} className="h-[150px] w-[400px]" />
-				</div>
-				<div className="flex flex-col items-center px-5">
-					<p className="mb-1 text-xl font-semibold tracking-tight text-gray-12">
-						Hey{userName ? ` ${userName}` : ""}! Record your first Cap
-					</p>
-					<p className="max-w-md text-sm text-gray-10">
-						Craft your narrative with Cap - get projects done quicker.
-					</p>
-				</div>
-				<div className="flex flex-wrap gap-2 justify-center items-center mt-4">
-					<Button
-						href="/download"
-						className="flex relative gap-2 justify-center items-center px-4 h-9"
-						size="sm"
-						variant="dark"
-					>
-						<FontAwesomeIcon className="size-3.5" icon={faDownload} />
-						Download Cap
-					</Button>
-					<WebRecorderDialog />
-					{showChromeButton && (
-						<ChromeRecorderButton
-							className={`${CHROME_EXTENSION_BUTTON_CLASS} font-medium h-9 px-4`}
-						/>
-					)}
-					<UploadCapButton size="sm" />
-				</div>
-			</div>
+export const EmptyCapState = () => (
+	<div className="flex flex-col flex-1 justify-center items-center px-4 py-12 w-full min-h-[60vh] text-center">
+		<h2 className="text-title text-fg-1">Record your first Cap</h2>
+		<p className="mt-1.5 max-w-md text-body text-fg-2 text-pretty">
+			Record your screen and camera, then share a link anyone can watch.
+		</p>
+		<div className="flex flex-col gap-2 justify-center items-stretch mt-6 w-full max-w-xs sm:flex-row sm:flex-wrap sm:items-center sm:w-auto sm:max-w-none [&>*]:w-full sm:[&>*]:w-auto">
+			<WebRecorderDialog
+				trigger={
+					<AppButton variant="primary" size="lg">
+						<Icon icon={Monitor} size={16} />
+						Record in browser
+					</AppButton>
+				}
+			/>
+			<AppButton asChild variant="secondary" size="lg">
+				<Link href="/download">
+					<Icon icon={Download} size={16} className="text-fg-2" />
+					Download Cap
+				</Link>
+			</AppButton>
+			<ChromeRecorderButton variant="secondary" size="lg" />
+			<UploadCapButton size="lg" />
 		</div>
-	);
-};
+	</div>
+);

@@ -54,7 +54,7 @@ export function Brand({
 }
 
 const QUIET_LINK = clsx(
-	"inline-flex items-center gap-1.5 rounded-[6px] text-[13px] text-[rgba(232,236,244,0.56)] transition-colors duration-200 hover:text-[#E8ECF4]",
+	"inline-flex items-center gap-1.5 rounded-[6px] text-[13px] text-[rgba(232,236,244,0.58)] transition-colors duration-200 hover:text-[#E8ECF4]",
 	FOCUS,
 );
 
@@ -181,7 +181,7 @@ export function Shell({
 										"group relative flex h-9 items-center gap-3 rounded-[9px] px-2.5 text-[13.5px] transition-[background-color,color,box-shadow] duration-200",
 										active
 											? "bg-[rgba(222,230,246,0.075)] text-white shadow-[inset_0_0_0_1px_rgba(222,230,246,0.08)]"
-											: "text-[rgba(232,236,244,0.66)] hover:bg-[rgba(222,230,246,0.045)] hover:text-[#E8ECF4]",
+											: "text-[rgba(232,236,244,0.72)] hover:bg-[rgba(222,230,246,0.045)] hover:text-[#E8ECF4]",
 										FOCUS,
 									)}
 								>
@@ -207,7 +207,7 @@ export function Shell({
 						<div className="relative overflow-hidden rounded-[12px] bg-[#08090B] shadow-[inset_0_0_0_1px_rgba(222,230,246,0.09)]">
 							<div className="relative px-4 pt-3.5">
 								<div className="flex items-center justify-between gap-2">
-									<p className="m-0 text-[12.5px] text-[rgba(232,236,244,0.56)]">
+									<p className="m-0 text-[12.5px] text-[rgba(232,236,244,0.58)]">
 										Credit balance
 									</p>
 									<Link
@@ -313,7 +313,7 @@ export function Shell({
 								aria-current={active ? "page" : undefined}
 								className={clsx(
 									"relative flex h-10 shrink-0 items-center rounded-[6px] px-2.5 text-[13.5px] transition-colors duration-200",
-									active ? "text-white" : "text-[rgba(232,236,244,0.62)]",
+									active ? "text-white" : "text-[rgba(232,236,244,0.72)]",
 									FOCUS_INSET,
 								)}
 							>

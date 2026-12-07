@@ -45,6 +45,10 @@ const PaginationLink = ({
 }: PaginationLinkProps) => (
 	<a
 		aria-current={isActive ? "page" : undefined}
+		// Picked up by the app theme, which sizes and fills it like a button.
+		data-cap-button=""
+		data-variant={isActive ? "dark" : "white"}
+		data-size="sm"
 		className={classNames(
 			buttonVariants({
 				variant: isActive ? "dark" : "white",
@@ -67,8 +71,8 @@ const PaginationPrevious = ({
 		className={classNames("gap-1 pl-2.5", className)}
 		{...props}
 	>
-		<ChevronLeft className="size-4" />
-		<p className="text-sm text-gray-12">Previous</p>
+		<ChevronLeft className="size-4" aria-hidden />
+		<span>Previous</span>
 	</PaginationLink>
 );
 PaginationPrevious.displayName = "PaginationPrevious";
@@ -83,8 +87,8 @@ const PaginationNext = ({
 		className={classNames("gap-1 pr-2.5", className)}
 		{...props}
 	>
-		<p className="text-sm text-gray-12">Next</p>
-		<ChevronRight className="size-4" />
+		<span>Next</span>
+		<ChevronRight className="size-4" aria-hidden />
 	</PaginationLink>
 );
 PaginationNext.displayName = "PaginationNext";
@@ -95,10 +99,7 @@ const PaginationEllipsis = ({
 }: React.ComponentProps<"span">) => (
 	<span
 		aria-hidden
-		className={classNames(
-			"flex justify-center items-center w-9 h-9",
-			className,
-		)}
+		className={classNames("flex justify-center items-center size-8", className)}
 		{...props}
 	>
 		<MoreHorizontal className="w-4 h-4" />

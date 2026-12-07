@@ -3,7 +3,12 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { videoEdits, videos, videoUploads } from "@cap/database/schema";
-import { makeCurrentUser, Storage, VideosPolicy } from "@cap/web-backend";
+import {
+	findStoredScreenshotKey,
+	makeCurrentUser,
+	Storage,
+	VideosPolicy,
+} from "@cap/web-backend";
 import { CurrentUser, Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
@@ -109,6 +114,12 @@ export async function getVideoDownloadInfo(
 				? "You don't have permission to download this video"
 				: "Missing required data for downloading video",
 		);
+	}
+
+	// A screenshot is one stored image, not a recording: no upload phases, no
+	// MP4 and no original. Viewers are already denied above.
+	if (video.isScreenshot) {
+		return getScreenshotDownloadInfo(video, viewer);
 	}
 
 	if (variant === "current") {
@@ -217,5 +228,45 @@ export async function getVideoDownloadInfo(
 			success: false,
 			error: "Failed to prepare the video download.",
 		};
+	}
+}
+
+async function getScreenshotDownloadInfo(
+	video: typeof videos.$inferSelect,
+	viewer: Option.Option<CurrentUser["Type"]>,
+): Promise<VideoDownloadInfo> {
+	try {
+		const decodedVideo = decodeStorageVideo(video);
+		const download = await Effect.gen(function* () {
+			const videosPolicy = yield* VideosPolicy;
+			yield* videosPolicy.canViewLoaded(
+				decodedVideo,
+				Option.fromNullable(video.password),
+			);
+			const [bucket] = yield* Storage.getAccessForVideo(decodedVideo);
+			const key = yield* findStoredScreenshotKey(
+				bucket,
+				`${video.ownerId}/${video.id}/`,
+			);
+			if (!key) return null;
+			const extension = key.split(".").pop()?.toLowerCase() || "png";
+			const filename = `${video.name}.${extension}`;
+			const downloadUrl = yield* bucket.getSignedDownloadUrl(key, filename);
+			return { downloadUrl, filename };
+		}).pipe(
+			(effect) =>
+				Option.isSome(viewer)
+					? Effect.provideService(effect, CurrentUser, viewer.value)
+					: effect,
+			runPromise,
+		);
+
+		if (!download) {
+			return { success: false, error: "Image is not available to download." };
+		}
+		return { success: true, ...download };
+	} catch (error) {
+		console.error("Error generating screenshot download URL:", error);
+		return { success: false, error: "Failed to prepare the image download." };
 	}
 }

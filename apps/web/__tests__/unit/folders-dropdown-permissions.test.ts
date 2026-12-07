@@ -40,7 +40,7 @@ const baseProps = {
 	id: "folder-1",
 	setIsRenaming: () => {},
 	setConfirmDeleteFolderOpen: () => {},
-	nameRef: createRef<HTMLTextAreaElement>(),
+	nameRef: createRef<HTMLInputElement>(),
 	onPublicToggle: () => {},
 	onCopyPublicLink: () => {},
 	onMove: () => {},

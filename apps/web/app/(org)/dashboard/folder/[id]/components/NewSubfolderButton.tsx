@@ -1,10 +1,10 @@
 "use client";
 
-import { Button } from "@cap/ui";
 import type { Folder, Space } from "@cap/web-domain";
-import { faFolderPlus } from "@fortawesome/free-solid-svg-icons/faFolderPlus";
+import { FolderPlus } from "lucide-react";
 import { useState } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { SubfolderDialog } from "./SubfolderDialog";
 
 interface NewSubfolderButtonProps {
@@ -20,18 +20,14 @@ export const NewSubfolderButton = ({
 
 	return (
 		<>
-			<Button
-				onClick={() => setOpenDialog(true)}
-				size="sm"
+			<AppButton
 				variant="secondary"
-				className="flex gap-2 items-center px-4 h-9"
+				onClick={() => setOpenDialog(true)}
+				className="[@media(pointer:coarse)]:h-10"
 			>
-				<FontAwesomeIcon
-					className="size-3.5 text-gray-10"
-					icon={faFolderPlus}
-				/>
+				<Icon icon={FolderPlus} size={16} className="text-fg-3" />
 				New subfolder
-			</Button>
+			</AppButton>
 			<SubfolderDialog
 				open={openDialog}
 				onOpenChange={setOpenDialog}

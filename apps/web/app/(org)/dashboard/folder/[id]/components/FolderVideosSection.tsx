@@ -21,6 +21,7 @@ import { CapGridItem } from "../../../caps/components/CapGridItem";
 import { CapListHeader } from "../../../caps/components/CapListHeader";
 import { DragHint } from "../../../caps/components/DragHint";
 import { SelectedCapsBar } from "../../../caps/components/SelectedCapsBar";
+import { UploadCapButton } from "../../../caps/components/UploadCapButton";
 import { UploadPlaceholderCard } from "../../../caps/components/UploadPlaceholderCard";
 import {
 	useArchiveCaps,
@@ -138,16 +139,17 @@ export default function FolderVideosSection({
 		},
 	});
 
-	const { mutate: deleteCap, isPending: isDeletingCap } = useEffectMutation({
-		mutationFn: (id: Video.VideoId) => rpc.VideoDelete(id),
-		onSuccess: () => {
-			toast.success("Cap deleted successfully");
-			router.refresh();
-		},
-		onError: () => {
-			toast.error("Failed to delete cap");
-		},
-	});
+	const { mutateAsync: deleteCapAsync, isPending: isDeletingCap } =
+		useEffectMutation({
+			mutationFn: (id: Video.VideoId) => rpc.VideoDelete(id),
+			onSuccess: () => {
+				toast.success("Cap deleted");
+				router.refresh();
+			},
+			onError: () => {
+				toast.error("Couldn't delete this Cap");
+			},
+		});
 
 	const analyticsQuery = useVideosAnalyticsQuery(
 		initialVideos.map((video) => video.id),
@@ -173,20 +175,25 @@ export default function FolderVideosSection({
 					<div
 						className={clsx(
 							libraryDoodleHost,
-							"flex flex-col col-span-full gap-3 items-center px-6 py-12 text-center rounded-2xl border border-dashed border-gray-5 bg-gray-1",
+							"flex flex-col col-span-full gap-3 items-center px-6 py-10 text-center rounded-2xl border border-dashed border-app-line-strong bg-app-bg",
 						)}
 					>
 						<EmptyFolderDoodle />
 						<div className="flex flex-col gap-1 items-center">
-							<p className="text-base font-medium text-gray-12">
+							<p className="font-medium text-body text-fg-1">
 								This folder is empty
 							</p>
-							<p className="max-w-sm text-sm text-gray-10 text-pretty">
+							<p className="max-w-sm text-ui text-fg-2 text-pretty">
 								{canMove
-									? "Drag Caps onto this folder from My Caps, use Move on any Cap, or upload one here."
+									? "Drag Caps here, use Move on any Cap, or upload one."
 									: "Caps added to this folder will show up here."}
 							</p>
 						</div>
+						{canMove && (
+							<div className="mt-1">
+								<UploadCapButton size="sm" />
+							</div>
+						)}
 					</div>
 				) : (
 					<>
@@ -233,13 +240,7 @@ export default function FolderVideosSection({
 										moveLocation={location}
 										moveRootLabel={rootLabel}
 										currentFolderId={currentFolderId}
-										onDelete={() => {
-											if (selectedCaps.length > 0) {
-												deleteCaps(selectedCaps);
-											} else {
-												deleteCap(video.id);
-											}
-										}}
+										onDelete={() => deleteCapAsync(video.id)}
 									/>
 								</CapGridItem>
 							))}
@@ -249,6 +250,10 @@ export default function FolderVideosSection({
 			</div>
 			{canMove && (
 				<DragHint caps="Drop on a folder or the path above to move" />
+			)}
+			{selectedCaps.length > 0 && (
+				// Room to scroll the last row and pager clear of the selection bar.
+				<div aria-hidden className="h-28 shrink-0 max-sm:h-[232px]" />
 			)}
 			<SelectedCapsBar
 				selectedCaps={selectedCaps}

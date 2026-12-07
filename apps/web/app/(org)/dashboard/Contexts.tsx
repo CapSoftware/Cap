@@ -15,11 +15,25 @@ import {
 	ThemeContext,
 } from "./DashboardContext";
 import type { Spaces } from "./dashboard-data";
+import {
+	type ThemePreference,
+	ThemePreferenceContext,
+} from "./theme-preference";
 
 // The context objects and hooks live in `DashboardContext.ts` (so the share
 // page can read the context without pulling this file's dialogs); re-exported
 // here to keep the dashboard's existing import sites working unchanged.
 export { useDashboardContext, useTheme } from "./DashboardContext";
+export { type ThemePreference, useThemePreference } from "./theme-preference";
+
+const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
+
+// Matches theme-script so the browser chrome follows the app theme.
+const setThemeColorMeta = (theme: ITheme) => {
+	document
+		.querySelector("meta[name=theme-color]")
+		?.setAttribute("content", theme === "dark" ? "#111111" : "#ffffff");
+};
 
 export function DashboardContexts({
 	children,
@@ -52,6 +66,8 @@ export function DashboardContexts({
 	if (!user) redirect("/login");
 
 	const [theme, setTheme] = useState<ITheme>(initialTheme);
+	const [themePreference, setThemePreferenceState] =
+		useState<ThemePreference>(initialTheme);
 	const [sidebarCollapsed, setSidebarCollapsed] = useState(
 		initialSidebarCollapsed,
 	);
@@ -97,29 +113,65 @@ export function DashboardContexts({
 		}
 	}, [spacesData, pathname]);
 
+	const applyTheme = useCallback((newTheme: ITheme) => {
+		setTheme(newTheme);
+		document.body.classList.remove("light", "dark");
+		document.body.classList.add(newTheme);
+		setThemeColorMeta(newTheme);
+	}, []);
+
 	const setThemeHandler = useCallback(
 		(newTheme: ITheme, options?: SetThemeOptions) => {
-			setTheme(newTheme);
-			document.body.className = newTheme;
+			applyTheme(newTheme);
 			if (options?.persist !== false) {
 				Cookies.set("theme", newTheme, {
 					expires: 365,
 				});
+				setThemePreferenceState(newTheme);
 			}
 		},
-		[],
+		[applyTheme],
 	);
+
+	const setThemePreference = useCallback(
+		(preference: ThemePreference) => {
+			if (preference === "system") {
+				Cookies.remove("theme");
+				setThemePreferenceState("system");
+				return;
+			}
+			setThemeHandler(preference);
+		},
+		[setThemeHandler],
+	);
+
 	useEffect(() => {
-		if (Cookies.get("theme")) {
-			document.body.className = Cookies.get("theme") as ITheme;
+		if (themePreference !== "system") return;
+		const query = window.matchMedia(DARK_SCHEME_QUERY);
+		const sync = () => applyTheme(query.matches ? "dark" : "light");
+		sync();
+		query.addEventListener("change", sync);
+		return () => query.removeEventListener("change", sync);
+	}, [themePreference, applyTheme]);
+
+	useEffect(() => {
+		const storedTheme = Cookies.get("theme");
+		if (storedTheme === "light" || storedTheme === "dark") {
+			applyTheme(storedTheme);
+			setThemePreferenceState(storedTheme);
+		} else {
+			setThemePreferenceState("system");
 		}
 		if (Cookies.get("sidebarCollapsed")) {
 			setSidebarCollapsed(Cookies.get("sidebarCollapsed") === "true");
 		}
+		// Only "dark" is dropped, so other body classes survive and the next
+		// app surface can set the theme again in the same commit.
 		return () => {
-			document.body.className = "light";
+			document.body.classList.remove("dark");
+			setThemeColorMeta("light");
 		};
-	}, []);
+	}, [applyTheme]);
 
 	const toggleSidebarCollapsed = () => {
 		setSidebarCollapsed(!sidebarCollapsed);
@@ -137,44 +189,51 @@ export function DashboardContexts({
 
 	return (
 		<ThemeContext.Provider value={{ theme, setThemeHandler }}>
-			<DashboardContext.Provider
+			<ThemePreferenceContext.Provider
 				value={{
-					organizationData,
-					activeOrganization,
-					spacesData,
-					userCapsCount,
-					anyNewNotifications,
-					userPreferences,
-					organizationSettings,
-					userSpaces,
-					sharedSpaces,
-					activeSpace,
-					user,
-					toggleSidebarCollapsed,
-					sidebarCollapsed,
-					upgradeModalOpen,
-					setUpgradeModalOpen,
-					inviteDialogOpen,
-					setInviteDialogOpen,
-					referClickedState,
-					setReferClickedStateHandler,
-					shareableLinkUsage,
+					preference: themePreference,
+					setPreference: setThemePreference,
 				}}
 			>
-				{children}
+				<DashboardContext.Provider
+					value={{
+						organizationData,
+						activeOrganization,
+						spacesData,
+						userCapsCount,
+						anyNewNotifications,
+						userPreferences,
+						organizationSettings,
+						userSpaces,
+						sharedSpaces,
+						activeSpace,
+						user,
+						toggleSidebarCollapsed,
+						sidebarCollapsed,
+						upgradeModalOpen,
+						setUpgradeModalOpen,
+						inviteDialogOpen,
+						setInviteDialogOpen,
+						referClickedState,
+						setReferClickedStateHandler,
+						shareableLinkUsage,
+					}}
+				>
+					{children}
 
-				<InviteDialog
-					isOpen={inviteDialogOpen}
-					setIsOpen={setInviteDialogOpen}
-				/>
-
-				{buildEnv.NEXT_PUBLIC_IS_CAP && (
-					<LazyUpgradeModal
-						open={upgradeModalOpen}
-						onOpenChange={setUpgradeModalOpen}
+					<InviteDialog
+						isOpen={inviteDialogOpen}
+						setIsOpen={setInviteDialogOpen}
 					/>
-				)}
-			</DashboardContext.Provider>
+
+					{buildEnv.NEXT_PUBLIC_IS_CAP && (
+						<LazyUpgradeModal
+							open={upgradeModalOpen}
+							onOpenChange={setUpgradeModalOpen}
+						/>
+					)}
+				</DashboardContext.Provider>
+			</ThemePreferenceContext.Provider>
 		</ThemeContext.Provider>
 	);
 }

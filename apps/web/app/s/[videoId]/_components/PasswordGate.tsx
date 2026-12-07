@@ -4,7 +4,7 @@ import { buildEnv } from "@cap/env";
 import type { Video } from "@cap/web-domain";
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { verifyVideoPassword } from "@/actions/videos/password";
 import { PasswordDoodle } from "@/components/paper-state/doodles";
 import {
@@ -27,14 +27,15 @@ export function PasswordGate({ videoId }: { videoId: Video.VideoId }) {
 	});
 
 	const failed = verifyPassword.isError;
+	const errorId = useId();
 	const busy = verifyPassword.isPending || verifyPassword.isSuccess;
 
 	return (
 		<PaperState
 			homeHref={buildEnv.NEXT_PUBLIC_WEB_URL}
 			doodle={<PasswordDoodle />}
-			title="This video is password protected"
-			lede="Enter the password the owner gave you to start watching."
+			title="This Cap is password protected"
+			lede="Enter the password the owner gave you."
 		>
 			<form
 				className={styles.form}
@@ -51,6 +52,7 @@ export function PasswordGate({ videoId }: { videoId: Video.VideoId }) {
 					autoComplete="current-password"
 					value={password}
 					aria-invalid={failed}
+					aria-describedby={failed ? errorId : undefined}
 					onChange={(event) => {
 						setPassword(event.target.value);
 						if (failed) verifyPassword.reset();
@@ -63,15 +65,17 @@ export function PasswordGate({ videoId }: { videoId: Video.VideoId }) {
 					className={styles.cta}
 					disabled={busy || !password.trim()}
 				>
-					{busy ? "Checking…" : "Watch video"}
+					{busy ? "Checking…" : "Unlock"}
 				</button>
-				{failed && (
-					<p className={styles.error} role="alert">
-						{verifyPassword.error.message === TOO_MANY_PASSWORD_ATTEMPTS
+				{/* Always in the layout, so the message appearing doesn't move the
+				    page, and already in the tree, so it is announced. */}
+				<p id={errorId} className={`${styles.error} min-h-5`} role="alert">
+					{failed
+						? verifyPassword.error.message === TOO_MANY_PASSWORD_ATTEMPTS
 							? TOO_MANY_PASSWORD_ATTEMPTS
-							: "That password didn't work. Check it and try again."}
-					</p>
-				)}
+							: "That password didn't work. Check it and try again."
+						: null}
+				</p>
 			</form>
 		</PaperState>
 	);

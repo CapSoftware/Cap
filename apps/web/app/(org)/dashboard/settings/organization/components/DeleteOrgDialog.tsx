@@ -7,12 +7,12 @@ import {
 	DialogTitle,
 	Input,
 } from "@cap/ui";
-import { faTrashCan } from "@fortawesome/free-solid-svg-icons/faTrashCan";
 import { Effect } from "effect";
+import { Trash2 } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useDashboardContext } from "../../../Contexts";
 
@@ -35,57 +35,83 @@ const DeleteOrgDialog = ({ open, onOpenChange }: DeleteOrgDialogProps) => {
 			});
 		}),
 		onSuccess: () => {
-			toast.success("Organization deleted successfully");
+			toast.success("Organization deleted");
 			onOpenChange(false);
 			void signOut({ callbackUrl: "/" });
 		},
 		onError: (error) => {
 			console.error(error);
-			toast.error("Failed to delete organization");
+			toast.error("Couldn't delete the organization. Try again.");
 		},
 	});
 
+	const canDelete =
+		organizationNameToConfirm.length > 0 &&
+		organizationName.trim() === organizationNameToConfirm &&
+		!softDeleteOrg.isPending;
+
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				if (softDeleteOrg.isPending) return;
+				if (!next) setOrganizationName("");
+				onOpenChange(next);
+			}}
+		>
 			<DialogContent>
 				<DialogHeader
-					icon={<FontAwesomeIcon className="size-3.5" icon={faTrashCan} />}
-					description="Removing your organization will delete its memberships, invites, spaces, shared videos, analytics, and Cap-hosted media. Custom storage files are not deleted."
+					icon={<Icon icon={Trash2} />}
+					description="This deletes its memberships, invites, spaces, shared videos, analytics and Cap-hosted media. Files in your own storage stay where they are."
 				>
-					<DialogTitle>Delete Organization</DialogTitle>
+					<DialogTitle>Delete organization?</DialogTitle>
 				</DialogHeader>
-				<div className="p-5 space-y-3">
-					<div className="text-sm text-gray-11">
-						Type{" "}
-						<span className="font-medium text-gray-12">
-							{organizationNameToConfirm}
-						</span>{" "}
-						to confirm.
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						if (canDelete) softDeleteOrg.mutate();
+					}}
+				>
+					<div className="p-5 space-y-2">
+						<label htmlFor={inputId} className="block text-ui text-fg-2">
+							Type{" "}
+							<span className="font-medium break-all text-fg-1">
+								{organizationNameToConfirm}
+							</span>{" "}
+							to confirm
+						</label>
+						<Input
+							id={inputId}
+							value={organizationName}
+							onChange={(e) => setOrganizationName(e.target.value)}
+							autoComplete="off"
+							spellCheck={false}
+						/>
 					</div>
-					<Input
-						id={inputId}
-						value={organizationName}
-						onChange={(e) => setOrganizationName(e.target.value)}
-						placeholder="Organization name"
-					/>
-				</div>
-				<DialogFooter>
-					<Button size="sm" variant="gray" onClick={() => onOpenChange(false)}>
-						Cancel
-					</Button>
-					<Button
-						size="sm"
-						variant="destructive"
-						onClick={() => softDeleteOrg.mutate()}
-						spinner={softDeleteOrg.isPending}
-						disabled={
-							organizationName.trim() !== organizationNameToConfirm ||
-							softDeleteOrg.isPending
-						}
-					>
-						{softDeleteOrg.isPending ? "Deleting..." : "Delete"}
-					</Button>
-				</DialogFooter>
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="gray"
+							disabled={softDeleteOrg.isPending}
+							onClick={() => {
+								setOrganizationName("");
+								onOpenChange(false);
+							}}
+						>
+							Cancel
+						</Button>
+						<Button
+							type="submit"
+							variant="destructive"
+							spinner={softDeleteOrg.isPending}
+							spinnerColor="currentColor"
+							spinnerBorderColor="rgba(128,128,128,0.25)"
+							disabled={!canDelete}
+						>
+							{softDeleteOrg.isPending ? "Deleting…" : "Delete organization"}
+						</Button>
+					</DialogFooter>
+				</form>
 			</DialogContent>
 		</Dialog>
 	);

@@ -25,18 +25,18 @@ const plural = (count: number, one: string, many: string) =>
 type StatIcon = ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
 
 const Strip = (props: { stats: ReactNode; href?: string }) => (
-	<div className="flex h-11 flex-none items-center justify-between gap-3 border-b border-gray-4 px-4">
-		<dl className="flex min-w-0 items-center gap-4">{props.stats}</dl>
+	<div className="flex flex-none gap-3 justify-between items-center px-4 h-11 border-b border-app-line">
+		<dl className="flex gap-4 items-center min-w-0">{props.stats}</dl>
 		{props.href && (
 			<Link
 				href={props.href}
 				target="_blank"
 				rel="noopener noreferrer"
-				className="group -mr-1.5 inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[13px] font-medium text-gray-11 transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+				className="group inline-flex -mr-1.5 h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-ui font-medium text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 			>
 				Analytics
 				<ArrowUpRight
-					className="size-3.5 text-gray-9 transition-colors group-hover:text-gray-12"
+					className="transition-colors duration-150 size-3.5 text-fg-3 group-hover:text-fg-1"
 					aria-hidden
 				/>
 			</Link>
@@ -46,13 +46,16 @@ const Strip = (props: { stats: ReactNode; href?: string }) => (
 
 const Stat = (props: {
 	icon: StatIcon;
-	label: string;
+	/** The noun, read as the term: "Views". */
+	term: string;
+	/** The full phrase, shown on hover: "214 views". */
+	title: string;
 	children: ReactNode;
 }) => (
-	<div className="flex items-center gap-1.5" title={props.label}>
-		<dt className="sr-only">{props.label}</dt>
-		<props.icon className="size-4 shrink-0 text-gray-9" aria-hidden />
-		<dd className="text-[13px] font-medium tabular-nums text-gray-12">
+	<div className="flex gap-1.5 items-center" title={props.title}>
+		<dt className="sr-only">{props.term}</dt>
+		<props.icon className="size-4 shrink-0 text-fg-3" aria-hidden />
+		<dd className="font-medium tabular-nums text-ui text-fg-1">
 			{props.children}
 		</dd>
 	</div>
@@ -82,7 +85,7 @@ const Analytics = (props: {
 	}, [props.videoId]);
 
 	const totalComments = useMemo(
-		() => props.comments.filter((c) => c.type === "text").length,
+		() => props.comments.filter((c) => c.type !== "emoji").length,
 		[props.comments],
 	);
 
@@ -96,18 +99,20 @@ const Analytics = (props: {
 			href={capAnalyticsHref(props.videoId)}
 			stats={
 				<>
-					<Stat icon={Eye} label={plural(views, "view", "views")}>
+					<Stat icon={Eye} term="Views" title={plural(views, "view", "views")}>
 						{formatCount.format(views)}
 					</Stat>
 					<Stat
 						icon={MessageCircle}
-						label={plural(totalComments, "comment", "comments")}
+						term="Comments"
+						title={plural(totalComments, "comment", "comments")}
 					>
 						{formatCount.format(totalComments)}
 					</Stat>
 					<Stat
 						icon={SmilePlus}
-						label={plural(totalReactions, "reaction", "reactions")}
+						term="Reactions"
+						title={plural(totalReactions, "reaction", "reactions")}
 					>
 						{formatCount.format(totalReactions)}
 					</Stat>
@@ -119,8 +124,8 @@ const Analytics = (props: {
 
 const StatSkeleton = (props: { icon: StatIcon }) => (
 	<div className="flex items-center gap-1.5">
-		<props.icon className="size-4 shrink-0 text-gray-7" aria-hidden />
-		<div className="h-2 w-5 rounded-full bg-gray-4 animate-pulse" />
+		<props.icon className="size-4 shrink-0 text-fg-3" aria-hidden />
+		<div className="w-5 h-2 rounded-full bg-app-sunken motion-safe:animate-pulse" />
 	</div>
 );
 

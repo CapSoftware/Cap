@@ -380,11 +380,9 @@ const CustomDomainDialog = ({
 				>
 					<DialogHeader
 						icon={<FontAwesomeIcon icon={faGlobe} />}
-						description="Let's get you setup with your custom domain for your caps."
+						description="Use your own domain for share links."
 					>
-						<DialogTitle className="text-lg text-gray-12">
-							Custom Domain
-						</DialogTitle>
+						<DialogTitle>Custom domain</DialogTitle>
 					</DialogHeader>
 
 					<Stepper steps={steps} onStepClick={handleStepClick} />

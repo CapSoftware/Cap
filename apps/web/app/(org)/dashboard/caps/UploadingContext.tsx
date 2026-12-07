@@ -10,9 +10,14 @@ import { createContext, useContext, useEffect, useState } from "react";
 // lives in @cap/recorder-core alongside the uploader that produces it.
 export type { UploadStatus } from "@cap/recorder-core";
 
+type UploadingState = { uploadStatus?: UploadStatus; fileName?: string };
+
 interface UploadingContextType {
-	uploadingStore: Store<{ uploadStatus?: UploadStatus }>;
-	setUploadStatus: (state: UploadStatus | undefined) => void;
+	uploadingStore: Store<UploadingState>;
+	setUploadStatus: (
+		status: UploadStatus | undefined,
+		meta?: { fileName?: string },
+	) => void;
 }
 
 const UploadingContext = createContext<UploadingContextType | undefined>(
@@ -43,18 +48,17 @@ export function useUploadingStatus() {
 }
 
 export function UploadingProvider({ children }: { children: React.ReactNode }) {
-	const [uploadingStore] = useState<Store<{ uploadStatus?: UploadStatus }>>(
-		() => new Store({}),
-	);
+	const [uploadingStore] = useState<Store<UploadingState>>(() => new Store({}));
 
 	return (
 		<UploadingContext.Provider
 			value={{
 				uploadingStore,
-				setUploadStatus: (status: UploadStatus | undefined) => {
+				setUploadStatus: (status, meta) => {
 					uploadingStore.setState((state) => ({
 						...state,
 						uploadStatus: status,
+						fileName: status ? (meta?.fileName ?? state.fileName) : undefined,
 					}));
 				},
 			}}

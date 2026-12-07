@@ -22,9 +22,9 @@ const STATE_LABELS: Record<LoomImportState, string> = {
 
 const STATE_TONES: Record<LoomImportState, string> = {
 	queued: "bg-gray-3 text-gray-11",
-	importing: "bg-blue-3 text-blue-11",
+	importing: "bg-app-accent-soft text-app-accent-text",
 	done: "bg-gray-3 text-gray-11",
-	failed: "bg-red-transparent-20 text-red-400",
+	failed: "bg-app-danger-soft text-app-danger-text",
 };
 
 const FAILURE_REASONS: Record<LoomImportFailureReason, string> = {

@@ -137,8 +137,9 @@ const regionNames =
 		? new Intl.DisplayNames(["en"], { type: "region" })
 		: null;
 
-export const countryName = (code: string) => {
-	const trimmed = code.trim();
+export const countryName = (code: string | null | undefined) => {
+	const trimmed = code?.trim() ?? "";
+	if (!trimmed) return "Unknown";
 	if (!/^[A-Za-z]{2}$/.test(trimmed)) return trimmed;
 	try {
 		return regionNames?.of(trimmed.toUpperCase()) ?? trimmed;

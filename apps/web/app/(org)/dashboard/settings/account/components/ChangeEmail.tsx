@@ -19,6 +19,7 @@ import {
 	startEmailChange,
 } from "@/actions/auth/email-change";
 import { resetUser } from "@/app/utils/analytics";
+import { Icon } from "@/components/app-ui/icon";
 import { VerifyIdentityDialog } from "./VerifyIdentityDialog";
 
 type Step = "closed" | "verify" | "email" | "code";
@@ -137,9 +138,8 @@ export function ChangeEmail({
 		<>
 			<Button
 				type="button"
-				size="sm"
-				variant="gray"
-				className="px-4 h-9"
+				variant="secondary"
+				aria-label="Change email address"
 				onClick={() => setStep(grant ? "email" : "verify")}
 			>
 				Change
@@ -167,10 +167,10 @@ export function ChangeEmail({
 			>
 				<DialogContent>
 					<DialogHeader
-						icon={<Mail className="size-4" />}
+						icon={<Icon icon={Mail} />}
 						description={
 							step === "email"
-								? "We'll send a code to the new address to make sure it's yours. After the change you're signed out on the web and sign in again with the new address. To also sign out the desktop app and CLI, use Sign out of all devices."
+								? "We'll send a code to the new address to make sure it's yours. After the change you're signed out on the web and sign in again with the new address. To also sign out the desktop app and CLI, use Sign out everywhere."
 								: `Enter the code we sent to ${sentTo}.`
 						}
 					>
@@ -185,7 +185,7 @@ export function ChangeEmail({
 							}}
 						>
 							<div className="p-5 space-y-1.5">
-								<label className="text-sm text-gray-11" htmlFor={emailId}>
+								<label className="text-ui text-fg-2" htmlFor={emailId}>
 									New email address
 								</label>
 								<Input
@@ -202,7 +202,6 @@ export function ChangeEmail({
 							<DialogFooter>
 								<Button
 									type="button"
-									size="sm"
 									variant="gray"
 									disabled={pending}
 									onClick={close}
@@ -211,10 +210,11 @@ export function ChangeEmail({
 								</Button>
 								<Button
 									type="submit"
-									size="sm"
-									variant="dark"
+									variant="primary"
 									disabled={pending || !newEmail.trim()}
 									spinner={pending}
+									spinnerColor="currentColor"
+									spinnerBorderColor="rgba(128,128,128,0.25)"
 								>
 									Send code
 								</Button>
@@ -229,7 +229,7 @@ export function ChangeEmail({
 							}}
 						>
 							<div className="p-5 space-y-1.5">
-								<label className="text-sm text-gray-11" htmlFor={codeId}>
+								<label className="text-ui text-fg-2" htmlFor={codeId}>
 									Code
 								</label>
 								<Input
@@ -248,7 +248,6 @@ export function ChangeEmail({
 							<DialogFooter>
 								<Button
 									type="button"
-									size="sm"
 									variant="gray"
 									disabled={pending}
 									onClick={() => setStep("email")}
@@ -257,10 +256,11 @@ export function ChangeEmail({
 								</Button>
 								<Button
 									type="submit"
-									size="sm"
-									variant="dark"
+									variant="primary"
 									disabled={pending || code.length !== 6}
 									spinner={pending}
+									spinnerColor="currentColor"
+									spinnerBorderColor="rgba(128,128,128,0.25)"
 								>
 									Change email
 								</Button>

@@ -125,6 +125,7 @@ export const users = mysqlTable(
 				};
 				passkeyPromptDismissedAt?: string;
 				teamPathDismissedAt?: string;
+				inviteCardDismissedAt?: string;
 			} | null>()
 			.default(null),
 		activeOrganizationId: nanoId(

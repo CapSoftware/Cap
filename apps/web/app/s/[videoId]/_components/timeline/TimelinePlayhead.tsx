@@ -37,7 +37,7 @@ export function TimelinePlayhead({ widthRef }: TimelinePlayheadProps) {
 			const x = RAIL_PAD_X + fraction * usableWidth(width);
 			// The dot is 12px wide and centred; with the rail running edge to edge
 			// an unclamped 0%/100% would hang it half outside the card (the grid
-			// has no clip — the shelf's cards must escape). Same lean the branch
+			// has no clip: the shelf's cards must escape). Same lean the branch
 			// stems make at the extremes.
 			const clamped = width > 12 ? Math.min(Math.max(x, 6), width - 6) : x;
 			root.style.transform = `translate3d(${clamped}px, 0, 0)`;
@@ -51,11 +51,11 @@ export function TimelinePlayhead({ widthRef }: TimelinePlayheadProps) {
 			className="pointer-events-none absolute inset-y-0 left-0 z-20 w-0 will-change-transform"
 			style={{ transform: "translate3d(0, 0, 0)" }}
 		>
-			{/* Needle through the filmstrip: dark core, white halo so it reads on
-			    any frame underneath. */}
-			<div className="absolute inset-y-0 left-0 w-[3px] -translate-x-1/2 rounded-full bg-gray-12 shadow-[0_0_0_1px_rgba(255,255,255,0.85)]" />
+			{/* Needle through the filmstrip: accent core, matching the progress
+			    underline, with a white halo so it reads on any frame underneath. */}
+			<div className="absolute inset-y-0 left-0 w-[3px] -translate-x-1/2 rounded-full bg-app-accent shadow-[0_0_0_1px_rgba(255,255,255,0.85)]" />
 			{/* Grab handle straddling the strip's bottom edge, facing the deck. */}
-			<div className="absolute bottom-0 left-0 size-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-gray-12 ring-2 ring-white shadow-[0_1px_3px_rgba(18,22,31,0.25)]" />
+			<div className="absolute bottom-0 left-0 size-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-app-accent ring-2 ring-white shadow-[0_1px_3px_rgba(18,22,31,0.25)]" />
 		</div>
 	);
 }

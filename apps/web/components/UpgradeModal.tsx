@@ -7,6 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useCurrency } from "hooks/useCurrency";
 import {
 	BarChart3,
+	Captions,
 	Clock,
 	Cloud,
 	Database,
@@ -20,7 +21,6 @@ import {
 	Plus,
 	Shield,
 	ShieldCheck,
-	Sparkles,
 	Video,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -38,6 +38,7 @@ export interface UpgradeModalProps {
 	onOpenChange: (open: boolean) => void;
 	onCheckout?: () => Promise<void>;
 	dismissible?: boolean;
+	reason?: "upload";
 }
 
 const modalVariants = {
@@ -90,7 +91,7 @@ const PRO_FEATURES = [
 		description: "Keep every recording, forever",
 	},
 	{
-		icon: <Sparkles className={iconStyling} />,
+		icon: <Captions className={iconStyling} />,
 		title: "Cap AI",
 		description: "Automatic titles, summaries, chapters & more",
 	},
@@ -146,12 +147,19 @@ const PRO_FEATURES = [
 	},
 ];
 
+const UPLOAD_FEATURE_TITLE = "Upload & import videos";
+const UPLOAD_FIRST_FEATURES = [
+	...PRO_FEATURES.filter((feature) => feature.title === UPLOAD_FEATURE_TITLE),
+	...PRO_FEATURES.filter((feature) => feature.title !== UPLOAD_FEATURE_TITLE),
+];
+
 const UpgradeModalImpl = ({
 	open,
 	onOpenChange,
 	onCheckout,
 	onboarding,
 	dismissible = true,
+	reason,
 }: UpgradeModalProps) => {
 	const stripeCtx = useStripeContext();
 	const { currency } = useCurrency();
@@ -245,6 +253,9 @@ const UpgradeModalImpl = ({
 				}}
 				className={[
 					"sm:max-w-[1100px] w-[calc(100%-20px)] custom-scroll bg-gray-2 border border-gray-4 overflow-y-auto max-h-[90vh] p-0",
+					// Below md the close button sits on the sky artwork, so it gets a
+					// dark glass chip to stay visible.
+					"max-md:[&_[data-cap-dialog-close]]:!size-8 max-md:[&_[data-cap-dialog-close]]:!rounded-full max-md:[&_[data-cap-dialog-close]]:!bg-black/30 max-md:[&_[data-cap-dialog-close]]:!text-white max-md:[&_[data-cap-dialog-close]]:backdrop-blur-sm max-md:[&_[data-cap-dialog-close]:hover]:!bg-black/45",
 					dismissible ? "" : "[&>button:last-child]:hidden",
 				].join(" ")}
 			>
@@ -264,7 +275,9 @@ const UpgradeModalImpl = ({
 								<div className="flex relative flex-col flex-1 justify-center items-center px-4 py-6 w-full">
 									<div className="flex flex-col items-center">
 										<h1 className="text-2xl font-medium sm:text-3xl text-gray-12">
-											Upgrade to Cap Pro
+											{reason === "upload"
+												? "Upload and import with Cap Pro"
+												: "Upgrade to Cap Pro"}
 										</h1>
 									</div>
 									<p className="mt-1 text-base text-center sm:text-lg text-gray-11">
@@ -385,7 +398,10 @@ const UpgradeModalImpl = ({
 
 							<div className="flex flex-1 justify-center items-center self-stretch p-5 bg-transparent sm:p-6 md:p-8 md:bg-gray-3">
 								<div className="grid grid-cols-1 gap-x-8 gap-y-4 w-full sm:grid-cols-2 md:gap-y-5">
-									{PRO_FEATURES.map((feature) => (
+									{(reason === "upload"
+										? UPLOAD_FIRST_FEATURES
+										: PRO_FEATURES
+									).map((feature) => (
 										<div key={feature.title} className="flex gap-3 items-start">
 											<div className="flex justify-center items-center rounded-lg bg-gray-5 shrink-0 size-8">
 												{feature.icon}

@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import { Eye, type LucideIcon, MessageCircle, Smile } from "lucide-react";
 import Link from "next/link";
 import {
@@ -11,6 +12,8 @@ import { Tooltip } from "@/components/Tooltip";
 
 export const capAnalyticsHref = (capId: string) =>
 	`/dashboard/analytics?capId=${capId}`;
+
+const capShareHref = (capId: string) => `/s/${capId}`;
 
 interface CapCardAnalyticsProps {
 	capId: string;
@@ -34,7 +37,8 @@ export const CapCardAnalytics = Object.assign(
 				<SkeletonItem icon={Eye} />
 			) : (
 				<Stat
-					capId={capId}
+					href={capAnalyticsHref(capId)}
+					destination="view analytics"
 					icon={Eye}
 					count={displayCount}
 					label={displayCount === 1 ? "view" : "views"}
@@ -42,7 +46,8 @@ export const CapCardAnalytics = Object.assign(
 			)}
 			{totalComments > 0 && (
 				<Stat
-					capId={capId}
+					href={capShareHref(capId)}
+					destination="open the conversation"
 					icon={MessageCircle}
 					count={totalComments}
 					label={totalComments === 1 ? "comment" : "comments"}
@@ -50,10 +55,12 @@ export const CapCardAnalytics = Object.assign(
 			)}
 			{totalReactions > 0 && (
 				<Stat
-					capId={capId}
+					href={capShareHref(capId)}
+					destination="open the conversation"
 					icon={Smile}
 					count={totalReactions}
 					label={totalReactions === 1 ? "reaction" : "reactions"}
+					className={totalComments > 0 ? "max-xl:hidden" : undefined}
 				/>
 			)}
 		</Shell>
@@ -68,31 +75,41 @@ export const CapCardAnalytics = Object.assign(
 );
 
 const Shell = (props: PropsWithChildren) => (
-	<div className="flex gap-2.5 items-center text-xs">{props.children}</div>
+	<div className="flex gap-2.5 items-center text-caption">{props.children}</div>
 );
 
 const Stat = ({
-	capId,
+	href,
+	destination,
 	icon,
 	count,
 	label,
+	className,
 }: {
-	capId: string;
+	href: string;
+	destination: string;
 	icon: LucideIcon;
 	count: number;
 	label: string;
+	className?: string;
 }) => (
 	<Tooltip
 		content={`${count.toLocaleString("en-US")} ${label}`}
+		position="bottom"
 		delayDuration={150}
 	>
 		<Link
-			href={capAnalyticsHref(capId)}
-			aria-label={`${count.toLocaleString("en-US")} ${label}, view analytics`}
-			className="inline-flex rounded transition-colors cursor-pointer text-gray-10 hover:text-gray-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+			href={href}
+			aria-label={`${count.toLocaleString("en-US")} ${label}, ${destination}`}
+			className={clsx(
+				"inline-flex rounded transition-colors duration-150 cursor-pointer text-fg-2 hover:text-fg-1 hit focus-ring",
+				className,
+			)}
 		>
 			<IconItem icon={icon}>
-				<span className="text-xs tabular-nums">{formatCompact(count)}</span>
+				<span className="tabular-nums text-caption">
+					{formatCompact(count)}
+				</span>
 			</IconItem>
 		</Link>
 	</Tooltip>
@@ -120,6 +137,6 @@ const IconItem = forwardRef(
 
 const SkeletonItem = ({ icon }: { icon: LucideIcon }) => (
 	<IconItem icon={icon}>
-		<div className="w-3 h-1.5 rounded-full animate-pulse bg-gray-5" />
+		<div className="w-3 h-1.5 rounded-full animate-pulse motion-reduce:animate-none bg-app-sunken" />
 	</IconItem>
 );

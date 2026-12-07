@@ -1,23 +1,28 @@
 "use client";
 
 import { LogoSpinner } from "@cap/ui";
-import { calculateStrokeDashoffset, getProgressCircleConfig } from "@cap/utils";
 import type { Video } from "@cap/web-domain";
-import { faPlay } from "@fortawesome/free-solid-svg-icons/faPlay";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import Hls, { type Fragment } from "hls.js";
-import { AlertTriangleIcon } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import { CallToActionOverlay } from "./call-to-action/CallToActionOverlay";
+import { CAPTION_CUE_CLASS, CAPTION_CUE_LIFT_CLASS } from "./caption-cue";
 import { bindCaptionTrackCueText } from "./caption-tracks";
 import { scheduleReadyRefresh } from "./deferred-ready-refresh";
 import { EarlyUploadOverlay } from "./EarlyUploadOverlay";
@@ -34,6 +39,12 @@ import {
 	trackPlaybackIntent,
 	whenSourceRefreshDue,
 } from "./media-source-refresh";
+import {
+	NOTICE_BUTTON_CLASS,
+	PendingLabel,
+	PlayerNotice,
+	UploadStatusOverlay,
+} from "./PlayerStatusOverlays";
 import { waitForSegmentPlayback } from "./segment-playback-probe";
 import {
 	canRetryFailedProcessing,
@@ -44,6 +55,7 @@ import {
 	type UploadProgress,
 } from "./upload-progress";
 import { VideoPoster, VideoPreviewGif } from "./VideoPreviewGif";
+import { BigPlayButton } from "./video/big-play-button";
 import {
 	MediaPlayer,
 	MediaPlayerCaptions,
@@ -62,7 +74,6 @@ import {
 	MediaPlayerTime,
 	MediaPlayerVideo,
 	MediaPlayerVolume,
-	MediaPlayerVolumeIndicator,
 } from "./video/media-player";
 
 // Mounted only mid-upload; its RPC client drags the Effect runtime along, so
@@ -71,8 +82,6 @@ const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
 
-const { circumference } = getProgressCircleConfig();
-
 // Stable default: `= []` in the destructuring would mint a new array identity
 // every render and re-run everything that depends on the prop.
 const NO_CAPTIONS: CaptionOption[] = [];
@@ -80,19 +89,6 @@ const NO_CAPTIONS: CaptionOption[] = [];
 // Audio and video playlists each number their fragments from zero.
 function getFragmentKey(frag: Fragment | undefined) {
 	return frag && `${frag.type}:${frag.sn}`;
-}
-
-function getProgressStatusText(
-	status: "uploading" | "processing" | "generating_thumbnail",
-) {
-	switch (status) {
-		case "processing":
-			return "Processing";
-		case "generating_thumbnail":
-			return "Finishing up";
-		default:
-			return "Uploading";
-	}
 }
 
 function getLiveProbeSrc(playbackSrc: string) {
@@ -149,6 +145,9 @@ interface Props {
 	controlsPortalEl?: HTMLElement | null;
 	callToAction?: ShareCallToAction | null;
 	posterUrl?: string | null;
+	/** Rendered inside the player root, under the controls, so it follows fullscreen. */
+	overlay?: ReactNode;
+	onPlaybackUnavailableChange?: (unavailable: boolean) => void;
 }
 
 export function HLSVideoPlayer({
@@ -182,10 +181,12 @@ export function HLSVideoPlayer({
 	controlsPortalEl = null,
 	callToAction = null,
 	posterUrl = null,
+	overlay = null,
+	onPlaybackUnavailableChange,
 }: Props) {
 	const hlsInstance = useRef<Hls | null>(null);
 	const [currentCue, setCurrentCue] = useState<string>("");
-	const [controlsVisible, setControlsVisible] = useState(false);
+	const [previewArmed, setPreviewArmed] = useState(false);
 	const [toggleCaptions, setToggleCaptions] = useState(!captionsInitiallyOff);
 	const [showPlayButton, setShowPlayButton] = useState(false);
 	const [videoLoaded, setVideoLoaded] = useState(false);
@@ -684,7 +685,7 @@ export function HLSVideoPlayer({
 			? "This recording is missing some video or audio. Reopen Cap on the recording computer to resume the upload."
 			: "This recording is missing some video or audio. Ask the owner to reopen Cap and finish the upload."
 		: sourceFailure === "unavailable" || hlsInitFailed
-			? "This video could not load. Check your connection and try again."
+			? "This video didn't load. Check your connection and try again."
 			: getUploadFailureMessage(uploadProgress, canRetryProcessing);
 	useEffect(() => {
 		if (!sourceIsIncomplete) return;
@@ -771,12 +772,25 @@ export function HLSVideoPlayer({
 		videoId,
 	]);
 
+	const showReloadAction =
+		(sourceFailure === "unavailable" || hlsInitFailed) && !sourceIsIncomplete;
+	// Docked: the control bar renders into the timeline deck, off the video.
+	const docked = externalTimeline && controlsPortalEl !== null;
+
+	const playbackUnavailable = hasFailedOrError || hlsInitFailed;
+	useEffect(() => {
+		onPlaybackUnavailableChange?.(playbackUnavailable);
+	}, [playbackUnavailable, onPlaybackUnavailableChange]);
+	useEffect(
+		() => () => onPlaybackUnavailableChange?.(false),
+		[onPlaybackUnavailableChange],
+	);
+
 	return (
 		<MediaPlayer
-			onMouseEnter={() => setControlsVisible(true)}
-			onMouseLeave={() => setControlsVisible(false)}
-			onTouchStart={() => setControlsVisible(true)}
-			onTouchEnd={() => setControlsVisible(false)}
+			onPointerEnter={(event) => {
+				if (event.pointerType === "mouse") setPreviewArmed(true);
+			}}
 			className={clsx(
 				mediaPlayerClassName,
 				"[&::-webkit-media-text-track-display]:!hidden",
@@ -791,32 +805,31 @@ export function HLSVideoPlayer({
 				/>
 			)}
 			{hasFailedOrError && (
-				<div className="flex absolute inset-0 flex-col px-3 gap-3 z-[20] justify-center items-center bg-black transition-opacity duration-300">
-					<AlertTriangleIcon className="text-red-500 size-12" />
-					<p className="text-gray-11 text-sm leading-relaxed text-center text-balance w-full max-w-[340px] mx-auto">
-						{uploadFailureMessage}
-					</p>
-					{(sourceFailure === "unavailable" || hlsInitFailed) &&
-						!sourceIsIncomplete && (
-							<button
-								type="button"
-								onClick={reloadPlayback}
-								className="px-4 py-2 text-sm font-medium text-white bg-blue-500 rounded-full"
-							>
-								Try again
-							</button>
-						)}
+				<PlayerNotice message={uploadFailureMessage}>
+					{showReloadAction && (
+						<AppButton onClick={reloadPlayback} className={NOTICE_BUTTON_CLASS}>
+							Try again
+						</AppButton>
+					)}
 					{canRetryUploadProcessing && (
-						<button
-							type="button"
+						<AppButton
 							onClick={retryProcessing}
 							disabled={isRetryingProcessing}
-							className="px-4 py-2 text-sm font-medium text-white bg-blue-500 rounded-full transition-colors disabled:opacity-60 disabled:cursor-not-allowed hover:bg-blue-600"
+							className={NOTICE_BUTTON_CLASS}
 						>
-							{isRetryingProcessing ? "Retrying..." : "Retry Processing"}
-						</button>
+							<PendingLabel
+								pending={isRetryingProcessing}
+								idle={showReloadAction ? "Retry processing" : "Try again"}
+								busy="Trying again"
+							/>
+						</AppButton>
 					)}
-				</div>
+					{isUploadFailed && canRetryProcessing && !sourceIsIncomplete && (
+						<AppButton asChild className={NOTICE_BUTTON_CLASS}>
+							<Link href="/dashboard/caps">Go to my Caps</Link>
+						</AppButton>
+					)}
+				</PlayerNotice>
 			)}
 			<div
 				className={clsx(
@@ -832,83 +845,22 @@ export function HLSVideoPlayer({
 			</div>
 			<AnimatePresence>
 				{!videoLoaded && hasActiveProgress && (
-					<>
-						<motion.div
-							initial={{ opacity: 0 }}
-							animate={{ opacity: 1 }}
-							exit={{ opacity: 0 }}
-							transition={{ duration: 0.2 }}
-							className="absolute inset-0 z-10 transition-all duration-300 bg-black/60 rounded-xl"
-						/>
-						<motion.div
-							initial={{ opacity: 0, y: 10 }}
-							animate={{ opacity: 1, y: 0 }}
-							exit={{ opacity: 0, y: 10 }}
-							transition={{ duration: 0.2 }}
-							className="flex absolute bottom-3 left-3 gap-2 items-center z-20"
-						>
-							<span className="text-sm font-semibold text-white">
-								{getProgressStatusText(
-									isProcessing
-										? "processing"
-										: isGeneratingThumbnail
-											? "generating_thumbnail"
-											: "uploading",
-								)}
-								{uploadProgress?.progress != null &&
-									uploadProgress.progress > 0 &&
-									` ${Math.round(uploadProgress.progress)}%`}
-							</span>
-							<svg className="w-4 h-4 transform -rotate-90" viewBox="0 0 20 20">
-								<title>Progress</title>
-								<circle
-									cx="10"
-									cy="10"
-									r="8"
-									stroke="currentColor"
-									strokeWidth="3"
-									fill="none"
-									className="text-white/30"
-								/>
-								<circle
-									cx="10"
-									cy="10"
-									r="8"
-									stroke="currentColor"
-									strokeWidth="3"
-									fill="none"
-									strokeLinecap="round"
-									className="text-white transition-all duration-200 ease-out"
-									style={{
-										strokeDasharray: `${circumference} ${circumference}`,
-										strokeDashoffset: `${calculateStrokeDashoffset(uploadProgress?.progress ?? 0, circumference)}`,
-									}}
-								/>
-							</svg>
-						</motion.div>
-					</>
+					<UploadStatusOverlay
+						key="upload-status"
+						phase={
+							isProcessing
+								? "processing"
+								: isGeneratingThumbnail
+									? "generating_thumbnail"
+									: "uploading"
+						}
+						progress={
+							uploadProgress && "progress" in uploadProgress
+								? uploadProgress.progress
+								: null
+						}
+					/>
 				)}
-				{showPlayButton &&
-					videoLoaded &&
-					!hasPlayedOnce &&
-					!hasActiveProgress &&
-					!isBackgroundPreview && (
-						<motion.div
-							whileHover={{ scale: 1.1 }}
-							whileTap={{ scale: 0.9 }}
-							initial={{ opacity: 0, y: 10 }}
-							animate={{ opacity: 1, y: 0 }}
-							exit={{ opacity: 0, y: 10 }}
-							transition={{ duration: 0.2 }}
-							onClick={() => videoRef.current?.play()}
-							className="player-brand-play flex absolute inset-0 z-10 justify-center items-center m-auto bg-blue-500 rounded-full transition-colors transform cursor-pointer hover:bg-blue-600 size-12 xs:size-20 md:size-32"
-						>
-							<FontAwesomeIcon
-								icon={faPlay}
-								className="text-white size-4 xs:size-8 md:size-12"
-							/>
-						</motion.div>
-					)}
 			</AnimatePresence>
 			{posterUrl && !isLiveSegments && !isBackgroundPreview ? (
 				<VideoPoster
@@ -918,7 +870,9 @@ export function HLSVideoPlayer({
 			) : (
 				<VideoPreviewGif
 					videoId={videoId}
+					hoverOnly
 					preload={
+						previewArmed &&
 						!hasActiveUpload &&
 						!hasPlayedOnce &&
 						!hasFailedOrError &&
@@ -926,6 +880,7 @@ export function HLSVideoPlayer({
 						!isBackgroundPreview
 					}
 					visible={
+						previewArmed &&
 						videoLoaded &&
 						!hasPlayedOnce &&
 						!hasFailedOrError &&
@@ -980,25 +935,47 @@ export function HLSVideoPlayer({
 					stalled={early.stalled}
 				/>
 			)}
-			{videoLoaded &&
-				!hasActiveProgress &&
-				!hasFailedOrError &&
-				!hlsInitFailed &&
-				!isBackgroundPreview && (
-					<MediaPlayerPlaybackSpeedDial
-						defaultSpeed={defaultPlaybackSpeed}
-						fallbackDuration={playerDuration}
-						show={showPlayButton && !hasPlayedOnce}
-					/>
-				)}
+			<div className="flex absolute inset-0 z-20 flex-col gap-2 justify-center items-center pointer-events-none">
+				<AnimatePresence>
+					{showPlayButton &&
+						videoLoaded &&
+						!hasPlayedOnce &&
+						!hasActiveProgress &&
+						!isBackgroundPreview && (
+							// The ring positions itself absolutely; this box gives it a
+							// footprint in the column so the dial stacks beneath it.
+							<motion.div
+								key="play"
+								exit={{ opacity: 0 }}
+								transition={{ duration: 0.15, ease: "easeOut" }}
+								className="relative size-14 pointer-events-auto xs:size-16 md:size-20"
+							>
+								<BigPlayButton
+									onPlay={() => {
+										void videoRef.current?.play().catch(() => undefined);
+									}}
+								/>
+							</motion.div>
+						)}
+				</AnimatePresence>
+				{videoLoaded &&
+					!hasActiveProgress &&
+					!hasFailedOrError &&
+					!hlsInitFailed &&
+					!isBackgroundPreview && (
+						<MediaPlayerPlaybackSpeedDial
+							layout="inline"
+							defaultSpeed={defaultPlaybackSpeed}
+							fallbackDuration={playerDuration}
+							show={showPlayButton && !hasPlayedOnce}
+						/>
+					)}
+			</div>
 			{currentCue && toggleCaptions && (
 				<div
 					className={clsx(
-						"absolute left-1/2 transform -translate-x-1/2 text-sm sm:text-xl z-40 pointer-events-none bg-black/80 text-white px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-center transition-all duration-300 ease-in-out",
-						"max-w-[90%] sm:max-w-[480px] md:max-w-[600px]",
-						controlsVisible || videoRef.current?.paused
-							? "bottom-16 sm:bottom-20"
-							: "bottom-3 sm:bottom-12",
+						CAPTION_CUE_CLASS,
+						docked ? "bottom-3 sm:bottom-6" : CAPTION_CUE_LIFT_CLASS,
 					)}
 				>
 					{currentCue}
@@ -1006,7 +983,6 @@ export function HLSVideoPlayer({
 			)}
 			{!showEarlyUploadOverlay && <MediaPlayerLoading />}
 			<MediaPlayerError />
-			<MediaPlayerVolumeIndicator />
 			{callToAction &&
 				videoLoaded &&
 				!hasActiveProgress &&
@@ -1019,12 +995,12 @@ export function HLSVideoPlayer({
 						controlsDocked={externalTimeline && controlsPortalEl !== null}
 					/>
 				)}
+			{overlay}
 			{(() => {
 				// Docked: the bar renders into the timeline deck's slot through a
 				// portal. Same tree, same store; only where it paints changes. The
 				// overrides pin it visible and static (twMerge drops the base
 				// absolute/opacity-0/auto-hide classes).
-				const docked = externalTimeline && controlsPortalEl !== null;
 				const controls = (
 					<MediaPlayerControls
 						// Docked, the bar sits on the timeline card's white row instead
@@ -1051,7 +1027,7 @@ export function HLSVideoPlayer({
 							/>
 						)}
 						<div className="flex gap-2 items-center w-full">
-							<div className="flex flex-1 gap-2 items-center">
+							<div className="flex flex-1 gap-2 items-center min-w-0">
 								<MediaPlayerPlay />
 								<MediaPlayerSeekBackward className="hidden sm:inline-flex" />
 								<MediaPlayerSeekForward className="hidden sm:inline-flex" />
@@ -1070,6 +1046,7 @@ export function HLSVideoPlayer({
 									<MediaPlayerTime
 										fallbackDuration={playerDuration}
 										expectedDuration={earlyLength}
+										className="min-w-0"
 									/>
 								)}
 							</div>
@@ -1095,9 +1072,7 @@ export function HLSVideoPlayer({
 									isCaptionLoading={isCaptionLoading}
 									hasCaptions={hasCaptions}
 								/>
-								<MediaPlayerPiP
-									className={docked ? "max-sm:hidden" : undefined}
-								/>
+								<MediaPlayerPiP className="max-sm:hidden" />
 								<MediaPlayerFullscreen />
 							</div>
 						</div>

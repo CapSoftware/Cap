@@ -50,10 +50,13 @@ export function ApiKeysClient({
 						<KeysReveal secretKey={newSecretKey} />
 					</Split>
 				) : (
-					<Split title="Secret key" description="Hidden after it is created.">
+					<Split
+						title="Secret key"
+						description="Only the start is shown after it is created."
+					>
 						<div className="border-t border-[rgba(222,230,246,0.07)]">
 							<KeyRow
-								label="Secret key"
+								label="Current key"
 								value={`${secretKeyPrefix ?? "csk_"}${"•".repeat(24)}`}
 								copyable={false}
 							/>

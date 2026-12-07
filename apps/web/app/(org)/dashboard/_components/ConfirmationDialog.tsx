@@ -4,6 +4,7 @@ import {
 	Button,
 	Dialog,
 	DialogContent,
+	DialogDescription,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
@@ -36,11 +37,18 @@ export function ConfirmationDialog({
 }: ConfirmationDialogProps) {
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onCancel()}>
-			<DialogContent className="p-0 w-[calc(100%-20px)] max-w-md rounded-xl border bg-gray-2 border-gray-4">
+			<DialogContent
+				className="max-w-md"
+				{...(description ? {} : { "aria-describedby": undefined })}
+			>
 				<DialogHeader icon={icon}>
-					<DialogTitle className="text-lg text-gray-12">{title}</DialogTitle>
+					<DialogTitle>{title}</DialogTitle>
 				</DialogHeader>
-				<p className="p-5 text-[14px] leading-5 text-gray-11">{description}</p>
+				{description && (
+					<DialogDescription className="px-5 py-4 text-body text-fg-2 text-pretty">
+						{description}
+					</DialogDescription>
+				)}
 				<DialogFooter>
 					<Button
 						onClick={(e) => {
@@ -62,6 +70,7 @@ export function ConfirmationDialog({
 						size="sm"
 						spinner={loading}
 						disabled={loading}
+						aria-busy={loading || undefined}
 					>
 						{confirmLabel}
 					</Button>

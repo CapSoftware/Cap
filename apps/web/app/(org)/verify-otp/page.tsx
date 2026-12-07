@@ -3,6 +3,8 @@ import { isEmailDeliveryConfigured } from "@cap/database/emails/config";
 import { serverEnv } from "@cap/env";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { EntrySurface } from "../entry-surface";
+import { entryPageClass } from "../entry-ui";
 import { getSafeNextPath } from "../safe-next";
 import { VerifyOTPForm } from "./form";
 
@@ -25,15 +27,18 @@ export default async function VerifyOTPPage(props: {
 	}
 
 	return (
-		<div className="flex h-screen w-full items-center justify-center">
-			<Suspense fallback={null}>
-				<VerifyOTPForm
-					email={searchParams.email?.toLowerCase() ?? ""}
-					next={searchParams.next}
-					lastSent={searchParams.lastSent}
-					emailDeliveryConfigured={isEmailDeliveryConfigured()}
-				/>
-			</Suspense>
+		<div data-app-surface="" className={entryPageClass}>
+			<EntrySurface />
+			<div className="flex justify-center my-auto w-full">
+				<Suspense fallback={null}>
+					<VerifyOTPForm
+						email={searchParams.email?.toLowerCase() ?? ""}
+						next={searchParams.next}
+						lastSent={searchParams.lastSent}
+						emailDeliveryConfigured={isEmailDeliveryConfigured()}
+					/>
+				</Suspense>
+			</div>
 		</div>
 	);
 }

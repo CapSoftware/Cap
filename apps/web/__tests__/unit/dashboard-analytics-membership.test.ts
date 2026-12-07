@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
 	canViewCapAnalytics: vi.fn(),
 }));
 
+// The route adds a Pro gate on Cap Cloud; these cases cover access control.
+vi.mock("@cap/env", () => ({ buildEnv: { NEXT_PUBLIC_IS_CAP: "false" } }));
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => ({ id: "user-1", activeOrganizationId: "org-1" }),
 }));

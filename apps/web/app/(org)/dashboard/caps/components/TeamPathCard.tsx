@@ -19,6 +19,8 @@ import {
 	startTeamWorkspace,
 } from "@/actions/organization/team-path";
 import { trackEvent } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { useInAppCheckout } from "@/components/pages/checkout/useInAppCheckout";
 import { MAX_CHECKOUT_QUANTITY } from "@/lib/checkout-quantity";
 import type { TeamPathOffer } from "@/lib/team-path";
@@ -69,29 +71,29 @@ export function TeamPathCard({ offer }: { offer: TeamPathOffer | null }) {
 			{offer && !hidden && (
 				<section
 					aria-label="Shared workspace"
-					className="flex flex-col gap-3 p-4 mb-6 rounded-xl border shadow-app-xs animate-in fade-in border-gray-3 bg-gray-1 sm:flex-row sm:items-center"
+					className="flex flex-col gap-3 p-3 mb-6 rounded-xl border animate-in fade-in motion-reduce:animate-none border-app-line bg-app-surface sm:flex-row sm:items-center"
 				>
 					<div className="flex flex-1 gap-3 items-start min-w-0 sm:items-center">
-						<span className="flex justify-center items-center rounded-lg size-9 shrink-0 bg-gray-3 text-gray-11">
-							<Users className="size-4" aria-hidden />
+						<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken text-fg-2">
+							<Icon icon={Users} size={16} />
 						</span>
-						<div className="flex flex-col min-w-0">
-							<p className="text-sm font-medium leading-5 text-gray-12">
+						<div className="flex flex-col gap-0.5 min-w-0">
+							<p className="font-medium text-ui text-fg-1">
 								{offer.people} other people at {offer.domain} have Cap accounts
 							</p>
-							<p className="text-[13px] leading-5 text-gray-10 text-pretty">
+							<p className="text-caption text-fg-2 text-pretty">
 								Bring everyone into one shared workspace so your team's
 								recordings live in one place.
 							</p>
 						</div>
 					</div>
-					<div className="flex gap-2 justify-end shrink-0">
-						<Button type="button" size="sm" variant="gray" onClick={notNow}>
+					<div className="flex gap-1.5 justify-end shrink-0">
+						<AppButton variant="ghost" onClick={notNow}>
 							Not now
-						</Button>
-						<Button type="button" size="sm" variant="dark" onClick={start}>
+						</AppButton>
+						<AppButton variant="primary" onClick={start}>
 							Set up a workspace
-						</Button>
+						</AppButton>
 					</div>
 				</section>
 			)}
@@ -188,7 +190,7 @@ function TeamWorkspaceDialog({
 				{invited ? (
 					<>
 						<DialogHeader
-							icon={<Users className="size-4" />}
+							icon={<Icon icon={Users} size={16} />}
 							description={`${invited.length === 1 ? "Your teammate joins" : "Your teammates join"} ${workspaceName.trim()} when they accept the invite.`}
 						>
 							<DialogTitle>Invites sent</DialogTitle>
@@ -236,7 +238,7 @@ function TeamWorkspaceDialog({
 				) : (
 					<>
 						<DialogHeader
-							icon={<Users className="size-4" />}
+							icon={<Icon icon={Users} size={16} />}
 							description="Name the workspace and invite your teammates. Everything they record can live in one place."
 						>
 							<DialogTitle>Set up a team workspace</DialogTitle>
@@ -283,7 +285,7 @@ function TeamWorkspaceDialog({
 								</p>
 							</div>
 							{error && (
-								<p role="alert" className="text-xs text-red-500">
+								<p role="alert" className="text-caption text-app-danger-text">
 									{error}
 								</p>
 							)}

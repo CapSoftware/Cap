@@ -1,6 +1,14 @@
 "use client";
 
-import { Switch } from "@cap/ui";
+import {
+	SelectContent,
+	SelectItem,
+	SelectRoot,
+	SelectSeparator,
+	SelectTrigger,
+	SelectValue,
+	Switch,
+} from "@cap/ui";
 import {
 	AI_GENERATION_LANGUAGE_AUTO,
 	AI_GENERATION_LANGUAGES,
@@ -11,10 +19,11 @@ import {
 } from "@cap/web-domain";
 import { useDebounce } from "@uidotdev/usehooks";
 import clsx from "clsx";
-import { Check, ChevronDown, Gauge, Globe } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Globe } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { updateOrganizationSettings } from "@/actions/organization/settings";
+import { Icon } from "@/components/app-ui/icon";
 import { DEFAULT_PLAYBACK_SPEED, PLAYBACK_SPEEDS } from "@/lib/playback-speed";
 import { useDashboardContext } from "../../../Contexts";
 import type { OrganizationSettings } from "../../../dashboard-data";
@@ -53,46 +62,46 @@ const options: Array<{
 	{
 		label: "Enable comments",
 		value: "disableComments",
-		description: "Allow viewers to comment on caps",
+		description: "Viewers can comment.",
 	},
 	{
 		label: "Enable summary",
 		value: "disableSummary",
-		description: "Show AI-generated summary (requires transcript)",
+		description: "Shows an AI summary. Needs the transcript.",
 		pro: true,
 	},
 	{
 		label: "Enable captions",
 		value: "disableCaptions",
-		description: "Allow viewers to use captions for caps",
+		description: "Viewers can turn on captions.",
 	},
 	{
 		label: "Enable chapters",
 		value: "disableChapters",
-		description: "Show AI-generated chapters (requires transcript)",
+		description: "Shows AI chapters. Needs the transcript.",
 		pro: true,
 	},
 	{
 		label: "Enable reactions",
 		value: "disableReactions",
-		description: "Allow viewers to react to caps",
+		description: "Viewers can react.",
 	},
 	{
 		label: "Enable transcript",
 		value: "disableTranscript",
-		description: "Enabling this also allows chapters and summary",
+		description: "Turning it off also turns off chapters and the summary.",
 		pro: true,
 	},
 	{
 		label: "Show Cap logo",
 		value: "hideShareableLinkCapLogo",
-		description: "Show Cap branding at the top of shareable links",
+		description: "Shows Cap branding at the top of share pages.",
 		pro: true,
 	},
 	{
 		label: "Enable downloads",
 		value: "disableDownloads",
-		description: "Allow viewers to download caps",
+		description: "Viewers can download the video.",
 	},
 ];
 
@@ -132,10 +141,8 @@ const OrganizationCapSettings = ({
 	const initialSettings = mergeSettings(organizationSettings);
 	const [settings, setSettings] =
 		useState<OrganizationSettings>(initialSettings);
-	const [showLanguageMenu, setShowLanguageMenu] = useState(false);
 
 	const lastSavedSettings = useRef<OrganizationSettings>(initialSettings);
-	const languageMenuRef = useRef<HTMLDivElement>(null);
 
 	const debouncedUpdateSettings = useDebounce(settings, 1000);
 	const selectedLanguage =
@@ -146,20 +153,6 @@ const OrganizationCapSettings = ({
 		setSettings(next);
 		lastSavedSettings.current = next;
 	}, [organizationSettings]);
-
-	useEffect(() => {
-		const handleClickOutside = (event: MouseEvent) => {
-			if (
-				languageMenuRef.current &&
-				!languageMenuRef.current.contains(event.target as Node)
-			) {
-				setShowLanguageMenu(false);
-			}
-		};
-
-		document.addEventListener("mousedown", handleClickOutside);
-		return () => document.removeEventListener("mousedown", handleClickOutside);
-	}, []);
 
 	useEffect(() => {
 		if (
@@ -267,12 +260,11 @@ const OrganizationCapSettings = ({
 
 	const selectedSpeed = settings.defaultPlaybackSpeed ?? DEFAULT_PLAYBACK_SPEED;
 
-	const handleLanguageChange = (language: AiGenerationLanguage) => {
+	const handleLanguageChange = (language: string) => {
 		if (!isAiGenerationLanguage(language)) {
 			return;
 		}
 
-		setShowLanguageMenu(false);
 		setSettings((prev) => ({
 			...prev,
 			aiGenerationLanguage: language,
@@ -287,7 +279,7 @@ const OrganizationCapSettings = ({
 						<SettingsRow
 							key={option.value}
 							title={option.label}
-							meta={option.pro ? <ProChip /> : null}
+							meta={option.pro && !user.isPro ? <ProChip /> : null}
 							description={option.description}
 							control={
 								<Switch
@@ -312,15 +304,13 @@ const OrganizationCapSettings = ({
 			<SettingsSection title="Playback and AI">
 				<SettingsCard>
 					<SettingsRow
-						title={
-							<span className="flex gap-1.5 items-center">
-								<Gauge className="size-3.5 text-gray-9" />
-								Default playback speed
-							</span>
-						}
-						description="The speed caps start playing at on shareable links. Viewers can still change it."
+						title="Default playback speed"
+						description="The speed caps start playing at on share pages. Viewers can still change it."
 						control={
-							<div className="flex flex-wrap gap-0.5 items-center p-0.5 rounded-lg bg-gray-3">
+							<fieldset
+								aria-label="Default playback speed"
+								className="min-w-0 flex flex-wrap gap-0.5 items-center p-0.5 rounded-lg bg-app-sunken"
+							>
 								{PLAYBACK_SPEEDS.map((speed) => (
 									<button
 										key={speed}
@@ -328,62 +318,48 @@ const OrganizationCapSettings = ({
 										onClick={() => handleSpeedChange(speed)}
 										aria-pressed={selectedSpeed === speed}
 										className={clsx(
-											"px-2 h-7 text-xs font-medium tabular-nums rounded-md transition-colors min-w-9",
+											"px-2 h-8 font-medium tabular-nums rounded-md transition-colors duration-150 ease-snap min-w-10 text-ui focus-ring",
 											selectedSpeed === speed
-												? "bg-gray-1 text-gray-12 shadow-[0_1px_2px_rgba(0,0,0,0.08)]"
-												: "text-gray-10 hover:text-gray-12",
+												? "bg-app-surface text-fg-1 shadow-app-xs"
+												: "text-fg-2 hover:text-fg-1",
 										)}
 									>
 										{speed}×
 									</button>
 								))}
-							</div>
+							</fieldset>
 						}
 					/>
 					<SettingsRow
 						title="AI generation language"
-						meta={<ProChip />}
-						description="Set the language used for transcripts, titles, summaries, and chapters."
+						meta={user.isPro ? null : <ProChip />}
+						description="The language for transcripts, titles, summaries and chapters."
 						control={
-							<div className="relative" ref={languageMenuRef}>
-								<button
-									onClick={() => setShowLanguageMenu((value) => !value)}
-									disabled={!user.isPro}
-									aria-expanded={showLanguageMenu}
-									className="flex gap-1.5 items-center px-3 h-8 text-[13px] font-medium rounded-full border shadow-xs transition-colors border-gray-4 bg-gray-1 text-gray-12 hover:bg-gray-2 disabled:opacity-50 disabled:cursor-not-allowed"
-									type="button"
+							<SelectRoot
+								value={selectedLanguage}
+								onValueChange={handleLanguageChange}
+								disabled={!user.isPro}
+							>
+								<SelectTrigger
+									aria-label="AI generation language"
+									className="w-full sm:w-60"
 								>
-									<Globe className="size-3.5 text-gray-9" />
-									{getAiGenerationLanguageName(selectedLanguage)}
-									<ChevronDown className="size-3.5 text-gray-9" />
-								</button>
-								{showLanguageMenu && (
-									<div className="overflow-y-auto absolute right-0 top-full z-50 p-1 mt-1.5 w-56 max-h-64 rounded-xl border shadow-lg bg-gray-1 border-gray-3">
-										{languageOptions.map(([code, name], index) => (
-											<div key={code}>
-												{index === 1 && (
-													<div className="my-1 border-t border-gray-3" />
-												)}
-												<button
-													onClick={() => handleLanguageChange(code)}
-													className={clsx(
-														"flex justify-between items-center px-2.5 w-full h-8 text-[13px] text-left rounded-lg transition-colors text-gray-12",
-														selectedLanguage === code
-															? "bg-gray-3"
-															: "hover:bg-gray-2",
-													)}
-													type="button"
-												>
-													{name}
-													{selectedLanguage === code && (
-														<Check className="size-3.5 text-gray-12" />
-													)}
-												</button>
-											</div>
-										))}
-									</div>
-								)}
-							</div>
+									<span className="flex gap-1.5 items-center min-w-0">
+										<Icon icon={Globe} className="size-3.5 text-fg-3" />
+										<span className="truncate">
+											<SelectValue />
+										</span>
+									</span>
+								</SelectTrigger>
+								<SelectContent>
+									{languageOptions.map(([code, name], index) => (
+										<Fragment key={code}>
+											{index === 1 && <SelectSeparator />}
+											<SelectItem value={code}>{name}</SelectItem>
+										</Fragment>
+									))}
+								</SelectContent>
+							</SelectRoot>
 						}
 					/>
 				</SettingsCard>

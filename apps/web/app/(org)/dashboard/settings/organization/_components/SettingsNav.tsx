@@ -5,10 +5,25 @@ import clsx from "clsx";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
+import {
+	canManageOrganizationBilling,
+	getEffectiveOrganizationRole,
+} from "@/lib/permissions/roles";
+import { useDashboardContext } from "../../../Contexts";
 import { TabSquiggle } from "./doodles";
 
 export function SettingsNav() {
 	const pathname = usePathname();
+	const activeRef = useRef<HTMLAnchorElement>(null);
+	const { activeOrganization, user } = useDashboardContext();
+	const role = getEffectiveOrganizationRole({
+		userId: user.id,
+		ownerId: activeOrganization?.organization.ownerId,
+		memberRole: activeOrganization?.members.find(
+			(member) => member.userId === user.id,
+		)?.role,
+	});
 	const tabs = [
 		{ label: "General", href: "/dashboard/settings/organization" },
 		{
@@ -29,52 +44,77 @@ export function SettingsNav() {
 		},
 		...(buildEnv.NEXT_PUBLIC_IS_CAP
 			? [
+					...(canManageOrganizationBilling(role)
+						? [
+								{
+									label: "Billing",
+									href: "/dashboard/settings/organization/billing",
+								},
+							]
+						: []),
 					{
-						label: "Billing",
-						href: "/dashboard/settings/organization/billing",
-					},
-					{
-						label: "Security & Compliance",
+						label: "Security and compliance",
 						href: "/dashboard/settings/organization/security",
 					},
 				]
 			: []),
 	];
 
-	return (
-		<div className="flex overflow-x-auto gap-5 items-center border-b border-gray-3 custom-scroll">
-			{tabs.map((tab) => {
-				const isActive = pathname === tab.href;
+	// On narrow screens the strip scrolls; keep the current tab in view.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll the active tab into view after each navigation.
+	useEffect(() => {
+		const link = activeRef.current;
+		const strip = link?.closest("nav")?.firstElementChild;
+		if (!link || !(strip instanceof HTMLElement)) return;
+		if (strip.scrollWidth <= strip.clientWidth) return;
+		const linkBox = link.getBoundingClientRect();
+		const stripBox = strip.getBoundingClientRect();
+		const target =
+			strip.scrollLeft +
+			linkBox.left -
+			stripBox.left -
+			(strip.clientWidth - linkBox.width) / 2;
+		strip.scrollTo({ left: Math.max(0, target) });
+	}, [pathname]);
 
-				return (
-					<div key={tab.href} className="relative min-w-fit">
-						<Link
-							href={tab.href}
-							className="flex relative items-center py-3 cursor-pointer group"
-						>
-							<p
-								className={clsx(
-									"text-[13px] transition-colors whitespace-nowrap",
-									isActive
-										? "font-medium text-gray-12"
-										: "text-gray-10 group-hover:text-gray-12",
-								)}
+	return (
+		<nav aria-label="Organization settings">
+			<div className="flex overflow-x-auto gap-5 items-center px-1 -mx-1 border-b border-app-line custom-scroll [mask-image:linear-gradient(to_right,transparent,#000_12px,#000_calc(100%-24px),transparent)] md:[mask-image:none]">
+				{tabs.map((tab) => {
+					const isActive = pathname === tab.href;
+
+					return (
+						<div key={tab.href} className="relative min-w-fit">
+							<Link
+								ref={isActive ? activeRef : undefined}
+								href={tab.href}
+								aria-current={isActive ? "page" : undefined}
+								className="flex relative items-center py-3 px-1 -mx-1 rounded-md cursor-pointer outline-none group focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
 							>
-								{tab.label}
-							</p>
-						</Link>
-						{isActive && (
-							<motion.div
-								layoutId="org-settings-tab"
-								className="absolute right-0 bottom-0 w-full"
-								transition={{ ease: "easeOut", duration: 0.2 }}
-							>
-								<TabSquiggle />
-							</motion.div>
-						)}
-					</div>
-				);
-			})}
-		</div>
+								<span
+									className={clsx(
+										"text-ui whitespace-nowrap transition-colors duration-150 ease-snap",
+										isActive
+											? "font-medium text-fg-1"
+											: "text-fg-2 group-hover:text-fg-1",
+									)}
+								>
+									{tab.label}
+								</span>
+							</Link>
+							{isActive && (
+								<motion.div
+									layoutId="org-settings-tab"
+									className="absolute right-0 bottom-0 w-full"
+									transition={{ ease: "easeOut", duration: 0.2 }}
+								>
+									<TabSquiggle />
+								</motion.div>
+							)}
+						</div>
+					);
+				})}
+			</div>
+		</nav>
 	);
 }

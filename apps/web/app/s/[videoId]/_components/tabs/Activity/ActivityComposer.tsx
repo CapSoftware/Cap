@@ -12,6 +12,7 @@ import {
 	useOptionalPlayback,
 } from "../../playback/PlaybackContext";
 import type { RecordIntentKind } from "../../timeline/TimelineComposer";
+import { firstName, useActivityContext } from "./activity-context";
 import CommentInput from "./CommentInput";
 
 // Same deal as the timeline: capture and upload code only loads once someone
@@ -50,7 +51,12 @@ export function ActivityComposer({
 	onCommentSuccess,
 }: ActivityComposerProps) {
 	const user = useCurrentUser();
+	const { isOwner } = useActivityContext();
 	const playback = useOptionalPlayback();
+	const ownerFirstName = isOwner ? null : firstName(ownerName);
+	const placeholder = ownerFirstName
+		? `Reply to ${ownerFirstName}…`
+		: "Add a comment";
 	const [recordIntent, setRecordIntent] = useState<{
 		kind: RecordIntentKind;
 		t: number;
@@ -74,18 +80,18 @@ export function ActivityComposer({
 			<button
 				type="button"
 				onClick={() => setShowAuthOverlay(true)}
-				className="flex w-full items-center gap-2 p-2 text-left rounded-xl border shadow-app-xs transition-colors bg-white border-gray-4 hover:border-gray-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-8"
+				className="flex gap-2 items-center p-2 w-full text-left rounded-xl border shadow-app-xs transition-colors duration-150 bg-app-surface border-app-line hover:border-app-line-strong focus-ring"
 			>
-				<span className="flex justify-center items-center rounded-full size-7 shrink-0 bg-gray-4 text-gray-10">
+				<span className="flex justify-center items-center rounded-full size-7 shrink-0 bg-app-sunken text-fg-3">
 					<svg viewBox="0 0 16 16" className="size-4 fill-current" aria-hidden>
 						<title>Viewer</title>
 						<path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 1.2c-2.6 0-4.8 1.5-4.8 3.3 0 .6.5 1 1.1 1h7.4c.6 0 1.1-.4 1.1-1 0-1.8-2.2-3.3-4.8-3.3Z" />
 					</svg>
 				</span>
-				<span className="flex-1 text-sm truncate text-gray-9">
-					{ownerName ? `Respond to ${ownerName}...` : "Leave a comment"}
+				<span className="flex-1 truncate text-base sm:text-body text-fg-3">
+					{placeholder}
 				</span>
-				<span className="px-2 h-6 inline-flex items-center rounded-md text-xs font-medium shrink-0 text-blue-11 bg-blue-3">
+				<span className="inline-flex items-center px-2 h-6 font-medium rounded-md text-caption shrink-0 text-blue-12 bg-app-accent-soft">
 					Sign in
 				</span>
 			</button>
@@ -98,9 +104,7 @@ export function ActivityComposer({
 				collapsible
 				onSubmit={onSubmit}
 				disabled={disabled}
-				placeholder={
-					ownerName ? `Respond to ${ownerName}...` : "Leave a comment"
-				}
+				placeholder={placeholder}
 				buttonLabel={
 					<>
 						Comment
@@ -142,7 +146,8 @@ export function ActivityComposer({
 	);
 }
 
-function ComposerTime() {
+/** The moment a new comment will pin to. Reads as "at 0:12" to a screen reader. */
+export function ComposerTime() {
 	const playback = useOptionalPlayback();
 	if (!playback || !(playback.getDuration() > 0)) return null;
 	return <ComposerTimeLabel />;
@@ -150,10 +155,17 @@ function ComposerTime() {
 
 function ComposerTimeLabel() {
 	const time = useCoarseTime(1000);
+	const label = formatComposerTime(time);
 	return (
-		<span className="px-1 font-medium rounded bg-white/15 text-micro">
-			{formatComposerTime(time)}
-		</span>
+		<>
+			<span
+				aria-hidden
+				className="px-1 font-medium tabular-nums rounded bg-white/15 text-micro"
+			>
+				{label}
+			</span>
+			<span className="sr-only"> at {label}</span>
+		</>
 	);
 }
 

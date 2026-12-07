@@ -45,6 +45,8 @@ interface MemberSelectProps {
 	canManageMembers?: boolean;
 	showEmptyIfNoMembers?: boolean;
 	emptyMessage?: string;
+	/** Leave the chosen people out, for callers that list them themselves. */
+	hideSelected?: boolean;
 }
 
 export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
@@ -52,12 +54,13 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		{
 			disabled = false,
 			className = "",
-			placeholder = "Add Member...",
+			placeholder = "Add a member…",
 			selected = [],
 			onSelect,
 			canManageMembers,
 			showEmptyIfNoMembers = false,
 			emptyMessage = "No members in your organization",
+			hideSelected = false,
 			...props
 		},
 		ref,
@@ -66,7 +69,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 
 		const containerRef = useRef<HTMLDivElement>(null);
 		const triggerWidth = useRef<number>(0);
-		const triggerRef = useRef<HTMLDivElement>(null);
+		const triggerRef = useRef<HTMLButtonElement>(null);
 		const { activeOrganization } = useDashboardContext();
 
 		// Generate options from organization members if no external options provided
@@ -112,7 +115,9 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 			<div
 				ref={ref || containerRef}
 				className={clsx(
-					"relative flex flex-col flex-wrap p-2 items-center min-h-[52px] flex-grow border border-gray-5 rounded-2xl bg-gray-1",
+					"relative flex flex-col flex-wrap items-center flex-grow",
+					!hideSelected &&
+						"p-2 min-h-[52px] border border-gray-5 rounded-2xl bg-gray-1",
 					className,
 					disabled && "pointer-events-none",
 				)}
@@ -154,31 +159,34 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				{canManageMembers && orgMemberOptions.length > 0 && (
 					<div
 						className={clsx(
-							"flex relative w-full h-[40px]",
-							selected.length >= 1 && "mb-2",
+							"flex relative w-full",
+							hideSelected ? "h-8 [@media(pointer:coarse)]:h-10" : "h-[40px]",
+							!hideSelected && selected.length >= 1 && "mb-2",
 						)}
 					>
 						<DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
 							<DropdownMenuTrigger asChild>
-								<div
+								<button
 									ref={triggerRef}
-									className="flex flex-1 items-center px-2 h-full rounded-xl border transition-colors cursor-pointer bg-gray-3 border-gray-4 hover:bg-gray-5 group hover:border-gray-6"
+									type="button"
+									className={clsx(
+										"flex flex-1 justify-between items-center h-full text-left transition-colors duration-150 cursor-pointer focus-ring",
+										hideSelected
+											? "px-3 rounded-lg border border-app-line-strong bg-app-surface text-ui text-fg-2 hover:border-[var(--gray-a8)] hover:text-fg-1"
+											: "px-2 rounded-xl border bg-gray-3 border-gray-4 hover:bg-gray-5 hover:border-gray-6 text-[13px] text-gray-12",
+									)}
 								>
-									<div
-										onClick={() => setIsOpen(true)}
-										className="flex flex-1 justify-between items-center p-0 h-full bg-transparent border-0 placeholder:text-gray-10 w-fit group-hover:placeholder:text-gray-12"
-									>
-										<p className="text-[13px] text-gray-12">{placeholder}</p>
-										<ChevronDown
-											className={clsx(
-												"ml-1 transition-transform duration-150 text-gray-9",
-												isOpen ? "rotate-180" : "rotate-0",
-											)}
-											size={18}
-											tabIndex={-1}
-										/>
-									</div>
-								</div>
+									<span className="truncate">{placeholder}</span>
+									<ChevronDown
+										aria-hidden
+										className={clsx(
+											"ml-1 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+											hideSelected ? "text-fg-3" : "text-gray-9",
+											isOpen ? "rotate-180" : "rotate-0",
+										)}
+										size={hideSelected ? 16 : 18}
+									/>
+								</button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent
 								style={{
@@ -196,7 +204,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 											setIsOpen(false);
 										}}
 										key={opt.value}
-										className="flex gap-2 items-center justify-start p-1.5 text-[13px] rounded-xl cursor-pointer"
+										className="flex gap-2 justify-start items-center cursor-pointer"
 									>
 										<SignedImageUrl
 											name={opt.label}
@@ -213,7 +221,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				)}
 
 				{/* Selected members list */}
-				{selected.length > 0 && (
+				{!hideSelected && selected.length > 0 && (
 					<div className="flex flex-wrap gap-2 justify-start w-full">
 						{selected.map((tag) => (
 							<div

@@ -29,5 +29,5 @@ export function SonnerToaster() {
 		return () => observer.disconnect();
 	}, []);
 
-	return <Toaster position="top-center" theme={theme} richColors />;
+	return <Toaster position="top-center" theme={theme} />;
 }

@@ -2,12 +2,12 @@
 // effect runtime (~250 KB gz) into the share page's entry chunk. The branded
 // ids carry no constraints, so plain casts replace `.make()` losslessly.
 import type { Comment, User, Video } from "@cap/web-domain";
-import { faCommentSlash } from "@fortawesome/free-solid-svg-icons/faCommentSlash";
 import { useSearchParams } from "next/navigation";
 import type React from "react";
 import {
 	forwardRef,
 	type PropsWithChildren,
+	type Ref,
 	startTransition,
 	useCallback,
 	useEffect,
@@ -20,10 +20,14 @@ import { toast } from "sonner";
 import { deleteComment } from "@/actions/videos/delete-comment";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
 import type { CommentType } from "../../../Share";
 import { ActivityComposer } from "./ActivityComposer";
 import CommentComponent from "./Comment";
+import {
+	CommentRateLimitedError,
+	isCommentRateLimitedResult,
+} from "./comment-errors";
 import EmptyState from "./EmptyState";
 
 const EMPTY_REPLIES: CommentType[] = [];
@@ -31,6 +35,23 @@ const EMPTY_REPLIES: CommentType[] = [];
 type Segment =
 	| { kind: "single"; comment: CommentType }
 	| { kind: "run"; key: string; comments: CommentType[] };
+
+const mediaMatches = (query: string, fallback: boolean) =>
+	typeof window === "undefined" || typeof window.matchMedia !== "function"
+		? fallback
+		: window.matchMedia(query).matches;
+
+// Below lg the rail is part of the page, so the page scrolls, not the list.
+const railScrolls = () => mediaMatches("(min-width: 1024px)", true);
+
+const prefersReducedMotion = () =>
+	mediaMatches("(prefers-reduced-motion: reduce)", false);
+
+// A screenshot has no <video>, so its comments carry no timestamp.
+const currentVideoTime = () => {
+	const video = document.querySelector("video");
+	return video ? video.currentTime : null;
+};
 
 const firstName = (name: string | null | undefined) =>
 	name?.trim().split(/\s+/)[0] || "Someone";
@@ -60,19 +81,22 @@ function ReactionRun({
 	reactions,
 	viewerId,
 	onExpand,
+	buttonRef,
 }: {
 	reactions: CommentType[];
 	viewerId?: string | null;
 	onExpand: () => void;
+	buttonRef?: Ref<HTMLButtonElement>;
 }) {
 	const shown = reactions.slice(-6);
 	const description = describeRun(reactions, viewerId);
 	return (
 		<button
+			ref={buttonRef}
 			type="button"
 			onClick={onExpand}
 			aria-label={`${description}. Show all ${reactions.length} reactions`}
-			className="group/run flex gap-2.5 items-center px-2 -mx-2 w-[calc(100%+1rem)] h-10 text-left rounded-lg transition-colors duration-150 text-caption text-fg-3 hover:bg-app-hover focus-visible:outline-none focus-visible:shadow-app-ring"
+			className="group/run flex gap-2.5 items-center px-2 -mx-2 w-[calc(100%+1rem)] h-10 text-left rounded-lg transition-colors duration-150 text-caption text-fg-2 hover:bg-app-hover focus-visible:outline-none focus-visible:shadow-app-ring"
 		>
 			<span aria-hidden className="flex items-center -space-x-1.5 shrink-0">
 				{shown.map((reaction) => (
@@ -129,23 +153,72 @@ export const Comments = Object.assign(
 		);
 
 		const commentsContainerRef = useRef<HTMLDivElement>(null);
+		const listRef = useRef<HTMLUListElement>(null);
+		const deepLinkHandled = useRef(false);
 
 		useEffect(() => {
-			if (commentParams || replyParams) return;
-			if (commentsContainerRef.current) {
-				commentsContainerRef.current.scrollTop =
-					commentsContainerRef.current.scrollHeight;
+			const linked = commentParams ?? replyParams;
+			if (linked) {
+				// The linked comment renders in thread order; bring it to the
+				// middle once, where its highlight plays.
+				if (deepLinkHandled.current) return;
+				const frame = requestAnimationFrame(() => {
+					deepLinkHandled.current = true;
+					const target = document.getElementById(`comment-${linked}`);
+					const container = commentsContainerRef.current;
+					if (!target) return;
+					if (!container || !railScrolls()) {
+						target.scrollIntoView({ block: "center" });
+						return;
+					}
+					// Scroll the rail only, so the page around the player stays put.
+					const offset =
+						target.getBoundingClientRect().top -
+						container.getBoundingClientRect().top;
+					container.scrollTop +=
+						offset - (container.clientHeight - target.offsetHeight) / 2;
+				});
+				return () => cancelAnimationFrame(frame);
+			}
+			const container = commentsContainerRef.current;
+			if (container && railScrolls()) {
+				container.scrollTop = container.scrollHeight;
 			}
 		}, [commentParams, replyParams]);
 
-		const scrollToBottom = useCallback(() => {
-			if (commentsContainerRef.current) {
-				commentsContainerRef.current.scrollTo({
-					top: commentsContainerRef.current.scrollHeight,
-					behavior: "smooth",
-				});
+		// On phones the page only moves for a post made from this composer;
+		// posts from under the video keep the viewer where they are.
+		const scrollToEnd = useCallback((movePage: boolean) => {
+			const behavior: ScrollBehavior = prefersReducedMotion()
+				? "auto"
+				: "smooth";
+			if (railScrolls()) {
+				const container = commentsContainerRef.current;
+				container?.scrollTo({ top: container.scrollHeight, behavior });
+				return;
 			}
+			if (!movePage) return;
+			// Centre, not nearest: the sticky composer covers the bottom edge.
+			listRef.current?.lastElementChild?.scrollIntoView({
+				block: "center",
+				behavior,
+			});
 		}, []);
+		const scrollToBottom = useCallback(() => scrollToEnd(false), [scrollToEnd]);
+
+		const [announcement, setAnnouncement] = useState("");
+		const announceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+		const announce = useCallback((message: string) => {
+			setAnnouncement(message);
+			if (announceTimer.current) clearTimeout(announceTimer.current);
+			announceTimer.current = setTimeout(() => setAnnouncement(""), 4000);
+		}, []);
+		useEffect(
+			() => () => {
+				if (announceTimer.current) clearTimeout(announceTimer.current);
+			},
+			[],
+		);
 
 		useImperativeHandle(ref, () => ({ scrollToBottom }), [scrollToBottom]);
 
@@ -175,6 +248,32 @@ export const Comments = Object.assign(
 		const [expandedRuns, setExpandedRuns] = useState<Set<string>>(
 			() => new Set(),
 		);
+		// Opening or folding a run swaps the focused control out, so focus
+		// follows to its counterpart: the run's "Show less", or the run again.
+		const runControls = useRef(new Map<string, HTMLButtonElement>());
+		const pendingRunFocus = useRef<string | null>(null);
+		const runControlRef = (id: string) => (node: HTMLButtonElement | null) => {
+			if (node) runControls.current.set(id, node);
+			else runControls.current.delete(id);
+		};
+		useEffect(() => {
+			const target = pendingRunFocus.current;
+			if (!target) return;
+			pendingRunFocus.current = null;
+			runControls.current.get(target)?.focus();
+		});
+		const expandRun = (key: string) => {
+			pendingRunFocus.current = `less:${key}`;
+			setExpandedRuns((current) => new Set(current).add(key));
+		};
+		const foldRun = (key: string) => {
+			pendingRunFocus.current = `run:${key}`;
+			setExpandedRuns((current) => {
+				const next = new Set(current);
+				next.delete(key);
+				return next;
+			});
+		};
 
 		// Folding never hides a reaction someone is replying to or linked to.
 		const segments = useMemo(() => {
@@ -215,9 +314,7 @@ export const Comments = Object.assign(
 		const handleNewComment = async (content: string) => {
 			if (!user) return;
 
-			// Get current video time from the video element
-			const videoElement = document.querySelector("video") as HTMLVideoElement;
-			const currentTime = videoElement?.currentTime || 0;
+			const currentTime = currentVideoTime();
 
 			const optimisticComment: CommentType = {
 				id: `temp-${Date.now()}` as Comment.CommentId,
@@ -240,6 +337,7 @@ export const Comments = Object.assign(
 			startTransition(() => {
 				setOptimisticComments(optimisticComment);
 			});
+			requestAnimationFrame(() => scrollToEnd(true));
 
 			const data = await newComment({
 				content,
@@ -249,17 +347,16 @@ export const Comments = Object.assign(
 				type: "text",
 				timestamp: currentTime,
 			});
+			if (isCommentRateLimitedResult(data)) throw new CommentRateLimitedError();
 			handleCommentSuccess(data);
+			announce("Comment posted");
 		};
 
 		const handleReply = useCallback(
 			async (content: string, replyingTo: Comment.CommentId) => {
 				if (!user) return;
 
-				const videoElement = document.querySelector(
-					"video",
-				) as HTMLVideoElement;
-				const currentTime = videoElement?.currentTime || 0;
+				const currentTime = currentVideoTime();
 
 				const parentComment = optimisticComments.find(
 					(c) => c.id === replyingTo,
@@ -298,13 +395,16 @@ export const Comments = Object.assign(
 					timestamp: currentTime,
 					authorImage: user.imageUrl,
 				});
+				if (isCommentRateLimitedResult(data))
+					throw new CommentRateLimitedError();
 
 				handleCommentSuccess(data);
+				announce("Reply posted");
 
 				const newReplyElement = document.getElementById(`comment-${data.id}`);
 				if (newReplyElement) {
 					newReplyElement.scrollIntoView({
-						behavior: "smooth",
+						behavior: prefersReducedMotion() ? "auto" : "smooth",
 						block: "center",
 					});
 				}
@@ -316,6 +416,7 @@ export const Comments = Object.assign(
 				videoId,
 				setOptimisticComments,
 				handleCommentSuccess,
+				announce,
 			],
 		);
 
@@ -343,12 +444,13 @@ export const Comments = Object.assign(
 						videoId,
 					});
 					setComments((prev) => prev.filter((c) => c.id !== commentId));
+					announce("Comment deleted");
 				} catch (error) {
 					console.error("Failed to delete comment:", error);
 					toast.error("Couldn't delete the comment. Please try again.");
 				}
 			},
-			[videoId, setComments],
+			[videoId, setComments, announce],
 		);
 
 		return (
@@ -369,61 +471,82 @@ export const Comments = Object.assign(
 				}}
 				onCommentSuccess={handleCommentSuccess}
 			>
+				<p className="sr-only" aria-live="polite">
+					{announcement}
+				</p>
 				{commentsDisabled ? (
 					<div className="px-4 py-2 space-y-1 h-full">
-						<EmptyState
-							icon={<FontAwesomeIcon icon={faCommentSlash} />}
-							commentsDisabled={commentsDisabled}
-						/>
+						<EmptyState commentsDisabled={commentsDisabled} />
 					</div>
 				) : rootComments.length === 0 ? (
 					<EmptyState />
 				) : (
-					<div className="px-4 py-2 space-y-1">
+					// biome-ignore lint/a11y/useSemanticElements: Safari VoiceOver drops list semantics from unstyled lists.
+					<ul
+						ref={listRef}
+						// biome-ignore lint/a11y/noRedundantRoles: Safari VoiceOver drops list semantics from unstyled lists.
+						role="list"
+						aria-label="Comments"
+						className="px-4 py-2 space-y-1"
+					>
 						{/* One flat keyed list: nested arrays would scope keys per segment,
 						    and a run folding or opening would remount the cards after it. */}
 						{segments.flatMap((segment) => {
 							if (segment.kind === "run" && !expandedRuns.has(segment.key)) {
 								return (
-									<ReactionRun
-										key={segment.key}
-										reactions={segment.comments}
-										viewerId={user?.id}
-										onExpand={() =>
-											setExpandedRuns((current) =>
-												new Set(current).add(segment.key),
-											)
-										}
-									/>
+									<li key={segment.key}>
+										<ReactionRun
+											buttonRef={runControlRef(`run:${segment.key}`)}
+											reactions={segment.comments}
+											viewerId={user?.id}
+											onExpand={() => expandRun(segment.key)}
+										/>
+									</li>
 								);
 							}
 							const list =
 								segment.kind === "run" ? segment.comments : [segment.comment];
-							return list.map((comment) => {
+							const rows = list.map((comment) => {
 								const replies = repliesByRoot.get(comment.id) ?? EMPTY_REPLIES;
 								return (
-									<CommentComponent
-										// clientKey pins a just-uploaded comment to its optimistic
-										// card's mount, so the settle can't restart its playback.
-										key={comment.clientKey ?? comment.id}
-										comment={comment}
-										replies={replies}
-										onReply={handleStartReply}
-										replyingToId={
-											replyingTo === comment.id ||
-											replies.some((reply) => reply.id === replyingTo)
-												? replyingTo
-												: null
-										}
-										handleReply={handleReply}
-										onCancelReply={handleCancelReply}
-										onDelete={handleDeleteComment}
-										onSeek={onSeek}
-									/>
+									// clientKey pins a just-uploaded comment to its optimistic
+									// card's mount, so the settle can't restart its playback.
+									<li key={comment.clientKey ?? comment.id}>
+										<CommentComponent
+											comment={comment}
+											replies={replies}
+											onReply={handleStartReply}
+											replyingToId={
+												replyingTo === comment.id ||
+												replies.some((reply) => reply.id === replyingTo)
+													? replyingTo
+													: null
+											}
+											handleReply={handleReply}
+											onCancelReply={handleCancelReply}
+											onDelete={handleDeleteComment}
+											onSeek={onSeek}
+										/>
+									</li>
 								);
 							});
+							if (segment.kind !== "run") return rows;
+							return [
+								<li key={`${segment.key}-less`}>
+									<AppButton
+										ref={runControlRef(`less:${segment.key}`)}
+										variant="ghost"
+										size="md"
+										onClick={() => foldRun(segment.key)}
+										className="-mx-2 text-caption"
+									>
+										Show less
+									</AppButton>
+								</li>,
+								...rows,
+							];
 						})}
-					</div>
+					</ul>
 				)}
 			</Comments.Shell>
 		);
@@ -446,15 +569,23 @@ export const Comments = Object.assign(
 			}>,
 		) => (
 			<>
+				{/* Desktop: the list scrolls inside the rail and fades under the tabs
+				    once there is something above. Phones: it is part of the page. */}
 				<div
 					ref={props.commentsContainerRef}
-					className="overflow-y-auto flex-1 min-h-0"
+					onScroll={(event) => {
+						const el = event.currentTarget;
+						const scrolled = el.scrollTop > 0 ? "true" : "false";
+						if (el.dataset.scrolled !== scrolled)
+							el.dataset.scrolled = scrolled;
+					}}
+					className="lg:overflow-y-auto lg:flex-1 lg:min-h-0 lg:data-[scrolled=true]:[mask-image:linear-gradient(to_bottom,transparent,black_16px)]"
 				>
 					{props.children}
 				</div>
 
 				{!props.commentInputProps?.disabled && props.videoId && (
-					<div className="flex-none p-2 border-t border-gray-5 bg-gray-2">
+					<div className="flex-none p-3 border-t border-app-line bg-app-surface max-lg:sticky max-lg:bottom-0 max-lg:z-10 max-lg:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
 						<ActivityComposer
 							videoId={props.videoId}
 							ownerName={props.ownerName}

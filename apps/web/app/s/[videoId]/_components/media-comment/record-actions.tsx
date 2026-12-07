@@ -45,7 +45,7 @@ export function RecordActionButtons({
 					title={option.label}
 					disabled={disabled}
 					onClick={() => onSelect(option.kind)}
-					className="flex size-8 items-center justify-center rounded-lg text-fg-3 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-visible:outline-none focus-visible:shadow-app-ring disabled:opacity-50"
+					className="flex size-8 shrink-0 items-center justify-center rounded-lg text-fg-3 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 active:bg-app-press focus-ring disabled:pointer-events-none disabled:opacity-50 [@media(pointer:coarse)]:size-10"
 				>
 					<RecordIcon kind={option.kind} />
 				</button>

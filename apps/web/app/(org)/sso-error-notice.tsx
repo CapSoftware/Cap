@@ -7,17 +7,17 @@ export function SsoErrorNotice({
 		return (
 			<div
 				role="alert"
-				className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900"
+				className="rounded-lg border border-app-line bg-app-accent-soft p-3 text-caption text-fg-1"
 			>
-				<h2 className="mb-2 font-semibold">
+				<p className="mb-1 text-ui font-medium">
 					Interested in Cap? We're open source.
-				</h2>
+				</p>
 				<p>
 					If you're a competitor and interested in signing up to Cap, we're open
 					source. I'm very flattered that you want to snoop around. Feel free to
 					check out our codebase on{" "}
 					<a
-						className="font-semibold underline"
+						className="rounded-sm font-medium text-app-accent-text underline underline-offset-2 focus-ring"
 						href="https://github.com/CapSoftware/Cap"
 						rel="noreferrer"
 						target="_blank"
@@ -25,7 +25,10 @@ export function SsoErrorNotice({
 						GitHub
 					</a>
 					, or{" "}
-					<a className="font-semibold underline" href="mailto:richie@cap.so">
+					<a
+						className="rounded-sm font-medium text-app-accent-text underline underline-offset-2 focus-ring"
+						href="mailto:richie@cap.so"
+					>
 						message Richie
 					</a>
 					, the founder, directly.
@@ -39,18 +42,15 @@ export function SsoErrorNotice({
 	return (
 		<div
 			role="alert"
-			className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+			className="rounded-lg border border-app-danger-line bg-app-danger-soft p-3 text-caption text-app-danger-text"
 		>
-			<h2 className="mb-2 font-semibold">SSO profile details are missing</h2>
-			<p>
-				Your identity provider did not send all the profile details needed to
-				sign in. Check that your profile includes your email, first name, and
-				last name.
+			<p className="mb-1 text-ui font-medium">
+				SSO profile details are missing
 			</p>
-			<p className="mt-2">
-				If those are filled in, ask your IT administrator to check the required
-				SSO attribute mapping. After correcting the profile or mapping, start
-				SSO again.
+			<p>
+				Your identity provider didn't send your email, first name, and last
+				name. Ask your IT administrator to check the SSO attribute mapping, then
+				try again.
 			</p>
 		</div>
 	);

@@ -54,9 +54,7 @@ export function PasskeyPrompt() {
 			if (options.status !== "ok") {
 				setOpen(false);
 				if (options.status === "verify") {
-					toast.message(
-						"You can add a passkey any time from Settings, Account.",
-					);
+					toast.message("Add a passkey any time in Account settings.");
 				} else if (options.status === "rate_limited") {
 					toast.error("Too many attempts. Try again in a minute.");
 				}
@@ -83,7 +81,7 @@ export function PasskeyPrompt() {
 			toast.error(
 				result.status === "duplicate"
 					? "That passkey is already on your account."
-					: "Your passkey couldn't be added. Try again from Settings, Account.",
+					: "Your passkey couldn't be added. Try again in Account settings.",
 			);
 		} catch {
 			toast.error("Your passkey couldn't be added. Try again.");

@@ -9,28 +9,37 @@ import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { formatFromNow } from "@/lib/date-format";
 
+// The API adds the Cap's title after contract parsing; null once the Cap is
+// deleted.
+export type NotificationWithVideo = APINotification & {
+	videoName: string | null;
+};
+
 type NotificationItemProps = {
-	notification: APINotification;
+	notification: NotificationWithVideo;
+	isUnread: boolean;
 	className?: string;
 };
 
 type NotificationType = APINotification["type"];
 
-const descriptionMap: Record<NotificationType, string> = {
-	comment: `commented on your video`,
-	reply: `replied to your comment`,
-	view: `viewed your video`,
-	reaction: `reacted to your video`,
-	anon_view: `viewed your video`,
+const verbMap: Record<NotificationType, string> = {
+	comment: "commented on",
+	reply: "replied to your comment on",
+	view: "viewed",
+	reaction: "reacted to",
+	anon_view: "viewed",
 };
 
 export const NotificationItem = ({
 	notification,
+	isUnread,
 	className,
 }: NotificationItemProps) => {
 	const link = getLink(notification);
 
 	const markAsReadHandler = async () => {
+		if (!isUnread) return;
 		try {
 			await markAsRead(notification.id);
 		} catch (error) {
@@ -43,17 +52,24 @@ export const NotificationItem = ({
 		notification.type === "anon_view"
 			? notification.anonName
 			: notification.author.name;
+	const location =
+		notification.type === "anon_view" ? notification.location : null;
+	const createdAt = new Date(notification.createdAt);
 
 	return (
 		<Link
 			href={link}
+			prefetch={false}
 			onClick={markAsReadHandler}
 			className={clsx(
-				"flex gap-3 px-4 py-3 min-h-fit transition-colors duration-150 cursor-pointer hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover",
+				"flex gap-3 px-4 py-3 min-h-fit [@media(pointer:coarse)]:min-h-11 transition-colors duration-150 cursor-pointer hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]",
+				isUnread &&
+					"bg-[color-mix(in_oklab,var(--app-accent-soft)_40%,transparent)]",
 				className,
 			)}
 		>
-			<div className="relative flex-shrink-0">
+			{isUnread && <span className="sr-only">Unread. </span>}
+			<div className="relative flex-shrink-0" aria-hidden>
 				{isAnonView ? (
 					<AnimalAvatar
 						name={displayName}
@@ -67,31 +83,45 @@ export const NotificationItem = ({
 						letterClass="text-caption"
 					/>
 				)}
-				{notification.readAt === null && (
-					<div className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-app-accent ring-2 ring-app-raised" />
+				{isUnread && (
+					<div className="absolute -top-0.5 -right-0.5 rounded-full size-2 bg-app-accent ring-2 ring-app-raised" />
 				)}
 			</div>
 
 			<div className="flex flex-col flex-1 gap-0.5 justify-center min-w-0">
-				<p className="min-w-0 truncate text-ui text-fg-2">
-					<span className="font-medium text-fg-1">{displayName}</span>{" "}
-					{descriptionMap[notification.type]}
+				<p className="min-w-0 break-words text-ui text-fg-2 line-clamp-2">
+					<span className="inline-block max-w-[180px] truncate align-bottom font-medium text-fg-1">
+						{displayName}
+					</span>{" "}
+					{verbMap[notification.type]}{" "}
+					<span className="text-fg-1">
+						{notification.videoName || "your Cap"}
+					</span>
+					{notification.type === "reaction" && (
+						<span className="sr-only">, {notification.comment.content}</span>
+					)}
 				</p>
 
-				{isAnonView && notification.location && (
-					<p className="text-caption text-fg-2">{notification.location}</p>
-				)}
 				{(notification.type === "comment" || notification.type === "reply") && (
-					<p className="my-1 pl-2.5 border-l-2 border-app-line-strong text-body text-fg-1 line-clamp-2">
+					<p className="mt-1 pl-2 border-l-2 border-app-line text-ui text-fg-2 line-clamp-2 break-words [overflow-wrap:anywhere]">
 						{notification.comment.content}
 					</p>
 				)}
-				<p className="text-caption text-fg-3">
-					{formatFromNow(new Date(notification.createdAt))}
+				<p className="truncate text-caption text-fg-2">
+					{location && <>{location} · </>}
+					<time
+						dateTime={createdAt.toISOString()}
+						title={createdAt.toLocaleString()}
+					>
+						{formatFromNow(createdAt)}
+					</time>
 				</p>
 			</div>
 
-			<div className="flex flex-shrink-0 items-start pt-0.5 text-fg-3">
+			<div
+				className="flex flex-shrink-0 items-start pt-0.5 text-fg-3"
+				aria-hidden
+			>
 				{notification.type === "comment" && (
 					<Icon icon={MessageCircle} size={14} />
 				)}

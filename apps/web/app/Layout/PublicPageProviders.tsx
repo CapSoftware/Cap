@@ -3,6 +3,7 @@ import type { PropsWithChildren } from "react";
 import { inAppCheckoutKey } from "@/lib/checkout/enabled";
 import { DeferredSonnerToaster } from "./DeferredSonnerToaster";
 import { QueryProvider } from "./QueryProvider";
+import { ReducedMotionConfig } from "./ReducedMotionConfig";
 import { StripeContextProvider } from "./StripeContext";
 
 export function PublicPageProviders({ children }: PropsWithChildren) {
@@ -15,7 +16,7 @@ export function PublicPageProviders({ children }: PropsWithChildren) {
 		<StripeContextProvider plans={plans} checkoutKey={inAppCheckoutKey()}>
 			<QueryProvider>
 				<DeferredSonnerToaster />
-				{children}
+				<ReducedMotionConfig>{children}</ReducedMotionConfig>
 			</QueryProvider>
 		</StripeContextProvider>
 	);

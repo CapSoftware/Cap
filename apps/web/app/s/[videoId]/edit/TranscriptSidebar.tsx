@@ -28,6 +28,7 @@ import {
 	getEditTranscript,
 	requestEditTranscript,
 } from "@/actions/videos/get-edit-transcript";
+import { AppButton } from "@/components/app-ui/button";
 import {
 	type EditTranscriptGroup,
 	type EditTranscriptWord,
@@ -51,7 +52,18 @@ type TranscriptSidebarProps = {
 };
 
 const SIDEBAR_CLASS_NAME =
-	"mx-3 mb-4 flex min-h-[36rem] flex-col overflow-hidden rounded-2xl border border-gray-4 bg-gray-1 shadow-[0_16px_44px_-32px_rgba(15,23,42,0.28)] sm:mx-5 xl:fixed xl:top-20 xl:right-5 xl:mx-0 xl:mb-0 xl:h-[calc(100vh-6rem)] xl:w-[360px] min-[1540px]:right-[calc((100vw-1500px)/2+20px)]";
+	"mx-3 mb-4 flex min-h-[36rem] flex-col overflow-hidden rounded-xl border border-app-line bg-app-surface shadow-app-sm sm:mx-5 xl:fixed xl:top-20 xl:right-5 xl:mx-0 xl:mb-0 xl:h-[calc(100vh-6rem)] xl:w-[360px] min-[1540px]:right-[calc((100vw-1500px)/2+20px)]";
+
+/**
+ * The button below already says "Try again", and a bare "Transcript
+ * unavailable" would repeat the heading; anything else is worded for people.
+ */
+const transcriptErrorDetail = (message: string) => {
+	if (/try again\.?$/i.test(message) || message === "Transcript unavailable") {
+		return "We couldn't prepare the transcript.";
+	}
+	return message.endsWith(".") ? message : `${message}.`;
+};
 
 const SKELETON_LINE_WIDTHS = [
 	["w-full", "w-4/5"],
@@ -87,15 +99,15 @@ function TranscriptSkeleton() {
 			{SKELETON_LINE_WIDTHS.map((lineWidths, rowIndex) => (
 				<div
 					key={lineWidths.join("-")}
-					className="flex animate-pulse gap-2.5"
+					className="flex motion-safe:animate-pulse gap-2.5"
 					style={{ animationDelay: `${rowIndex * 120}ms` }}
 				>
-					<div className="mt-2 h-2 w-9 shrink-0 rounded-full bg-gray-4" />
+					<div className="mt-2 h-2 w-9 shrink-0 rounded-full bg-app-sunken" />
 					<div className="min-w-0 flex-1 space-y-2.5 pt-2">
 						{lineWidths.map((width) => (
 							<div
 								key={width}
-								className={`h-2 rounded-full bg-gray-4 ${width}`}
+								className={`h-2 rounded-full bg-app-sunken ${width}`}
 							/>
 						))}
 					</div>
@@ -150,11 +162,11 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 				type="button"
 				onClick={() => onSeek(group.startIndex)}
 				title={`Play from ${formatClock(group.startMs / 1000)}`}
-				className="w-9 shrink-0 text-left font-mono text-[10px] leading-none tabular-nums text-gray-8 transition-colors hover:text-blue-500"
+				className="hit w-9 shrink-0 rounded-sm text-left font-mono text-micro leading-none tabular-nums text-fg-2 transition-colors duration-150 ease-snap hover:text-fg-1 focus-ring"
 			>
 				{formatClock(group.startMs / 1000)}
 			</button>
-			<p className="min-w-0 flex-1 select-none text-[13.5px] leading-[26px] text-gray-11">
+			<p className="min-w-0 flex-1 select-none text-[13.5px] leading-[26px] text-fg-2">
 				{words
 					.slice(group.startIndex, group.endIndex + 1)
 					.map((word, groupWordIndex) => {
@@ -173,21 +185,22 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 						let stateClassName: string;
 						if (isSelected) {
 							stateClassName = [
-								"bg-blue-500 text-white",
+								"bg-app-accent-fill text-white",
 								isSelectionStart ? "rounded-l-[5px]" : "",
 								isSelectionEnd ? "rounded-r-[5px]" : "",
 							].join(" ");
 						} else if (isActive) {
-							stateClassName = "rounded-[5px] bg-blue-500/15";
+							stateClassName = "rounded-[5px] bg-app-accent-soft text-fg-1";
 						} else if (isSearchMatch) {
 							stateClassName = isDeleted
-								? "rounded-[5px] bg-amber-100/60"
-								: "rounded-[5px] bg-amber-100 text-amber-900";
+								? "rounded-[5px] bg-amber-3"
+								: "rounded-[5px] bg-amber-4 text-amber-12";
 						} else if (willRemoveAsFiller) {
 							stateClassName =
-								"rounded-[5px] bg-red-50 text-red-400 line-through decoration-red-300/60";
+								"rounded-[5px] bg-app-danger-soft text-app-danger-text line-through";
 						} else {
-							stateClassName = "rounded-[5px] hover:bg-gray-3";
+							stateClassName =
+								"rounded-[5px] hover:bg-app-hover hover:text-fg-1";
 						}
 
 						return (
@@ -205,10 +218,10 @@ const TranscriptGroupRow = memo(function TranscriptGroupRow({
 								onPointerDown={(event) => onWordPointerDown(index, event)}
 								onPointerEnter={(event) => onWordPointerEnter(index, event)}
 								className={[
-									"inline py-[3px] pr-[5px] text-left leading-5 transition-colors duration-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50",
+									"inline py-[3px] pr-[5px] text-left leading-5 transition-colors duration-100 focus-ring",
 									stateClassName,
 									isDeleted && !isSelected
-										? "text-gray-7 line-through decoration-gray-6"
+										? "text-fg-3 line-through decoration-app-line-strong"
 										: "",
 								].join(" ")}
 							>
@@ -516,9 +529,9 @@ export function TranscriptSidebar({
 	if (response === null) {
 		return (
 			<aside className={SIDEBAR_CLASS_NAME}>
-				<div className="border-b border-gray-3 px-4 pt-4 pb-3">
-					<h2 className="text-[13px] font-semibold text-gray-12">Transcript</h2>
-					<div className="mt-1.5 h-2.5 w-24 animate-pulse rounded-full bg-gray-3" />
+				<div className="border-b border-app-line px-4 pt-4 pb-3">
+					<h2 className="text-ui font-medium text-fg-1">Transcript</h2>
+					<div className="mt-1.5 h-2.5 w-24 motion-safe:animate-pulse rounded-full bg-app-sunken" />
 				</div>
 				<TranscriptSkeleton />
 			</aside>
@@ -528,25 +541,26 @@ export function TranscriptSidebar({
 	if (response.status === "missing" || response.status === "processing") {
 		return (
 			<aside className={SIDEBAR_CLASS_NAME}>
-				<div className="border-b border-gray-3 px-4 pt-4 pb-3">
+				<div className="border-b border-app-line px-4 pt-4 pb-3">
 					<div className="flex items-center justify-between gap-3">
 						<div className="min-w-0">
-							<h2 className="text-[13px] font-semibold text-gray-12">
-								Transcript
-							</h2>
-							<p className="mt-0.5 text-[11px] text-gray-9">
+							<h2 className="text-ui font-medium text-fg-1">Transcript</h2>
+							<p className="mt-0.5 text-caption text-fg-2">
 								Preparing word-level timings
 							</p>
 						</div>
-						<span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 text-[10px] font-semibold text-blue-600">
-							<LoaderCircle className="size-3 animate-spin" />
+						<span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-app-accent-soft px-2.5 text-micro font-medium text-app-accent-text">
+							<LoaderCircle
+								className="size-3 motion-safe:animate-spin"
+								aria-hidden
+							/>
 							Preparing
 						</span>
 					</div>
 				</div>
 				<TranscriptSkeleton />
-				<div className="border-t border-gray-3 p-3">
-					<p className="flex h-9 items-center justify-center text-center text-[11px] leading-4 text-gray-9">
+				<div className="border-t border-app-line p-3">
+					<p className="flex h-9 items-center justify-center text-center text-caption text-fg-2">
 						You can keep editing while precise word timings are generated.
 					</p>
 				</div>
@@ -557,26 +571,31 @@ export function TranscriptSidebar({
 	if (response.status === "error") {
 		return (
 			<aside
-				className={`${SIDEBAR_CLASS_NAME} items-center justify-center p-7 text-center`}
+				className={`${SIDEBAR_CLASS_NAME} items-center justify-center p-7 text-center max-xl:min-h-0 max-xl:py-8`}
 			>
-				<div className="mb-4 flex size-10 items-center justify-center rounded-full bg-gray-3 text-gray-9">
-					<FileText className="size-[18px]" />
+				<div className="mb-4 flex size-10 items-center justify-center rounded-full bg-app-sunken text-fg-3">
+					<FileText className="size-[18px]" strokeWidth={1.5} aria-hidden />
 				</div>
-				<h2 className="text-[13px] font-semibold text-gray-12">
+				<h2 className="text-ui font-medium text-fg-1">
 					Transcript unavailable
 				</h2>
-				<p className="mt-1.5 max-w-60 text-[11px] leading-[18px] text-gray-9">
-					{response.message}
+				<p className="mt-1 max-w-60 text-caption text-fg-2">
+					{transcriptErrorDetail(response.message)}
 				</p>
-				<button
-					type="button"
+				<AppButton
+					variant="secondary"
 					onClick={() => void handleRequest()}
 					disabled={isRequesting}
-					className="mt-5 inline-flex h-9 items-center justify-center gap-2 rounded-full border border-gray-5 px-4 text-xs font-semibold text-gray-12 transition hover:bg-gray-3 active:bg-gray-4 disabled:pointer-events-none disabled:opacity-50"
+					className="mt-4 max-sm:h-10"
 				>
-					{isRequesting && <LoaderCircle className="size-3.5 animate-spin" />}
+					{isRequesting && (
+						<LoaderCircle
+							className="size-3.5 motion-safe:animate-spin"
+							aria-hidden
+						/>
+					)}
 					Try again
-				</button>
+				</AppButton>
 			</aside>
 		);
 	}
@@ -588,13 +607,11 @@ export function TranscriptSidebar({
 			<aside
 				className={`${SIDEBAR_CLASS_NAME} items-center justify-center p-7 text-center`}
 			>
-				<div className="mb-4 flex size-10 items-center justify-center rounded-full bg-gray-3 text-gray-9">
-					<FileText className="size-[18px]" />
+				<div className="mb-4 flex size-10 items-center justify-center rounded-full bg-app-sunken text-fg-3">
+					<FileText className="size-[18px]" strokeWidth={1.5} aria-hidden />
 				</div>
-				<h2 className="text-[13px] font-semibold text-gray-12">
-					No speech detected
-				</h2>
-				<p className="mt-1.5 max-w-60 text-[11px] leading-[18px] text-gray-9">
+				<h2 className="text-ui font-medium text-fg-1">No speech detected</h2>
+				<p className="mt-1 max-w-60 text-caption text-fg-2">
 					The timeline editor is still available for manual edits.
 				</p>
 			</aside>
@@ -630,13 +647,11 @@ export function TranscriptSidebar({
 			}}
 			className={SIDEBAR_CLASS_NAME}
 		>
-			<div className="border-b border-gray-3 px-4 pt-4 pb-3">
+			<div className="border-b border-app-line px-4 pt-4 pb-3">
 				<div className="flex items-start justify-between gap-3">
 					<div className="min-w-0">
-						<h2 className="text-[13px] font-semibold text-gray-12">
-							Transcript
-						</h2>
-						<p className="mt-0.5 text-[11px] tabular-nums text-gray-9">
+						<h2 className="text-ui font-medium text-fg-1">Transcript</h2>
+						<p className="mt-0.5 text-caption tabular-nums text-fg-2">
 							{formatClock(transcript.durationMs / 1000)} ·{" "}
 							{transcript.words.length} words
 						</p>
@@ -649,18 +664,18 @@ export function TranscriptSidebar({
 							onMouseLeave={() => setPreviewFillers(false)}
 							onFocus={() => setPreviewFillers(true)}
 							onBlur={() => setPreviewFillers(false)}
-							className="group inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-gray-4 bg-gray-1 pl-2.5 pr-1 text-[11px] font-medium text-gray-11 transition hover:border-red-100 hover:bg-red-50 hover:text-red-400"
+							className="group hit inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-app-line bg-app-surface pl-2.5 pr-1 text-caption font-medium text-fg-2 transition-colors duration-150 ease-snap hover:border-app-danger-line hover:bg-app-danger-soft hover:text-app-danger-text focus-ring"
 						>
 							Remove fillers
-							<span className="rounded-full bg-gray-3 px-1.5 py-px text-[10px] font-semibold tabular-nums text-gray-11 transition group-hover:bg-red-300/15 group-hover:text-red-400">
+							<span className="rounded-full bg-app-sunken px-1.5 py-px text-micro font-medium tabular-nums text-fg-2 transition-colors duration-150 ease-snap group-hover:bg-app-danger-soft group-hover:text-app-danger-text">
 								{availableFillerCount}
 							</span>
 						</button>
 					)}
 				</div>
 
-				<div className="mt-3 flex h-8 items-center gap-2 rounded-lg bg-gray-3 px-2.5 ring-1 ring-transparent transition focus-within:bg-gray-1 focus-within:ring-blue-500/50">
-					<Search className="size-3.5 shrink-0 text-gray-9" />
+				<div className="mt-3 flex h-8 items-center gap-2 rounded-lg bg-app-sunken px-2.5 ring-1 ring-transparent transition-[background-color,box-shadow] duration-150 ease-snap focus-within:bg-app-surface focus-within:ring-app-accent max-sm:h-10">
+					<Search className="size-3.5 shrink-0 text-fg-3" aria-hidden />
 					<input
 						value={searchQuery}
 						onChange={(event) => {
@@ -681,11 +696,12 @@ export function TranscriptSidebar({
 							}
 						}}
 						placeholder="Search transcript"
-						className="min-w-0 flex-1 bg-transparent text-xs text-gray-12 outline-none placeholder:text-gray-9"
+						aria-label="Search transcript"
+						className="min-w-0 flex-1 bg-transparent text-ui text-fg-1 outline-none placeholder:text-fg-3"
 					/>
 					{searchQuery && (
 						<>
-							<span className="shrink-0 text-[10px] font-medium tabular-nums text-gray-9">
+							<span className="shrink-0 text-micro font-medium tabular-nums text-fg-2">
 								{searchMatches.length === 0
 									? 0
 									: Math.max(searchMatchIndex + 1, 1)}
@@ -696,18 +712,18 @@ export function TranscriptSidebar({
 								aria-label="Previous search result"
 								onClick={() => moveSearchMatch(-1)}
 								disabled={searchMatches.length === 0}
-								className="inline-flex size-5 shrink-0 items-center justify-center rounded text-gray-9 transition hover:bg-gray-4 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-30"
+								className="hit inline-flex size-5 shrink-0 items-center justify-center rounded text-fg-2 transition-colors duration-150 ease-snap hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-30"
 							>
-								<ChevronUp className="size-3.5" />
+								<ChevronUp className="size-3.5" aria-hidden />
 							</button>
 							<button
 								type="button"
 								aria-label="Next search result"
 								onClick={() => moveSearchMatch(1)}
 								disabled={searchMatches.length === 0}
-								className="inline-flex size-5 shrink-0 items-center justify-center rounded text-gray-9 transition hover:bg-gray-4 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-30"
+								className="hit inline-flex size-5 shrink-0 items-center justify-center rounded text-fg-2 transition-colors duration-150 ease-snap hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-30"
 							>
-								<ChevronDown className="size-3.5" />
+								<ChevronDown className="size-3.5" aria-hidden />
 							</button>
 						</>
 					)}
@@ -720,7 +736,7 @@ export function TranscriptSidebar({
 					className="h-full overflow-y-auto overscroll-contain px-4 py-4"
 					style={{
 						scrollbarWidth: "thin",
-						scrollbarColor: "var(--gray-5) transparent",
+						scrollbarColor: "var(--app-line-strong) transparent",
 					}}
 				>
 					<div
@@ -775,39 +791,39 @@ export function TranscriptSidebar({
 						})}
 					</div>
 				</div>
-				<div className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-gray-1 to-transparent" />
-				<div className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-gray-1 to-transparent" />
+				<div className="pointer-events-none absolute inset-x-0 top-0 h-3 bg-gradient-to-b from-app-surface to-transparent" />
+				<div className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-app-surface to-transparent" />
 			</div>
 
-			<div className="border-t border-gray-3 p-3">
+			<div className="border-t border-app-line p-3">
 				{selection ? (
 					<div className="flex animate-fadeIn items-center gap-1.5">
-						<button
-							type="button"
+						<AppButton
+							variant="primary"
 							onClick={deleteSelection}
-							className="inline-flex h-9 min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-gray-12 px-4 text-xs font-semibold text-white transition hover:bg-gray-11 active:bg-gray-10"
+							className="h-9 min-w-0 flex-1 gap-2 px-4 max-sm:h-10"
 						>
 							<Trash2 className="size-3.5" aria-hidden />
 							<span className="truncate">
 								Delete {selectedWordCount} word
 								{selectedWordCount === 1 ? "" : "s"}
 							</span>
-							<kbd className="rounded-[4px] bg-white/20 px-1 font-sans text-[10px] font-medium">
+							<kbd className="rounded-[4px] bg-white/20 px-1 font-sans text-micro font-medium">
 								⌫
 							</kbd>
-						</button>
+						</AppButton>
 						<button
 							type="button"
 							aria-label="Clear selection"
 							title="Clear selection"
 							onClick={clearSelection}
-							className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12"
+							className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 ease-snap hover:bg-app-hover hover:text-fg-1 focus-ring max-sm:size-10"
 						>
 							<X className="size-4" aria-hidden />
 						</button>
 					</div>
 				) : (
-					<p className="flex h-9 animate-fadeIn items-center justify-center text-[11px] text-gray-9">
+					<p className="flex h-9 animate-fadeIn items-center justify-center text-caption text-fg-2">
 						Select words to remove them from the video
 					</p>
 				)}

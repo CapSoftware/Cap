@@ -37,15 +37,7 @@ export function DoodleFilters() {
 						numOctaves="2"
 						seed="1"
 						result="noise"
-					>
-						<animate
-							attributeName="seed"
-							values="1;3;5;7"
-							dur="0.6s"
-							repeatCount="indefinite"
-							calcMode="discrete"
-						/>
-					</feTurbulence>
+					/>
 					<feDisplacementMap
 						in="SourceGraphic"
 						in2="noise"
@@ -67,15 +59,7 @@ export function DoodleFilters() {
 						numOctaves="2"
 						seed="2"
 						result="noise"
-					>
-						<animate
-							attributeName="seed"
-							values="2;4;6;8"
-							dur="0.6s"
-							repeatCount="indefinite"
-							calcMode="discrete"
-						/>
-					</feTurbulence>
+					/>
 					<feDisplacementMap
 						in="SourceGraphic"
 						in2="noise"

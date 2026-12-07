@@ -2,12 +2,10 @@
 
 import { Button } from "@cap/ui";
 import { ImageUpload } from "@cap/web-domain";
-import { faImage } from "@fortawesome/free-solid-svg-icons/faImage";
-import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
-import clsx from "clsx";
+import { Camera, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
 
@@ -45,11 +43,14 @@ export function ProfileImage({
 	}, [initialPreviewUrl]);
 
 	const handleFileChange = () => {
-		const file = fileInputRef.current?.files?.[0];
+		const input = fileInputRef.current;
+		const file = input?.files?.[0];
+		// Clear the input so picking the same file again still fires onChange.
+		if (input) input.value = "";
 		if (!file) return;
 		const sizeLimit = 1024 * 1024 * 1;
 		if (file.size > sizeLimit) {
-			toast.error("File size must be 1MB or less");
+			toast.error("Choose an image under 1 MB.");
 			return;
 		}
 		if (previewUrl && isLocalPreview) {
@@ -81,67 +82,66 @@ export function ProfileImage({
 
 	const isLoading = isUploading || isRemoving;
 
+	const pickerDisabled = disabled || isLoading;
+
 	return (
 		<div className="flex gap-3 items-center">
-			<div
-				className={clsx(
-					"flex overflow-hidden justify-center items-center rounded-full border size-10 shrink-0 bg-gray-3 border-gray-4",
-					previewUrl ? "border-solid" : "border-dashed",
-				)}
+			<button
+				type="button"
+				aria-label="Change profile image"
+				onClick={handleUploadClick}
+				disabled={pickerDisabled}
+				className="group relative rounded-full size-10 shrink-0 focus-ring disabled:cursor-not-allowed"
 			>
-				{previewUrl ? (
+				<span className="block overflow-hidden rounded-full size-10">
 					<SignedImageUrl
 						image={previewUrl}
-						name={userName || "User"}
-						letterClass="text-base"
-						className="size-full"
+						name={userName || "You"}
+						className="size-10"
+						letterClass="text-body"
 					/>
-				) : (
-					<FontAwesomeIcon icon={faImage} className="size-4 text-gray-8" />
-				)}
-			</div>
+				</span>
+				<span
+					aria-hidden="true"
+					className="flex absolute inset-0 justify-center items-center text-white rounded-full opacity-0 transition-opacity duration-150 ease-snap bg-black/40 group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:opacity-0"
+				>
+					<Icon icon={Camera} size={16} />
+				</span>
+			</button>
 			<input
 				type="file"
 				className="hidden h-0"
 				accept="image/jpeg, image/jpg, image/png, image/svg+xml"
 				ref={fileInputRef}
 				onChange={handleFileChange}
-				disabled={disabled || isLoading}
+				disabled={pickerDisabled}
 			/>
 			<Button
 				type="button"
 				variant="secondary"
-				className="px-3.5 h-8"
-				disabled={disabled || isLoading || isRemoving}
-				size="xs"
+				disabled={pickerDisabled}
 				onClick={handleUploadClick}
 				spinner={isUploading}
-				spinnerColor="#646464"
-				spinnerBorderColor="rgba(0,0,0,0.1)"
+				spinnerColor="currentColor"
+				spinnerBorderColor="rgba(128,128,128,0.25)"
 			>
-				{isUploading ? "Uploading..." : "Upload image"}
+				{isUploading ? "Uploading…" : "Upload image"}
 			</Button>
-			{(previewUrl || isRemoving) && (
+			{(previewUrl || isRemoving) && !isUploading && (
 				<Tooltip content="Remove image">
 					<Button
 						type="button"
 						variant="secondary"
-						className="p-0 rounded-full size-8"
-						disabled={disabled || isLoading || isRemoving}
 						size="icon"
+						disabled={pickerDisabled}
 						onClick={handleRemove}
 						aria-label="Remove image"
 						spinnerClassName="mr-0"
-						spinnerColor="#646464"
-						spinnerBorderColor="rgba(0,0,0,0.1)"
+						spinnerColor="currentColor"
+						spinnerBorderColor="rgba(128,128,128,0.25)"
 						spinner={isRemoving}
 					>
-						{isRemoving ? null : (
-							<FontAwesomeIcon
-								icon={faTrash}
-								className="mx-auto size-2.5 text-gray-11"
-							/>
-						)}
+						{isRemoving ? null : <Icon icon={Trash2} size={14} />}
 					</Button>
 				</Tooltip>
 			)}

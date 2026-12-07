@@ -1,106 +1,92 @@
 "use client";
 
-import { LogoSpinner } from "@cap/ui";
-import { calculateStrokeDashoffset, getProgressCircleConfig } from "@cap/utils";
 import { useStore } from "@tanstack/react-store";
+import clsx from "clsx";
+import { Upload } from "lucide-react";
+import { Icon } from "@/components/app-ui/icon";
 import { type UploadStatus, useUploadingContext } from "../UploadingContext";
-
-const { circumference } = getProgressCircleConfig();
 
 export const UploadPlaceholderCard = () => {
 	const { uploadingStore } = useUploadingContext();
 	const uploadStatus = useStore(uploadingStore, (s) => s.uploadStatus);
-	const strokeDashoffset = calculateStrokeDashoffset(
-		uploadStatus &&
-			(uploadStatus.status === "converting" ||
-				uploadStatus.status === "uploadingThumbnail" ||
-				uploadStatus.status === "uploadingVideo")
-			? uploadStatus.progress
-			: 0,
-		circumference,
+	const fileName = useStore(uploadingStore, (s) =>
+		"fileName" in s && typeof s.fileName === "string" ? s.fileName : undefined,
 	);
 
 	if (!uploadStatus) return null;
+
+	const progress =
+		"progress" in uploadStatus
+			? Math.max(0, Math.min(100, uploadStatus.progress))
+			: null;
+	const thumbnailUrl =
+		uploadStatus.status === "uploadingVideo"
+			? uploadStatus.thumbnailUrl
+			: undefined;
+
 	return (
-		<div className="flex flex-col gap-4 w-full h-full rounded-xl bg-gray-1 border-gray-3 border-[1px]">
-			<div className="overflow-hidden relative w-full bg-black rounded-t-xl border-b border-gray-3 aspect-video group">
-				{uploadStatus.status === "uploadingVideo" ? (
+		<div className="flex flex-col w-full min-w-0">
+			<div className="overflow-hidden relative w-full rounded-xl aspect-video bg-app-sunken">
+				{thumbnailUrl ? (
 					<img
-						src={uploadStatus.thumbnailUrl}
-						alt="Uploading thumbnail"
+						src={thumbnailUrl}
+						alt=""
 						className="object-cover w-full h-full"
 					/>
 				) : (
 					<div className="flex justify-center items-center w-full h-full">
-						<LogoSpinner className="w-8 h-8 animate-spin" />
+						<Icon icon={Upload} size={16} className="text-fg-3" />
 					</div>
 				)}
-
-				<div className="absolute inset-0 transition-all duration-300 bg-black/60"></div>
-
-				<div className="flex absolute bottom-3 left-3 gap-2 items-center">
-					<span className="text-sm font-semibold text-white">
-						{getFriendlyStatus(uploadStatus.status)}
-					</span>
-					<svg className="w-4 h-4 transform -rotate-90" viewBox="0 0 20 20">
-						<circle
-							cx="10"
-							cy="10"
-							r="8"
-							stroke="currentColor"
-							strokeWidth="3"
-							fill="none"
-							className="text-white/30"
-						/>
-						<circle
-							cx="10"
-							cy="10"
-							r="8"
-							stroke="currentColor"
-							strokeWidth="3"
-							fill="none"
-							strokeLinecap="round"
-							className="text-white transition-all duration-200 ease-out"
-							style={{
-								strokeDasharray: `${circumference} ${circumference}`,
-								strokeDashoffset: `${strokeDashoffset}`,
-							}}
-						/>
-					</svg>
+				<div
+					aria-hidden
+					className="absolute inset-x-0 bottom-0 h-0.5 bg-app-line"
+				>
+					<div
+						className={clsx(
+							"h-full bg-app-accent",
+							progress === null
+								? "w-1/3 motion-safe:animate-pulse"
+								: "transition-[width] duration-150 ease-snap motion-reduce:transition-none",
+						)}
+						style={progress === null ? undefined : { width: `${progress}%` }}
+					/>
 				</div>
 			</div>
-			<div className="flex flex-col flex-grow gap-3 px-4 pb-4 w-full">
-				<div>
-					<div className="h-[1.25rem] mb-1">
-						<div className="h-4 rounded animate-pulse bg-gray-3"></div>
-					</div>
-					<div className="mb-1 h-[1.25rem]">
-						<div className="w-24 h-3 rounded animate-pulse bg-gray-3"></div>
-					</div>
-					<div className="mb-1 h-[1.5rem]">
-						<div className="w-20 h-3 rounded animate-pulse bg-gray-3"></div>
-					</div>
-				</div>
-				<div className="flex gap-4 items-center text-sm text-gray-10">
-					<div className="w-16 h-3 rounded animate-pulse bg-gray-3"></div>
-				</div>
+			<div className="flex flex-col gap-1 px-0.5 pt-3 pb-1 min-w-0">
+				<p className="text-ui font-medium truncate text-fg-1">
+					{fileName ?? "New upload"}
+				</p>
+				<p className="text-caption tabular-nums text-fg-2">
+					{/* Only the phase is announced; the percent would repeat on every tick. */}
+					<output>{getPhaseLabel(uploadStatus)}</output>
+					{isUploading(uploadStatus) && (
+						<span aria-hidden> {Math.round(progress ?? 0)}%</span>
+					)}
+				</p>
 			</div>
 		</div>
 	);
 };
 
-function getFriendlyStatus(status: UploadStatus["status"]) {
-	switch (status) {
+function isUploading(status: UploadStatus) {
+	return (
+		status.status === "uploadingThumbnail" || status.status === "uploadingVideo"
+	);
+}
+
+function getPhaseLabel(status: UploadStatus) {
+	switch (status.status) {
 		case "parsing":
-			return "Parsing";
+			return "Reading video";
 		case "creating":
-			return "Creating";
+			return "Preparing";
 		case "converting":
 			return "Converting";
 		case "uploadingThumbnail":
 		case "uploadingVideo":
 			return "Uploading";
 		default:
-			return "Processing...";
+			return "Processing";
 	}
 }

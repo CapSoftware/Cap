@@ -11,13 +11,12 @@ import {
 } from "@cap/ui";
 import type { ViewerSettingKey } from "@cap/web-backend";
 import { getCustomThumbnailMetadata } from "@cap/web-backend/src/Storage/custom-thumbnail";
+import { Video } from "@cap/web-domain";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
 	ChartColumn,
 	Check,
-	ChevronDown,
-	Clock,
 	Copy,
 	Download,
 	Ellipsis,
@@ -37,8 +36,9 @@ import {
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Suspense, use, useEffect, useRef, useState } from "react";
+import { Suspense, use, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
 	hideShareableLinkCapLogo,
@@ -53,6 +53,7 @@ import { AppButton, appButtonVariants } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
+import { formatClock } from "@/lib/player-time";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import {
 	copyRichVideoLink,
@@ -132,6 +133,9 @@ const CustomThumbnailDialog = dynamic(
 const DuplicateCapMenuItem = dynamic(() => import("./DuplicateCapMenuItem"), {
 	ssr: false,
 });
+const HideLogoDialog = dynamic(() => import("./HideLogoDialog"), {
+	ssr: false,
+});
 
 /**
  * Where a signed-out viewer can go next. Three, not the full site nav: this
@@ -146,8 +150,8 @@ const SIGNED_OUT_LINKS = [
 /**
  * Shared by the heading and the rename field. Renaming is meant to read as a
  * caret appearing in the title, so both have to render the same glyphs at the
- * same size on the same baseline — the line heights are spelled out because a
- * bare `h1` and a bare `input` each pick up a different one from the base layer.
+ * same size on the same baseline. The line heights are spelled out because a
+ * bare `h1` and a bare `textarea` each pick up a different one from the base layer.
  */
 const TITLE_TEXT_CLASS = "text-title font-medium text-fg-1 sm:text-title-lg";
 
@@ -281,12 +285,17 @@ export const ShareHeader = ({
 		Boolean(data.hasPassword),
 	);
 	const [linkCopied, setLinkCopied] = useState(false);
-	const [showCopyOptions, setShowCopyOptions] = useState(false);
-	const [capturedTime, setCapturedTime] = useState(0);
+	// A copy that also raises a toast is announced by the toast region, so the
+	// button's own status line stays quiet to avoid saying it twice.
+	const [announceCopy, setAnnounceCopy] = useState(false);
+	const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [isHidingBranding, setIsHidingBranding] = useState(false);
+	const [hideLogoDialogMounted, setHideLogoDialogMounted] = useState(false);
+	const [isHideLogoDialogOpen, setIsHideLogoDialogOpen] = useState(false);
 	const [isOpeningBrandingSettings, setIsOpeningBrandingSettings] =
 		useState(false);
-	const titleInputRef = useRef<HTMLInputElement>(null);
+	const renameHintId = useId();
+	const titleInputRef = useRef<HTMLTextAreaElement>(null);
 	const titleButtonRef = useRef<HTMLButtonElement>(null);
 	/**
 	 * The name a rename put on screen before the server had it. Held until the
@@ -302,23 +311,6 @@ export const ShareHeader = ({
 	const titleRevealEndTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
 	);
-
-	useEffect(() => {
-		if (!showCopyOptions) return;
-		// The control renders twice (full link on desktop, compact button below
-		// it) with only one visible, so "outside" means outside either copy.
-		const handler = (e: MouseEvent) => {
-			if (
-				e.target instanceof Element &&
-				e.target.closest("[data-copy-link-control]")
-			) {
-				return;
-			}
-			setShowCopyOptions(false);
-		};
-		document.addEventListener("mousedown", handler);
-		return () => document.removeEventListener("mousedown", handler);
-	}, [showCopyOptions]);
 
 	const contextData = useDashboardContext();
 	const contextSharedSpaces = contextData?.sharedSpaces || null;
@@ -338,6 +330,7 @@ export const ShareHeader = ({
 
 	const { webUrl } = usePublicEnv();
 	const { download, isDownloading } = useVideoDownload(data.id);
+	const downloadLabel = data.isScreenshot ? "Download image" : "Download";
 
 	const resolvedTitle = videoStatus?.name ?? data.name;
 	const effectivePasswordProtected =
@@ -387,6 +380,7 @@ export const ShareHeader = ({
 				clearTimeout(titleSwapTimeoutRef.current);
 			if (titleRevealEndTimeoutRef.current)
 				clearTimeout(titleRevealEndTimeoutRef.current);
+			if (copiedTimeoutRef.current) clearTimeout(copiedTimeoutRef.current);
 		},
 		[],
 	);
@@ -397,7 +391,7 @@ export const ShareHeader = ({
 	};
 
 	/**
-	 * Opening the field focuses and selects it — clicking a title is a request to
+	 * Opening the field focuses and selects it: clicking a title is a request to
 	 * rename it, not to go hunting for the caret. Closing it hands focus back to
 	 * the title, but only when the keyboard closed it: a click elsewhere has
 	 * already chosen where focus should land.
@@ -460,7 +454,9 @@ export const ShareHeader = ({
 		void commitTitle();
 	};
 
-	const handleTitleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+	const handleTitleKeyDown = (
+		event: React.KeyboardEvent<HTMLTextAreaElement>,
+	) => {
 		if (event.key === "Enter" || event.key === "Escape") {
 			event.preventDefault();
 			cancelTitleEditRef.current = event.key === "Escape";
@@ -480,15 +476,6 @@ export const ShareHeader = ({
 		return `${webUrl}/s/${data.id}`;
 	};
 
-	const formatTimestamp = (seconds: number): string => {
-		const h = Math.floor(seconds / 3600);
-		const m = Math.floor((seconds % 3600) / 60);
-		const s = seconds % 60;
-		if (h > 0)
-			return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-		return `${m}:${String(s).padStart(2, "0")}`;
-	};
-
 	const copyShareLink = (url: string) =>
 		copyRichVideoLink({
 			url,
@@ -496,28 +483,51 @@ export const ShareHeader = ({
 			previewImageUrl: videoPreviewImageUrl(webUrl, data.id),
 		});
 
-	const handleCopyClick = () => {
-		const video = document.querySelector("video");
-		const currentTime = video ? Math.floor(video.currentTime) : 0;
+	const showCopied = (announce: boolean) => {
+		setAnnounceCopy(announce);
+		setLinkCopied(true);
+		if (copiedTimeoutRef.current) clearTimeout(copiedTimeoutRef.current);
+		copiedTimeoutRef.current = setTimeout(() => setLinkCopied(false), 2000);
+	};
 
-		if (currentTime > 3) {
-			setCapturedTime(currentTime);
-			setShowCopyOptions(true);
-		} else {
-			copyShareLink(getVideoLink());
-			setLinkCopied(true);
-			setTimeout(() => setLinkCopied(false), 2000);
+	const copyLinkAt = async (seconds: number) => {
+		try {
+			await copyShareLink(`${getVideoLink()}?t=${seconds}`);
+			toast.success(`Link at ${formatClock(seconds)} copied`);
+		} catch {
+			toast.error("Couldn't copy the link");
 		}
 	};
 
-	const handleCopyLink = (withTimestamp: boolean) => {
-		const link = withTimestamp
-			? `${getVideoLink()}?t=${capturedTime}`
-			: getVideoLink();
-		copyShareLink(link);
-		setShowCopyOptions(false);
-		setLinkCopied(true);
-		setTimeout(() => setLinkCopied(false), 2000);
+	/**
+	 * Copy link always copies the plain link in one click. Once the viewer is
+	 * part way in, the link from where they are is one more click away on the
+	 * confirmation toast rather than a choice asked up front.
+	 */
+	const handleCopyClick = async () => {
+		const video = document.querySelector("video");
+		const seconds = video ? Math.floor(video.currentTime) : 0;
+
+		try {
+			await copyShareLink(getVideoLink());
+		} catch {
+			toast.error("Couldn't copy the link");
+			return;
+		}
+
+		if (seconds > 3) {
+			showCopied(false);
+			toast.success("Link copied", {
+				action: {
+					label: `Copy at ${formatClock(seconds)}`,
+					onClick: () => {
+						void copyLinkAt(seconds);
+					},
+				},
+			});
+			return;
+		}
+		showCopied(true);
 	};
 
 	const openShareLinkDialog = () => {
@@ -556,15 +566,6 @@ export const ShareHeader = ({
 	});
 
 	const renderSharedStatus = () => {
-		if (!isOwner) {
-			return (
-				<span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[13px] text-gray-10">
-					<Icon icon={Users} size={14} className="text-gray-10" aria-hidden />
-					Shared with you
-				</span>
-			);
-		}
-
 		const AudienceIcon =
 			audience.kind === "public"
 				? Globe2
@@ -576,13 +577,13 @@ export const ShareHeader = ({
 			<Tooltip content={audience.tooltip} position="bottom">
 				<AppButton
 					variant="ghost"
-					className="px-2.5 min-w-0 max-w-full"
-					aria-label={`Sharing: ${audience.label}. Click to manage access.`}
+					className="px-2.5 min-w-0 max-w-full max-sm:h-10"
+					aria-label={`Sharing: ${audience.label}`}
+					aria-haspopup="dialog"
 					onClick={() => setIsSharingDialogOpen(true)}
 				>
 					<Icon icon={AudienceIcon} size={16} className="shrink-0 text-fg-3" />
 					<span className="truncate">{audience.label}</span>
-					<Icon icon={ChevronDown} size={14} className="shrink-0 text-fg-3" />
 				</AppButton>
 			</Tooltip>
 		);
@@ -591,12 +592,12 @@ export const ShareHeader = ({
 	/**
 	 * Distribution, next to the audience pill that says who it can reach. The
 	 * pill answers "who can see this"; this answers "get it in front of them".
-	 * Signed-out viewers get it too on a public Cap — passing a link on is the
+	 * Signed-out viewers get it too on a public Cap: passing a link on is the
 	 * one thing they can usefully do here.
 	 */
-	const renderShareButton = (className?: string) => (
+	const renderShareButton = (className?: string, iconOnlyOnPhone = false) => (
 		<AppButton
-			className={className}
+			className={clsx(className, iconOnlyOnPhone && "max-sm:w-10 max-sm:px-0")}
 			variant="secondary"
 			aria-label="Share this Cap"
 			onClick={openShareLinkDialog}
@@ -608,45 +609,52 @@ export const ShareHeader = ({
 			}}
 		>
 			<Icon icon={Share} size={16} className="text-fg-3" />
-			Share
+			<span className={clsx(iconOnlyOnPhone && "max-sm:hidden")}>Share</span>
 		</AppButton>
 	);
 
 	const renderCopyLinkControl = () => (
-		<div className="relative w-full min-w-0" data-copy-link-control>
+		<div className="w-full min-w-0">
 			<AppButton
 				variant="primary"
 				className={clsx(HEADER_BUTTON_CLASS, "w-full")}
-				aria-label="Copy link"
-				onClick={handleCopyClick}
+				onClick={() => {
+					void handleCopyClick();
+				}}
 			>
-				{linkCopied ? (
-					<Icon icon={Check} size={16} className="shrink-0 svgpathanimation" />
-				) : (
-					<Icon icon={Copy} size={16} className="shrink-0" />
-				)}
-				<span className="truncate">{linkCopied ? "Copied" : "Copy link"}</span>
-			</AppButton>
-			{showCopyOptions && (
-				<div className="overflow-hidden absolute right-0 top-full z-50 p-1 mt-1.5 w-max min-w-full bg-white rounded-xl shadow-app-pop">
-					<button
-						type="button"
-						className="flex gap-2 items-center px-2 w-full h-8 text-[13px] rounded-lg transition-colors text-gray-12 hover:bg-gray-3"
-						onClick={() => handleCopyLink(false)}
+				<Icon
+					icon={linkCopied ? Check : Copy}
+					size={16}
+					className={clsx(
+						"shrink-0",
+						linkCopied &&
+							"svgpathanimation motion-reduce:!animate-none motion-reduce:![stroke-dasharray:none]",
+					)}
+				/>
+				{/* Both labels hold the same cell so the button keeps its width
+				    when it swaps to the confirmation. */}
+				<span className="grid min-w-0">
+					<span
+						className={clsx(
+							"col-start-1 row-start-1 truncate",
+							linkCopied && "invisible",
+						)}
 					>
-						<Icon icon={Copy} size={14} className="shrink-0" />
 						Copy link
-					</button>
-					<button
-						type="button"
-						className="flex gap-2 items-center px-2 w-full h-8 text-[13px] rounded-lg transition-colors text-gray-12 hover:bg-gray-3"
-						onClick={() => handleCopyLink(true)}
+					</span>
+					<span
+						className={clsx(
+							"col-start-1 row-start-1 truncate",
+							!linkCopied && "invisible",
+						)}
 					>
-						<Icon icon={Clock} size={14} className="shrink-0" />
-						Copy link at {formatTimestamp(capturedTime)}
-					</button>
-				</div>
-			)}
+						Copied
+					</span>
+				</span>
+			</AppButton>
+			<output className="sr-only">
+				{linkCopied && announceCopy ? "Link copied" : ""}
+			</output>
 		</div>
 	);
 
@@ -669,16 +677,23 @@ export const ShareHeader = ({
 		navigateWithTransition("edit-enter", () => push(`/s/${data.id}/edit`));
 	};
 
-	const handleHideBranding = async () => {
+	// Hiding the logo changes every share link in the workspace and there is
+	// no one-click way back, so it is confirmed first.
+	const requestHideBranding = () => {
 		if (!user?.isPro) {
 			setUpgradeModalOpen(true);
 			return;
 		}
+		setHideLogoDialogMounted(true);
+		setIsHideLogoDialogOpen(true);
+	};
 
+	const handleHideBranding = async () => {
 		setIsHidingBranding(true);
 
 		try {
 			await hideShareableLinkCapLogo(data.orgId);
+			setIsHideLogoDialogOpen(false);
 			toast.success("Cap logo hidden");
 			refresh();
 		} catch (error) {
@@ -722,16 +737,21 @@ export const ShareHeader = ({
 	 */
 	const showSignedOutNav = user === null && branding?.type === "cap";
 
-	const renderSignedOutAuth = (className?: string) => (
-		<div className={clsx("flex items-center gap-3", className)}>
+	// Signing in or up from a shared Cap lands the viewer back on it.
+	const returnPath = encodeURIComponent(`/s/${data.id}`);
+
+	const renderSignedOutAuth = () => (
+		<div className="flex items-center gap-3">
 			<a
-				href="/login"
-				className="text-[13px] text-gray-11 transition-colors hover:text-gray-12"
+				href={`/login?next=${returnPath}`}
+				className="inline-flex h-10 items-center rounded-md px-2 -mx-2 text-caption text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring max-[359px]:hidden sm:h-8"
 			>
 				Log in
 			</a>
-			<AppButton variant="dark" asChild>
-				<a href={`/signup?ref=video_${data.id}`}>Get Cap free</a>
+			<AppButton variant="dark" className="max-sm:h-10" asChild>
+				<a href={`/signup?ref=video_${data.id}&next=${returnPath}`}>
+					Get Cap free
+				</a>
 			</AppButton>
 		</div>
 	);
@@ -742,20 +762,20 @@ export const ShareHeader = ({
 		return (
 			<nav
 				aria-label="Cap"
-				className="flex shrink-0 flex-wrap items-center justify-end gap-x-5 gap-y-2"
+				className="flex shrink-0 items-center justify-end gap-x-5"
 			>
 				<div className="hidden items-center gap-5 md:flex">
 					{SIGNED_OUT_LINKS.map((link) => (
 						<a
 							key={link.href}
 							href={`${link.href}?ref=video_${data.id}`}
-							className="text-[13px] text-gray-10 transition-colors hover:text-gray-12"
+							className="rounded-md text-caption text-fg-2 transition-colors duration-150 hover:text-fg-1 focus-ring"
 						>
 							{link.label}
 						</a>
 					))}
 				</div>
-				{renderSignedOutAuth("hidden sm:flex")}
+				{renderSignedOutAuth()}
 			</nav>
 		);
 	};
@@ -763,36 +783,10 @@ export const ShareHeader = ({
 	const renderBranding = () => {
 		if (!branding) return null;
 
+		const logoClassName = "inline-flex h-11 items-center rounded-lg focus-ring";
+
 		return (
 			<div className="group relative inline-flex shrink-0 items-center">
-				{canManageSharePageBranding && (
-					<div className="pointer-events-none absolute left-0 top-full z-10 pt-1 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-						<div className="flex gap-1 items-center p-1 bg-white rounded-xl shadow-app-pop">
-							<AppButton
-								variant="secondary"
-								size="sm"
-								aria-label="Edit shareable link branding"
-								disabled={isOpeningBrandingSettings}
-								onClick={handleEditBranding}
-							>
-								<Icon icon={Pencil} size={14} className="text-fg-3" />
-								Change logo
-							</AppButton>
-							{branding.type === "cap" && (
-								<AppButton
-									variant="secondary"
-									size="sm"
-									aria-label="Hide Cap logo"
-									disabled={isHidingBranding}
-									onClick={handleHideBranding}
-								>
-									<Icon icon={X} size={14} className="text-fg-3" />
-									Remove
-								</AppButton>
-							)}
-						</div>
-					</div>
-				)}
 				{branding.type === "custom" ? (
 					<div className="inline-flex h-11 max-w-56 items-center justify-center">
 						<Image
@@ -804,15 +798,53 @@ export const ShareHeader = ({
 							className="max-h-8 w-auto max-w-44 object-contain"
 						/>
 					</div>
+				) : user ? (
+					// Signed in, the home page only redirects to the dashboard, so go
+					// there directly and keep it in this tab.
+					<Link
+						href="/dashboard"
+						aria-label="Cap dashboard"
+						className={logoClassName}
+					>
+						<Logo className="h-7 w-auto" />
+					</Link>
 				) : (
 					<a
 						target="_blank"
 						rel="noreferrer"
 						href={`/?ref=video_${data.id}`}
-						className="inline-flex h-11 items-center"
+						aria-label="Cap (opens in a new tab)"
+						className={logoClassName}
 					>
 						<Logo className="h-7 w-auto" />
 					</a>
+				)}
+				{canManageSharePageBranding && (
+					<div className="pointer-events-none absolute left-0 top-full z-10 pt-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+						<div className="flex gap-1 items-center p-1 rounded-xl bg-app-raised shadow-app-pop">
+							<AppButton
+								variant="ghost"
+								size="sm"
+								disabled={isOpeningBrandingSettings}
+								onClick={handleEditBranding}
+							>
+								<Icon icon={Pencil} size={14} className="text-fg-3" />
+								Change logo
+							</AppButton>
+							{branding.type === "cap" && (
+								<AppButton
+									variant="ghost"
+									size="sm"
+									aria-haspopup="dialog"
+									disabled={isHidingBranding}
+									onClick={requestHideBranding}
+								>
+									<Icon icon={X} size={14} className="text-fg-3" />
+									Hide logo
+								</AppButton>
+							)}
+						</div>
+					</div>
 				)}
 			</div>
 		);
@@ -823,62 +855,74 @@ export const ShareHeader = ({
 			<div className="min-w-0">
 				<div
 					className={clsx(
-						"relative -ml-1.5 -my-0.5 inline-grid min-w-0 max-w-full grid-cols-[minmax(0,max-content)] items-center rounded-md px-1.5 py-0.5 align-middle ring-1 ring-transparent transition duration-150",
+						"group relative -ml-1.5 -my-0.5 inline-grid min-w-0 max-w-full grid-cols-[minmax(0,max-content)] items-center rounded-md px-1.5 py-0.5 align-middle transition-[background-color,box-shadow] duration-150",
 						isEditing
-							? "bg-gray-1 ring-blue-500/50"
+							? "bg-app-surface shadow-[0_0_0_1px_var(--app-line-strong)]"
 							: isOwner &&
-									"cursor-text hover:bg-gray-3 has-[:focus-visible]:bg-gray-3 has-[:focus-visible]:ring-blue-500/50",
+									"cursor-text hover:bg-app-hover has-[:focus-visible]:bg-app-hover has-[:focus-visible]:shadow-app-ring",
 					)}
 				>
+					{/* Sizes the cell for both the heading and the field, so a long
+					    title keeps its lines while it is being renamed. */}
 					<span
 						aria-hidden
 						className={clsx(
 							TITLE_TEXT_CLASS,
-							"invisible col-start-1 row-start-1 overflow-hidden whitespace-pre",
+							"invisible col-start-1 row-start-1 whitespace-pre-wrap break-words",
+							!isEditing && "line-clamp-2",
 						)}
 					>
-						{(isEditing ? editValue : displayTitle) || TITLE_PLACEHOLDER}
+						{(isEditing ? editValue : displayTitle) || TITLE_PLACEHOLDER}{" "}
 					</span>
 					{isEditing ? (
-						<input
+						<textarea
 							ref={titleInputRef}
 							value={editValue}
-							// Sized by the grid track, not by this — but the browser's
-							// 20-character default would otherwise be the track's floor
-							// and short titles would get a box far wider than the word.
-							size={1}
+							rows={1}
 							maxLength={255}
 							spellCheck={false}
 							autoComplete="off"
 							aria-label="Cap title"
 							placeholder={TITLE_PLACEHOLDER}
-							onChange={(e) => setEditValue(e.target.value)}
+							// Titles are one line of text, so pasted line breaks
+							// become spaces.
+							onChange={(e) =>
+								setEditValue(e.target.value.replace(/\r?\n/g, " "))
+							}
 							onBlur={handleTitleBlur}
 							onKeyDown={handleTitleKeyDown}
 							className={clsx(
 								TITLE_TEXT_CLASS,
-								"col-start-1 row-start-1 w-full min-w-0 border-0 bg-transparent p-0 outline-none placeholder:text-gray-9",
+								"col-start-1 row-start-1 w-full min-w-0 self-stretch resize-none overflow-hidden border-0 bg-transparent p-0 outline-none placeholder:text-fg-3",
 							)}
 						/>
 					) : (
 						<h1
+							title={displayTitle}
 							className={clsx(
 								TITLE_TEXT_CLASS,
-								"col-start-1 row-start-1 min-w-0 line-clamp-2",
+								"col-start-1 row-start-1 min-w-0",
+								!isOwner && "line-clamp-2",
 							)}
 						>
 							{isOwner ? (
 								<button
 									ref={titleButtonRef}
 									type="button"
-									// `leading-[inherit]`: the base layer gives every bare
-									// button a 1.5rem line height, which would leave the
-									// heading stubbier than the field and bump the text
-									// every time you clicked it.
-									className="block w-full cursor-text text-left leading-[inherit] outline-none line-clamp-2"
+									aria-describedby={renameHintId}
+									// `leading-[inherit]` and `tracking-[inherit]`: the base
+									// layer gives every bare button its own line height and
+									// letter spacing, which would set the heading apart from
+									// the field and bump the text every time you clicked it.
+									className="w-full cursor-text text-left leading-[inherit] tracking-[inherit] outline-none line-clamp-2"
 									onClick={startEditing}
 								>
 									{displayTitle}
+									<Icon
+										icon={Pencil}
+										size={14}
+										className="ml-2 inline align-middle text-fg-3 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-sm:opacity-100"
+									/>
 								</button>
 							) : (
 								displayTitle
@@ -889,24 +933,33 @@ export const ShareHeader = ({
 						<span aria-hidden className="ai-title-skeleton" />
 					)}
 				</div>
-				<div className="flex gap-2 items-center mt-2 min-w-0 text-ui text-fg-2">
-					<SignedImageUrl
-						name={data.owner.name ?? "Someone"}
-						image={data.owner.image}
-						className="size-6 shrink-0"
-						letterClass="text-micro"
-					/>
-					<span className="font-medium truncate text-fg-1">
-						{data.owner.name}
+				{isOwner && (
+					<span id={renameHintId} className="sr-only">
+						Rename
 					</span>
-					<span className="truncate text-fg-3">
-						<RelativeTime date={data.createdAt} format={fromNow} />
-						{views !== undefined && (
-							<Suspense fallback={null}>
-								<ViewCount views={views} />
-							</Suspense>
-						)}
-					</span>
+				)}
+				<div className="flex flex-wrap gap-x-2 gap-y-1 items-center mt-2 min-w-0 text-ui text-fg-2">
+					{/* The name gives up its space first, so the date and view
+					    count always read in full. */}
+					<div className="flex gap-2 items-center min-w-0 max-w-full">
+						<SignedImageUrl
+							name={data.owner.name ?? "Someone"}
+							image={data.owner.image}
+							className="size-6 shrink-0"
+							letterClass="text-micro"
+						/>
+						<span className="min-w-0 font-medium truncate text-fg-1">
+							{data.owner.name}
+						</span>
+						<span className="whitespace-nowrap shrink-0 text-fg-2">
+							<RelativeTime date={data.createdAt} format={fromNow} />
+							{views !== undefined && (
+								<Suspense fallback={null}>
+									<ViewCount views={views} />
+								</Suspense>
+							)}
+						</span>
+					</div>
 					{seenBy && (
 						<Suspense fallback={null}>
 							<SeenBy viewers={seenBy} />
@@ -925,19 +978,30 @@ export const ShareHeader = ({
 
 	return (
 		<>
-			{userIsOwnerAndNotPro && (
-				<div className="flex sticky flex-col sm:flex-row inset-x-0 top-0 z-10 gap-4 justify-center items-center px-3 py-2 mx-auto w-[calc(100%-20px)] max-w-fit rounded-b-xl border bg-gray-4 border-gray-6">
-					<p className="text-center text-gray-12">
-						Shareable links are limited to 5 mins on the free plan.
-					</p>
-					<AppButton
-						variant="primary"
-						onClick={() => setUpgradeModalOpen(true)}
-					>
-						Upgrade to Cap Pro
-					</AppButton>
-				</div>
-			)}
+			{/* Over a limit, the player already explains it with its own upgrade,
+			    so the line would only repeat it. */}
+			{userIsOwnerAndNotPro &&
+				!data.ownerIsOverShareLimit &&
+				!data.ownerIsOverDurationLimit && (
+					<div className="flex gap-2 justify-center items-center px-4 -mx-4 h-9 border-b border-app-line bg-app-sunken text-caption text-fg-2 lg:-mx-6">
+						<p className="min-w-0 truncate">
+							Free plan
+							<span className="max-sm:hidden">
+								{" "}
+								links play the first{" "}
+								{Video.FREE_PLAN_MAX_RECORDING_SECONDS / 60} minutes.
+							</span>
+						</p>
+						<AppButton
+							variant="ghost"
+							size="sm"
+							className="hit text-app-accent-text hover:text-app-accent-text"
+							onClick={() => setUpgradeModalOpen(true)}
+						>
+							Upgrade
+						</AppButton>
+					</div>
+				)}
 			{sharingDialogMounted && (
 				<SharingDialog
 					isOpen={isSharingDialogOpen}
@@ -957,6 +1021,7 @@ export const ShareHeader = ({
 					user={user}
 					onUpgradeRequest={setUpgradeModalOpen}
 					shareUrl={getVideoLink()}
+					mode="access"
 				/>
 			)}
 			{shareLinkDialogMounted && (
@@ -973,6 +1038,7 @@ export const ShareHeader = ({
 						setIsSharingDialogOpen(true);
 					}}
 					ownerIsPro={data.owner.isPro}
+					isScreenshot={data.isScreenshot === true}
 				/>
 			)}
 			{isOwner && (
@@ -1001,6 +1067,7 @@ export const ShareHeader = ({
 							user={user}
 							organizationSettings={data.orgSettings}
 							onSaved={refresh}
+							isScreenshot={Boolean(data.isScreenshot)}
 						/>
 					)}
 					{passwordDialogMounted && (
@@ -1048,25 +1115,46 @@ export const ShareHeader = ({
 					)}
 				</>
 			)}
+			{hideLogoDialogMounted && (
+				<HideLogoDialog
+					open={isHideLogoDialogOpen}
+					onOpenChange={setIsHideLogoDialogOpen}
+					hiding={isHidingBranding}
+					onConfirm={() => {
+						void handleHideBranding();
+					}}
+				/>
+			)}
+			{/* Phones get at most two rows: identity (and, for the owner, who can
+			    watch) on the first, the actions on the second. Signed-out
+			    viewers get one. */}
 			<div className="flex flex-wrap gap-x-3 gap-y-2 items-center py-3 sm:flex-nowrap sm:justify-between lg:py-0 lg:h-16">
-				<div className="flex gap-3 items-center min-w-0 max-sm:w-full">
+				<div className="flex gap-3 items-center min-w-0">
 					{(dashboardDestination || branding) && (
 						<div className="flex gap-3 items-center shrink-0">
-							{showSignedOutNav &&
-								renderSignedOutAuth("ml-auto order-last sm:hidden")}
 							{dashboardDestination && (
 								<DashboardBackLink destination={dashboardDestination} compact />
 							)}
-							{renderBranding()}
+							<div
+								className={clsx(
+									"contents",
+									dashboardDestination &&
+										"[@media(orientation:landscape)_and_(max-height:500px)]:hidden",
+								)}
+							>
+								{renderBranding()}
+							</div>
 						</div>
 					)}
 				</div>
 				{user !== null ? (
-					<div className="flex flex-col gap-2 max-sm:w-full sm:flex-row sm:items-center lg:shrink-0">
-						<div className="flex -ml-2 min-w-0 max-w-full sm:ml-0 sm:max-w-[14rem] xl:max-w-xs">
-							{renderSharedStatus()}
-						</div>
-						<div className="flex flex-1 gap-2 items-center lg:flex-none">
+					<div className="contents sm:flex sm:flex-row sm:items-center sm:gap-2 lg:shrink-0 [@media(orientation:landscape)_and_(max-height:500px)]:hidden">
+						{isOwner && (
+							<div className="flex min-w-0 max-sm:ml-auto max-sm:max-w-[55%] sm:max-w-[14rem] xl:max-w-xs">
+								{renderSharedStatus()}
+							</div>
+						)}
+						<div className="flex flex-1 gap-2 items-center max-sm:w-full lg:flex-none">
 							{isOwner && (
 								<>
 									{canEditVideo && (
@@ -1091,7 +1179,7 @@ export const ShareHeader = ({
 											</AppButton>
 										</DropdownMenuTrigger>
 										<DropdownMenuContent
-											align="end"
+											align="start"
 											sideOffset={6}
 											className="min-w-56"
 										>
@@ -1101,7 +1189,7 @@ export const ShareHeader = ({
 													className="flex items-center gap-2 rounded-lg sm:hidden"
 												>
 													<Icon icon={Scissors} size={14} />
-													<p className="text-sm text-gray-12">Edit video</p>
+													<span>Edit video</span>
 												</DropdownMenuItem>
 											)}
 											<DropdownMenuItem
@@ -1111,15 +1199,15 @@ export const ShareHeader = ({
 												className="flex items-center gap-2 rounded-lg"
 											>
 												<Icon icon={ChartColumn} size={14} />
-												<p className="text-sm text-gray-12">View analytics</p>
+												<span>View analytics</span>
 											</DropdownMenuItem>
 											<DropdownMenuSeparator />
 											<DropdownMenuItem
 												onClick={() => setIsSharingDialogOpen(true)}
 												className="flex items-center gap-2 rounded-lg"
 											>
-												<Icon icon={Share} size={14} />
-												<p className="text-sm text-gray-12">Sharing & access</p>
+												<Icon icon={Users} size={14} />
+												<span>Access</span>
 											</DropdownMenuItem>
 											{canMoveToFolder && (
 												<DropdownMenuItem
@@ -1130,9 +1218,7 @@ export const ShareHeader = ({
 													className="flex items-center gap-2 rounded-lg"
 												>
 													<Icon icon={FolderInput} size={14} />
-													<p className="text-sm text-gray-12">
-														Move or add to space
-													</p>
+													<span>Move or add to space</span>
 												</DropdownMenuItem>
 											)}
 											<DropdownMenuItem
@@ -1140,7 +1226,9 @@ export const ShareHeader = ({
 												className="flex items-center gap-2 rounded-lg"
 											>
 												<Icon icon={Settings} size={14} />
-												<p className="text-sm text-gray-12">Video settings</p>
+												<span>
+													{data.isScreenshot ? "Settings" : "Video settings"}
+												</span>
 											</DropdownMenuItem>
 											{userIsOwnerAndNotPro && (
 												<DropdownMenuItem
@@ -1148,55 +1236,55 @@ export const ShareHeader = ({
 													className="flex items-center gap-2 rounded-lg"
 												>
 													<Icon icon={Globe2} size={14} />
-													<p className="text-sm text-gray-12">
-														Connect a custom domain
-													</p>
-													<span className="pl-3 ml-auto text-xs text-gray-10">
+													<span>Connect a custom domain</span>
+													<span className="ml-auto pl-3 text-caption text-fg-3">
 														Pro
 													</span>
 												</DropdownMenuItem>
 											)}
-											<DropdownMenuItem
-												onClick={() => {
-													if (!data.owner.isPro) setUpgradeModalOpen(true);
-													else setIsCtaDialogOpen(true);
-												}}
-												className="flex items-center gap-2 rounded-lg"
-											>
-												<Icon icon={MousePointer2} size={14} />
-												<p className="text-sm text-gray-12">
-													{data.callToAction
-														? "Edit call to action"
-														: "Add call to action"}
-												</p>
-												{!data.owner.isPro ? (
-													<span className="ml-auto pl-3 text-xs text-gray-10">
-														Pro
+											{!data.isScreenshot && (
+												<DropdownMenuItem
+													onClick={() => {
+														if (!data.owner.isPro) setUpgradeModalOpen(true);
+														else setIsCtaDialogOpen(true);
+													}}
+													className="flex items-center gap-2 rounded-lg"
+												>
+													<Icon icon={MousePointer2} size={14} />
+													<span>
+														{data.callToAction
+															? "Edit call to action"
+															: "Add call to action"}
 													</span>
-												) : data.callToActionSource === "workspace" ? (
-													<span className="ml-auto pl-3 text-xs text-gray-10">
-														Default
-													</span>
-												) : data.callToAction ? (
-													<span className="ml-auto pl-3 text-xs text-gray-10">
-														On
-													</span>
-												) : data.callToActionSource === "off" &&
-													data.workspaceCallToAction ? (
-													<span className="ml-auto pl-3 text-xs text-gray-10">
-														Off
-													</span>
-												) : null}
-											</DropdownMenuItem>
+													{!data.owner.isPro ? (
+														<span className="ml-auto pl-3 text-caption text-fg-3">
+															Pro
+														</span>
+													) : data.callToActionSource === "workspace" ? (
+														<span className="ml-auto pl-3 text-caption text-fg-3">
+															Default
+														</span>
+													) : data.callToAction ? (
+														<span className="ml-auto pl-3 text-caption text-fg-3">
+															On
+														</span>
+													) : data.callToActionSource === "off" &&
+														data.workspaceCallToAction ? (
+														<span className="ml-auto pl-3 text-caption text-fg-3">
+															Off
+														</span>
+													) : null}
+												</DropdownMenuItem>
+											)}
 											{!data.isScreenshot && (
 												<DropdownMenuItem
 													onClick={() => setIsThumbnailDialogOpen(true)}
 													className="flex items-center gap-2 rounded-lg"
 												>
 													<Icon icon={ImageIcon} size={14} />
-													<p className="text-sm text-gray-12">Thumbnail</p>
+													<span>Thumbnail</span>
 													{customThumbnail && (
-														<span className="ml-auto pl-3 text-xs text-gray-10">
+														<span className="ml-auto pl-3 text-caption text-fg-3">
 															Custom
 														</span>
 													)}
@@ -1213,9 +1301,9 @@ export const ShareHeader = ({
 													icon={effectivePasswordProtected ? Lock : LockOpen}
 													size={14}
 												/>
-												<p className="text-sm text-gray-12">
+												<span>
 													{passwordProtected ? "Edit password" : "Add password"}
-												</p>
+												</span>
 											</DropdownMenuItem>
 											<DuplicateCapMenuItem
 												videoId={data.id}
@@ -1233,22 +1321,22 @@ export const ShareHeader = ({
 														className="flex items-center gap-2 rounded-lg"
 													>
 														<Icon icon={Download} size={14} />
-														<p className="text-sm text-gray-12">
-															{hasEdits
-																? "Download current video"
-																: "Download video"}
-														</p>
+														<span>
+															{data.isScreenshot
+																? "Download image"
+																: hasEdits
+																	? "Download current video"
+																	: "Download video"}
+														</span>
 													</DropdownMenuItem>
-													{hasEdits && (
+													{hasEdits && !data.isScreenshot && (
 														<DropdownMenuItem
 															onClick={() => download("original")}
 															disabled={isDownloading}
 															className="flex items-center gap-2 rounded-lg"
 														>
 															<Icon icon={Download} size={14} />
-															<p className="text-sm text-gray-12">
-																Download original video
-															</p>
+															<span>Download original video</span>
 														</DropdownMenuItem>
 													)}
 												</>
@@ -1256,10 +1344,11 @@ export const ShareHeader = ({
 											<DropdownMenuSeparator />
 											<DropdownMenuItem
 												onClick={() => setIsDeleteDialogOpen(true)}
-												className="flex items-center gap-2 rounded-lg text-red-500 focus:text-red-600"
+												variant="danger"
+												className="flex items-center gap-2 rounded-lg"
 											>
 												<Icon icon={Trash2} size={14} />
-												<p className="text-sm text-inherit">Delete Cap</p>
+												<span>Delete Cap</span>
 											</DropdownMenuItem>
 										</DropdownMenuContent>
 									</DropdownMenu>
@@ -1270,7 +1359,7 @@ export const ShareHeader = ({
 									    has to stand on its own for them. */}
 							{!isOwner &&
 								canDownload &&
-								(hasEdits ? (
+								(hasEdits && !data.isScreenshot ? (
 									<VideoDownloadMenu
 										videoId={data.id}
 										hasEdits
@@ -1289,12 +1378,13 @@ export const ShareHeader = ({
 								) : (
 									<AppButton
 										variant="secondary"
+										aria-label={downloadLabel}
 										className={HEADER_BUTTON_CLASS}
 										disabled={isDownloading}
 										onClick={() => download("current")}
 									>
 										<Icon icon={Download} size={16} className="text-fg-3" />
-										Download
+										{downloadLabel}
 									</AppButton>
 								))}
 							{renderShareButton(
@@ -1306,21 +1396,28 @@ export const ShareHeader = ({
 						</div>
 					</div>
 				) : (
-					<div className="flex flex-wrap gap-x-5 gap-y-2 items-center max-sm:w-full lg:shrink-0">
+					<div className="flex gap-2 items-center ml-auto min-w-0 sm:gap-5 lg:shrink-0">
 						{(canDownload || data.public) && (
 							<div className="flex gap-2 items-center">
 								{canDownload && (
 									<AppButton
 										variant="secondary"
-										className={HEADER_BUTTON_CLASS}
+										aria-label={downloadLabel}
+										className={clsx(
+											HEADER_BUTTON_CLASS,
+											showSignedOutNav && "max-sm:w-10 max-sm:px-0",
+										)}
 										disabled={isDownloading}
 										onClick={() => download("current")}
 									>
 										<Icon icon={Download} size={16} className="text-fg-3" />
-										Download
+										<span className={clsx(showSignedOutNav && "max-sm:hidden")}>
+											{downloadLabel}
+										</span>
 									</AppButton>
 								)}
-								{data.public && renderShareButton(HEADER_BUTTON_CLASS)}
+								{data.public &&
+									renderShareButton(HEADER_BUTTON_CLASS, showSignedOutNav)}
 							</div>
 						)}
 						{renderSignedOutNav()}

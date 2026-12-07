@@ -14,6 +14,7 @@ import {
 	MonitorIcon,
 	RectangleHorizontal,
 } from "lucide-react";
+import { deviceRowClassName } from "./device-row-styles";
 
 export type RecordingMode = "fullscreen" | "window" | "tab" | "camera";
 
@@ -37,8 +38,8 @@ export const RecordingModeSelector = ({
 		}
 	> = {
 		fullscreen: {
-			label: "Full Screen (Recommended)",
-			displayLabel: "Full Screen",
+			label: "Full screen",
+			displayLabel: "Full screen",
 			icon: MonitorIcon,
 		},
 		window: {
@@ -62,7 +63,7 @@ export const RecordingModeSelector = ({
 	const SelectedIcon = selectedOption?.icon;
 
 	return (
-		<div className="flex flex-col gap-[0.25rem] items-stretch text-[--text-primary] max-w-full">
+		<div className="flex flex-col gap-1 items-stretch max-w-full text-fg-1">
 			<SelectRoot
 				value={mode}
 				onValueChange={(value) => {
@@ -70,14 +71,21 @@ export const RecordingModeSelector = ({
 				}}
 				disabled={disabled}
 			>
-				<SelectTrigger className="relative flex flex-row items-center h-[2rem] px-[0.375rem] border border-gray-3 rounded-lg w-full max-w-[280px] disabled:text-gray-11 transition-colors overflow-hidden z-10 font-normal text-[0.875rem] bg-transparent hover:bg-transparent focus:bg-transparent focus:border-gray-3 hover:border-gray-3 text-[--text-primary] [&>svg]:hidden">
+				<SelectTrigger
+					aria-label="Recording mode"
+					className={`${deviceRowClassName} !pr-2.5 max-w-[280px]`}
+				>
 					<SelectValue
 						placeholder="Select recording mode"
-						className="flex w-full items-center gap-[0.375rem] text-left truncate"
+						className="flex gap-2 items-center w-full text-left truncate"
 					>
 						{selectedOption && SelectedIcon && (
-							<span className="flex items-center gap-[0.375rem]">
-								<SelectedIcon className="size-4 text-gray-11 shrink-0" />
+							<span className="flex gap-2 items-center">
+								<SelectedIcon
+									aria-hidden
+									strokeWidth={1.5}
+									className="size-4 text-fg-3 shrink-0"
+								/>
 								{selectedOption.displayLabel}
 							</span>
 						)}
@@ -92,13 +100,16 @@ export const RecordingModeSelector = ({
 							<SelectItem key={value} value={value}>
 								<span className="flex flex-col gap-0.5">
 									<span className="flex items-center gap-2">
-										<OptionIcon className="size-4 text-gray-11" />
+										<OptionIcon
+											aria-hidden
+											strokeWidth={1.5}
+											className="size-4 text-fg-3"
+										/>
 										{option.label}
 									</span>
 									{isFullscreen && (
-										<span className="text-xs italic text-gray-10 pl-6">
-											Recommended to capture camera window when picture in
-											picture is activated
+										<span className="pl-6 text-caption text-fg-2">
+											Keeps your camera bubble in the recording
 										</span>
 									)}
 								</span>

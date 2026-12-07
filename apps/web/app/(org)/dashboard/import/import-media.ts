@@ -18,6 +18,13 @@ import {
 
 export { isSupportedMediaFile } from "./media-file-types";
 
+// The second argument names the file for the placeholder card. A setter that
+// takes only the status still fits this type and just ignores it.
+export type SetUploadStatus = (
+	state: UploadStatus | undefined,
+	meta?: { fileName?: string },
+) => void;
+
 export async function importMediaFile({
 	file,
 	folderId,
@@ -27,7 +34,7 @@ export async function importMediaFile({
 	file: File;
 	folderId?: Folder.FolderId;
 	orgId: Organisation.OrganisationId;
-	setUploadStatus: (state: UploadStatus | undefined) => void;
+	setUploadStatus: SetUploadStatus;
 }) {
 	const imageContentType = getSupportedImageContentType(file);
 
@@ -76,12 +83,12 @@ async function uploadImageAsScreenshot(
 	contentType: string,
 	folderId: Folder.FolderId | undefined,
 	orgId: Organisation.OrganisationId,
-	setUploadStatus: (state: UploadStatus | undefined) => void,
+	setUploadStatus: SetUploadStatus,
 ) {
 	const thumbnailUrl = URL.createObjectURL(file);
 
 	try {
-		setUploadStatus({ status: "creating" });
+		setUploadStatus({ status: "creating" }, { fileName: file.name });
 		const imageData = await createVideoAndGetUploadUrl({
 			isScreenshot: true,
 			isUpload: true,
@@ -157,10 +164,10 @@ async function uploadVideoForServerProcessing(
 	file: File,
 	folderId: Folder.FolderId | undefined,
 	orgId: Organisation.OrganisationId,
-	setUploadStatus: (state: UploadStatus | undefined) => void,
+	setUploadStatus: SetUploadStatus,
 ) {
 	try {
-		setUploadStatus({ status: "parsing" });
+		setUploadStatus({ status: "parsing" }, { fileName: file.name });
 
 		let duration: number | undefined;
 		let resolution: string | undefined;

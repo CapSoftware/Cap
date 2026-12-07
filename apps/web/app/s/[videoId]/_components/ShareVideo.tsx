@@ -11,6 +11,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
 	forwardRef,
+	type ReactNode,
 	type RefObject,
 	Suspense,
 	use,
@@ -139,6 +140,11 @@ export const ShareVideo = forwardRef<
 		viewerIsOwner?: boolean;
 		callToAction?: ShareCallToAction | null;
 		upNext?: Promise<SpaceUpNext | null> | null;
+		/** Rendered inside the player root, so it stays visible in fullscreen. */
+		overlay?: ReactNode;
+		/** Fires when the video can no longer be played here (failed upload,
+		 * unresolvable source, still processing) and when that clears. */
+		onPlaybackUnavailableChange?: (unavailable: boolean) => void;
 	}
 >(
 	(
@@ -166,6 +172,8 @@ export const ShareVideo = forwardRef<
 			viewerIsOwner = false,
 			callToAction = null,
 			upNext = null,
+			overlay = null,
+			onPlaybackUnavailableChange,
 		},
 		ref,
 	) => {
@@ -398,6 +406,20 @@ export const ShareVideo = forwardRef<
 			!userConfirmedStopped &&
 			!isActivelyRecording &&
 			shouldDeferPlaybackSource(segmentUploadProgress);
+		const [playerUnavailable, setPlayerUnavailable] = useState(false);
+		const playerMounted =
+			!isActivelyRecording &&
+			!isProcessingInProgress &&
+			!isPlaybackPending &&
+			!isOverShareLimit &&
+			!isOverDurationLimit;
+		const playbackUnavailable =
+			isProcessingInProgress ||
+			isPlaybackPending ||
+			(playerMounted && playerUnavailable);
+		useEffect(() => {
+			onPlaybackUnavailableChange?.(playbackUnavailable);
+		}, [playbackUnavailable, onPlaybackUnavailableChange]);
 		const handleConfirmStopped = useCallback(async () => {
 			if (
 				!canFinalizeDesktopSegments ||
@@ -576,8 +598,9 @@ export const ShareVideo = forwardRef<
 									onConfirmStopped={handleConfirmStopped}
 									isConfirmingStopped={isConfirmingStopped}
 									confirmStoppedError={confirmStoppedError}
+									canConfirmStopped={canFinalizeDesktopSegments}
 									className="h-full"
-									variant="overlay"
+									variant="solid"
 								/>
 							</div>
 						</div>
@@ -639,6 +662,8 @@ export const ShareVideo = forwardRef<
 							canRetryProcessing={canRetryProcessing}
 							callToAction={callToAction}
 							posterUrl={posterUrl}
+							overlay={overlay}
+							onPlaybackUnavailableChange={setPlayerUnavailable}
 						/>
 					) : (
 						<HLSVideoPlayer
@@ -677,6 +702,8 @@ export const ShareVideo = forwardRef<
 							canRetryProcessing={canRetryProcessing}
 							callToAction={callToAction}
 							posterUrl={posterUrl}
+							overlay={overlay}
+							onPlaybackUnavailableChange={setPlayerUnavailable}
 						/>
 					)}
 					{upNext && !isActivelyRecording && (

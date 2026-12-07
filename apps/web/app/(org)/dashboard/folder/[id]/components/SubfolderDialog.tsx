@@ -9,13 +9,13 @@ import {
 	DialogTitle,
 } from "@cap/ui";
 import type { Folder, Space } from "@cap/web-domain";
-import { faFolderPlus } from "@fortawesome/free-solid-svg-icons/faFolderPlus";
 import { Option } from "effect";
+import { FolderPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import type React from "react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { PublicCollectionField } from "../../../_components/PublicCollectionField";
 import { useDashboardContext } from "../../../Contexts";
@@ -76,7 +76,7 @@ export const SubfolderDialog: React.FC<Props> = ({
 			toast.success("Subfolder created");
 		},
 		onError: () => {
-			toast.error("Failed to create subfolder");
+			toast.error("Couldn't create the subfolder. Try again.");
 		},
 	});
 
@@ -92,13 +92,11 @@ export const SubfolderDialog: React.FC<Props> = ({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="w-[calc(100%-20px)] max-w-md">
-				<DialogHeader
-					icon={<FontAwesomeIcon icon={faFolderPlus} className="size-3.5" />}
-				>
+			<DialogContent className="max-w-md">
+				<DialogHeader icon={<Icon icon={FolderPlus} size={16} />}>
 					<DialogTitle>New subfolder</DialogTitle>
 				</DialogHeader>
-				<div className="flex flex-col gap-3 p-5">
+				<div className="flex flex-col gap-4 p-5">
 					<FolderDetailsFields
 						name={folderName}
 						onNameChange={setFolderName}
@@ -127,7 +125,7 @@ export const SubfolderDialog: React.FC<Props> = ({
 						variant="dark"
 						disabled={!canCreate}
 					>
-						{createSubfolder.isPending ? "Creating..." : "Create"}
+						Create folder
 					</Button>
 				</DialogFooter>
 			</DialogContent>

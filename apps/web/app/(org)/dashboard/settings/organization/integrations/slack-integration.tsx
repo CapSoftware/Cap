@@ -2,11 +2,20 @@
 
 import { Button } from "@cap/ui";
 import type { Organisation } from "@cap/web-domain";
-import { MessageSquareIcon } from "lucide-react";
+import { MessageSquare, Unplug } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { disconnectOrganizationSlack } from "@/actions/organization/slack";
+import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
+import {
+	SettingsCard,
+	SettingsRow,
+	SettingsSection,
+	StatusChip,
+} from "../_components/settings-ui";
 
 type SlackInstallation = {
 	id: string;
@@ -70,14 +79,10 @@ export function SlackIntegration({
 		router.replace("/dashboard/settings/organization/integrations");
 	}, [result, router]);
 
+	const [pendingDisconnect, setPendingDisconnect] =
+		useState<SlackInstallation | null>(null);
+
 	const disconnect = (installation: SlackInstallation) => {
-		if (
-			!window.confirm(
-				`Disconnect ${installation.teamName} from Cap link previews?`,
-			)
-		) {
-			return;
-		}
 		startTransition(async () => {
 			try {
 				await disconnectOrganizationSlack({
@@ -85,72 +90,80 @@ export function SlackIntegration({
 					installationId: installation.id,
 				});
 				toast.success(`${installation.teamName} disconnected`);
+				setPendingDisconnect(null);
 				router.refresh();
 			} catch (error) {
 				toast.error(
-					error instanceof Error ? error.message : "Failed to disconnect Slack",
+					error instanceof Error
+						? error.message
+						: "Couldn't disconnect Slack. Try again.",
 				);
 			}
 		});
 	};
 
 	return (
-		<div className="rounded-xl border border-gray-3 overflow-hidden">
-			<div className="flex items-center gap-3 px-3.5 py-3">
-				<MessageSquareIcon className="size-4 shrink-0 text-gray-10" />
-				<div className="flex-1 min-w-0">
-					<p className="text-[13px] font-medium text-gray-12">Slack</p>
-					<p className="text-[11px] text-gray-9">
-						Play public Cap recordings directly inside Slack.
-					</p>
-				</div>
-				<span
-					className={
-						connected
-							? "inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-green-500/10 text-green-600"
-							: "inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md bg-gray-3 text-gray-9"
+		<SettingsSection title="Slack">
+			<ConfirmationDialog
+				open={pendingDisconnect !== null}
+				icon={<Icon icon={Unplug} />}
+				title={
+					pendingDisconnect
+						? `Disconnect ${pendingDisconnect.teamName}?`
+						: "Disconnect workspace?"
+				}
+				description="Cap links in this workspace stop playing inline. You can connect it again later."
+				confirmLabel={isPending ? "Disconnecting…" : "Disconnect"}
+				confirmVariant="destructive"
+				cancelLabel="Cancel"
+				loading={isPending}
+				onConfirm={() => {
+					if (pendingDisconnect) disconnect(pendingDisconnect);
+				}}
+				onCancel={() => {
+					if (!isPending) setPendingDisconnect(null);
+				}}
+			/>
+			<SettingsCard>
+				<SettingsRow
+					icon={<Icon icon={MessageSquare} className="text-fg-2" />}
+					title="Slack"
+					meta={
+						<StatusChip tone={connected ? "positive" : "neutral"}>
+							{connected
+								? "Connected"
+								: configured
+									? "Not connected"
+									: "Not configured"}
+						</StatusChip>
 					}
-				>
-					{connected
-						? "Connected"
-						: configured
-							? "Not connected"
-							: "Not configured"}
-				</span>
-			</div>
-
-			<div className="border-t border-gray-3 px-3.5 py-4">
-				{installations.length > 0 && (
-					<div className="flex flex-col gap-2 mb-3">
-						{installations.map((installation) => (
-							<div
-								key={installation.id}
-								className="flex items-center justify-between gap-3 rounded-lg bg-gray-2 px-3 py-2.5"
-							>
-								<div className="min-w-0">
-									<p className="truncate text-[12px] font-medium text-gray-12">
-										{installation.teamName}
-									</p>
-									<p className="truncate text-[10px] text-gray-9">
-										{installation.teamId}
-									</p>
-								</div>
-								<Button
-									type="button"
-									size="xs"
-									variant="destructive"
-									disabled={isPending}
-									onClick={() => disconnect(installation)}
-								>
-									Disconnect
-								</Button>
-							</div>
-						))}
+					description="Play public caps right inside Slack."
+				/>
+				{installations.map((installation) => (
+					<div
+						key={installation.id}
+						className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+					>
+						<div className="min-w-0">
+							<p className="font-medium truncate text-ui text-fg-1">
+								{installation.teamName}
+							</p>
+							<p className="truncate text-caption text-fg-2">
+								{installation.teamId}
+							</p>
+						</div>
+						<AppButton
+							variant="secondary"
+							className="self-start shrink-0 text-app-danger-text border-app-danger-line hover:bg-app-danger-soft sm:self-auto [@media(pointer:coarse)]:h-10"
+							disabled={isPending}
+							onClick={() => setPendingDisconnect(installation)}
+						>
+							Disconnect
+						</AppButton>
 					</div>
-				)}
-
-				<div className="flex items-center justify-between gap-3">
-					<p className="text-[12px] text-gray-10">
+				))}
+				<div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+					<p className="flex-1 min-w-0 text-ui text-fg-2 text-pretty">
 						{configured
 							? "Install Cap in each Slack workspace where links should open as inline players."
 							: "Add the Slack app credentials and database encryption key to this deployment before connecting a workspace."}
@@ -158,20 +171,24 @@ export function SlackIntegration({
 					{configured ? (
 						<Button
 							href="/api/integrations/slack/install"
-							size="xs"
-							disabled={isPending}
+							variant={connected ? "secondary" : "primary"}
+							className="self-start shrink-0 sm:self-auto"
 						>
 							{installations.length > 0
 								? "Connect another workspace"
 								: "Connect Slack"}
 						</Button>
 					) : (
-						<Button size="xs" disabled>
+						<Button
+							variant="secondary"
+							className="self-start shrink-0 sm:self-auto"
+							disabled
+						>
 							Connect Slack
 						</Button>
 					)}
 				</div>
-			</div>
-		</div>
+			</SettingsCard>
+		</SettingsSection>
 	);
 }

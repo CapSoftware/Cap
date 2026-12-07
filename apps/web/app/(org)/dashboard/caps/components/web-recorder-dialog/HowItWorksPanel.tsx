@@ -2,40 +2,33 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import type { LucideIcon } from "lucide-react";
-import {
-	ArrowLeftIcon,
-	CloudUploadIcon,
-	LinkIcon,
-	PictureInPictureIcon,
-} from "lucide-react";
+import { CloudUploadIcon, LinkIcon, PictureInPictureIcon } from "lucide-react";
+import { Icon } from "@/components/app-ui/icon";
+import { RecorderPanelHeader } from "./RecorderPanelHeader";
 
 const HOW_IT_WORKS_ITEMS = [
 	{
 		title: "Uploads while you record",
 		description:
-			"On compatible browsers, your capture uploads in the background while you record. Otherwise, it records first and uploads right after you stop.",
-		Icon: CloudUploadIcon,
-		accent: "bg-blue-3 text-blue-11 dark:bg-blue-4 dark:text-blue-10",
+			"In supported browsers your recording uploads as you go. Otherwise it uploads right after you stop.",
+		glyph: CloudUploadIcon,
 	},
 	{
-		title: "Instant shareable link",
+		title: "Link ready when you stop",
 		description:
-			"Stopping the recording finalizes the upload immediately so you can copy your link right away.",
-		Icon: LinkIcon,
-		accent: "bg-green-3 text-green-11 dark:bg-green-4 dark:text-green-10",
+			"Stopping finishes the upload, so your link is ready to copy straight away.",
+		glyph: LinkIcon,
 	},
 	{
-		title: "Keep your webcam visible",
+		title: "Keep your camera in shot",
 		description:
-			"On compatible browsers, selecting a camera opens a picture‑in‑picture window that's captured when you record fullscreen. We recommend fullscreen to keep it on top. If PiP capture isn't supported, your camera is limited to the Cap recorder page.",
-		Icon: PictureInPictureIcon,
-		accent: "bg-purple-3 text-purple-11 dark:bg-purple-4 dark:text-purple-10",
+			"Pick a camera to open a picture-in-picture bubble, then record full screen so it's captured. Without picture-in-picture, the camera only shows on this page.",
+		glyph: PictureInPictureIcon,
 	},
 ] as const satisfies Array<{
 	title: string;
 	description: string;
-	Icon: LucideIcon;
-	accent: string;
+	glyph: LucideIcon;
 }>;
 
 interface HowItWorksPanelProps {
@@ -45,58 +38,33 @@ interface HowItWorksPanelProps {
 
 export const HowItWorksPanel = ({ open, onClose }: HowItWorksPanelProps) => {
 	return (
-		<AnimatePresence mode="wait">
+		<AnimatePresence>
 			{open && (
 				<motion.div
 					key="web-recorder-how-it-works"
-					initial={{ opacity: 0, y: -12 }}
-					animate={{ opacity: 1, y: 0 }}
-					exit={{ opacity: 0, y: -12 }}
-					transition={{ duration: 0.2, ease: "easeOut" }}
-					className="absolute inset-0 z-40 flex flex-col gap-5 rounded-lg border border-gray-3 bg-gray-1 p-5 shadow-lg dark:bg-gray-2"
+					initial={{ opacity: 0 }}
+					animate={{ opacity: 1 }}
+					exit={{ opacity: 0 }}
+					transition={{ duration: 0.15, ease: "easeOut" }}
+					className="absolute inset-0 z-40 flex flex-col bg-app-raised"
 				>
-					<div className="flex items-center justify-between">
-						<button
-							type="button"
-							onClick={onClose}
-							className="flex items-center gap-1.5 text-sm font-medium text-gray-11 transition-colors hover:text-gray-12"
-						>
-							<ArrowLeftIcon className="size-4" />
-							Back
-						</button>
-						<h2 className="text-base font-semibold text-gray-12">
-							How it works
-						</h2>
-						<span className="h-9 w-9" aria-hidden />
-					</div>
-					<div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-1">
-						<div className="space-y-4">
-							{HOW_IT_WORKS_ITEMS.map(
-								({ title, description, Icon, accent }) => (
-									<div
-										key={title}
-										className="rounded-xl border border-gray-4 bg-gray-2 p-4 transition-colors hover:border-gray-5 dark:bg-gray-3"
-									>
-										<div className="flex items-start gap-4">
-											<div
-												className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${accent}`}
-											>
-												<Icon className="size-5" aria-hidden />
-											</div>
-											<div className="flex-1 space-y-1.5">
-												<h3 className="text-sm font-semibold text-gray-12">
-													{title}
-												</h3>
-												<p className="text-xs leading-relaxed text-gray-11">
-													{description}
-												</p>
-											</div>
-										</div>
-									</div>
-								),
-							)}
-						</div>
-					</div>
+					<RecorderPanelHeader title="How it works" onBack={onClose} />
+					<ul className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
+						{HOW_IT_WORKS_ITEMS.map(({ title, description, glyph }) => (
+							<li
+								key={title}
+								className="grid grid-cols-[16px_1fr] gap-x-3 gap-y-1"
+							>
+								<Icon
+									icon={glyph}
+									size={16}
+									className="row-span-2 mt-px text-fg-3"
+								/>
+								<h3 className="text-ui font-medium text-fg-1">{title}</h3>
+								<p className="text-caption text-fg-2">{description}</p>
+							</li>
+						))}
+					</ul>
 				</motion.div>
 			)}
 		</AnimatePresence>

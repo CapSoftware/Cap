@@ -1,77 +1,105 @@
-import { NODE_ENV } from "@cap/env";
-import { Button, Dialog, DialogContent, Input, LogoBadge } from "@cap/ui";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import { faEnvelope } from "@fortawesome/free-solid-svg-icons/faEnvelope";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogTitle,
+	Input,
+	LogoBadge,
+} from "@cap/ui";
+import { ArrowLeft, Mail } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { useId, useState } from "react";
-import { toast } from "sonner";
 import { trackEvent } from "@/app/utils/analytics";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { usePublicEnv } from "@/utils/public-env";
 import OtpForm from "./OtpForm";
 
-interface AuthOverlayProps {
+export type AuthOverlayReason = "comment" | "react";
+
+export interface AuthOverlayProps {
 	isOpen: boolean;
 	onClose: () => void;
+	/** What the viewer was trying to do when they hit the wall. */
+	reason?: AuthOverlayReason;
+	/** Replaces the first step's lede. */
+	subtitle?: string;
 }
+
+const TITLES: Record<AuthOverlayReason, string> = {
+	comment: "Sign in to comment",
+	react: "Sign in to react",
+};
+
+const EMPTY_CODE = ["", "", "", "", "", ""];
 
 export const AuthOverlay: React.FC<AuthOverlayProps> = ({
 	isOpen,
 	onClose,
+	reason = "comment",
+	subtitle,
 }) => {
 	const [email, setEmail] = useState("");
 	const [loading, setLoading] = useState(false);
-	const [emailSent, setEmailSent] = useState(false);
 	const [step, setStep] = useState(1);
-	const [code, setCode] = useState(["", "", "", "", "", ""]);
-
+	const [code, setCode] = useState(EMPTY_CODE);
 	const [lastResendTime, setLastResendTime] = useState<number | null>(null);
 
 	const emailId = useId();
+
+	const startOver = () => {
+		setEmail("");
+		setLoading(false);
+		setStep(1);
+		setCode(EMPTY_CODE);
+		setLastResendTime(null);
+	};
+
 	return (
 		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="w-[90vw] bg-gray-3 relative sm:max-w-md p-6 rounded-xl">
-				{emailSent && (
-					<div
-						onClick={() => {
-							setEmailSent(false);
-							setEmail("");
-							setLoading(false);
-							setStep(1);
-							setCode(["", "", "", "", "", ""]);
-							setLastResendTime(null);
-						}}
-						className="absolute top-5 left-5 cursor-pointer z-20 flex gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 rounded-full hover:bg-gray-1 transition-colors duration-300"
+			<DialogContent className="p-6 sm:max-w-[400px]">
+				{step === 2 && (
+					<button
+						type="button"
+						onClick={startOver}
+						className="absolute top-3 left-3 z-10 inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-caption text-fg-2 transition-colors duration-150 ease-snap hover:bg-app-hover hover:text-fg-1 focus-ring max-sm:h-10"
 					>
-						<FontAwesomeIcon className="w-2" icon={faArrowLeft} />
-						<p className="text-xs">Back</p>
-					</div>
+						<Icon icon={ArrowLeft} size={14} />
+						Back
+					</button>
 				)}
-				<div className="space-y-6">
-					<LogoBadge className="mx-auto w-auto h-12" />
-
-					<div className="text-center">
-						<h1 className="text-xl font-semibold">
-							{step === 1 ? "Sign in to comment" : "Email sent"}
-						</h1>
-						<p className="text-base text-gray-9">
-							{step === 1
-								? "Join the conversation."
-								: "We sent a 6-digit code to your email."}
-						</p>
+				<div className="flex flex-col gap-6">
+					<div className="flex flex-col items-center gap-3 text-center">
+						<LogoBadge className="size-7" />
+						<div className="flex flex-col gap-1">
+							<DialogTitle className="text-title text-fg-1">
+								{step === 1 ? TITLES[reason] : "Check your email"}
+							</DialogTitle>
+							<DialogDescription className="p-0 text-body text-fg-2">
+								{step === 1 ? (
+									(subtitle ?? "Your name shows next to it.")
+								) : (
+									<>
+										We sent a code to{" "}
+										<span className="font-medium text-fg-1 break-all">
+											{email}
+										</span>
+										.
+									</>
+								)}
+							</DialogDescription>
+						</div>
 					</div>
 
-					<div className="flex flex-col">
+					<div className="flex flex-col gap-6">
 						{step === 1 ? (
 							<StepOne
 								email={email}
-								emailSent={emailSent}
 								setEmail={setEmail}
 								loading={loading}
-								setEmailSent={setEmailSent}
 								setLoading={setLoading}
 								setStep={setStep}
 								setLastResendTime={setLastResendTime}
@@ -88,13 +116,12 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
 								setLastResendTime={setLastResendTime}
 							/>
 						)}
-						<p className="mt-6 text-xs text-center text-gray-9">
-							By entering your email, you acknowledge that you have both read
-							and agree to Cap's{" "}
+						<p className="text-center text-caption text-fg-2">
+							By continuing, you agree to Cap's{" "}
 							<Link
 								href="/terms"
 								target="_blank"
-								className="text-xs font-semibold text-gray-12 hover:text-blue-300"
+								className="text-fg-1 underline underline-offset-2 transition-colors duration-150 hover:text-fg-2 focus-ring rounded-sm"
 							>
 								Terms of Service
 							</Link>{" "}
@@ -102,7 +129,7 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
 							<Link
 								href="/privacy"
 								target="_blank"
-								className="text-xs font-semibold text-gray-12 hover:text-blue-300"
+								className="text-fg-1 underline underline-offset-2 transition-colors duration-150 hover:text-fg-2 focus-ring rounded-sm"
 							>
 								Privacy Policy
 							</Link>
@@ -117,20 +144,16 @@ export const AuthOverlay: React.FC<AuthOverlayProps> = ({
 
 const StepOne = ({
 	email,
-	emailSent,
 	setEmail,
 	loading,
-	setEmailSent,
 	setLoading,
 	setStep,
 	setLastResendTime,
 	emailId,
 }: {
 	email: string;
-	emailSent: boolean;
 	setEmail: (email: string) => void;
 	loading: boolean;
-	setEmailSent: (emailSent: boolean) => void;
 	setLoading: (loading: boolean) => void;
 	setStep: (step: number) => void;
 	setLastResendTime: (time: number | null) => void;
@@ -138,6 +161,10 @@ const StepOne = ({
 }) => {
 	const rawVideoId = useParams().videoId;
 	const videoId = Array.isArray(rawVideoId) ? rawVideoId[0] : rawVideoId;
+	const publicEnv = usePublicEnv();
+	const [error, setError] = useState<string | null>(null);
+	const errorId = useId();
+
 	const handleGoogleSignIn = () => {
 		trackEvent("auth_started", {
 			method: "google",
@@ -151,7 +178,11 @@ const StepOne = ({
 			callbackUrl: `${window.location.origin}/s/${videoId}`,
 		});
 	};
-	const publicEnv = usePublicEnv();
+
+	const sendFailed = () => {
+		setLoading(false);
+		setError("We couldn't send the code. Try again.");
+	};
 
 	return (
 		<form
@@ -160,6 +191,7 @@ const StepOne = ({
 				if (!email) return;
 
 				setLoading(true);
+				setError(null);
 				const normalizedEmail = email.trim().toLowerCase();
 				trackEvent("auth_started", {
 					method: "email",
@@ -172,9 +204,8 @@ const StepOne = ({
 					redirect: false,
 				})
 					.then((res) => {
-						setLoading(false);
 						if (res?.ok && !res?.error) {
-							setEmailSent(true);
+							setLoading(false);
 							setStep(2);
 							setLastResendTime(Date.now());
 							trackEvent("auth_email_sent", {
@@ -184,64 +215,75 @@ const StepOne = ({
 								email_domain: normalizedEmail.split("@").at(1),
 								video_id: videoId,
 							});
-							toast.success("Email sent - check your inbox!");
 						} else {
-							toast.error("Error sending email - try again?");
+							sendFailed();
 						}
 					})
-					.catch(() => {
-						setEmailSent(false);
-						setLoading(false);
-						toast.error("Error sending email - try again?");
-					});
+					.catch(sendFailed);
 			}}
 			className="flex flex-col gap-3"
 		>
-			<div>
+			<div className="flex flex-col gap-1.5">
+				<label
+					htmlFor={emailId}
+					className="block text-ui font-medium text-fg-1"
+				>
+					Email
+				</label>
 				<Input
 					id={emailId}
 					name="email"
 					autoFocus
 					type="email"
-					placeholder={emailSent ? "" : "tim@apple.com"}
+					placeholder="you@company.com"
 					autoComplete="email"
 					required
 					value={email}
-					disabled={emailSent || loading}
+					disabled={loading}
+					aria-invalid={error ? true : undefined}
+					aria-describedby={error ? errorId : undefined}
 					onChange={(e) => {
 						setEmail(e.target.value.toLowerCase());
+						if (error) setError(null);
 					}}
 				/>
+				{error && (
+					<p
+						id={errorId}
+						role="alert"
+						className="text-caption text-app-danger-text"
+					>
+						{error}
+					</p>
+				)}
 			</div>
-			<Button
-				variant="dark"
+			<AppButton
 				type="submit"
-				icon={<FontAwesomeIcon className="mr-1 size-4" icon={faEnvelope} />}
-				disabled={loading || emailSent}
+				variant="primary"
+				size="lg"
+				className="w-full"
+				disabled={loading}
 			>
-				{emailSent
-					? NODE_ENV === "development"
-						? "Email sent to your terminal"
-						: "Email sent to your inbox"
-					: "Continue with Email"}
-			</Button>
+				<Icon icon={Mail} size={16} />
+				{loading ? "Sending code…" : "Continue with email"}
+			</AppButton>
 			{publicEnv.googleAuthAvailable && (
 				<>
-					<div className="flex gap-4 items-center">
-						<span className="flex-1 h-px bg-gray-5" />
-						<p className="text-sm text-center text-gray-10">OR</p>
-						<span className="flex-1 h-px bg-gray-5" />
+					<div className="flex gap-3 items-center" aria-hidden>
+						<span className="flex-1 h-px bg-app-line" />
+						<span className="text-caption text-fg-2">or</span>
+						<span className="flex-1 h-px bg-app-line" />
 					</div>
-					<Button
-						variant="gray"
-						type="button"
-						className="flex gap-2 justify-center items-center my-1 w-full text-sm"
+					<AppButton
+						variant="secondary"
+						size="lg"
+						className="w-full"
 						onClick={handleGoogleSignIn}
 						disabled={loading}
 					>
-						<Image src="/google.svg" alt="Google" width={16} height={16} />
-						Login with Google
-					</Button>
+						<Image src="/google.svg" alt="" width={16} height={16} />
+						Continue with Google
+					</AppButton>
 				</>
 			)}
 		</form>

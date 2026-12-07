@@ -1,12 +1,21 @@
 "use client";
 
-import { Button, Card, Input, LoadingSpinner, Select } from "@cap/ui";
+import {
+	Button,
+	Card,
+	Input,
+	LoadingSpinner,
+	SelectContent,
+	SelectItem,
+	SelectRoot,
+	SelectTrigger,
+	SelectValue,
+} from "@cap/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
 	AlertTriangle,
 	ArrowRight,
-	Building2,
 	CheckCircle2,
 	Folder,
 	FolderTree,
@@ -54,8 +63,8 @@ function operationStatusClass(
 	state: "queued" | "running" | "succeeded" | "failed",
 ) {
 	if (state === "succeeded") return "bg-green-3 text-green-11";
-	if (state === "failed") return "bg-red-3 text-red-11";
-	return "bg-blue-3 text-blue-11";
+	if (state === "failed") return "bg-app-danger-soft text-app-danger-text";
+	return "bg-app-accent-soft text-app-accent-text";
 }
 
 function PreviewSummary({ preview }: { preview: ContentTransferPreview }) {
@@ -67,13 +76,13 @@ function PreviewSummary({ preview }: { preview: ContentTransferPreview }) {
 	];
 
 	return (
-		<div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-gray-4 border-gray-4 sm:grid-cols-4">
+		<div className="grid overflow-hidden grid-cols-2 gap-px rounded-lg border bg-app-line border-app-line sm:grid-cols-4">
 			{stats.map((stat) => (
-				<div key={stat.label} className="p-3 bg-gray-1">
-					<p className="text-xl font-medium tabular-nums text-gray-12">
+				<div key={stat.label} className="p-3 bg-app-surface">
+					<p className="font-medium tabular-nums text-title-sm text-fg-1">
 						{stat.value.toLocaleString()}
 					</p>
-					<p className="mt-1 text-xs text-gray-10">{stat.label}</p>
+					<p className="mt-1 text-caption text-fg-2">{stat.label}</p>
 				</div>
 			))}
 		</div>
@@ -87,6 +96,7 @@ export function ContentManagement({
 }) {
 	const queryClient = useQueryClient();
 	const confirmationId = useId();
+	const sourceHeadingId = useId();
 	const [sourceKey, setSourceKey] = useState("organization");
 	const [sourceFolderId, setSourceFolderId] = useState<string | null>(null);
 	const [targetUserId, setTargetUserId] = useState<string | null>(null);
@@ -95,15 +105,10 @@ export function ContentManagement({
 	const [confirmation, setConfirmation] = useState("");
 	const source = useMemo(() => sourceFromKey(sourceKey), [sourceKey]);
 	const sourceOptions = [
-		{
-			value: "organization",
-			label: "All organization",
-			icon: <Building2 />,
-		},
+		{ value: "organization", label: "All organization" },
 		...initialSetup.spaces.map((space) => ({
 			value: `space:${space.id}`,
 			label: space.name,
-			icon: <FolderTree />,
 		})),
 	];
 
@@ -219,16 +224,22 @@ export function ContentManagement({
 	return (
 		<div className="flex flex-col gap-10">
 			<SettingsSection title="Content management">
+				<p className="-mt-1 mb-3 text-ui text-fg-2">
+					Move a folder of caps into a member's library.
+				</p>
 				<Card>
 					<div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_40px_minmax(0,1fr)]">
 						<div className="min-w-0">
 							<div className="flex gap-2 items-center mb-3">
-								<FolderTree className="size-4 text-gray-10" />
-								<h2 className="text-sm font-medium text-gray-12">
+								<FolderTree aria-hidden className="size-4 text-fg-3" />
+								<h3
+									id={sourceHeadingId}
+									className="font-medium text-ui text-fg-1"
+								>
 									Source folder
-								</h2>
+								</h3>
 							</div>
-							<Select
+							<SelectRoot
 								value={sourceKey}
 								onValueChange={(value) => {
 									setSourceKey(value);
@@ -236,42 +247,55 @@ export function ContentManagement({
 									setFolderSearch("");
 									setConfirmation("");
 								}}
-								options={sourceOptions}
-								placeholder="Choose a source"
-								variant="light"
-								className="w-full"
-							/>
+							>
+								<SelectTrigger aria-labelledby={sourceHeadingId}>
+									<SelectValue placeholder="Choose a source" />
+								</SelectTrigger>
+								<SelectContent>
+									{sourceOptions.map((option) => (
+										<SelectItem key={option.value} value={option.value}>
+											<span className="block min-w-0 truncate">
+												{option.label}
+											</span>
+										</SelectItem>
+									))}
+								</SelectContent>
+							</SelectRoot>
 							<div className="relative mt-3">
-								<Search className="absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-gray-9" />
+								<Search
+									aria-hidden
+									className="absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-fg-3"
+								/>
 								<Input
 									value={folderSearch}
 									onChange={(event) => setFolderSearch(event.target.value)}
 									placeholder="Search folders"
+									aria-label="Search folders"
 									className="pl-9"
 								/>
 							</div>
-							<div className="overflow-y-auto mt-2 h-72 rounded-lg border bg-gray-2 border-gray-4 custom-scroll">
+							<div className="overflow-y-auto mt-2 h-72 rounded-lg border bg-app-surface border-app-line custom-scroll">
 								{foldersQuery.isLoading ? (
 									<div className="flex justify-center items-center h-full">
 										<LoadingSpinner size={24} />
 									</div>
 								) : foldersQuery.isError ? (
 									<div className="flex flex-col gap-3 justify-center items-center h-full">
-										<p className="text-sm text-gray-10">
-											Unable to load folders
-										</p>
+										<p className="text-ui text-fg-2">Couldn't load folders</p>
 										<Button
 											variant="gray"
 											size="sm"
 											onClick={() => foldersQuery.refetch()}
 										>
-											<RefreshCw className="size-4" />
+											<RefreshCw aria-hidden className="size-4" />
 											Retry
 										</Button>
 									</div>
 								) : filteredFolders.length === 0 ? (
-									<div className="flex justify-center items-center px-5 h-full text-sm text-gray-10">
-										No folders found
+									<div className="flex justify-center items-center px-5 h-full text-center text-ui text-fg-2">
+										{normalizedFolderSearch
+											? "No folders match your search"
+											: "No shared folders yet"}
 									</div>
 								) : (
 									<div className="py-1">
@@ -279,23 +303,29 @@ export function ContentManagement({
 											<button
 												type="button"
 												key={folder.id}
+												aria-pressed={sourceFolderId === folder.id}
+												title={folder.path}
 												onClick={() => {
 													setSourceFolderId(folder.id);
 													setConfirmation("");
 												}}
 												className={clsx(
-													"flex gap-3 items-center px-3 w-full h-11 text-left transition-colors",
+													"flex gap-3 items-center px-3 w-full h-11 text-left transition-colors duration-150 focus-ring",
 													sourceFolderId === folder.id
-														? "bg-blue-3"
-														: "hover:bg-gray-3",
+														? "bg-app-accent-soft text-fg-1 shadow-[inset_2px_0_0_var(--app-accent)]"
+														: "hover:bg-app-hover",
 												)}
 											>
-												<Folder className="shrink-0 size-4 text-gray-10" />
-												<span className="flex-1 min-w-0 text-sm truncate text-gray-12">
+												<Folder
+													aria-hidden
+													className="size-4 shrink-0 text-fg-3"
+												/>
+												<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
 													{folder.path}
 												</span>
-												<span className="shrink-0 text-xs tabular-nums text-gray-9">
+												<span className="tabular-nums shrink-0 text-caption text-fg-2">
 													{folder.videoCount.toLocaleString()}
+													<span className="sr-only"> caps</span>
 												</span>
 											</button>
 										))}
@@ -305,33 +335,37 @@ export function ContentManagement({
 						</div>
 
 						<div className="hidden justify-center items-center lg:flex">
-							<ArrowRight className="size-5 text-gray-8" />
+							<ArrowRight aria-hidden className="size-5 text-fg-3" />
 						</div>
 
 						<div className="min-w-0">
 							<div className="flex gap-2 items-center mb-3">
-								<UserRound className="size-4 text-gray-10" />
-								<h2 className="text-sm font-medium text-gray-12">
+								<UserRound aria-hidden className="size-4 text-fg-3" />
+								<h3 className="font-medium text-ui text-fg-1">
 									Destination member
-								</h2>
+								</h3>
 							</div>
-							<div className="flex items-center px-3 h-11 rounded-lg border bg-gray-2 border-gray-4">
-								<UserRound className="mr-2 size-4 text-gray-9" />
-								<span className="text-sm text-gray-11">Personal library</span>
-							</div>
+							{/* Same height as the source picker so both lists line up. */}
+							<p className="flex items-center h-8 text-ui text-fg-2 [@media(pointer:coarse)]:h-10">
+								Into their personal library
+							</p>
 							<div className="relative mt-3">
-								<Search className="absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-gray-9" />
+								<Search
+									aria-hidden
+									className="absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-fg-3"
+								/>
 								<Input
 									value={memberSearch}
 									onChange={(event) => setMemberSearch(event.target.value)}
 									placeholder="Search members"
+									aria-label="Search members"
 									className="pl-9"
 								/>
 							</div>
-							<div className="overflow-y-auto mt-2 h-72 rounded-lg border bg-gray-2 border-gray-4 custom-scroll">
+							<div className="overflow-y-auto mt-2 h-72 rounded-lg border bg-app-surface border-app-line custom-scroll">
 								{filteredMembers.length === 0 ? (
-									<div className="flex justify-center items-center px-5 h-full text-sm text-gray-10">
-										No members found
+									<div className="flex justify-center items-center px-5 h-full text-center text-ui text-fg-2">
+										No members match your search
 									</div>
 								) : (
 									<div className="py-1">
@@ -339,25 +373,29 @@ export function ContentManagement({
 											<button
 												type="button"
 												key={member.id}
+												aria-pressed={targetUserId === member.id}
 												onClick={() => {
 													setTargetUserId(member.id);
 													setConfirmation("");
 												}}
 												className={clsx(
-													"flex gap-3 items-center px-3 w-full h-12 text-left transition-colors",
+													"flex gap-3 items-center px-3 w-full h-12 text-left transition-colors duration-150 focus-ring",
 													targetUserId === member.id
-														? "bg-blue-3"
-														: "hover:bg-gray-3",
+														? "bg-app-accent-soft text-fg-1 shadow-[inset_2px_0_0_var(--app-accent)]"
+														: "hover:bg-app-hover",
 												)}
 											>
-												<div className="flex shrink-0 justify-center items-center size-7 text-xs font-medium rounded-full bg-gray-4 text-gray-11">
+												<div
+													aria-hidden
+													className="flex justify-center items-center font-medium rounded-full size-7 shrink-0 text-caption bg-app-sunken text-fg-2"
+												>
 													{member.name.slice(0, 1).toUpperCase()}
 												</div>
 												<span className="min-w-0">
-													<span className="block text-sm truncate text-gray-12">
+													<span className="block truncate text-ui text-fg-1">
 														{member.name}
 													</span>
-													<span className="block text-xs truncate text-gray-9">
+													<span className="block truncate text-caption text-fg-2">
 														{member.email}
 													</span>
 												</span>
@@ -370,15 +408,18 @@ export function ContentManagement({
 					</div>
 
 					{sourceFolderId && targetUserId && (
-						<div className="pt-5 mt-5 border-t border-gray-4">
+						<div className="pt-5 mt-5 border-t border-app-line">
 							{previewQuery.isLoading || previewQuery.isFetching ? (
-								<div className="flex gap-3 justify-center items-center h-32 text-sm text-gray-10">
-									<LoadingSpinner size={22} />
+								<output className="flex gap-3 justify-center items-center h-32 text-ui text-fg-2">
+									<LoadingSpinner size={22} themeColors />
 									Reviewing transfer
-								</div>
+								</output>
 							) : previewQuery.isError ? (
-								<div className="flex gap-3 justify-between items-center p-4 rounded-lg border bg-red-2 border-red-4">
-									<p className="text-sm text-red-11">
+								<div
+									role="alert"
+									className="flex flex-wrap gap-3 justify-between items-center p-4 rounded-lg border bg-app-danger-soft border-app-danger-line"
+								>
+									<p className="min-w-0 text-ui text-app-danger-text">
 										{previewQuery.error instanceof Error
 											? previewQuery.error.message
 											: "Unable to review transfer"}
@@ -388,19 +429,22 @@ export function ContentManagement({
 										size="sm"
 										onClick={() => previewQuery.refetch()}
 									>
-										<RefreshCw className="size-4" />
+										<RefreshCw aria-hidden className="size-4" />
 										Retry
 									</Button>
 								</div>
 							) : preview ? (
 								<div className="flex flex-col gap-4">
 									<div className="flex gap-3 items-start">
-										<ShieldCheck className="mt-0.5 shrink-0 size-5 text-blue-10" />
+										<ShieldCheck
+											aria-hidden
+											className="mt-0.5 size-5 shrink-0 text-app-accent"
+										/>
 										<div className="min-w-0">
-											<p className="text-sm font-medium text-gray-12">
+											<p className="font-medium break-words text-ui text-fg-1">
 												{preview.sourceFolderPath} to {preview.target.email}
 											</p>
-											<p className="mt-1 text-xs leading-5 text-gray-10">
+											<p className="mt-1 text-caption text-fg-2">
 												Ownership and media paths will change. Existing links,
 												metadata, comments, and analytics remain attached to
 												each Cap.
@@ -410,9 +454,12 @@ export function ContentManagement({
 									<PreviewSummary preview={preview} />
 
 									{preview.publicFolderCount > 0 && (
-										<div className="flex gap-3 items-start p-3 rounded-lg border bg-amber-2 border-amber-4">
-											<AlertTriangle className="mt-0.5 shrink-0 size-4 text-amber-10" />
-											<p className="text-xs leading-5 text-amber-11">
+										<div className="flex gap-3 items-start p-3 rounded-lg border bg-amber-2 border-amber-6">
+											<AlertTriangle
+												aria-hidden
+												className="mt-0.5 size-4 shrink-0 text-amber-11"
+											/>
+											<p className="text-caption text-amber-12">
 												{preview.publicFolderCount} public folder
 												{preview.publicFolderCount === 1 ? "" : "s"} will become
 												private in the destination library.
@@ -421,11 +468,14 @@ export function ContentManagement({
 									)}
 
 									{preview.blockedReasons.length > 0 && (
-										<div className="p-3 rounded-lg border bg-red-2 border-red-4">
+										<div className="p-3 rounded-lg border bg-app-danger-soft border-app-danger-line">
 											{preview.blockedReasons.map((reason) => (
 												<div key={reason} className="flex gap-2 items-start">
-													<AlertTriangle className="mt-0.5 shrink-0 size-4 text-red-10" />
-													<p className="text-xs leading-5 text-red-11">
+													<AlertTriangle
+														aria-hidden
+														className="mt-0.5 size-4 shrink-0 text-app-danger-text"
+													/>
+													<p className="text-caption text-app-danger-text">
 														{reason}
 													</p>
 												</div>
@@ -433,7 +483,7 @@ export function ContentManagement({
 											{preview.blockedVideos.slice(0, 5).map((video) => (
 												<p
 													key={video.videoId}
-													className="mt-1 ml-6 text-xs text-red-10"
+													className="mt-1 ml-6 break-words text-caption text-app-danger-text"
 												>
 													{video.name}: {video.reason}
 												</p>
@@ -445,7 +495,7 @@ export function ContentManagement({
 										<div className="flex-1 min-w-0">
 											<label
 												htmlFor={confirmationId}
-												className="block mb-2 text-xs font-medium text-gray-11"
+												className="block mb-2 font-medium break-words text-caption text-fg-2"
 											>
 												Type {preview.target.email} to confirm
 											</label>
@@ -460,13 +510,17 @@ export function ContentManagement({
 											/>
 										</div>
 										<Button
-											variant="dark"
+											variant="primary"
 											disabled={!canStart}
 											spinner={transferMutation.isPending}
+											spinnerColor="currentColor"
+											spinnerBorderColor="rgba(128,128,128,0.25)"
 											onClick={() => transferMutation.mutate()}
 											className="shrink-0 sm:min-w-44"
 										>
-											<ArrowRight className="size-4" />
+											{!transferMutation.isPending && (
+												<ArrowRight aria-hidden className="size-4" />
+											)}
 											{activeOperation
 												? "Transfer in progress"
 												: "Start transfer"}
@@ -502,7 +556,7 @@ export function ContentManagement({
 				<Card className="overflow-hidden p-0">
 					<div>
 						{operationsQuery.data.length === 0 ? (
-							<div className="flex justify-center items-center h-28 text-sm text-gray-10">
+							<div className="flex justify-center items-center h-28 text-ui text-fg-2">
 								No transfers yet
 							</div>
 						) : (
@@ -522,33 +576,39 @@ export function ContentManagement({
 									<div
 										key={operation.id}
 										className={clsx(
-											"p-4 bg-gray-1",
-											index > 0 && "border-t border-gray-4",
+											"p-4 bg-app-surface",
+											index > 0 && "border-t border-app-line",
 										)}
 									>
 										<div className="flex flex-wrap gap-3 justify-between items-center">
 											<div className="flex gap-3 items-center min-w-0">
 												{operation.state === "succeeded" ? (
-													<CheckCircle2 className="shrink-0 size-4 text-green-10" />
+													<CheckCircle2
+														aria-hidden
+														className="size-4 shrink-0 text-green-11"
+													/>
 												) : operation.state === "failed" ? (
-													<AlertTriangle className="shrink-0 size-4 text-red-10" />
+													<AlertTriangle
+														aria-hidden
+														className="size-4 shrink-0 text-app-danger-text"
+													/>
 												) : (
-													<LoadingSpinner size={16} />
+													<LoadingSpinner size={16} thickness={2} themeColors />
 												)}
 												<div className="min-w-0">
-													<p className="text-sm font-medium text-gray-12">
+													<p className="font-medium text-ui text-fg-1">
 														{progress
 															? `${progress.processedVideos.toLocaleString()} of ${progress.totalVideos.toLocaleString()} Caps`
 															: "Content transfer"}
 													</p>
-													<p className="mt-0.5 text-xs text-gray-9">
+													<p className="mt-0.5 text-caption text-fg-2">
 														{new Date(operation.createdAt).toLocaleString()}
 													</p>
 												</div>
 											</div>
 											<span
 												className={clsx(
-													"px-2 py-1 text-xs font-medium rounded-md",
+													"px-2 py-0.5 font-medium rounded-full text-caption",
 													operationStatusClass(operation.state),
 												)}
 											>
@@ -558,20 +618,27 @@ export function ContentManagement({
 
 										{progress && (
 											<>
-												<div className="overflow-hidden mt-3 h-1.5 rounded-full bg-gray-4">
+												<div
+													role="progressbar"
+													aria-label="Transfer progress"
+													aria-valuemin={0}
+													aria-valuemax={100}
+													aria-valuenow={Math.min(100, percent)}
+													className="overflow-hidden mt-3 h-1.5 rounded-full bg-app-sunken"
+												>
 													<div
 														className={clsx(
-															"h-full transition-[width] duration-300",
+															"h-full transition-[width] duration-300 ease-snap motion-reduce:transition-none",
 															operation.state === "failed"
-																? "bg-red-9"
+																? "bg-app-danger"
 																: operation.state === "succeeded"
 																	? "bg-green-9"
-																	: "bg-blue-9",
+																	: "bg-app-accent",
 														)}
 														style={{ width: `${Math.min(100, percent)}%` }}
 													/>
 												</div>
-												<div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs text-gray-9">
+												<div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-caption text-fg-2">
 													<span>
 														{progress.copiedObjects.toLocaleString()} objects
 														copied
@@ -581,7 +648,7 @@ export function ContentManagement({
 														ownership changes
 													</span>
 													{progress.cleanupWarnings.length > 0 && (
-														<span className="text-amber-10">
+														<span className="text-amber-11">
 															{progress.cleanupWarnings.length} cleanup warning
 															{progress.cleanupWarnings.length === 1 ? "" : "s"}
 														</span>
@@ -591,7 +658,7 @@ export function ContentManagement({
 										)}
 
 										{operation.errorMessage && (
-											<p className="mt-2 text-xs leading-5 text-red-10">
+											<p className="mt-2 text-caption text-app-danger-text">
 												{operation.errorMessage}
 											</p>
 										)}

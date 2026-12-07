@@ -1,7 +1,17 @@
 "use client";
 
-import { Button, Input, Label, Select } from "@cap/ui";
+import {
+	Button,
+	Input,
+	Label,
+	SelectContent,
+	SelectItem,
+	SelectRoot,
+	SelectTrigger,
+	SelectValue,
+} from "@cap/ui";
 import type { Organisation } from "@cap/web-domain";
+import clsx from "clsx";
 import {
 	ChevronRightIcon,
 	DatabaseIcon,
@@ -26,6 +36,8 @@ import {
 	testOrganizationS3Config,
 } from "@/actions/organization/storage";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
+import { StatusChip } from "../_components/settings-ui";
 
 const defaultS3Config = {
 	provider: "aws",
@@ -36,12 +48,14 @@ const defaultS3Config = {
 	region: "us-east-1",
 };
 
+const s3LabelClass = "text-caption font-medium text-fg-2";
+
 const s3ProviderOptions = [
 	{ value: "aws", label: "AWS S3" },
 	{ value: "cloudflare", label: "Cloudflare R2" },
 	{ value: "supabase", label: "Supabase" },
 	{ value: "minio", label: "MinIO" },
-	{ value: "other", label: "Other S3-Compatible" },
+	{ value: "other", label: "Other S3-compatible" },
 ];
 
 const proRequiredMessage =
@@ -57,29 +71,8 @@ function StatusBadge({
 	configured: boolean;
 	active: boolean;
 }) {
-	if (active) {
-		return (
-			<span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-green-500/10 text-green-600">
-				<span className="size-1.5 rounded-full bg-green-500" />
-				Active
-			</span>
-		);
-	}
-
-	if (configured) {
-		return (
-			<span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-blue-500/10 text-blue-600">
-				<span className="size-1.5 rounded-full bg-blue-500" />
-				Connected
-			</span>
-		);
-	}
-
-	return (
-		<span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md bg-gray-3 text-gray-9">
-			Not configured
-		</span>
-	);
+	if (active) return <StatusChip tone="positive">Active</StatusChip>;
+	return <StatusChip>{configured ? "Connected" : "Not configured"}</StatusChip>;
 }
 
 export function OrganizationStorageIntegrations({
@@ -115,6 +108,10 @@ export function OrganizationStorageIntegrations({
 	const endpointId = useId();
 	const accessKeyId = useId();
 	const secretKeyId = useId();
+	const providerId = useId();
+	const providerLabelId = useId();
+	const s3PanelId = useId();
+	const drivePanelId = useId();
 
 	useEffect(() => {
 		setSettings(initialSettings);
@@ -290,27 +287,49 @@ export function OrganizationStorageIntegrations({
 		: selectedDriveName;
 	const filePathPreview = `${selectedFolderName ?? selectedDriveName} / user-id / video-id`;
 
+	const s3Expanded = expandedIntegration === "s3";
+	const driveExpanded = expandedIntegration === "googleDrive";
+	const headerClass = (expanded: boolean) =>
+		clsx(
+			"flex gap-3 items-center px-4 py-3 w-full text-left rounded-[11px] transition-colors duration-150 ease-snap cursor-pointer hover:bg-app-hover focus-ring",
+			expanded && "rounded-b-none",
+		);
+	const chevronClass = (expanded: boolean) =>
+		clsx(
+			"size-3.5 shrink-0 text-fg-3 transition-transform duration-150 ease-snap motion-reduce:transition-none",
+			expanded && "rotate-90",
+		);
+	const providerToggleClass = (active: boolean) =>
+		clsx(
+			"px-3 h-8 font-medium rounded-md transition-colors duration-150 ease-snap cursor-pointer text-ui focus-ring disabled:cursor-not-allowed disabled:opacity-50",
+			active
+				? "bg-app-surface text-fg-1 shadow-app-xs"
+				: "text-fg-2 hover:text-fg-1",
+		);
+
 	return (
 		<div className="flex flex-col gap-4">
-			<div className="flex items-center gap-2 px-1">
-				<InfoIcon className="size-3.5 text-gray-9 shrink-0" />
-				<p className="text-[12px] text-gray-9">
+			<div className="flex gap-2 items-start px-1">
+				<InfoIcon aria-hidden className="mt-0.5 size-3.5 text-fg-3 shrink-0" />
+				<p className="text-ui text-fg-2 text-pretty">
 					Storage applies to all members of {settings.organization.name}. Admins
 					and owners can manage integrations.
 				</p>
 			</div>
 
 			{bothConfigured && (
-				<div className="flex items-center justify-between px-3 py-2.5 rounded-lg border border-gray-3 bg-gray-2">
-					<p className="text-[12px] text-gray-11">Active provider</p>
-					<div className="flex items-center rounded-md bg-gray-3 p-0.5 gap-0.5">
+				<div className="flex flex-wrap gap-3 justify-between items-center py-2 pr-2 pl-4 rounded-xl border border-app-line bg-app-surface shadow-app-xs">
+					<p id={providerLabelId} className="text-ui text-fg-2">
+						Active provider
+					</p>
+					<fieldset
+						aria-labelledby={providerLabelId}
+						className="min-w-0 flex gap-0.5 items-center p-0.5 rounded-lg bg-app-sunken"
+					>
 						<button
 							type="button"
-							className={`px-2.5 py-1 text-[11px] font-medium rounded transition-all cursor-pointer ${
-								settings.activeProvider === "s3"
-									? "bg-gray-12 text-gray-1 shadow-sm"
-									: "text-gray-10 hover:text-gray-12"
-							}`}
+							aria-pressed={settings.activeProvider === "s3"}
+							className={providerToggleClass(settings.activeProvider === "s3")}
 							onClick={() => setActiveProvider("s3")}
 							disabled={isPending}
 						>
@@ -318,58 +337,57 @@ export function OrganizationStorageIntegrations({
 						</button>
 						<button
 							type="button"
-							className={`px-2.5 py-1 text-[11px] font-medium rounded transition-all cursor-pointer ${
-								settings.activeProvider === "googleDrive"
-									? "bg-gray-12 text-gray-1 shadow-sm"
-									: "text-gray-10 hover:text-gray-12"
-							}`}
+							aria-pressed={settings.activeProvider === "googleDrive"}
+							className={providerToggleClass(
+								settings.activeProvider === "googleDrive",
+							)}
 							onClick={() => setActiveProvider("googleDrive")}
 							disabled={!hasDriveLocation || isPending}
 						>
 							Google Drive
 						</button>
-					</div>
+					</fieldset>
 				</div>
 			)}
 
-			<div className="rounded-xl border border-gray-3 overflow-hidden">
+			<div className="rounded-xl border border-app-line bg-app-surface shadow-app-xs">
 				<button
 					type="button"
+					aria-expanded={s3Expanded}
+					aria-controls={s3PanelId}
 					onClick={() => toggleExpand("s3")}
-					className="w-full flex items-center gap-3 px-3.5 py-3 text-left hover:bg-gray-2 transition-colors cursor-pointer"
+					className={headerClass(s3Expanded)}
 				>
-					<DatabaseIcon className="size-4 shrink-0 text-gray-10" />
-					<span className="flex-1 text-[13px] font-medium text-gray-12">
-						S3-Compatible Storage
+					<DatabaseIcon aria-hidden className="size-4 shrink-0 text-fg-2" />
+					<span className="flex-1 min-w-0 font-medium truncate text-ui text-fg-1">
+						S3-compatible storage
 					</span>
 					<StatusBadge
 						configured={!!settings.s3?.configured}
 						active={bothConfigured && settings.activeProvider === "s3"}
 					/>
-					<ChevronRightIcon
-						className={`size-3.5 text-gray-8 transition-transform duration-150 shrink-0 ${
-							expandedIntegration === "s3" ? "rotate-90" : ""
-						}`}
-					/>
+					<ChevronRightIcon aria-hidden className={chevronClass(s3Expanded)} />
 				</button>
 
-				{expandedIntegration === "s3" && (
-					<div className="border-t border-gray-3 px-3.5 py-4">
-						<p className="text-[12px] text-gray-10 mb-4">
+				{s3Expanded && (
+					<div id={s3PanelId} className="px-4 py-4 border-t border-app-line">
+						<p className="mb-4 text-ui text-fg-2">
 							Connect your own bucket for full control.{" "}
 							<a
 								href="https://cap.so/docs/s3-config"
 								target="_blank"
 								rel="noopener noreferrer"
-								className="underline text-gray-12 hover:text-gray-11"
+								className="rounded-sm underline underline-offset-2 transition-colors duration-150 ease-snap text-fg-1 hover:text-fg-2 focus-ring"
 							>
 								Setup guide
 							</a>
 						</p>
 						<div className="grid gap-3 md:grid-cols-2">
 							<div className="flex flex-col gap-1">
-								<Label className="text-[11px]">Provider</Label>
-								<Select
+								<Label htmlFor={providerId} className={s3LabelClass}>
+									Provider
+								</Label>
+								<SelectRoot
 									value={s3Config.provider}
 									onValueChange={(value) =>
 										setS3Config((current) => ({
@@ -377,20 +395,29 @@ export function OrganizationStorageIntegrations({
 											provider: value,
 										}))
 									}
-									placeholder="Select provider"
-									options={s3ProviderOptions}
-								/>
+								>
+									<SelectTrigger id={providerId}>
+										<SelectValue placeholder="Select provider" />
+									</SelectTrigger>
+									<SelectContent>
+										{s3ProviderOptions.map((option) => (
+											<SelectItem key={option.value} value={option.value}>
+												{option.label}
+											</SelectItem>
+										))}
+									</SelectContent>
+								</SelectRoot>
 							</div>
 							<div className="flex flex-col gap-1">
-								<Label htmlFor={accessKeyId} className="text-[11px]">
-									Access Key ID
+								<Label htmlFor={accessKeyId} className={s3LabelClass}>
+									Access key ID
 								</Label>
 								<Input
 									id={accessKeyId}
 									type="password"
 									value={s3Config.accessKeyId}
 									placeholder={
-										settings.s3?.configured ? "Stored securely" : "PL31OADSQNK"
+										settings.s3?.configured ? "Stored securely" : "AKIA…"
 									}
 									autoComplete="off"
 									onChange={(event) =>
@@ -402,15 +429,15 @@ export function OrganizationStorageIntegrations({
 								/>
 							</div>
 							<div className="flex flex-col gap-1">
-								<Label htmlFor={secretKeyId} className="text-[11px]">
-									Secret Access Key
+								<Label htmlFor={secretKeyId} className={s3LabelClass}>
+									Secret access key
 								</Label>
 								<Input
 									id={secretKeyId}
 									type="password"
 									value={s3Config.secretAccessKey}
 									placeholder={
-										settings.s3?.configured ? "Stored securely" : "PL31OADSQNK"
+										settings.s3?.configured ? "Stored securely" : "••••••••"
 									}
 									autoComplete="off"
 									onChange={(event) =>
@@ -422,7 +449,7 @@ export function OrganizationStorageIntegrations({
 								/>
 							</div>
 							<div className="flex flex-col gap-1">
-								<Label htmlFor={endpointId} className="text-[11px]">
+								<Label htmlFor={endpointId} className={s3LabelClass}>
 									Endpoint
 								</Label>
 								<Input
@@ -438,8 +465,8 @@ export function OrganizationStorageIntegrations({
 								/>
 							</div>
 							<div className="flex flex-col gap-1">
-								<Label htmlFor={bucketId} className="text-[11px]">
-									Bucket Name
+								<Label htmlFor={bucketId} className={s3LabelClass}>
+									Bucket
 								</Label>
 								<Input
 									id={bucketId}
@@ -454,7 +481,7 @@ export function OrganizationStorageIntegrations({
 								/>
 							</div>
 							<div className="flex flex-col gap-1">
-								<Label htmlFor={regionId} className="text-[11px]">
+								<Label htmlFor={regionId} className={s3LabelClass}>
 									Region
 								</Label>
 								<Input
@@ -470,29 +497,22 @@ export function OrganizationStorageIntegrations({
 								/>
 							</div>
 						</div>
-						<div className="flex items-center gap-2 mt-4 pt-3 border-t border-gray-3">
-							<Button
-								type="button"
-								size="xs"
-								onClick={saveS3}
-								disabled={isPending}
-							>
+						<div className="flex flex-wrap gap-2 items-center pt-4 mt-4 border-t border-app-line">
+							<Button type="button" onClick={saveS3} disabled={isPending}>
 								Save
 							</Button>
 							<Button
 								type="button"
-								size="xs"
-								variant="gray"
+								variant="secondary"
 								onClick={testS3}
 								disabled={isPending}
 							>
 								Test
 							</Button>
 							{settings.s3?.configured && (
-								<Button
-									type="button"
-									size="xs"
-									variant="destructive"
+								<AppButton
+									variant="secondary"
+									className="text-app-danger-text border-app-danger-line hover:bg-app-danger-soft [@media(pointer:coarse)]:h-10"
 									onClick={() =>
 										runMutation(
 											() => removeOrganizationS3Config(organizationId),
@@ -502,18 +522,20 @@ export function OrganizationStorageIntegrations({
 									disabled={isPending}
 								>
 									Remove
-								</Button>
+								</AppButton>
 							)}
 						</div>
 					</div>
 				)}
 			</div>
 
-			<div className="rounded-xl border border-gray-3 overflow-hidden">
+			<div className="rounded-xl border border-app-line bg-app-surface shadow-app-xs">
 				<button
 					type="button"
+					aria-expanded={driveExpanded}
+					aria-controls={drivePanelId}
 					onClick={() => toggleExpand("googleDrive")}
-					className="w-full flex items-center gap-3 px-3.5 py-3 text-left hover:bg-gray-2 transition-colors cursor-pointer"
+					className={headerClass(driveExpanded)}
 				>
 					<svg
 						aria-hidden="true"
@@ -546,7 +568,7 @@ export function OrganizationStorageIntegrations({
 							fill="#ffba00"
 						/>
 					</svg>
-					<span className="flex-1 text-[13px] font-medium text-gray-12">
+					<span className="flex-1 min-w-0 font-medium truncate text-ui text-fg-1">
 						Google Drive
 					</span>
 					<StatusBadge
@@ -554,37 +576,33 @@ export function OrganizationStorageIntegrations({
 						active={bothConfigured && settings.activeProvider === "googleDrive"}
 					/>
 					<ChevronRightIcon
-						className={`size-3.5 text-gray-8 transition-transform duration-150 shrink-0 ${
-							expandedIntegration === "googleDrive" ? "rotate-90" : ""
-						}`}
+						aria-hidden
+						className={chevronClass(driveExpanded)}
 					/>
 				</button>
 
-				{expandedIntegration === "googleDrive" && (
-					<div className="border-t border-gray-3 px-3.5 py-4">
+				{driveExpanded && (
+					<div id={drivePanelId} className="px-4 py-4 border-t border-app-line">
 						{settings.googleDrive?.connected ? (
 							<div className="flex flex-col gap-3">
 								{settings.googleDrive.email && (
-									<p className="text-[12px] text-gray-10">
+									<p className="text-ui text-fg-2">
 										Connected as{" "}
-										<span className="text-gray-12 font-medium">
+										<span className="font-medium text-fg-1">
 											{settings.googleDrive.email}
 										</span>
 									</p>
 								)}
 
-								<div className="flex flex-col gap-3 rounded-lg border border-gray-3 bg-gray-2 p-3">
-									<div className="flex items-center justify-between">
-										<p className="text-[12px] font-medium text-gray-12">
+								<div className="flex flex-col gap-3 p-3 rounded-lg border border-app-line bg-app-sunken">
+									<div className="flex gap-3 justify-between items-center">
+										<p className="font-medium text-ui text-fg-1">
 											Storage destination
 										</p>
 										{driveIsActive ? (
-											<span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-green-500/10 text-green-600">
-												<span className="size-1.5 rounded-full bg-green-500" />
-												Enabled
-											</span>
+											<StatusChip tone="positive">Enabled</StatusChip>
 										) : (
-											<span className="text-[11px] text-gray-9">
+											<span className="text-micro text-fg-3">
 												{hasDriveLocation
 													? bothConfigured
 														? "Not enabled"
@@ -594,20 +612,22 @@ export function OrganizationStorageIntegrations({
 										)}
 									</div>
 
-									<div className="flex items-center gap-3 rounded-md bg-gray-3 px-3 py-2.5">
-										<div className="flex items-center justify-center size-8 rounded-md bg-gray-1 shrink-0">
-											<FolderOpenIcon className="size-4 text-gray-10" />
+									<div className="flex gap-3 items-center px-3 py-2.5 rounded-md border border-app-line bg-app-surface">
+										<div className="flex justify-center items-center rounded-md size-8 bg-app-sunken shrink-0">
+											<FolderOpenIcon
+												aria-hidden
+												className="size-4 text-fg-2"
+											/>
 										</div>
-										<div className="min-w-0 flex-1">
-											<p className="text-[10px] text-gray-9">Folder</p>
-											<p className="truncate text-[12px] font-medium text-gray-12">
+										<div className="flex-1 min-w-0">
+											<p className="text-micro text-fg-3">Folder</p>
+											<p className="font-medium truncate text-ui text-fg-1">
 												{folderBreadcrumb}
 											</p>
 										</div>
 										<Button
 											type="button"
-											size="xs"
-											variant="gray"
+											variant="secondary"
 											onClick={openFolderBrowser}
 											disabled={isPending || folderBrowserLoading}
 										>
@@ -616,10 +636,15 @@ export function OrganizationStorageIntegrations({
 									</div>
 
 									{hasDriveLocation && (
-										<div className="flex items-center gap-2 rounded-md bg-gray-3 px-3 py-2 text-[11px] text-gray-10">
-											<VideoIcon className="size-3.5 shrink-0 text-gray-9" />
-											<span className="text-gray-9">Recordings saved as</span>
-											<span className="min-w-0 truncate text-gray-12 font-medium">
+										<div className="flex gap-2 items-center px-3 py-2 rounded-md border border-app-line bg-app-surface text-caption text-fg-2">
+											<VideoIcon
+												aria-hidden
+												className="size-3.5 shrink-0 text-fg-3"
+											/>
+											<span className="shrink-0 text-fg-3">
+												Recordings saved as
+											</span>
+											<span className="min-w-0 font-medium truncate text-fg-1">
 												{filePathPreview}
 											</span>
 										</div>
@@ -629,7 +654,6 @@ export function OrganizationStorageIntegrations({
 										<div className="flex justify-end pt-0.5">
 											<Button
 												type="button"
-												size="xs"
 												onClick={() => setActiveProvider("googleDrive")}
 												disabled={!hasDriveLocation || isPending}
 											>
@@ -640,21 +664,20 @@ export function OrganizationStorageIntegrations({
 								</div>
 
 								{folderBrowserOpen && (
-									<div className="flex flex-col gap-2 rounded-lg border border-gray-3 p-3">
-										<div className="flex items-center justify-between gap-2">
+									<div className="flex flex-col gap-2 p-3 rounded-lg border border-app-line">
+										<div className="flex flex-wrap gap-2 justify-between items-center">
 											<div className="min-w-0">
-												<p className="text-[10px] text-gray-9">
+												<p className="text-micro text-fg-3">
 													Browsing Google Drive
 												</p>
-												<p className="truncate text-[12px] font-medium text-gray-12">
+												<p className="font-medium truncate text-ui text-fg-1">
 													{folderBrowserParent.name}
 												</p>
 											</div>
 											<div className="flex gap-1.5">
 												<Button
 													type="button"
-													size="xs"
-													variant="gray"
+													variant="secondary"
 													onClick={openParentFolder}
 													disabled={
 														folderBrowserHistory.length === 0 ||
@@ -665,7 +688,6 @@ export function OrganizationStorageIntegrations({
 												</Button>
 												<Button
 													type="button"
-													size="xs"
 													onClick={selectCurrentDriveFolder}
 													disabled={folderBrowserLoading || isPending}
 												>
@@ -673,25 +695,31 @@ export function OrganizationStorageIntegrations({
 												</Button>
 											</div>
 										</div>
-										<div className="flex flex-col gap-1">
+										<div
+											className="flex flex-col gap-1"
+											aria-busy={folderBrowserLoading}
+										>
 											{folderBrowserLoading ? (
-												<div className="rounded-md bg-gray-2 px-3 py-2 text-[12px] text-gray-10">
-													Loading...
-												</div>
+												<output className="block px-3 py-2 rounded-md bg-app-sunken text-ui text-fg-2">
+													Loading…
+												</output>
 											) : folderBrowserFolders.length > 0 ? (
 												folderBrowserFolders.map((folder) => (
 													<div
 														key={folder.id}
-														className="flex items-center gap-2.5 rounded-md bg-gray-2 px-2.5 py-2"
+														className="flex gap-2.5 items-center py-1.5 pr-1.5 pl-2.5 rounded-md bg-app-sunken"
 													>
-														<FolderOpenIcon className="size-3.5 shrink-0 text-gray-9" />
-														<p className="min-w-0 flex-1 truncate text-[12px] text-gray-12">
+														<FolderOpenIcon
+															aria-hidden
+															className="size-3.5 shrink-0 text-fg-3"
+														/>
+														<p className="flex-1 min-w-0 truncate text-ui text-fg-1">
 															{folder.name}
 														</p>
 														<Button
 															type="button"
-															size="xs"
-															variant="gray"
+															variant="secondary"
+															aria-label={`Open ${folder.name}`}
 															onClick={() => openChildFolder(folder)}
 															disabled={folderBrowserLoading}
 														>
@@ -699,7 +727,8 @@ export function OrganizationStorageIntegrations({
 														</Button>
 														<Button
 															type="button"
-															size="xs"
+															variant="secondary"
+															aria-label={`Select ${folder.name}`}
 															onClick={() => selectDriveFolder(folder)}
 															disabled={isPending}
 														>
@@ -708,19 +737,18 @@ export function OrganizationStorageIntegrations({
 													</div>
 												))
 											) : (
-												<div className="rounded-md bg-gray-2 px-3 py-2 text-[12px] text-gray-10">
-													No folders found
+												<div className="px-3 py-2 rounded-md bg-app-sunken text-ui text-fg-2">
+													No folders here
 												</div>
 											)}
 										</div>
 									</div>
 								)}
 
-								<div className="flex items-center gap-2 pt-2 border-t border-gray-3">
+								<div className="flex flex-wrap gap-2 items-center pt-3 border-t border-app-line">
 									<Button
 										type="button"
-										size="xs"
-										variant="gray"
+										variant="secondary"
 										onClick={() =>
 											runMutation(
 												() =>
@@ -732,26 +760,25 @@ export function OrganizationStorageIntegrations({
 									>
 										Test
 									</Button>
-									<Button
-										type="button"
-										size="xs"
-										variant="destructive"
+									<AppButton
+										variant="secondary"
+										className="text-app-danger-text border-app-danger-line hover:bg-app-danger-soft [@media(pointer:coarse)]:h-10"
 										onClick={disconnectDrive}
 										disabled={isPending}
 									>
 										Disconnect
-									</Button>
+									</AppButton>
 								</div>
 							</div>
 						) : (
-							<div className="flex items-center justify-between gap-3">
-								<p className="text-[12px] text-gray-10">
+							<div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+								<p className="flex-1 min-w-0 text-ui text-fg-2 text-pretty">
 									Link your Google account to store uploads in a "Cap" folder in
 									your Drive. You can change the location after connecting.
 								</p>
 								<Button
 									type="button"
-									size="xs"
+									className="self-start shrink-0 sm:self-auto"
 									onClick={connectDrive}
 									disabled={isPending}
 								>

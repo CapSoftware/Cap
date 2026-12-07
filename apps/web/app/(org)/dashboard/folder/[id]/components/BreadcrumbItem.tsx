@@ -168,15 +168,18 @@ export function BreadcrumbItem({
 						? `/dashboard/spaces/${linkSpaceId}/folder/${id}`
 						: `/dashboard/folder/${id}`
 				}
-				className="flex relative z-10 gap-1.5 items-center min-w-0 transition-colors duration-200"
+				className={clsx(
+					"flex relative z-10 gap-1.5 items-center min-w-0 rounded-sm transition-colors duration-150 focus-ring",
+					compact && "hit",
+				)}
 			>
 				<p
 					className={clsx(
-						"transition-colors duration-200 hover:text-gray-12",
+						"transition-colors duration-150 hover:text-fg-1",
 						compact
 							? "leading-4 [overflow-wrap:anywhere]"
 							: "tracking-tight leading-6 truncate",
-						isDragOver ? "text-gray-12" : "text-gray-10",
+						isDragOver ? "text-fg-1" : "text-fg-2",
 					)}
 				>
 					{name}

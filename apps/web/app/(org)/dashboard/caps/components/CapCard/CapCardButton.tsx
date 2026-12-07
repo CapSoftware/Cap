@@ -5,7 +5,11 @@ import type { MouseEvent } from "react";
 import React from "react";
 import { Tooltip } from "@/components/Tooltip";
 
-interface CapCardButtonProps {
+interface CapCardButtonProps
+	extends Omit<
+		React.ButtonHTMLAttributes<HTMLButtonElement>,
+		"onClick" | "className"
+	> {
 	tooltipContent: string;
 	onClick?: (e: MouseEvent) => void;
 	disabled?: boolean;
@@ -31,7 +35,7 @@ export const CapCardButton = React.forwardRef<
 		ref,
 	) => {
 		return (
-			<Tooltip key={tooltipContent} content={tooltipContent}>
+			<Tooltip key={tooltipContent} content={tooltipContent} position="bottom">
 				<button
 					ref={ref}
 					type="button"
@@ -39,7 +43,7 @@ export const CapCardButton = React.forwardRef<
 					disabled={disabled}
 					aria-label={tooltipContent}
 					className={clsx(
-						"inline-flex justify-center items-center rounded-lg transition-shadow duration-150 size-7 bg-app-raised text-fg-2 shadow-app-sm hover:text-fg-1 hover:shadow-app-md focus-visible:outline-none focus-visible:shadow-app-ring disabled:opacity-50",
+						"inline-flex justify-center items-center rounded-lg transition-[box-shadow,color] duration-150 ease-snap size-8 bg-app-raised text-fg-2 shadow-app-sm hover:text-fg-1 hover:shadow-app-md focus-ring disabled:opacity-50",
 						className,
 					)}
 					{...rest}

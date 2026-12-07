@@ -23,16 +23,18 @@ import {
 	TableRow,
 } from "@cap/ui";
 import { Folder } from "@cap/web-domain";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import { faCircleCheck } from "@fortawesome/free-solid-svg-icons/faCircleCheck";
-import { faDownload } from "@fortawesome/free-solid-svg-icons/faDownload";
-import { faFileCsv } from "@fortawesome/free-solid-svg-icons/faFileCsv";
-import { faLink } from "@fortawesome/free-solid-svg-icons/faLink";
-import { faTriangleExclamation } from "@fortawesome/free-solid-svg-icons/faTriangleExclamation";
-import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { motion } from "framer-motion";
+import {
+	CircleCheck,
+	Download,
+	FileSpreadsheet,
+	Link as LinkIcon,
+	type LucideIcon,
+	TriangleAlert,
+	Upload,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -52,7 +54,7 @@ import {
 	type LoomCsvImportRowResult,
 } from "@/actions/loom";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { UpgradeModal } from "@/components/UpgradeModal";
 import {
 	formatLoomCsvCell,
@@ -259,7 +261,7 @@ function guessColumn(headers: string[], candidates: string[]) {
 
 function isLoomUrl(value: string) {
 	try {
-		return new URL(value).hostname.includes("loom.com");
+		return /(^|\.)loom\.com$/.test(new URL(value.trim()).hostname);
 	} catch {
 		return false;
 	}
@@ -325,6 +327,9 @@ export const ImportLoomPage = ({
 		initialDestination.folderId ?? ROOT_FOLDER_VALUE,
 	);
 	const destinationInputId = useId();
+	const loomUrlInputId = useId();
+	const loomUrlHintId = useId();
+	const loomUrlErrorId = useId();
 	const orgId = activeOrganization?.organization.id;
 	const spaceId = initialDestination.spaceId;
 	const foldersQuery = useQuery({
@@ -434,14 +439,8 @@ export const ImportLoomPage = ({
 			label: header || `Column ${index + 1}`,
 		})) ?? [];
 
-	const isValidLoomUrl = (() => {
-		try {
-			const parsed = new URL(loomUrl.trim());
-			return parsed.hostname.includes("loom.com");
-		} catch {
-			return false;
-		}
-	})();
+	const isValidLoomUrl = isLoomUrl(loomUrl);
+	const showLoomUrlError = loomUrl.trim() !== "" && !isValidLoomUrl;
 
 	const handleSingleImport = async () => {
 		if (!user || !activeOrganization) return;
@@ -708,13 +707,6 @@ export const ImportLoomPage = ({
 	return (
 		<div className="flex flex-col w-full h-full">
 			<div className="mb-8">
-				<Link
-					href={importPageHref}
-					className="inline-flex gap-2 items-center mb-4 text-sm transition-colors text-gray-10 hover:text-gray-12"
-				>
-					<FontAwesomeIcon className="size-3" icon={faArrowLeft} />
-					Back to Import
-				</Link>
 				<div className="flex gap-4 items-center">
 					<div className="flex flex-shrink-0 justify-center items-center rounded-full size-12 bg-gray-3">
 						<LoomMark size={20} />
@@ -738,14 +730,14 @@ export const ImportLoomPage = ({
 					>
 						<ModeTab
 							active={activeMode === "single"}
-							icon={faLink}
-							label="Single Video"
+							icon={LinkIcon}
+							label="Single video"
 							onClick={() => setMode("single")}
 						/>
 						<ModeTab
 							active={activeMode === "csv"}
-							icon={faFileCsv}
-							label="Bulk Import"
+							icon={FileSpreadsheet}
+							label="Bulk import"
 							onClick={() => setMode("csv")}
 						/>
 					</div>
@@ -754,29 +746,54 @@ export const ImportLoomPage = ({
 				{activeMode === "single" ? (
 					<div className="flex overflow-hidden flex-col rounded-xl border bg-gray-1 border-gray-3">
 						<div className="flex flex-col gap-1 px-6 py-5 border-b border-gray-3">
-							<p className="text-sm font-medium text-gray-12">Loom video URL</p>
-							<p className="text-xs text-gray-10">
+							<label
+								htmlFor={loomUrlInputId}
+								className="text-ui font-medium text-fg-1"
+							>
+								Loom video URL
+							</label>
+							<p id={loomUrlHintId} className="text-caption text-fg-2">
 								Paste any Loom share link. The video downloads and processes in
 								the background.
 							</p>
 						</div>
 
 						<div className="flex flex-col gap-4 p-6">
-							<Input
-								value={loomUrl}
-								onChange={(event) => setLoomUrl(event.target.value)}
-								placeholder="https://www.loom.com/share/..."
-								onKeyDown={(event) => {
-									if (
-										event.key === "Enter" &&
-										isValidLoomUrl &&
-										!isImporting &&
-										destinationAvailable
-									) {
-										handleSingleImport();
+							<div className="flex flex-col gap-1.5">
+								<Input
+									id={loomUrlInputId}
+									type="url"
+									inputMode="url"
+									autoComplete="off"
+									value={loomUrl}
+									onChange={(event) => setLoomUrl(event.target.value)}
+									aria-invalid={showLoomUrlError || undefined}
+									aria-describedby={
+										showLoomUrlError
+											? `${loomUrlHintId} ${loomUrlErrorId}`
+											: loomUrlHintId
 									}
-								}}
-							/>
+									placeholder="https://www.loom.com/share/…"
+									onKeyDown={(event) => {
+										if (
+											event.key === "Enter" &&
+											isValidLoomUrl &&
+											!isImporting &&
+											destinationAvailable
+										) {
+											handleSingleImport();
+										}
+									}}
+								/>
+								{showLoomUrlError && (
+									<p
+										id={loomUrlErrorId}
+										className="text-caption text-app-danger-text"
+									>
+										Paste a loom.com share link
+									</p>
+								)}
+							</div>
 
 							<div className="flex flex-col gap-2">
 								<label
@@ -801,7 +818,7 @@ export const ImportLoomPage = ({
 										<SelectValue
 											placeholder={
 												foldersQuery.isPending
-													? "Loading folders..."
+													? "Loading folders…"
 													: "Choose a destination"
 											}
 										/>
@@ -820,7 +837,7 @@ export const ImportLoomPage = ({
 								{foldersQuery.isError ? (
 									<div
 										role="alert"
-										className="flex flex-wrap gap-2 items-center text-sm text-red-11"
+										className="flex flex-wrap gap-2 items-center text-sm text-app-danger-text"
 									>
 										<p>
 											We couldn't load this destination. Check your access or
@@ -842,7 +859,7 @@ export const ImportLoomPage = ({
 										)}
 									</div>
 								) : foldersQuery.isSuccess && !destinationAvailable ? (
-									<p role="alert" className="text-sm text-red-11">
+									<p role="alert" className="text-sm text-app-danger-text">
 										This folder is no longer available. Choose another
 										destination.
 									</p>
@@ -856,7 +873,7 @@ export const ImportLoomPage = ({
 							<div className="flex flex-col-reverse gap-3 justify-end sm:flex-row">
 								<Button
 									type="button"
-									size="sm"
+									size="md"
 									variant="gray"
 									onClick={() => router.push(importPageHref)}
 								>
@@ -865,14 +882,14 @@ export const ImportLoomPage = ({
 								<Button
 									type="button"
 									onClick={handleSingleImport}
-									size="sm"
+									size="md"
 									spinner={isImporting}
-									variant="dark"
+									variant="primary"
 									disabled={
 										!isValidLoomUrl || isImporting || !destinationAvailable
 									}
 								>
-									{isImporting ? "Importing..." : "Import Loom"}
+									{isImporting ? "Importing…" : "Import Loom"}
 								</Button>
 							</div>
 						</div>
@@ -884,7 +901,7 @@ export const ImportLoomPage = ({
 								<div className="flex flex-col gap-4 justify-between p-5 rounded-xl border sm:flex-row sm:items-center bg-gray-2 border-gray-3">
 									<div className="flex gap-4 items-start sm:items-center">
 										<div className="flex flex-shrink-0 justify-center items-center rounded-lg size-10 bg-gray-3 text-gray-11">
-											<FontAwesomeIcon className="size-4" icon={faFileCsv} />
+											<Icon icon={FileSpreadsheet} size={16} />
 										</div>
 										<div className="flex flex-col gap-1.5">
 											<p className="text-sm font-medium text-gray-12">
@@ -915,8 +932,8 @@ export const ImportLoomPage = ({
 										onClick={handleTemplateDownload}
 										className="flex-shrink-0"
 									>
-										<FontAwesomeIcon className="size-3.5" icon={faDownload} />
-										Download Template
+										<Icon icon={Download} size={14} />
+										Download template
 									</Button>
 								</div>
 
@@ -931,13 +948,13 @@ export const ImportLoomPage = ({
 									className={clsx(
 										"relative flex flex-col items-center justify-center w-full rounded-xl border-2 border-dashed transition-all duration-200 py-14 px-8",
 										isDragOver
-											? "border-blue-10 bg-blue-3"
+											? "border-app-accent bg-app-accent-soft"
 											: "border-gray-4 bg-gray-1 hover:border-gray-6 hover:bg-gray-2",
 									)}
 								>
 									<div className="flex flex-col gap-4 items-center">
 										<div className="flex justify-center items-center rounded-full size-16 bg-gray-3 text-gray-10">
-											<FontAwesomeIcon className="size-6" icon={faUpload} />
+											<Icon icon={Upload} size={24} />
 										</div>
 										<div className="flex flex-col gap-1 items-center text-center">
 											<p className="text-sm font-medium text-gray-12">
@@ -950,7 +967,7 @@ export const ImportLoomPage = ({
 										<Button
 											type="button"
 											onClick={() => inputRef.current?.click()}
-											variant="dark"
+											variant="primary"
 											size="sm"
 											className="mt-2"
 										>
@@ -974,7 +991,7 @@ export const ImportLoomPage = ({
 								<div className="flex flex-col gap-3 justify-between px-6 py-5 border-b sm:flex-row sm:items-center border-gray-3">
 									<div className="flex gap-3 items-center">
 										<div className="flex justify-center items-center rounded-lg size-10 bg-gray-3 text-gray-11">
-											<FontAwesomeIcon className="size-4" icon={faFileCsv} />
+											<Icon icon={FileSpreadsheet} size={16} />
 										</div>
 										<div>
 											<p className="text-sm font-medium text-gray-12">
@@ -1003,7 +1020,7 @@ export const ImportLoomPage = ({
 
 								<div className="flex flex-col gap-6 p-6">
 									<div>
-										<p className="mb-3 text-xs font-medium tracking-wide uppercase text-gray-10">
+										<p className="mb-3 text-ui font-medium text-fg-1">
 											Map columns
 										</p>
 										<div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -1043,7 +1060,10 @@ export const ImportLoomPage = ({
 											/>
 										</div>
 										{selectedColumnsConflict && (
-											<p className="mt-3 text-sm text-red-600">
+											<p
+												role="alert"
+												className="mt-3 text-ui text-app-danger-text"
+											>
 												Choose different columns for each mapped field.
 											</p>
 										)}
@@ -1068,10 +1088,11 @@ export const ImportLoomPage = ({
 									</div>
 
 									{csvLimitExceeded && (
-										<div className="flex gap-3 items-start p-4 rounded-lg border border-red-200 bg-red-50 text-red-700">
-											<FontAwesomeIcon
-												className="mt-0.5 size-4"
-												icon={faTriangleExclamation}
+										<div className="flex gap-3 items-start p-4 rounded-lg border border-app-danger-line bg-app-danger-soft text-app-danger-text">
+											<Icon
+												icon={TriangleAlert}
+												size={16}
+												className="mt-0.5 shrink-0"
 											/>
 											<div className="text-sm">
 												<p className="font-medium">
@@ -1079,7 +1100,7 @@ export const ImportLoomPage = ({
 													{MAX_LOOM_CSV_IMPORT_ROWS.toLocaleString("en-US")}{" "}
 													videos at a time.
 												</p>
-												<p className="mt-1 text-red-600">
+												<p className="mt-1">
 													{buildEnv.NEXT_PUBLIC_IS_CAP ? (
 														<>
 															For a library this size,{" "}
@@ -1123,10 +1144,20 @@ export const ImportLoomPage = ({
 																	{row.rowNumber}
 																</TableCell>
 																<TableCell className="max-w-[260px] truncate">
-																	{row.loomUrl || "—"}
+																	{row.loomUrl || (
+																		<span className="sr-only">None</span>
+																	)}
 																</TableCell>
-																<TableCell>{row.userEmail || "—"}</TableCell>
-																<TableCell>{row.spaceName || "—"}</TableCell>
+																<TableCell>
+																	{row.userEmail || (
+																		<span className="sr-only">None</span>
+																	)}
+																</TableCell>
+																<TableCell>
+																	{row.spaceName || (
+																		<span className="sr-only">None</span>
+																	)}
+																</TableCell>
 																<TableCell>
 																	<StatusPill ready={valid} />
 																</TableCell>
@@ -1160,12 +1191,12 @@ export const ImportLoomPage = ({
 										</Button>
 										<Button
 											type="button"
-											variant="dark"
+											variant="primary"
 											size="sm"
 											disabled={!canImport}
 											onClick={() => setConfirmOpen(true)}
 										>
-											Review Import
+											Review import
 										</Button>
 									</div>
 								</div>
@@ -1205,7 +1236,7 @@ export const ImportLoomPage = ({
 											disabled={isCsvImporting}
 											className="flex-shrink-0"
 										>
-											<FontAwesomeIcon className="size-3.5" icon={faDownload} />
+											<Icon icon={Download} size={14} />
 											Download Results
 										</Button>
 									</div>
@@ -1226,13 +1257,21 @@ export const ImportLoomPage = ({
 													<TableCell className="text-gray-10">
 														{row.rowNumber}
 													</TableCell>
-													<TableCell>{row.userEmail || "—"}</TableCell>
-													<TableCell>{row.spaceName || "—"}</TableCell>
+													<TableCell>
+														{row.userEmail || (
+															<span className="sr-only">None</span>
+														)}
+													</TableCell>
+													<TableCell>
+														{row.spaceName || (
+															<span className="sr-only">None</span>
+														)}
+													</TableCell>
 													<TableCell
 														className={
 															row.success && !row.error
-																? "text-green-10"
-																: "text-red-10"
+																? "text-green-11"
+																: "text-app-danger-text"
 														}
 													>
 														{row.error || (row.success ? "Started" : "Failed")}
@@ -1276,9 +1315,7 @@ export const ImportLoomPage = ({
 
 			<Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
 				<DialogContent className="w-[calc(100%-20px)] max-w-md">
-					<DialogHeader
-						icon={<FontAwesomeIcon icon={faFileCsv} className="size-3.5" />}
-					>
+					<DialogHeader icon={<Icon icon={FileSpreadsheet} size={14} />}>
 						<DialogTitle>Start CSV import</DialogTitle>
 					</DialogHeader>
 					<div className="p-5 text-sm text-gray-11">
@@ -1312,12 +1349,12 @@ export const ImportLoomPage = ({
 							onClick={handleCsvImport}
 							size="sm"
 							spinner={isCsvImporting}
-							variant="dark"
+							variant="primary"
 							disabled={!canImport}
 						>
 							{isCsvImporting
 								? `Importing ${csvImportProgress}/${readyRows.length}`
-								: "Start Import"}
+								: "Start import"}
 						</Button>
 					</DialogFooter>
 				</DialogContent>
@@ -1338,7 +1375,7 @@ const ModeTab = ({
 	onClick,
 }: {
 	active: boolean;
-	icon: typeof faLink;
+	icon: LucideIcon;
 	label: string;
 	onClick: () => void;
 }) => (
@@ -1361,7 +1398,7 @@ const ModeTab = ({
 				transition={{ type: "spring", stiffness: 500, damping: 35 }}
 			/>
 		)}
-		<FontAwesomeIcon icon={icon} className="relative size-3.5" />
+		<Icon icon={icon} size={14} className="relative" />
 		<span className="relative">{label}</span>
 	</button>
 );
@@ -1407,10 +1444,7 @@ const StatusPill = ({ ready, label }: { ready: boolean; label?: string }) => (
 			ready ? "bg-green-3 text-green-11" : "bg-red-3 text-red-11",
 		)}
 	>
-		<FontAwesomeIcon
-			icon={ready ? faCircleCheck : faTriangleExclamation}
-			className="size-3"
-		/>
+		<Icon icon={ready ? CircleCheck : TriangleAlert} size={12} />
 		{label ?? (ready ? "Ready" : "Needs fix")}
 	</span>
 );

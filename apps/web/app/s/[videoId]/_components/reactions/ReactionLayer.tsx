@@ -143,60 +143,100 @@ function FloatingReaction({
 	);
 }
 
-export const ReactionLayer = memo(function ReactionLayer({
+// Replays rise in fixed lanes on the right of the stage, oldest-free first,
+// so two names that cross in the same tick never land on each other.
+const REPLAY_LANES = [64, 71, 78, 85, 92] as const;
+const LANE_HOLD_MS = 700;
+const REPLAY_STAGGER_MS = 140;
+const REPLAYS_PER_SECOND = 4;
+
+type Spawn = (burst: ReactionBurst, x?: number) => void;
+
+function ReplayDriver({
 	reactions,
+	spawn,
 }: {
 	reactions: readonly ReplayReaction[];
+	spawn: Spawn;
 }) {
 	const store = usePlayback();
-	const reduceMotion = useReducedMotion() ?? false;
-	const [floats, setFloats] = useState<Float[]>([]);
-	const counter = useRef(0);
 	const reactionsRef = useRef(reactions);
 	reactionsRef.current = reactions;
-
-	const remove = useRef((key: number) => {
-		setFloats((current) => current.filter((float) => float.key !== key));
-	}).current;
-
-	const layerRef = useRef<HTMLDivElement>(null);
-	const spawn = useRef((burst: ReactionBurst) => {
-		counter.current += 1;
-		const box = layerRef.current?.getBoundingClientRect();
-		const origin = burst.originX;
-		const launchX =
-			origin !== undefined && box && box.width > 0
-				? Math.min(94, Math.max(6, ((origin - box.left) / box.width) * 100))
-				: null;
-		const float: Float = {
-			...burst,
-			key: counter.current,
-			launched: launchX !== null,
-			x: launchX ?? 62 + Math.random() * 28,
-		};
-		setFloats((current) => [...current.slice(-(MAX_FLOATS - 1)), float]);
-	}).current;
-
-	useEffect(() => subscribeReactions(spawn), [spawn]);
 
 	useEffect(() => {
 		let last = store.getCurrentTime();
 		let timer: ReturnType<typeof setInterval> | null = null;
+		const pending = new Set<ReturnType<typeof setTimeout>>();
+		const laneFreeAt = REPLAY_LANES.map(() => 0);
+		// Start times of replays shown or queued, for the per-second cap.
+		const recent: number[] = [];
+		let nextAt = 0;
+		let overflow = 0;
+		let overflowEmoji = "";
+		let lastOverflowAt = Number.NEGATIVE_INFINITY;
+
+		const launch = (burst: ReactionBurst, at: number) => {
+			let lane = 0;
+			for (let i = 1; i < laneFreeAt.length; i++) {
+				if ((laneFreeAt[i] ?? 0) < (laneFreeAt[lane] ?? 0)) lane = i;
+			}
+			laneFreeAt[lane] = at + LANE_HOLD_MS;
+			const x = REPLAY_LANES[lane];
+			const delay = at - Date.now();
+			if (delay <= 0) {
+				spawn(burst, x);
+				return;
+			}
+			const handle = setTimeout(() => {
+				pending.delete(handle);
+				spawn(burst, x);
+			}, delay);
+			pending.add(handle);
+		};
+
+		const replay = (due: ReplayReaction[]) => {
+			const now = Date.now();
+			while (recent.length > 0 && (recent[0] ?? now) <= now - 1000)
+				recent.shift();
+			let at = Math.max(now, nextAt);
+			for (const reaction of due) {
+				if (recent.length >= REPLAYS_PER_SECOND) {
+					overflow += 1;
+					overflowEmoji ||= reaction.emoji;
+					continue;
+				}
+				recent.push(at);
+				launch({ emoji: reaction.emoji, name: firstName(reaction.name) }, at);
+				at += REPLAY_STAGGER_MS;
+			}
+			// Everything over the cap folds into one "+N" float, at most once a
+			// second, so a pile-up still reads as a crowd without flooding.
+			if (overflow > 0 && at - lastOverflowAt >= 1000) {
+				launch({ emoji: overflowEmoji, name: `+${overflow}` }, at);
+				lastOverflowAt = at;
+				at += REPLAY_STAGGER_MS;
+				overflow = 0;
+				overflowEmoji = "";
+			}
+			nextAt = at;
+		};
 
 		const tick = () => {
 			const now = store.getCurrentTime();
 			const step = now - last;
 			if (step > 0 && step < MAX_STEP_S) {
 				const fresh = Date.now() - FRESH_MS;
+				const due: ReplayReaction[] = [];
 				for (const reaction of reactionsRef.current) {
 					if (
 						reaction.timestamp > last &&
 						reaction.timestamp <= now &&
 						reaction.createdAt.getTime() < fresh
 					) {
-						spawn({ emoji: reaction.emoji, name: firstName(reaction.name) });
+						due.push(reaction);
 					}
 				}
+				if (due.length > 0 || overflow > 0) replay(due);
 			}
 			last = now;
 		};
@@ -210,6 +250,8 @@ export const ReactionLayer = memo(function ReactionLayer({
 			} else if (timer !== null) {
 				clearInterval(timer);
 				timer = null;
+				overflow = 0;
+				overflowEmoji = "";
 			}
 		};
 
@@ -218,8 +260,56 @@ export const ReactionLayer = memo(function ReactionLayer({
 		return () => {
 			unsubscribe();
 			if (timer !== null) clearInterval(timer);
+			for (const handle of pending) clearTimeout(handle);
+			pending.clear();
 		};
 	}, [store, spawn]);
+
+	return null;
+}
+
+export const ReactionLayer = memo(function ReactionLayer({
+	reactions,
+	replay = true,
+}: {
+	reactions: readonly ReplayReaction[];
+	/**
+	 * Off where there is no playhead (screenshots): the layer then only shows
+	 * taps from the bar, and needs no PlaybackProvider above it.
+	 */
+	replay?: boolean;
+}) {
+	const reduceMotion = useReducedMotion() ?? false;
+	const [floats, setFloats] = useState<Float[]>([]);
+	const counter = useRef(0);
+
+	const remove = useRef((key: number) => {
+		setFloats((current) => current.filter((float) => float.key !== key));
+	}).current;
+
+	const layerRef = useRef<HTMLDivElement>(null);
+	const spawn = useRef<Spawn>((burst, laneX) => {
+		counter.current += 1;
+		const box = layerRef.current?.getBoundingClientRect();
+		const origin = burst.originX;
+		const launchX =
+			origin !== undefined && box && box.width > 0
+				? Math.min(94, Math.max(6, ((origin - box.left) / box.width) * 100))
+				: null;
+		const float: Float = {
+			...burst,
+			key: counter.current,
+			launched: launchX !== null,
+			x:
+				launchX ??
+				laneX ??
+				REPLAY_LANES[counter.current % REPLAY_LANES.length] ??
+				REPLAY_LANES[0],
+		};
+		setFloats((current) => [...current.slice(-(MAX_FLOATS - 1)), float]);
+	}).current;
+
+	useEffect(() => subscribeReactions(spawn), [spawn]);
 
 	return (
 		<div
@@ -227,6 +317,7 @@ export const ReactionLayer = memo(function ReactionLayer({
 			aria-hidden
 			className="overflow-hidden absolute inset-0 rounded-[inherit] pointer-events-none z-[45]"
 		>
+			{replay && <ReplayDriver reactions={reactions} spawn={spawn} />}
 			{floats.map((float) => (
 				<FloatingReaction
 					key={float.key}

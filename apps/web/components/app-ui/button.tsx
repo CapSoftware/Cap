@@ -3,19 +3,20 @@ import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { type ButtonHTMLAttributes, forwardRef } from "react";
 
+// One filled primary per view. Ink (dark) is for controls that sit on media.
 export const appButtonVariants = cva(
-	"inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium text-ui select-none transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-snap active:scale-[0.97] focus-visible:outline-none focus-visible:shadow-app-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:active:scale-100",
+	"inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium text-ui select-none transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-snap active:scale-[0.97] focus-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:active:scale-100",
 	{
 		variants: {
 			variant: {
 				primary:
-					"bg-app-accent text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.12)] hover:bg-app-accent-hover",
+					"bg-app-accent-fill text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(0,0,0,0.12)] hover:bg-app-accent-fill-hover",
 				secondary:
-					"border border-app-line-strong bg-app-surface text-fg-1 hover:bg-app-sunken active:bg-app-press",
+					"border border-app-line-strong bg-app-surface text-fg-1 hover:bg-app-surface-hover active:bg-app-press",
 				ghost:
 					"text-fg-2 hover:bg-app-hover hover:text-fg-1 active:bg-app-press",
 				dark: "bg-gray-12 text-gray-1 hover:opacity-90",
-				danger: "bg-[#e5484d] text-white hover:bg-[#dc3e42]",
+				danger: "bg-app-danger text-white hover:bg-app-danger-hover",
 			},
 			size: {
 				sm: "h-7 px-2.5",

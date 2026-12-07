@@ -26,10 +26,10 @@ interface TimelineRailProps {
 }
 
 /**
- * The strip: a filmstrip of preview frames with the audio drawn over it, owning
- * pointer hit-testing for seeking. Playback progress is a subtle wash plus an
- * underline, both driven by one `--p` custom property written straight to the
- * DOM by a playback-store subscriber — the tiles never re-render while the
+ * The strip: a filmstrip of preview frames with a speech landmark along its
+ * foot, owning pointer hit-testing for seeking. Playback progress is an accent
+ * underline driven by one `--p` custom property written straight to the DOM
+ * by a playback-store subscriber, so the tiles never re-render while the
  * video plays.
  */
 export function TimelineRail({
@@ -50,7 +50,7 @@ export function TimelineRail({
 
 	// One finger on touch: a tap seeks on release, a 6px drag starts scrubbing.
 	// Two fingers: pinch zooms around the midpoint and the midpoint's travel
-	// pans — the only way to pan a zoomed window on touch, since one finger is
+	// pans: the only way to pan a zoomed window on touch, since one finger is
 	// the scrubber. Mouse and pen keep the immediate seek-on-down behaviour.
 	// "spent" is a pinch that lost a finger: the survivor must not scrub.
 	const pointersRef = useRef(new Map<number, { x: number; y: number }>());
@@ -79,9 +79,12 @@ export function TimelineRail({
 			if (second === lastSecond) return;
 			lastSecond = second;
 			rail.setAttribute("aria-valuenow", String(second));
-			rail.setAttribute("aria-valuetext", formatClock(time));
+			rail.setAttribute(
+				"aria-valuetext",
+				`${formatClock(time)} of ${formatClock(duration)}`,
+			);
 		});
-	}, [playback, railRef, windowStart, windowEnd]);
+	}, [playback, railRef, windowStart, windowEnd, duration]);
 
 	// Scrubbing lands at most one seek per frame; the media element is slow to
 	// honour `currentTime` and a pointermove burst would queue them all up.
@@ -234,10 +237,9 @@ export function TimelineRail({
 			<div
 				ref={progressRef}
 				// Edge to edge and square: the strip is the top of the card's light
-				// chrome, so its base is a quiet gray the frames land on and the dark
-				// waveform reads over even before any frame has been captured.
-				// Focus feedback is an inset ring, corners having gone.
-				className="relative h-full overflow-hidden bg-gray-3 group-focus-visible:ring-2 group-focus-visible:ring-inset group-focus-visible:ring-blue-9"
+				// chrome, so its base is a quiet gray the frames land on before any
+				// frame has been captured.
+				className="relative h-full overflow-hidden bg-app-sunken"
 			>
 				<FilmstripTiles tileCount={tileCount} tiles={filmstrip.tiles} />
 
@@ -248,18 +250,18 @@ export function TimelineRail({
 					duration={duration}
 				/>
 
-				{/* Played wash: barely-there shade so progress reads on the film
-				    without hiding it. Driven by --p, no React involved. */}
+				{/* Progress underline along the strip's bottom edge: the only
+				    accent on the track. Driven by --p, no React involved. */}
 				<div
 					aria-hidden
-					className="absolute inset-0 bg-gray-12/10"
+					className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-app-accent"
 					style={{ clipPath: "inset(0 calc(100% - var(--p, 0%)) 0 0)" }}
 				/>
-				{/* Progress underline along the strip's bottom edge. */}
-				<div
+				{/* Focus ring as the top layer, so the tiles and veil can't paint
+				    over it. Inset, because the strip runs edge to edge. */}
+				<span
 					aria-hidden
-					className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-gray-12"
-					style={{ clipPath: "inset(0 calc(100% - var(--p, 0%)) 0 0)" }}
+					className="pointer-events-none absolute inset-0 z-20 opacity-0 shadow-[inset_0_0_0_2px_var(--app-accent)] transition-opacity duration-150 group-focus-visible:opacity-100"
 				/>
 			</div>
 		</div>
@@ -268,11 +270,11 @@ export function TimelineRail({
 
 /**
  * The tiles. Memoised on the tiles array, which only changes on a capture flush
- * or a window move — playback and hover cost this component nothing.
+ * or a window move; playback and hover cost this component nothing.
  *
- * Deliberately washed out: the film is texture here, and the waveform drawn over
- * it is the layer meant to be read. A white veil rather than a dark one, so the
- * strip stays part of the card's light chrome whatever the footage looks like.
+ * Lightly veiled so the frames stay readable while the strip still sits in the
+ * card's light chrome. A white veil rather than a dark one, so dark slides
+ * don't turn into blocks that read as a selection.
  */
 const FilmstripTiles = memo(function FilmstripTiles({
 	tileCount,
@@ -291,7 +293,7 @@ const FilmstripTiles = memo(function FilmstripTiles({
 							key={index}
 							className={clsx(
 								"relative h-full min-w-0 flex-1",
-								!src && "animate-pulse bg-gray-4",
+								!src && "motion-safe:animate-pulse bg-app-press",
 							)}
 						>
 							{src && (
@@ -299,7 +301,7 @@ const FilmstripTiles = memo(function FilmstripTiles({
 									src={src}
 									alt=""
 									draggable={false}
-									className="absolute inset-0 size-full select-none object-cover opacity-0 brightness-110 saturate-[.7] transition-opacity duration-300"
+									className="absolute inset-0 size-full select-none object-cover opacity-0 brightness-110 transition-opacity duration-300"
 									onLoad={(event) => {
 										event.currentTarget.style.opacity = "1";
 									}}
@@ -309,10 +311,7 @@ const FilmstripTiles = memo(function FilmstripTiles({
 					);
 				})}
 			</div>
-			{/* Heavier than it looks right in isolation: the waveform drawn over
-			    the strip is the layer meant to be read, and busy footage needs
-			    this much wash before the bars separate from it. */}
-			<div aria-hidden className="absolute inset-0 bg-white/60" />
+			<div aria-hidden className="absolute inset-0 bg-white/30" />
 		</>
 	);
 });

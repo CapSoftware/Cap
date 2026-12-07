@@ -19,12 +19,12 @@ import {
 	CARD_OPEN_DELAY,
 	clampedRailLeft,
 	fractionInWindow,
-	NODE_SIZE,
+	nodeWidth,
 } from "./timeline-constants";
 import { formatClock } from "./timeline-format";
 import type { BranchNode } from "./timeline-layout";
 
-const CLUSTER_FACES = 3;
+const CLUSTER_FACES = 2;
 
 interface TimelineBranchesProps {
 	branches: readonly BranchNode<CommentType>[];
@@ -82,9 +82,13 @@ export function TimelineBranches({
 				);
 				return {
 					node,
-					// Clamped: the rail runs edge to edge now, so a node at 0:00 would
-					// otherwise hang half off the surface.
-					left: clampedRailLeft(percent, NODE_SIZE + 4),
+					// Clamped by the node's real width: the rail runs edge to edge,
+					// so a node (or a wide cluster pill) at 0:00 would otherwise hang
+					// off the surface.
+					left: clampedRailLeft(
+						percent,
+						nodeWidth(node.kind === "single" ? 1 : node.comments.length) + 4,
+					),
 					percent,
 					stem: stems[node.lane],
 					delay: Math.min(index * 0.018, 0.26),

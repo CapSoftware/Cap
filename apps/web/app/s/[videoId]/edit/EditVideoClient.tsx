@@ -38,6 +38,8 @@ import {
 	restoreVideoToOriginal,
 	saveVideoEdits,
 } from "@/actions/videos/save-edits";
+import { AppSurface } from "@/components/app-ui/app-surface";
+import { AppButton } from "@/components/app-ui/button";
 import { formatClock, formatClockWithHundredths } from "@/lib/player-time";
 import {
 	clearTimelineDraft,
@@ -281,7 +283,7 @@ function HeaderIconButton({
 			title={label}
 			disabled={disabled}
 			onClick={onClick}
-			className="inline-flex size-9 items-center justify-center rounded-full text-gray-12 transition hover:bg-gray-3 active:bg-gray-4 disabled:pointer-events-none disabled:opacity-30"
+			className="inline-flex size-8 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 active:bg-app-press focus-ring disabled:pointer-events-none disabled:opacity-40 max-sm:size-10"
 		>
 			{children}
 		</button>
@@ -309,13 +311,13 @@ function ToolButton({
 			disabled={disabled}
 			onClick={onClick}
 			className={[
-				"inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition",
+				"inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-ui font-medium transition-colors duration-150 focus-ring max-sm:h-10",
 				active
 					? "bg-pink-500 text-white shadow-[0_2px_8px_-2px_rgba(236,72,153,0.6)]"
 					: tone === "danger"
-						? "text-red-500 hover:bg-red-50 active:bg-red-100"
-						: "text-gray-12 hover:bg-gray-3 active:bg-gray-4",
-				"disabled:pointer-events-none disabled:opacity-30",
+						? "text-app-danger-text hover:bg-app-danger-soft"
+						: "text-fg-1 hover:bg-app-hover active:bg-app-press",
+				"disabled:pointer-events-none disabled:opacity-40",
 			].join(" ")}
 		>
 			{icon}
@@ -653,6 +655,7 @@ export function EditVideoClient({
 	const [isSaving, setIsSaving] = useState(false);
 	const [isRestoring, setIsRestoring] = useState(false);
 	const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
+	const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 	const committedState = history.entries[history.index] ?? initialState;
 	const state = draftState ?? committedState;
 	const editSpec = useMemo(() => getTimelineEditSpec(state), [state]);
@@ -1017,11 +1020,22 @@ export function EditVideoClient({
 		video.id,
 	]);
 
-	const handleCancel = useCallback(() => {
+	const discardAndExit = useCallback(() => {
 		const draftStorage = getTimelineDraftStorage();
 		if (draftStorage) clearTimelineDraft(draftStorage, draftStorageKey);
+		setShowDiscardConfirm(false);
 		navigateWithTransition("edit-exit", () => router.push(`/s/${video.id}`));
 	}, [draftStorageKey, router, video.id]);
+
+	// Every other way out keeps the draft, so Cancel is the one exit that
+	// asks before throwing cuts away.
+	const handleCancel = useCallback(() => {
+		if (hasTimelineChanges) {
+			setShowDiscardConfirm(true);
+			return;
+		}
+		discardAndExit();
+	}, [discardAndExit, hasTimelineChanges]);
 
 	const resetTimeline = useCallback(() => {
 		const draftStorage = getTimelineDraftStorage();
@@ -1545,39 +1559,47 @@ export function EditVideoClient({
 	]);
 
 	return (
-		<div className="flex min-h-screen flex-col bg-gray-1 text-gray-12">
-			<header className="sticky top-0 z-30 border-b border-gray-4 bg-white/85 backdrop-blur">
+		<div className="flex min-h-screen flex-col bg-app-bg text-fg-1">
+			<AppSurface />
+			<header className="sticky top-0 z-30 border-b border-app-line bg-[color-mix(in_oklab,var(--app-surface)_85%,transparent)] backdrop-blur">
 				<div className="mx-auto flex h-14 w-full max-w-[1500px] items-center justify-between gap-2 px-3 sm:h-16 sm:px-5">
 					<div className="flex items-center gap-1.5">
-						<button
-							type="button"
+						<AppButton
+							variant="secondary"
+							className="max-sm:h-10"
 							onClick={handleCancel}
-							className="inline-flex h-9 items-center rounded-full bg-gray-3 px-4 text-[14px] font-medium text-gray-12 shadow-[inset_0_1px_0_rgba(255,255,255,0.6),inset_0_-1px_0_rgba(0,0,0,0.02)] ring-1 ring-gray-5 transition hover:bg-gray-4 active:bg-gray-5"
 						>
 							Cancel
-						</button>
-						<button
-							type="button"
-							aria-label="Restore original"
-							title="Restore original"
+						</AppButton>
+						<AppButton
+							variant="ghost"
+							className="max-sm:hidden"
 							disabled={!canRestore || isSaving || isRestoring}
 							onClick={() => setShowRestoreConfirm(true)}
-							className="inline-flex h-9 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium text-gray-11 transition hover:bg-gray-3 hover:text-gray-12 active:bg-gray-4 disabled:pointer-events-none disabled:opacity-30 sm:px-3"
 						>
-							<RotateCcw className="size-4" aria-hidden />
-							<span className="hidden sm:inline">Restore</span>
-						</button>
+							<RotateCcw
+								size={16}
+								strokeWidth={1.5}
+								absoluteStrokeWidth
+								className="text-fg-3"
+								aria-hidden
+							/>
+							Restore
+						</AppButton>
 						<VideoDownloadMenu
 							videoId={video.id}
 							hasEdits={hasExistingEdits}
 							align="start"
+							onRestoreOriginal={() => setShowRestoreConfirm(true)}
+							restoreDisabled={!canRestore || isSaving || isRestoring}
 						/>
 					</div>
-					<div className="min-w-0 flex-1 px-2 text-center">
-						<h1 className="truncate text-[15px] font-semibold text-gray-12">
-							{video.name}
-						</h1>
+					{/* Phones give the row to the controls. The title stays readable
+					    to screen readers. */}
+					<div className="min-w-0 flex-1 px-2 text-center max-sm:sr-only">
+						<h1 className="truncate text-title-sm text-fg-1">{video.name}</h1>
 					</div>
+					<div className="flex-1 sm:hidden" />
 					<div className="flex items-center gap-1">
 						<HeaderIconButton
 							label="Undo"
@@ -1593,16 +1615,14 @@ export function EditVideoClient({
 						>
 							<Redo2 className="size-[18px]" />
 						</HeaderIconButton>
-						<Button
-							variant="blue"
-							size="sm"
-							spinner={isSaving}
+						<AppButton
+							variant="primary"
 							disabled={isSaving || isRestoring || keepRanges.length === 0}
 							onClick={handleDone}
-							className="ml-1"
+							className="ml-1 max-sm:h-10"
 						>
-							{isSaving ? "Saving" : "Done"}
-						</Button>
+							{isSaving ? "Saving…" : "Done"}
+						</AppButton>
 					</div>
 				</div>
 			</header>
@@ -1668,7 +1688,7 @@ export function EditVideoClient({
 								"0 16px 32px -10px rgba(15,23,42,0.20)",
 							].join(", "),
 						}}
-						className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg bg-gray-12 text-white ring-1 ring-gray-12 transition hover:bg-gray-11 active:bg-gray-10 sm:w-16"
+						className="flex h-16 w-14 shrink-0 items-center justify-center rounded-lg bg-gray-12 text-white ring-1 ring-gray-12 transition hover:bg-gray-11 active:bg-gray-10 focus-ring sm:w-16"
 					>
 						{isPlaying ? (
 							<Pause className="size-5" strokeWidth={2.5} aria-hidden />
@@ -1906,30 +1926,30 @@ export function EditVideoClient({
 						type="button"
 						title="Split at the playhead (S)"
 						onClick={handleSplit}
-						className="inline-flex h-9 select-none items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium text-gray-12 transition hover:bg-gray-3 active:bg-gray-4"
+						className="inline-flex h-8 select-none items-center gap-1.5 rounded-lg px-3 text-ui font-medium text-fg-1 transition-colors duration-150 hover:bg-app-hover active:bg-app-press focus-ring max-sm:h-10"
 					>
 						<Scissors className="size-3.5" aria-hidden />
 						<span>Split</span>
 					</button>
 
 					<div className="flex items-center gap-3">
-						<div className="inline-flex items-baseline gap-1.5 font-mono text-[12px] tabular-nums">
-							<span className="font-semibold text-gray-12">
+						<div className="inline-flex items-baseline gap-1.5 text-caption tabular-nums">
+							<span className="font-medium text-fg-1">
 								{formatClock(outputPlayhead)}
 							</span>
-							<span className="text-gray-9">/</span>
+							<span className="text-fg-3">/</span>
 							<span
 								className={
 									outputDuration < video.duration - 0.05
-										? "font-semibold text-blue-600"
-										: "text-gray-10"
+										? "font-medium text-app-accent-text"
+										: "text-fg-2"
 								}
 							>
 								{formatClock(outputDuration)}
 							</span>
 						</div>
 
-						<div className="hidden sm:block h-5 w-px bg-gray-5" />
+						<div className="hidden sm:block h-5 w-px bg-app-line" />
 
 						<div className="hidden sm:flex items-center gap-1.5">
 							<button
@@ -1938,7 +1958,7 @@ export function EditVideoClient({
 								title="Zoom out (−)"
 								onClick={() => updateZoomAround(zoom / 1.25)}
 								disabled={zoom <= MIN_ZOOM + 0.01}
-								className="inline-flex size-7 items-center justify-center rounded-full text-gray-12 transition hover:bg-gray-3 active:bg-gray-4 disabled:pointer-events-none disabled:opacity-30"
+								className="hit inline-flex size-7 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-40"
 							>
 								<Minus className="size-3.5" />
 							</button>
@@ -1960,7 +1980,7 @@ export function EditVideoClient({
 								title="Zoom in (+)"
 								onClick={() => updateZoomAround(zoom * 1.25)}
 								disabled={zoom >= MAX_ZOOM - 0.01}
-								className="inline-flex size-7 items-center justify-center rounded-full text-gray-12 transition hover:bg-gray-3 active:bg-gray-4 disabled:pointer-events-none disabled:opacity-30"
+								className="hit inline-flex size-7 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:pointer-events-none disabled:opacity-40"
 							>
 								<Plus className="size-3.5" />
 							</button>
@@ -2018,6 +2038,29 @@ export function EditVideoClient({
 							onClick={handleRestore}
 						>
 							{isRestoring ? "Restoring" : "Restore original"}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog open={showDiscardConfirm} onOpenChange={setShowDiscardConfirm}>
+				<DialogContent className="max-w-sm p-0">
+					<DialogHeader icon={<Trash2 className="size-5" />}>
+						<DialogTitle>Discard your edits?</DialogTitle>
+					</DialogHeader>
+					<DialogDescription>
+						Your cuts since the last save will be lost.
+					</DialogDescription>
+					<DialogFooter>
+						<Button
+							variant="gray"
+							size="sm"
+							onClick={() => setShowDiscardConfirm(false)}
+						>
+							Keep editing
+						</Button>
+						<Button variant="destructive" size="sm" onClick={discardAndExit}>
+							Discard
 						</Button>
 					</DialogFooter>
 				</DialogContent>

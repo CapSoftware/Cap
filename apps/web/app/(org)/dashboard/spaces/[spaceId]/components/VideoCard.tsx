@@ -135,10 +135,11 @@ const VideoCard: React.FC<VideoCardProps> = memo(
 						videoId={video.id}
 						alt={`${video.name} Thumbnail`}
 						objectFit="cover"
-						containerClass="!h-full !rounded-lg !border-b-0"
+						containerClass="!h-full !rounded-lg"
 						imageStatus={imageStatus}
 						setImageStatus={setImageStatus}
 						showPreview={video.isScreenshot !== true}
+						isScreenshot={video.isScreenshot === true}
 					/>
 					{video.isScreenshot === true && (
 						<span

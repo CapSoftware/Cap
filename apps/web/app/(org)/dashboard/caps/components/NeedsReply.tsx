@@ -22,7 +22,13 @@ export interface NeedsReplyItem {
 	ago: string;
 }
 
-export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
+export function NeedsReply({
+	items,
+	hasMore = false,
+}: {
+	items: NeedsReplyItem[];
+	hasMore?: boolean;
+}) {
 	// Dismissals live apart from the server's list, so a fresh list after a
 	// refresh or a workspace switch replaces the cards instead of being ignored.
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
@@ -52,13 +58,16 @@ export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
 				<h2 id={titleId} className="text-title-sm text-fg-1">
 					Needs your reply
 				</h2>
-				<span className="tabular-nums text-ui text-fg-3">{open.length}</span>
+				<span className="tabular-nums text-ui text-fg-2">
+					{open.length}
+					{hasMore ? "+" : ""}
+				</span>
 			</div>
 			{/* Phones get one swipeable row so the library still starts in the
 			    first screen; wider screens lay the cards out in a grid. */}
-			<ul className="flex overflow-x-auto gap-3 px-5 -mx-5 pb-1 snap-x snap-mandatory scroll-px-5 [scrollbar-width:none] sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:mx-0 sm:pb-0 xl:grid-cols-3">
+			<ul className="flex overflow-x-auto gap-3 px-5 -mx-5 pb-1 snap-x snap-mandatory scroll-px-5 [scrollbar-width:none] sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:mx-0 sm:pb-0 lg:grid-cols-3">
 				<AnimatePresence initial={false}>
-					{open.map((item) => (
+					{open.map((item, index) => (
 						<motion.li
 							key={item.id}
 							layout={!reduceMotion}
@@ -67,6 +76,8 @@ export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
 							className={clsx(
 								"flex flex-col gap-2.5 p-3 rounded-xl border snap-start shrink-0 border-app-line bg-app-surface sm:w-auto",
 								open.length > 1 ? "w-[85%]" : "w-full",
+								// Two columns between sm and lg: a third card would sit alone.
+								index === 2 && "sm:max-lg:hidden",
 							)}
 						>
 							<div className="flex gap-2 items-center min-w-0">
@@ -76,13 +87,13 @@ export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
 									className="size-6 shrink-0"
 									letterClass="text-micro"
 								/>
-								<p className="flex-1 min-w-0 truncate text-caption text-fg-3">
+								<p className="flex-1 min-w-0 truncate text-caption text-fg-2">
 									<span className="font-medium text-ui text-fg-1">
 										{item.authorName}
 									</span>{" "}
 									on {item.videoTitle}
 								</p>
-								<span className="shrink-0 text-caption text-fg-3">
+								<span className="shrink-0 text-caption text-fg-2">
 									{item.ago}
 								</span>
 							</div>
@@ -90,7 +101,12 @@ export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
 								{item.content}
 							</p>
 							<div className="flex gap-1.5 items-center mt-auto">
-								<AppButton asChild size="sm" variant="secondary">
+								<AppButton
+									asChild
+									size="sm"
+									variant="secondary"
+									className="max-sm:h-10"
+								>
 									<Link href={item.href} prefetch={false}>
 										<Icon icon={Reply} size={14} />
 										Reply
@@ -99,6 +115,7 @@ export function NeedsReply({ items }: { items: NeedsReplyItem[] }) {
 								<AppButton
 									size="sm"
 									variant="ghost"
+									className="max-sm:h-10"
 									onClick={() => done(item.id)}
 									aria-label={`Mark ${item.authorName}'s comment as done`}
 								>

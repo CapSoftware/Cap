@@ -54,7 +54,7 @@ interface VoiceNotePillProps {
 /**
  * WhatsApp-style voice note: play circle, waveform with played-portion fill,
  * remaining-time label. Playback progress paints via `--p` + `textContent`
- * inside a rAF loop — no React renders while the note plays.
+ * inside a rAF loop, so no React renders while the note plays.
  */
 export const VoiceNotePill = ({
 	comment,
@@ -173,6 +173,20 @@ export const VoiceNotePill = ({
 		[durationOf, ensureAudio, paint],
 	);
 
+	const nudge = useCallback(
+		(seconds: number) => {
+			const el = ensureAudio();
+			const duration = durationOf();
+			if (duration <= 0) return;
+			el.currentTime = Math.min(
+				duration,
+				Math.max(0, el.currentTime + seconds),
+			);
+			paint();
+		},
+		[durationOf, ensureAudio, paint],
+	);
+
 	useEffect(
 		() => () => {
 			stopPainting();
@@ -189,13 +203,21 @@ export const VoiceNotePill = ({
 
 	return (
 		<div
-			className={`inline-flex h-9 max-w-full items-center gap-2.5 rounded-full bg-gray-2 pl-1 pr-3 ring-1 ring-gray-4 ${className ?? ""}`}
+			className={`inline-flex h-9 max-w-full items-center gap-2.5 rounded-full bg-app-sunken pl-1 pr-3 text-fg-1 ring-1 ring-app-line ${className ?? ""}`}
 		>
 			<button
 				type="button"
 				onClick={toggle}
+				onKeyDown={(event) => {
+					if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+					// Keep the arrow for this note, not the page's player.
+					event.preventDefault();
+					event.stopPropagation();
+					nudge(event.key === "ArrowRight" ? 5 : -5);
+				}}
 				aria-label={playing ? "Pause voice note" : "Play voice note"}
-				className="grid text-white rounded-full shrink-0 size-7 place-items-center bg-gray-12"
+				aria-keyshortcuts="ArrowLeft ArrowRight"
+				className="hit grid rounded-full transition-opacity duration-150 shrink-0 size-7 place-items-center bg-fg-1 text-app-surface hover:opacity-90 focus-ring"
 			>
 				<AnimatePresence mode="wait" initial={false}>
 					<motion.span
@@ -214,7 +236,7 @@ export const VoiceNotePill = ({
 			<UploadProgressIndicator commentId={comment.id} variant="inline" />
 			<span
 				ref={labelRef}
-				className="text-[11px] shrink-0 tabular-nums text-gray-10"
+				className="tabular-nums shrink-0 text-micro text-fg-2"
 			>
 				{formatMediaDuration(comment.mediaDuration)}
 			</span>

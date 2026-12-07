@@ -4,7 +4,6 @@ import type { VideoMetadata } from "@cap/database/types";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { Folder, ImageUpload, Video } from "@cap/web-domain";
 import { faBuilding } from "@fortawesome/free-solid-svg-icons/faBuilding";
-import { faUser } from "@fortawesome/free-solid-svg-icons/faUser";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
@@ -96,11 +95,11 @@ export const SharedCapCard: React.FC<SharedCapCardProps> = ({
 	const deleteCap = useEffectMutation({
 		mutationFn: (id: Video.VideoId) => rpc.VideoDelete(id),
 		onSuccess: () => {
-			toast.success("Cap deleted successfully");
+			toast.success("Cap deleted");
 			router.refresh();
 		},
 		onError: () => {
-			toast.error("Failed to delete cap");
+			toast.error("Couldn't delete this Cap");
 		},
 	});
 
@@ -126,28 +125,22 @@ export const SharedCapCard: React.FC<SharedCapCardProps> = ({
 			>
 				<div className="flex flex-col gap-1 -mt-1 min-w-0">
 					{cap.ownerName && (
-						<div className="flex gap-2 items-center min-w-0">
-							<FontAwesomeIcon
-								icon={faUser}
-								className="text-gray-9 size-2.5 shrink-0"
-							/>
-							<span className="text-[13px] truncate text-gray-10">
-								{cap.ownerName}
-							</span>
-						</div>
+						<p className="font-medium truncate text-caption text-fg-2">
+							{cap.ownerName}
+						</p>
 					)}
-					{isOwner && (
+					{isOwner && !hideSharedStatus && (
 						<div className="flex gap-2 items-center min-w-0">
 							<FontAwesomeIcon
 								icon={faBuilding}
-								className="text-gray-9 size-2.5 shrink-0"
+								className="text-fg-3 size-2.5 shrink-0"
 							/>
 							<p
 								title={spaceName || organizationName}
-								className="text-[13px] truncate pointer-events-none text-gray-10"
+								className="truncate pointer-events-none text-caption text-fg-2"
 							>
 								Shared with{" "}
-								<span className="font-medium text-gray-11">
+								<span className="font-medium text-fg-1">
 									{spaceName || organizationName}
 								</span>
 							</p>

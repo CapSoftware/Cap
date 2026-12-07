@@ -1,0 +1,21 @@
+.indeterminate {
+	width: 40%;
+	animation: slide 1.2s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+@keyframes slide {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(250%);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.indeterminate {
+		width: 100%;
+		animation: none;
+		opacity: 0.5;
+	}
+}

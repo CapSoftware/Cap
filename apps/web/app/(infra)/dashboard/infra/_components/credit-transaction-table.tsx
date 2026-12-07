@@ -7,7 +7,7 @@ import {
 import { formatCharge, formatCredits } from "@/lib/infra-usage";
 import { Empty, MONO, TD, TH, TR } from "./ui";
 
-const DETAIL = "text-[12.5px] leading-[1.45] text-[rgba(232,236,244,0.46)]";
+const DETAIL = "text-[12.5px] leading-[1.45] text-[rgba(232,236,244,0.58)]";
 
 function amountText(microCredits: number) {
 	const sign = microCredits === 0 ? "" : microCredits > 0 ? "+" : "-";

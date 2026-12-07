@@ -1,7 +1,6 @@
 "use client";
 
 import type { VideoMetadata } from "@cap/database/types";
-import { Button } from "@cap/ui";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type {
 	ImageUpload,
@@ -11,10 +10,9 @@ import type {
 	User,
 	Video,
 } from "@cap/web-domain";
-import { faFolderPlus } from "@fortawesome/free-solid-svg-icons/faFolderPlus";
-import { faGear } from "@fortawesome/free-solid-svg-icons/faGear";
 import clsx from "clsx";
 import { motion, useReducedMotion } from "framer-motion";
+import { FolderPlus, Plus, Settings } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
 	type DragEvent,
@@ -25,7 +23,9 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { reorderSpaceVideos } from "@/actions/spaces/video-order";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
+import { Tooltip } from "@/components/Tooltip";
 import {
 	type SeededThumbnails,
 	SeededThumbnailsProvider,
@@ -385,6 +385,101 @@ export const SharedCaps = ({
 		/>
 	) : null;
 
+	const showAddVideos = spaceData
+		? Boolean(spaceMembers) && canManageCurrentSpace
+		: Boolean(organizationData && organizationMembers) &&
+			canManageCurrentOrganization;
+	const openAddVideos = () =>
+		spaceData
+			? setIsAddVideosDialogOpen(true)
+			: setIsAddOrganizationVideosDialogOpen(true);
+
+	// Phones get the primary on its own full-width row and the rest on one
+	// row that scrolls sideways, so the header never wraps into ragged rows.
+	const actionBar = (
+		<div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+			{showAddVideos && (
+				<AppButton
+					variant="primary"
+					className="w-full h-10 sm:w-auto sm:h-9 sm:[@media(pointer:coarse)]:h-10"
+					onClick={openAddVideos}
+				>
+					<Icon icon={Plus} size={16} />
+					Add videos
+				</AppButton>
+			)}
+			<div className="flex overflow-x-auto gap-2 items-center py-1 px-5 -mx-5 -my-1 hide-scroll [scrollbar-width:none] sm:contents">
+				{canManageCurrentSharedCollection && (
+					<AppButton
+						variant="secondary"
+						className="px-0 w-10 h-10 max-sm:order-last sm:px-3 sm:w-auto sm:h-9 sm:[@media(pointer:coarse)]:h-10"
+						onClick={() => setOpenNewFolderDialog(true)}
+					>
+						<Icon icon={FolderPlus} size={16} className="text-fg-3" />
+						<span className="max-sm:sr-only">New folder</span>
+					</AppButton>
+				)}
+				<div className="flex gap-2 items-center shrink-0 sm:ml-auto">
+					{collectionShareControl}
+					{spaceData && spaceMembers && (
+						<MembersIndicator
+							memberCount={spaceMemberCount}
+							members={spaceMembers}
+							organizationMembers={organizationMembers || []}
+							spaceId={spaceData.id}
+							canManageMembers={canManageCurrentSpace}
+						/>
+					)}
+					{organizationData && organizationMembers && !spaceData && (
+						<OrganizationIndicator
+							memberCount={organizationMemberCount}
+							members={organizationMembers}
+							organizationName={organizationData.name}
+							canManageMembers={canManageCurrentOrganization}
+						/>
+					)}
+					{spaceData && spaceMembers && canManageCurrentSpace && (
+						<Tooltip content="Space settings">
+							<AppButton
+								variant="secondary"
+								square
+								aria-label="Space settings"
+								className="w-10 h-10 sm:w-9 sm:h-9 sm:[@media(pointer:coarse)]:w-10 sm:[@media(pointer:coarse)]:h-10"
+								onClick={() => setIsSpaceSettingsOpen(true)}
+							>
+								<Icon icon={Settings} size={16} className="text-fg-3" />
+							</AppButton>
+						</Tooltip>
+					)}
+				</div>
+			</div>
+		</div>
+	);
+
+	const addVideosDialogs = (
+		<>
+			{spaceData && (
+				<AddVideosDialog
+					open={isAddVideosDialogOpen}
+					onClose={() => setIsAddVideosDialogOpen(false)}
+					spaceId={spaceId}
+					spaceName={spaceData.name}
+					onVideosAdded={handleVideosAdded}
+				/>
+			)}
+			{organizationData && (
+				<AddVideosToOrganizationDialog
+					open={isAddOrganizationVideosDialogOpen}
+					onClose={() => setIsAddOrganizationVideosDialogOpen(false)}
+					organizationId={organizationData.id}
+					organizationName={organizationData.name}
+					onVideosAdded={handleVideosAdded}
+					spaceId={spaceId}
+				/>
+			)}
+		</>
+	);
+
 	if (count === 0 && folders?.length === 0) {
 		return (
 			<div className="flex relative flex-col w-full h-full">
@@ -396,97 +491,16 @@ export const SharedCaps = ({
 						onOpenChange={setOpenNewFolderDialog}
 					/>
 				)}
-				<div className="flex flex-wrap gap-2 items-center">
-					{spaceData && spaceMembers && (
-						<>
-							{canManageCurrentSpace && (
-								<Button
-									variant="secondary"
-									size="sm"
-									className="gap-2 px-4 h-9"
-									onClick={() => setIsSpaceSettingsOpen(true)}
-								>
-									<FontAwesomeIcon
-										className="size-3 text-gray-10"
-										icon={faGear}
-									/>
-									Space settings
-								</Button>
-							)}
-							{collectionShareControl}
-							<MembersIndicator
-								memberCount={spaceMemberCount}
-								members={spaceMembers}
-								organizationMembers={organizationMembers || []}
-								spaceId={spaceData.id}
-								canManageMembers={canManageCurrentSpace}
-								onAddVideos={
-									canManageCurrentSpace
-										? () => setIsAddVideosDialogOpen(true)
-										: undefined
-								}
-							/>
-						</>
-					)}
-					{organizationData && organizationMembers && !spaceData && (
-						<OrganizationIndicator
-							memberCount={organizationMemberCount}
-							members={organizationMembers}
-							organizationName={organizationData.name}
-							canManageMembers={canManageCurrentOrganization}
-							onAddVideos={
-								canManageCurrentOrganization
-									? () => setIsAddOrganizationVideosDialogOpen(true)
-									: undefined
-							}
-						/>
-					)}
-					{canManageCurrentSharedCollection && (
-						<Button
-							onClick={() => setOpenNewFolderDialog(true)}
-							size="sm"
-							variant="secondary"
-							className="flex gap-2 items-center px-4 h-9 w-fit"
-						>
-							<FontAwesomeIcon
-								className="size-3.5 text-gray-10"
-								icon={faFolderPlus}
-							/>
-							New folder
-						</Button>
-					)}
-				</div>
+				<div className="mb-6">{actionBar}</div>
 				<EmptySharedCapState
 					organizationName={activeOrganization?.organization.name || ""}
 					type={spaceData ? "space" : "organization"}
 					spaceData={spaceData}
 					currentUserId={currentUserId}
-					canAddVideos={canManageCurrentSpace}
-					onAddVideos={
-						spaceData
-							? () => setIsAddVideosDialogOpen(true)
-							: () => setIsAddOrganizationVideosDialogOpen(true)
-					}
+					canAddVideos={showAddVideos}
+					onAddVideos={openAddVideos}
 				/>
-				{spaceData && (
-					<AddVideosDialog
-						open={isAddVideosDialogOpen}
-						onClose={() => setIsAddVideosDialogOpen(false)}
-						spaceId={spaceId}
-						spaceName={spaceData.name}
-						onVideosAdded={handleVideosAdded}
-					/>
-				)}
-				{organizationData && (
-					<AddVideosToOrganizationDialog
-						open={isAddOrganizationVideosDialogOpen}
-						onClose={() => setIsAddOrganizationVideosDialogOpen(false)}
-						organizationId={organizationData.id}
-						organizationName={organizationData.name}
-						onVideosAdded={handleVideosAdded}
-						spaceId={spaceId}
-					/>
-				)}
+				{addVideosDialogs}
 			</div>
 		);
 	}
@@ -508,85 +522,8 @@ export const SharedCaps = ({
 					onOpenChange={setOpenNewFolderDialog}
 				/>
 			)}
-			<div className="flex flex-wrap gap-2 items-center mb-10">
-				{spaceData && spaceMembers && (
-					<>
-						{canManageCurrentSpace && (
-							<Button
-								variant="secondary"
-								size="sm"
-								className="gap-2 px-4 h-9"
-								onClick={() => setIsSpaceSettingsOpen(true)}
-							>
-								<FontAwesomeIcon
-									className="size-3 text-gray-10"
-									icon={faGear}
-								/>
-								Space settings
-							</Button>
-						)}
-						{collectionShareControl}
-						<MembersIndicator
-							memberCount={spaceMemberCount}
-							members={spaceMembers}
-							organizationMembers={organizationMembers || []}
-							spaceId={spaceData.id}
-							canManageMembers={canManageCurrentSpace}
-							onAddVideos={
-								canManageCurrentSpace
-									? () => setIsAddVideosDialogOpen(true)
-									: undefined
-							}
-						/>
-					</>
-				)}
-				{organizationData && organizationMembers && !spaceData && (
-					<OrganizationIndicator
-						memberCount={organizationMemberCount}
-						members={organizationMembers}
-						organizationName={organizationData.name}
-						canManageMembers={canManageCurrentOrganization}
-						onAddVideos={
-							canManageCurrentOrganization
-								? () => setIsAddOrganizationVideosDialogOpen(true)
-								: undefined
-						}
-					/>
-				)}
-				{spaceData && (
-					<AddVideosDialog
-						open={isAddVideosDialogOpen}
-						onClose={() => setIsAddVideosDialogOpen(false)}
-						spaceId={spaceId}
-						spaceName={spaceData.name}
-						onVideosAdded={handleVideosAdded}
-					/>
-				)}
-				{organizationData && (
-					<AddVideosToOrganizationDialog
-						open={isAddOrganizationVideosDialogOpen}
-						onClose={() => setIsAddOrganizationVideosDialogOpen(false)}
-						organizationId={organizationData.id}
-						organizationName={organizationData.name}
-						onVideosAdded={handleVideosAdded}
-						spaceId={spaceId}
-					/>
-				)}
-				{canManageCurrentSharedCollection && (
-					<Button
-						onClick={() => setOpenNewFolderDialog(true)}
-						size="sm"
-						variant="secondary"
-						className="flex gap-2 items-center px-4 h-9 w-fit"
-					>
-						<FontAwesomeIcon
-							className="size-3.5 text-gray-10"
-							icon={faFolderPlus}
-						/>
-						New folder
-					</Button>
-				)}
-			</div>
+			<div className="mb-6">{actionBar}</div>
+			{addVideosDialogs}
 			{folders && (
 				<FoldersSection
 					title="Folders"
@@ -698,7 +635,7 @@ export const SharedCaps = ({
 										<span
 											aria-hidden
 											className={clsx(
-												"absolute -inset-y-1 w-[3px] rounded-full bg-blue-9 transition-opacity duration-150 pointer-events-none",
+												"absolute -inset-y-1 w-[3px] rounded-full bg-app-accent transition-opacity duration-150 pointer-events-none",
 												indicator === "before" ? "-left-3" : "-right-3",
 												indicator ? "opacity-100" : "opacity-0",
 											)}

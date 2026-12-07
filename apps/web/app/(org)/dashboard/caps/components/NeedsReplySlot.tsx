@@ -6,20 +6,13 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { runPromise } from "@/lib/server";
 import { jsonExtractString } from "@/utils/sql";
+import { formatShortAgo } from "./format-short-ago";
 import { NeedsReply, type NeedsReplyItem } from "./NeedsReply";
 
-const LIMIT = 3;
-
-function ago(date: Date, now: number) {
-	const minutes = Math.max(0, Math.round((now - date.getTime()) / 60_000));
-	if (minutes < 1) return "just now";
-	if (minutes < 60) return `${minutes}m ago`;
-	const hours = Math.round(minutes / 60);
-	if (hours < 24) return `${hours}h ago`;
-	const days = Math.round(hours / 24);
-	if (days < 30) return `${days}d ago`;
-	return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
+// One row past what is shown says whether there are more, without a count
+// query.
+const SHOWN = 3;
+const LIMIT = SHOWN + 1;
 
 export async function NeedsReplySlot() {
 	const user = await getCurrentUser();
@@ -59,6 +52,7 @@ export async function NeedsReplySlot() {
 			return null;
 		});
 	if (!rows || rows.length === 0) return null;
+	const hasMore = rows.length > SHOWN;
 
 	const now = Date.now();
 	const items = await Effect.gen(function* () {
@@ -85,15 +79,15 @@ export async function NeedsReplySlot() {
 							authorImage,
 							videoTitle: row.videoTitle,
 							content: comment.content,
-							ago: ago(row.createdAt, now),
+							ago: formatShortAgo(row.createdAt, now),
 						}),
 					),
 				];
 			}),
-			{ concurrency: LIMIT },
+			{ concurrency: SHOWN },
 		);
 	}).pipe(runPromise);
 
 	if (items.length === 0) return null;
-	return <NeedsReply items={items} />;
+	return <NeedsReply items={items} hasMore={hasMore} />;
 }

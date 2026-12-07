@@ -56,7 +56,7 @@ export function BillingSummaryCard() {
 			<SettingsRow
 				icon={icon}
 				title="Cap Pro"
-				description="Loading your plan..."
+				description="Loading your plan…"
 			/>
 		);
 	}
@@ -67,6 +67,16 @@ export function BillingSummaryCard() {
 				icon={icon}
 				title="Plan"
 				description="Unable to load billing details. Please try again later."
+			/>
+		);
+	}
+
+	if (!subscription && activeOrganization?.ownerIsPro) {
+		return (
+			<SettingsRow
+				icon={icon}
+				title="Cap Pro"
+				description="Pro is active on your account."
 			/>
 		);
 	}
@@ -132,12 +142,12 @@ export function BillingSummaryCard() {
 					{totalAmountLabel}/mo, billed {intervalLabel}
 					<br />
 					{pastDue ? (
-						<span className="text-red-700">
+						<span className="text-app-danger-text">
 							Your last payment failed. Update your payment method to keep Pro
 							active; we'll keep retrying in the meantime.
 						</span>
 					) : canceling ? (
-						<span className="text-amber-700">
+						<span className="text-amber-11">
 							Your subscription ends on {nextBillingDate}. You keep Pro until
 							then; add seats or use Manage billing to resume.
 						</span>
@@ -149,7 +159,7 @@ export function BillingSummaryCard() {
 							{" · "}
 							<Link
 								href="/checkout?plan=yearly"
-								className="font-medium underline underline-offset-4 text-gray-12 hover:text-gray-11"
+								className="font-medium underline rounded-sm transition-colors duration-150 underline-offset-4 text-fg-1 hover:text-fg-2 focus-ring"
 							>
 								Switch to yearly billing and save
 							</Link>
@@ -167,7 +177,7 @@ export function BillingSummaryCard() {
 					onClick={handleManageBilling}
 					disabled={billingLoading}
 				>
-					{billingLoading ? "Loading..." : "Manage billing"}
+					{billingLoading ? "Loading…" : "Manage billing"}
 				</Button>
 			}
 		/>

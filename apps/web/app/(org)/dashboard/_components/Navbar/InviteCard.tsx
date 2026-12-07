@@ -1,6 +1,7 @@
 "use client";
 
-import { UserPlus } from "lucide-react";
+import { UserPlus, X } from "lucide-react";
+import { useState } from "react";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
@@ -9,12 +10,24 @@ import {
 	getEffectiveOrganizationRole,
 } from "@/lib/permissions/roles";
 import { useDashboardContext } from "../../Contexts";
+import { dismissInviteCard } from "./invite-card-actions";
 
 const MAX_VISIBLE = 4;
 
 export function InviteCard() {
-	const { activeOrganization, sidebarCollapsed, setInviteDialogOpen, user } =
-		useDashboardContext();
+	const {
+		activeOrganization,
+		sidebarCollapsed,
+		setInviteDialogOpen,
+		user,
+		userPreferences,
+	} = useDashboardContext();
+	const storedDismissal = Boolean(
+		userPreferences &&
+			"inviteCardDismissedAt" in userPreferences &&
+			userPreferences.inviteCardDismissedAt,
+	);
+	const [dismissed, setDismissed] = useState(storedDismissal);
 
 	const currentMember = activeOrganization?.members.find(
 		(member) => member.userId === user?.id,
@@ -27,20 +40,32 @@ export function InviteCard() {
 		}),
 	);
 
-	if (sidebarCollapsed || !canInvite || !activeOrganization) return null;
+	if (dismissed || sidebarCollapsed || !canInvite || !activeOrganization)
+		return null;
 
 	const members = activeOrganization.members;
 	const memberCount = activeOrganization.memberCount ?? members.length;
 	const alone = memberCount <= 1;
 
 	return (
-		<div className="p-3 mb-2 rounded-xl border border-app-line bg-app-surface">
-			<p className="font-medium text-ui text-fg-1">
+		<div className="relative p-3 mb-2 rounded-xl border border-app-line bg-app-surface">
+			<button
+				type="button"
+				aria-label="Dismiss"
+				onClick={() => {
+					setDismissed(true);
+					dismissInviteCard().catch(() => {});
+				}}
+				className="flex absolute top-2 right-2 justify-center items-center rounded-md transition-colors duration-150 hit size-6 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring"
+			>
+				<Icon icon={X} size={14} />
+			</button>
+			<p className="pr-6 font-medium text-ui text-fg-1">
 				{alone
 					? "Bring your team"
 					: `${memberCount} in ${activeOrganization.organization.name}`}
 			</p>
-			<p className="mt-0.5 text-caption text-fg-3">
+			<p className="mt-0.5 text-caption text-fg-2">
 				{alone
 					? "Teammates see everything you share to a space."
 					: "Invite more people to watch and reply."}
@@ -58,7 +83,7 @@ export function InviteCard() {
 					))}
 				</div>
 				<AppButton
-					size="sm"
+					size="md"
 					variant="secondary"
 					onClick={() => setInviteDialogOpen(true)}
 				>

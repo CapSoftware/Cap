@@ -1,7 +1,7 @@
 "use client";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@cap/ui";
-import { use } from "react";
+import { use, useId, useState } from "react";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { SEEN_BY_LIMIT, type SeenByViewer } from "../seen-by-types";
 import { RelativeTime } from "./RelativeTime";
@@ -22,15 +22,28 @@ function summary(viewers: SeenByViewer[]) {
 
 export function SeenBy({ viewers }: { viewers: Promise<SeenByViewer[]> }) {
 	const list = use(viewers);
+	const [side, setSide] = useState<"right" | "bottom">("bottom");
+	const headingId = useId();
 	if (list.length === 0) return null;
 	const faces = list.slice(0, 4);
 
 	return (
-		<Popover>
+		<Popover
+			onOpenChange={(open) => {
+				// Beside the meta line there is open space to the right on wider
+				// screens; on phones it drops below so it never covers the title.
+				if (open)
+					setSide(
+						window.matchMedia("(min-width: 768px)").matches
+							? "right"
+							: "bottom",
+					);
+			}}
+		>
 			<PopoverTrigger asChild>
 				<button
 					type="button"
-					className="flex gap-1.5 items-center px-1 -mx-1 min-w-0 rounded-md transition-colors duration-150 shrink-0 text-fg-3 hover:bg-app-hover hover:text-fg-2 focus-visible:outline-none focus-visible:shadow-app-ring"
+					className="flex gap-1.5 items-center px-1.5 -mx-1.5 -my-1.5 h-8 min-w-0 rounded-md transition-colors duration-150 shrink-0 text-fg-2 hover:bg-app-hover hover:text-fg-1 focus-ring max-sm:-my-2.5 max-sm:h-10"
 				>
 					<span aria-hidden className="flex -space-x-1.5">
 						{faces.map((viewer) => (
@@ -46,8 +59,18 @@ export function SeenBy({ viewers }: { viewers: Promise<SeenByViewer[]> }) {
 					<span className="truncate max-sm:sr-only">{summary(list)}</span>
 				</button>
 			</PopoverTrigger>
-			<PopoverContent align="start" className="p-1.5 w-64">
-				<p className="px-2 pt-1 pb-2 font-medium text-caption text-fg-2">
+			<PopoverContent
+				side={side}
+				align={side === "right" ? "center" : "start"}
+				sideOffset={8}
+				collisionPadding={16}
+				aria-labelledby={headingId}
+				className="p-1.5 w-64"
+			>
+				<p
+					id={headingId}
+					className="px-2 pt-1 pb-2 font-medium text-caption text-fg-2"
+				>
 					Seen by {list.length}
 					{list.length >= SEEN_BY_LIMIT ? "+" : ""}{" "}
 					{list.length === 1 ? "person" : "people"}
@@ -67,7 +90,7 @@ export function SeenBy({ viewers }: { viewers: Promise<SeenByViewer[]> }) {
 							<span className="flex-1 min-w-0 font-medium truncate text-ui text-fg-1">
 								{viewer.name}
 							</span>
-							<span className="shrink-0 text-caption text-fg-3">
+							<span className="shrink-0 text-caption text-fg-2">
 								<RelativeTime date={new Date(viewer.seenAt)} format={fromNow} />
 							</span>
 						</li>

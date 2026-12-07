@@ -70,18 +70,20 @@ export function EmbedOptionsFields({
 						/>
 						<label
 							htmlFor={inputId}
-							className="flex min-w-0 flex-col text-[13px] leading-tight"
+							className="flex min-w-0 flex-col gap-0.5 text-ui"
 						>
-							<span className="flex items-center gap-1.5 font-medium text-gray-12">
+							<span className="flex items-center gap-1.5 font-medium leading-[18px] text-fg-1">
 								{row.label}
 								{locked && (
-									<span className="inline-flex h-[18px] items-center rounded-full bg-blue-9 px-1.5 text-[10px] font-semibold leading-none text-white">
+									<span className="inline-flex h-[18px] items-center rounded-full border border-app-line bg-app-sunken px-1.5 text-micro font-medium leading-none text-fg-2">
 										Pro
 									</span>
 								)}
 							</span>
 							{row.description && (
-								<span className="text-xs text-gray-10">{row.description}</span>
+								<span className="text-caption text-fg-2">
+									{row.description}
+								</span>
 							)}
 						</label>
 					</div>

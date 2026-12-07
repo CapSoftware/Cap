@@ -188,13 +188,13 @@ export function UpNextOverlay({
 						reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.98 }
 					}
 					transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-					className="absolute top-2 right-2 z-[46] w-[min(340px,calc(100%-1rem))] origin-top-right rounded-xl border border-white/10 bg-black/80 p-2 sm:top-3 sm:right-3 sm:w-[min(340px,calc(100%-1.5rem))] sm:rounded-2xl sm:p-2.5 text-white shadow-[0_16px_48px_rgba(0,0,0,0.5)] backdrop-blur-xl"
+					className="absolute top-2 right-2 max-sm:left-2 z-[46] w-[min(340px,calc(100%-1rem))] max-sm:w-auto origin-top-right rounded-xl border border-white/10 bg-black/80 p-2 sm:top-3 sm:right-3 sm:w-[min(340px,calc(100%-1.5rem))] sm:rounded-2xl sm:p-2.5 text-white shadow-[0_16px_48px_rgba(0,0,0,0.5)] backdrop-blur-xl"
 				>
 					<div className="flex gap-3 items-center">
 						<button
 							type="button"
 							onClick={playNext}
-							className="group overflow-hidden relative w-[84px] rounded-lg aspect-video sm:w-[120px] sm:rounded-xl shrink-0 bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+							className="group overflow-hidden relative w-[84px] rounded-lg aspect-video sm:w-[120px] sm:rounded-xl shrink-0 bg-white/10 max-[399px]:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
 							aria-label={`Play ${upNext.video.name}`}
 						>
 							{thumbnailUrl && (
@@ -271,7 +271,7 @@ export function UpNextOverlay({
 							role="switch"
 							aria-checked={autoplay}
 							onClick={toggleAutoplay}
-							className="flex gap-2 items-center px-1 -mx-1 h-7 text-xs rounded-md transition-colors select-none text-white/75 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+							className="flex gap-2 items-center px-1 -mx-1 h-8 max-sm:h-10 text-xs rounded-md transition-colors select-none text-white/75 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
 						>
 							<span
 								aria-hidden
@@ -289,7 +289,7 @@ export function UpNextOverlay({
 									type="button"
 									onClick={() => setCancelled(true)}
 									aria-keyshortcuts="Escape"
-									className="px-3 h-7 text-xs font-medium rounded-lg transition-colors text-white/85 hover:bg-white/10 hover:text-white active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+									className="px-3 h-8 max-sm:h-10 text-xs font-medium rounded-lg transition-colors text-white/85 hover:bg-white/10 hover:text-white active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
 								>
 									Cancel
 								</button>
@@ -297,7 +297,7 @@ export function UpNextOverlay({
 							<button
 								type="button"
 								onClick={playNext}
-								className="px-3 h-7 text-xs font-medium text-black bg-white rounded-lg transition-[background-color,transform] duration-150 hover:bg-white/90 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+								className="px-3 h-8 max-sm:h-10 text-xs font-medium text-black bg-white rounded-lg transition-[background-color,transform] duration-150 hover:bg-white/90 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
 							>
 								Play now
 							</button>

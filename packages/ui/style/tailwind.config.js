@@ -1,10 +1,20 @@
 module.exports = (__app, _options) => {
-	// Function to generate color scales for Radix colors
+	// Radix scales are CSS variables, which Tailwind cannot split into
+	// channels, so an opacity modifier (bg-gray-12/15) used to compile to
+	// nothing. A function colour lets the modifier mix the variable with
+	// transparent instead. Plain utilities still get the bare variable:
+	// Tailwind passes its own --tw-*-opacity variable for those.
+	function withOpacity(variable) {
+		return ({ opacityValue } = {}) =>
+			opacityValue === undefined || String(opacityValue).startsWith("var(--tw-")
+				? `var(${variable})`
+				: `color-mix(in oklab, var(${variable}) calc(${opacityValue} * 100%), transparent)`;
+	}
+
 	function getColorScale(name, alpha = false) {
 		const scale = {};
 		for (let i = 1; i <= 12; i++) {
-			scale[i] = `var(--${name}-${i})`;
-			// next line only needed if using alpha values
+			scale[i] = withOpacity(`--${name}-${i}`);
 			if (alpha) scale[`a${i}`] = `var(--${name}-a${i})`;
 		}
 
@@ -12,6 +22,9 @@ module.exports = (__app, _options) => {
 	}
 
 	const config = {
+		// Cap's theme is a class on <body> set from the user's setting, not the
+		// OS preference, so dark: variants follow that class.
+		darkMode: "selector",
 		content: [
 			`../../apps/*/pages/**/*.{js,ts,jsx,tsx,mdx}`,
 			`../../apps/*/components/**/*.{js,ts,jsx,tsx,mdx}`,
@@ -91,7 +104,12 @@ module.exports = (__app, _options) => {
 					],
 					display: ["32px", { lineHeight: "36px", letterSpacing: "-0.025em" }],
 				},
+				// xs names that newer Tailwind ships by default; call sites use them.
+				borderRadius: {
+					xs: "0.125rem",
+				},
 				boxShadow: {
+					xs: "var(--app-shadow-xs)",
 					"app-xs": "var(--app-shadow-xs)",
 					"app-sm": "var(--app-shadow-sm)",
 					"app-md": "var(--app-shadow-md)",
@@ -129,7 +147,7 @@ module.exports = (__app, _options) => {
 						2: "var(--app-fg-muted)",
 						3: "var(--app-fg-subtle)",
 					},
-					gray: getColorScale("gray"),
+					gray: getColorScale("gray", true),
 					"gray-a": getColorScale("gray-a", true),
 					blue: getColorScale("blue"),
 					border: "hsl(var(--border))",
@@ -306,6 +324,19 @@ module.exports = (__app, _options) => {
 			require("tailwindcss-animate"),
 			require("@tailwindcss/typography"),
 			require("tailwind-scrollbar"),
+			// Newer Tailwind names used across the shared primitives. Without
+			// these they compile to nothing and rows fall back to the browser's
+			// focus outline and lose their disabled styling.
+			({ addUtilities, addVariant }) => {
+				addUtilities({
+					".outline-hidden": {
+						outline: "2px solid transparent",
+						"outline-offset": "2px",
+					},
+				});
+				addVariant("data-disabled", "&[data-disabled]");
+				addVariant("data-placeholder", "&[data-placeholder]");
+			},
 		],
 	};
 	return config;

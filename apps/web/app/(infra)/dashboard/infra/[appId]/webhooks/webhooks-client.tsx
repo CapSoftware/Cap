@@ -290,7 +290,7 @@ function SecretReveal({
 					Done
 				</Button>
 			</div>
-			<p className="m-0 mt-3 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.46)]">
+			<p className="m-0 mt-3 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.58)]">
 				{revealed.rotated
 					? "The old secret has stopped working. Update your server now."
 					: "Your server checks each request's Cap-Signature header with it."}

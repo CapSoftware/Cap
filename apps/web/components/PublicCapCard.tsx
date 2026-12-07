@@ -25,6 +25,7 @@ type PublicCapCardVideo = {
 	ownerName: string;
 	hasPassword: boolean;
 	hasActiveUpload: boolean;
+	isScreenshot?: boolean;
 };
 
 const relativeTimeFormatter = new Intl.RelativeTimeFormat("en", {
@@ -110,6 +111,8 @@ export function PublicCapCard({
 						imageStatus={imageStatus}
 						setImageStatus={setImageStatus}
 						hasActiveUpload={cap.hasActiveUpload}
+						isScreenshot={cap.isScreenshot === true}
+						showPreview={cap.isScreenshot !== true}
 					/>
 					{lockBadge}
 				</div>
@@ -146,6 +149,8 @@ export function PublicCapCard({
 					imageStatus={imageStatus}
 					setImageStatus={setImageStatus}
 					hasActiveUpload={cap.hasActiveUpload}
+					isScreenshot={cap.isScreenshot === true}
+					showPreview={cap.isScreenshot !== true}
 				/>
 				{lockBadge}
 			</div>

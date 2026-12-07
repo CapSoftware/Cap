@@ -8,6 +8,11 @@ import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import type { CommentType } from "../../Share";
 import { AuthOverlay } from "../AuthOverlayLazy";
+import {
+	CommentRateLimitedError,
+	commentErrorMessage,
+	isCommentRateLimitedResult,
+} from "../tabs/Activity/comment-errors";
 import { MicGlyph } from "./TimelineBranch";
 import { useTimelineActions, useTimelineState } from "./TimelineProvider";
 import {
@@ -127,12 +132,19 @@ export function TimelineComposer({
 				type: "text",
 				timestamp: anchorTime,
 			});
+			if (isCommentRateLimitedResult(saved))
+				throw new CommentRateLimitedError();
 			startTransition(() => {
 				onCommentSuccess?.(saved);
 			});
 		} catch (error) {
 			console.error("Error posting comment:", error);
-			toast.error("Couldn't post your comment. Please try again.");
+			toast.error(
+				commentErrorMessage(
+					error,
+					"Couldn't post your comment. Please try again.",
+				),
+			);
 			// Bring the draft back unless the viewer has started another one.
 			if (!anchorRef.current) {
 				openComposer(anchorTime);

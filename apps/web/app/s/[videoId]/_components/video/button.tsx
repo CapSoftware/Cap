@@ -5,7 +5,9 @@ import * as React from "react";
 import { cn } from "@/app/lib/utils";
 
 const buttonVariants = cva(
-	"inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
+	// gray-12 for the ring: near-white over video, where the bar scopes itself
+	// `dark`, and near-black on the docked light row.
+	"inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-12 focus-visible:bg-gray-12/15 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
 	{
 		variants: {
 			variant: {
@@ -27,7 +29,9 @@ const buttonVariants = cva(
 				default: "h-9 px-4 py-2",
 				sm: "h-8 rounded-md px-3 text-xs",
 				lg: "h-10 rounded-md px-8",
-				icon: "h-9 w-9",
+				// Callers pin icon buttons to size-8; these variants keep a 40px
+				// target on phones and touch screens.
+				icon: "h-9 w-9 max-sm:size-10 [@media(pointer:coarse)]:size-10",
 			},
 		},
 		defaultVariants: {

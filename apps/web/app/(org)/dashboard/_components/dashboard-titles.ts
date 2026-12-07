@@ -8,24 +8,24 @@ const exact: Record<string, DashboardCrumb[]> = {
 	],
 	"/dashboard/caps/record": [{ label: "Record a Cap" }],
 	"/dashboard/analytics": [{ label: "Analytics" }],
-	"/dashboard/import": [{ label: "Import Media" }],
+	"/dashboard/import": [{ label: "Upload or import" }],
 	"/dashboard/import/file": [
-		{ label: "Import Media", href: "/dashboard/import" },
+		{ label: "Upload or import", href: "/dashboard/import" },
 		{ label: "Upload a file" },
 	],
 	"/dashboard/import/loom": [
-		{ label: "Import Media", href: "/dashboard/import" },
+		{ label: "Upload or import", href: "/dashboard/import" },
 		{ label: "Loom" },
 	],
 	"/dashboard/spaces/browse": [{ label: "Spaces" }],
-	"/dashboard/settings/account": [{ label: "Account Settings" }],
-	"/dashboard/settings/notifications": [{ label: "Notification Settings" }],
+	"/dashboard/settings/account": [{ label: "Account settings" }],
+	"/dashboard/settings/notifications": [{ label: "Notification settings" }],
 	"/dashboard/admin/loom-migrations": [{ label: "Migration Queue" }],
 	"/dashboard/refer": [{ label: "Referrals" }],
 };
 
 const prefixes: [string, DashboardCrumb[]][] = [
-	["/dashboard/settings/organization", [{ label: "Organization Settings" }]],
+	["/dashboard/settings/organization", [{ label: "Organization settings" }]],
 	["/dashboard/folder/", [{ label: "My Caps", href: "/dashboard/caps" }]],
 ];
 

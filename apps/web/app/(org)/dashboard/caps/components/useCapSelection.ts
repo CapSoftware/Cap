@@ -19,6 +19,18 @@ import {
 
 export type CapSelection = ReturnType<typeof useCapSelection>;
 
+/** Moves focus to a Cap's select checkbox, so clearing a selection from the
+ * bar (which then unmounts) leaves keyboard users in the grid. */
+export function focusCapCheckbox(id: Video.VideoId) {
+	if (typeof document === "undefined") return;
+	const escaped =
+		typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : id;
+	const target = document.querySelector<HTMLElement>(
+		`[data-cap-select="${escaped}"]`,
+	);
+	target?.focus({ preventScroll: true });
+}
+
 export function useCapSelection({
 	pageIds,
 	enabled = true,
@@ -142,11 +154,16 @@ export function useCapSelection({
 				return;
 			}
 			if (event.key === "Escape") {
-				setSelectedState((current) => {
-					if (current.length === 0) return current;
-					anchorRef.current = null;
-					return [];
-				});
+				const current = selectedRef.current;
+				if (current.length === 0) return;
+				const last = anchorRef.current ?? current[current.length - 1];
+				const active = document.activeElement;
+				const focusWasInBar =
+					active instanceof Element &&
+					active.closest("[data-selection-bar]") !== null;
+				anchorRef.current = null;
+				setSelectedState([]);
+				if (focusWasInBar && last) focusCapCheckbox(last);
 			}
 		};
 		window.addEventListener("keydown", handleKeyDown);

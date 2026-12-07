@@ -1,19 +1,14 @@
 "use client";
 
 import { Button, Input, LogoBadge } from "@cap/ui";
-import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
-import { faEnvelope } from "@fortawesome/free-solid-svg-icons/faEnvelope";
-import { faExclamationCircle } from "@fortawesome/free-solid-svg-icons/faExclamationCircle";
 import { captureException } from "@sentry/nextjs";
 import { AnimatePresence, motion } from "framer-motion";
-import Cookies from "js-cookie";
-import { LucideArrowUpRight } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, Mail } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import {
-	Suspense,
 	useCallback,
 	useEffect,
 	useId,
@@ -24,9 +19,20 @@ import {
 import { toast } from "sonner";
 import { getOrganizationSSOData } from "@/actions/organization/get-organization-sso-data";
 import { trackEvent } from "@/app/utils/analytics";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Icon } from "@/components/app-ui/icon";
 import { usePublicEnv } from "@/utils/public-env";
 import { getEmailCodeCooldownSeconds, requestEmailCode } from "../auth-email";
+import {
+	EntryDivider,
+	EntryHeading,
+	EntryLegal,
+	entryBackClass,
+	entryCardClass,
+	entryFade,
+	entryLabelClass,
+	entryLinkClass,
+	nextQuery,
+} from "../entry-ui";
 import { signInWithGoogleOneTap, useGoogleOneTap } from "../google-one-tap";
 import {
 	clearOnboardingNextPath,
@@ -34,11 +40,6 @@ import {
 } from "../onboarding-next";
 import { getSafeNextPath } from "../safe-next";
 import { SsoErrorNotice } from "../sso-error-notice";
-
-const MotionInput = motion(Input);
-const MotionLogoBadge = motion(LogoBadge);
-const MotionLink = motion(Link);
-const MotionButton = motion(Button);
 
 export function SignupForm() {
 	const searchParams = useSearchParams();
@@ -65,7 +66,6 @@ export function SignupForm() {
 	const workosSignInStarted = useRef(false);
 	const workosSignInPending = useRef(false);
 	const signupFormMounted = useRef(false);
-	const theme = Cookies.get("theme") || "light";
 	const getNextPath = useCallback(
 		() => (next ? getSafeNextPath(next, window.location.origin) : null),
 		[next],
@@ -112,21 +112,12 @@ export function SignupForm() {
 	}, []);
 
 	useEffect(() => {
-		document.body.className = theme === "dark" ? "dark" : "light";
-		return () => {
-			document.body.className = "light";
-		};
-	}, [theme]);
-
-	useEffect(() => {
 		const error = searchParams?.get("error");
 
 		const handleErrors = () => {
 			if (error === "OAuthAccountNotLinked") {
 				setOauthError(true);
-				return toast.error(
-					"This email already has a Cap account. Sign in using your original sign-in method.",
-				);
+				return;
 			} else if (error === "SsoMissingProfileAttributes") {
 				setShowOrgInput(true);
 				return;
@@ -278,219 +269,113 @@ export function SignupForm() {
 	};
 
 	return (
-		<motion.div
-			layout
-			transition={{
-				layout: { duration: 0.3, ease: "easeInOut" },
-				height: { duration: 0.3, ease: "easeInOut" },
-			}}
-			className="overflow-hidden relative w-[calc(100%-5%)] p-[28px] max-w-[432px] bg-gray-3 border border-gray-5 rounded-2xl"
-		>
-			<motion.button
-				type="button"
-				layout="position"
-				key="back-button"
-				initial={{ opacity: 0, display: "none" }}
-				animate={{
-					opacity: showOrgInput ? 1 : 0,
-					display: showOrgInput ? "flex" : "none",
-					transition: { duration: 0.1, delay: 0.2 },
-				}}
-				onClick={() => setShowOrgInput(false)}
-				disabled={ssoLoading}
-				className="absolute overflow-hidden top-5 rounded-full left-5 z-20 hover:bg-gray-1 gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 transition-colors duration-300 cursor-pointer"
-			>
-				<FontAwesomeIcon className="w-2" icon={faArrowLeft} />
-				<motion.p layout="position" className="text-xs text-inherit">
+		<div className={entryCardClass}>
+			{showOrgInput && (
+				<button
+					type="button"
+					onClick={() => setShowOrgInput(false)}
+					disabled={ssoLoading}
+					className={`hit ${entryBackClass}`}
+				>
+					<Icon icon={ArrowLeft} />
 					Back
-				</motion.p>
-			</motion.button>
-			<MotionLink layout="position" className="flex mx-auto size-fit" href="/">
-				<MotionLogoBadge layout="position" className="w-[72px] h-[72px]" />
-			</MotionLink>
-			<motion.div
-				layout="position"
-				className="flex flex-col justify-center items-center my-7 text-left"
-			>
-				<motion.h1
-					key="title"
-					layout="position"
-					className="text-2xl font-semibold text-gray-12"
-				>
-					Sign up to Cap
-				</motion.h1>
-				<motion.p
-					key="subtitle"
-					layout="position"
-					className="text-[16px] text-gray-10"
-				>
-					Beautiful screen recordings, owned by you.
-				</motion.p>
-			</motion.div>
-			<motion.div layout="position" className="flex flex-col space-y-3">
+				</button>
+			)}
+			<Link className="flex mx-auto rounded-lg size-fit focus-ring" href="/">
+				<LogoBadge className="size-10" />
+			</Link>
+			<EntryHeading title="Create your Cap account">
+				Beautiful screen recordings, owned by you.
+			</EntryHeading>
+			<div className="flex flex-col gap-3 mt-7">
 				<SsoErrorNotice error={searchParams?.get("error")} />
-				<Suspense
-					fallback={
-						<>
-							<Button disabled={true} variant="primary" />
-							<Button disabled={true} variant="destructive" />
-							<div className="mx-auto w-3/4 h-5 rounded-lg bg-gray-1" />
-						</>
-					}
-				>
-					<motion.div layout className="flex flex-col space-y-3">
-						<AnimatePresence mode="wait" initial={false}>
-							<motion.div
-								key={showOrgInput ? "sso-wrapper" : "email-wrapper"}
-								layout
-								initial={{ height: 0, opacity: 0 }}
-								animate={{ height: "auto", opacity: 1 }}
-								exit={{ height: 0, opacity: 0 }}
-								transition={{
-									duration: 0.25,
-									ease: "easeInOut",
-									opacity: { delay: 0.05 },
+				<AnimatePresence mode="wait" initial={false}>
+					{showOrgInput ? (
+						<motion.div
+							key="sso"
+							initial={{ opacity: 0 }}
+							animate={{ opacity: 1 }}
+							exit={{ opacity: 0 }}
+							transition={entryFade}
+						>
+							<SignupWithSSO
+								handleOrganizationLookup={handleOrganizationLookup}
+								identifier={ssoIdentifier}
+								setIdentifier={setSsoIdentifier}
+								organizationName={organizationName}
+								loading={ssoLoading}
+							/>
+						</motion.div>
+					) : (
+						<motion.form
+							key="email"
+							initial={{ opacity: 0 }}
+							animate={{ opacity: 1 }}
+							exit={{ opacity: 0 }}
+							transition={entryFade}
+							noValidate
+							onSubmit={async (e) => {
+								e.preventDefault();
+								cancelGoogleOneTap();
+
+								const remainingSeconds =
+									getEmailCodeCooldownSeconds(lastEmailSentTime);
+								if (remainingSeconds > 0) {
+									toast.error(
+										`Please wait ${remainingSeconds} seconds before requesting a new code.`,
+									);
+									return;
+								}
+
+								setLoading(true);
+								try {
+									const nextPath = getNextPath();
+									const normalizedEmail = await requestEmailCode({
+										email,
+										next: nextPath,
+										isSignup: true,
+										authSurface: "signup",
+									});
+									if (!normalizedEmail) return;
+
+									const sentAt = Date.now();
+									setEmailSent(true);
+									setLastEmailSentTime(sentAt);
+									const params = new URLSearchParams({
+										email: normalizedEmail,
+										...(nextPath && { next: nextPath }),
+										lastSent: sentAt.toString(),
+									});
+									router.push(`/verify-otp?${params.toString()}`);
+								} catch {
+									setEmailSent(false);
+									toast.error(
+										"Sign up is taking longer than expected. Check your connection or browser extensions, then try again.",
+									);
+								} finally {
+									setLoading(false);
+								}
+							}}
+						>
+							<NormalSignup
+								setShowOrgInput={(show) => {
+									if (show) cancelGoogleOneTap();
+									setShowOrgInput(show);
 								}}
-								className="px-1"
-							>
-								{showOrgInput ? (
-									<motion.div
-										key="sso"
-										layout
-										className="min-w-fit"
-										initial={{ opacity: 0, y: 10 }}
-										animate={{ opacity: 1, y: 0, transition: { delay: 0.1 } }}
-										exit={{ opacity: 0, y: -10, transition: { duration: 0.1 } }}
-										transition={{ duration: 0.2, ease: "easeInOut" }}
-									>
-										<SignupWithSSO
-											handleOrganizationLookup={handleOrganizationLookup}
-											identifier={ssoIdentifier}
-											setIdentifier={setSsoIdentifier}
-											organizationName={organizationName}
-											loading={ssoLoading}
-										/>
-									</motion.div>
-								) : (
-									<motion.form
-										key="email"
-										layout
-										initial={{ opacity: 0, y: 10 }}
-										animate={{
-											opacity: 1,
-											y: 0,
-											transition: { duration: 0.1 },
-										}}
-										exit={{
-											opacity: 0,
-											y: -10,
-											transition: { duration: 0.15 },
-										}}
-										transition={{
-											duration: 0.2,
-											ease: "easeInOut",
-											opacity: { delay: 0.05 },
-										}}
-										noValidate
-										onSubmit={async (e) => {
-											e.preventDefault();
-											cancelGoogleOneTap();
-
-											const remainingSeconds =
-												getEmailCodeCooldownSeconds(lastEmailSentTime);
-											if (remainingSeconds > 0) {
-												toast.error(
-													`Please wait ${remainingSeconds} seconds before requesting a new code.`,
-												);
-												return;
-											}
-
-											setLoading(true);
-											try {
-												const nextPath = getNextPath();
-												const normalizedEmail = await requestEmailCode({
-													email,
-													next: nextPath,
-													isSignup: true,
-													authSurface: "signup",
-												});
-												if (!normalizedEmail) return;
-
-												const sentAt = Date.now();
-												setEmailSent(true);
-												setLastEmailSentTime(sentAt);
-												const params = new URLSearchParams({
-													email: normalizedEmail,
-													...(nextPath && { next: nextPath }),
-													lastSent: sentAt.toString(),
-												});
-												router.push(`/verify-otp?${params.toString()}`);
-											} catch {
-												setEmailSent(false);
-												toast.error(
-													"Sign up is taking longer than expected. Check your connection or browser extensions, then try again.",
-												);
-											} finally {
-												setLoading(false);
-											}
-										}}
-										className="flex flex-col space-y-3"
-									>
-										<NormalSignup
-											setShowOrgInput={(show) => {
-												if (show) cancelGoogleOneTap();
-												setShowOrgInput(show);
-											}}
-											email={email}
-											emailSent={emailSent}
-											setEmail={setEmail}
-											loading={loading}
-											oauthError={oauthError}
-											handleGoogleSignIn={handleGoogleSignIn}
-										/>
-									</motion.form>
-								)}
-							</motion.div>
-						</AnimatePresence>
-						<motion.p
-							layout="position"
-							className="pt-3 text-xs text-center text-gray-9"
-						>
-							Already have an account?{" "}
-							<Link
-								href="/login"
-								className="text-xs font-semibold text-blue-9 hover:text-blue-8"
-							>
-								Log in here
-							</Link>
-						</motion.p>
-						<motion.p
-							layout="position"
-							className="text-xs text-center text-gray-9"
-						>
-							By typing your email and clicking continue, you acknowledge that
-							you have both read and agree to Cap's{" "}
-							<Link
-								href="/terms"
-								target="_blank"
-								className="text-xs font-semibold text-gray-12 hover:text-blue-300"
-							>
-								Terms of Service
-							</Link>{" "}
-							and{" "}
-							<Link
-								href="/privacy"
-								target="_blank"
-								className="text-xs font-semibold text-gray-12 hover:text-blue-300"
-							>
-								Privacy Policy
-							</Link>
-							.
-						</motion.p>
-					</motion.div>
-				</Suspense>
-			</motion.div>
-		</motion.div>
+								email={email}
+								emailSent={emailSent}
+								setEmail={setEmail}
+								loading={loading}
+								oauthError={oauthError}
+								handleGoogleSignIn={handleGoogleSignIn}
+								loginHref={`/login${nextQuery(next)}`}
+							/>
+						</motion.form>
+					)}
+				</AnimatePresence>
+				<EntryLegal className="mt-4" />
+			</div>
+		</div>
 	);
 }
 
@@ -508,46 +393,49 @@ const SignupWithSSO = ({
 	loading: boolean;
 }) => {
 	const identifierInputId = useId();
+	const identifierHintId = useId();
 
 	return (
-		<motion.form
-			layout
-			onSubmit={handleOrganizationLookup}
-			className="relative space-y-2"
-		>
-			<label htmlFor={identifierInputId} className="text-sm text-gray-12">
-				Work email or domain
-			</label>
-			<MotionInput
-				id={identifierInputId}
-				name="organization"
-				placeholder="you@company.com or company.com"
-				autoComplete="username"
-				autoCapitalize="none"
-				autoCorrect="off"
-				required
-				value={identifier}
-				disabled={loading}
-				onChange={(e) => setIdentifier(e.target.value)}
-				className="w-full max-w-full"
-			/>
-			<p className="text-xs leading-5 text-gray-10" aria-live="polite">
-				{organizationName
-					? `Signing in to ${organizationName}…`
-					: "Your organization must have SSO set up before you can continue."}
-			</p>
+		<form onSubmit={handleOrganizationLookup} className="flex flex-col gap-3">
 			<div>
-				<Button
-					type="submit"
-					variant="dark"
-					className="w-full max-w-full"
+				<label htmlFor={identifierInputId} className={entryLabelClass}>
+					Work email or domain
+				</label>
+				<Input
+					id={identifierInputId}
+					name="organization"
+					placeholder="you@company.com or company.com"
+					autoComplete="username"
+					autoCapitalize="none"
+					autoCorrect="off"
+					required
+					value={identifier}
 					disabled={loading}
-					spinner={loading}
+					onChange={(e) => setIdentifier(e.target.value)}
+					aria-describedby={identifierHintId}
+					className="w-full max-w-full h-10"
+				/>
+				<p
+					id={identifierHintId}
+					className="mt-1.5 text-caption text-fg-2"
+					aria-live="polite"
 				>
-					{loading ? "Connecting to SSO…" : "Continue with SSO"}
-				</Button>
+					{organizationName
+						? `Signing in to ${organizationName}…`
+						: "Your organization must have SSO set up before you can continue."}
+				</p>
 			</div>
-		</motion.form>
+			<Button
+				type="submit"
+				variant="primary"
+				size="lg"
+				className="w-full max-w-full"
+				disabled={loading}
+				spinner={loading}
+			>
+				{loading ? "Connecting to SSO…" : "Continue with SSO"}
+			</Button>
+		</form>
 	);
 };
 
@@ -559,6 +447,7 @@ const NormalSignup = ({
 	loading,
 	oauthError,
 	handleGoogleSignIn,
+	loginHref,
 }: {
 	setShowOrgInput: (show: boolean) => void;
 	email: string;
@@ -567,92 +456,104 @@ const NormalSignup = ({
 	loading: boolean;
 	oauthError: boolean;
 	handleGoogleSignIn: () => void;
+	loginHref: string;
 }) => {
 	const publicEnv = usePublicEnv();
 	const emailInputId = useId();
+	const oauthErrorId = useId();
 
 	return (
-		<motion.div>
-			<motion.div layout className="flex flex-col space-y-3">
-				<MotionInput
-					id={emailInputId}
-					name="email"
-					autoFocus
-					type="email"
-					placeholder={emailSent ? "" : "tim@apple.com"}
-					autoComplete="email"
-					required
-					value={email}
-					disabled={emailSent || loading}
-					onChange={(e) => {
-						setEmail(e.target.value.toLowerCase());
-					}}
-				/>
-				<MotionButton
-					variant="dark"
+		<div>
+			<div className="flex flex-col gap-3">
+				<div>
+					<label htmlFor={emailInputId} className={entryLabelClass}>
+						Email
+					</label>
+					<Input
+						id={emailInputId}
+						name="email"
+						autoFocus
+						type="email"
+						placeholder={emailSent ? "" : "you@company.com"}
+						autoComplete="email"
+						required
+						value={email}
+						disabled={emailSent || loading}
+						aria-describedby={oauthError ? oauthErrorId : undefined}
+						className="h-10"
+						onChange={(e) => {
+							setEmail(e.target.value.toLowerCase());
+						}}
+					/>
+					{oauthError && (
+						<p
+							id={oauthErrorId}
+							role="alert"
+							className="flex gap-1.5 items-center mt-1.5 text-caption text-app-danger-text"
+						>
+							<Icon icon={AlertCircle} size={14} className="shrink-0" />
+							This email already signs in with a code. Enter it above to
+							continue.
+						</p>
+					)}
+				</div>
+				<Button
+					variant="primary"
+					size="lg"
 					type="submit"
+					className="w-full"
 					disabled={loading || emailSent}
 					spinner={loading}
-					icon={
-						loading ? undefined : (
-							<FontAwesomeIcon className="mr-1 size-4" icon={faEnvelope} />
-						)
-					}
+					icon={loading ? undefined : <Icon icon={Mail} />}
 				>
-					{loading ? "Sending code..." : "Sign up with email"}
-				</MotionButton>
-			</motion.div>
+					{loading ? "Sending code…" : "Continue with email"}
+				</Button>
+			</div>
 			{(publicEnv.googleAuthAvailable || publicEnv.workosAuthAvailable) && (
 				<>
-					<div className="flex gap-4 items-center my-4">
-						<span className="flex-1 h-px bg-gray-5" />
-						<p className="text-sm text-center text-gray-10">OR</p>
-						<span className="flex-1 h-px bg-gray-5" />
-					</div>
-					<motion.div
-						layout
-						className="flex flex-col gap-3 justify-center items-center"
-					>
-						{!oauthError && (
-							<MotionButton
+					<EntryDivider />
+					<div className="flex flex-col gap-2">
+						{publicEnv.googleAuthAvailable && !oauthError && (
+							<Button
 								variant="gray"
+								size="lg"
 								type="button"
-								className="flex gap-2 justify-center items-center w-full text-sm"
+								className="w-full"
 								onClick={handleGoogleSignIn}
 								disabled={loading}
 							>
-								<Image src="/google.svg" alt="Google" width={16} height={16} />
-								Sign up with Google
-							</MotionButton>
-						)}
-
-						{oauthError && (
-							<div className="flex gap-3 items-center p-3 bg-red-400 rounded-xl border border-red-600">
-								<FontAwesomeIcon
-									className="text-gray-50 size-8"
-									icon={faExclamationCircle}
+								<Image
+									src="/google.svg"
+									alt=""
+									aria-hidden
+									width={16}
+									height={16}
 								/>
-								<p className="text-xs leading-5 text-gray-50">
-									It looks like you've previously used this email to sign up via
-									email. Please enter your email below to receive a sign up
-									link.
-								</p>
-							</div>
+								Continue with Google
+							</Button>
 						)}
-						<MotionButton
-							variant="gray"
-							type="button"
-							className="w-full"
-							layout
-							onClick={() => setShowOrgInput(true)}
-							disabled={loading}
-						>
-							<LucideArrowUpRight size={20} />
-							Sign up with SAML SSO
-						</MotionButton>
-					</motion.div>
+						{publicEnv.workosAuthAvailable && (
+							<Button
+								variant="gray"
+								size="lg"
+								type="button"
+								className="w-full"
+								onClick={() => setShowOrgInput(true)}
+								disabled={loading}
+							>
+								<Icon icon={ArrowUpRight} />
+								Continue with SSO
+							</Button>
+						)}
+					</div>
 				</>
 			)}
-		</motion.div>
+			<p className="mt-5 text-center text-caption text-fg-2">
+				Already have an account?{" "}
+				<Link href={loginHref} className={entryLinkClass}>
+					Sign in
+				</Link>
+			</p>
+		</div>
 	);
 };

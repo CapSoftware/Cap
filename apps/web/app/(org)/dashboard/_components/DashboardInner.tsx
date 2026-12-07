@@ -10,16 +10,22 @@ export default function DashboardInner({
 }) {
 	return (
 		<TopBarTitleProvider>
-			<div className="flex overflow-hidden flex-col flex-1 pt-16 w-full lg:pt-0 lg:my-2 lg:mr-2 lg:rounded-2xl dashboard-sheet">
+			<div className="flex overflow-hidden flex-col flex-1 w-full min-w-0 md:my-2 md:mr-2 md:rounded-2xl dashboard-sheet">
 				<LibraryDoodleFilters />
 				<Top />
-				<main className="flex relative flex-col flex-1 h-full min-h-0 [grid-area:main]">
-					<div className="flex overflow-y-auto overscroll-y-contain relative flex-col flex-1 p-5 h-full lg:px-8 lg:pt-4 lg:pb-10">
+				{/* The root layout already provides the page's <main>. */}
+				{/* biome-ignore lint/correctness/useUniqueElementIds: the skip link in the dashboard layout targets this id, and the page renders it once. */}
+				<div
+					id="dashboard-main"
+					tabIndex={-1}
+					className="flex relative flex-col flex-1 h-full min-h-0 outline-none"
+				>
+					<div className="flex overflow-y-auto overscroll-y-contain relative flex-col flex-1 p-5 h-full lg:px-8 lg:pt-4 lg:pb-24">
 						<div className="flex flex-col flex-1 gap-4 min-h-fit">
 							{children}
 						</div>
 					</div>
-				</main>
+				</div>
 			</div>
 		</TopBarTitleProvider>
 	);

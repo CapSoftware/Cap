@@ -130,11 +130,11 @@ export function SummaryEditor({
 				<div className="space-y-2">
 					<label
 						htmlFor={`${id}-summary`}
-						className="block text-sm font-medium text-gray-12"
+						className="block font-medium text-ui text-fg-1"
 					>
 						Summary
 					</label>
-					<p id={`${id}-summary-help`} className="text-xs text-gray-10">
+					<p id={`${id}-summary-help`} className="text-caption text-fg-2">
 						Edit the summary below. Markdown formatting is supported.
 					</p>
 					<textarea
@@ -146,17 +146,20 @@ export function SummaryEditor({
 						maxLength={MAX_SUMMARY_LENGTH}
 						disabled={isSaving}
 						rows={10}
-						className="w-full min-h-40 p-3 text-sm leading-relaxed text-gray-12 bg-gray-1 border border-gray-5 rounded-lg resize-y focus:outline-none focus:ring-2 focus:ring-blue-9 disabled:opacity-60"
+						data-cap-input=""
+						data-own-size=""
+						data-own-padding=""
+						className="block p-3 w-full leading-relaxed resize-y min-h-40"
 					/>
 				</div>
 				<fieldset disabled={isSaving} className="space-y-3">
-					<legend className="text-sm font-medium text-gray-12">Chapters</legend>
-					<p id={`${id}-time-help`} className="text-xs text-gray-10">
+					<legend className="font-medium text-ui text-fg-1">Chapters</legend>
+					<p id={`${id}-time-help`} className="text-caption text-fg-2">
 						Use MM:SS or HH:MM:SS. Keep timestamps in order.
 					</p>
 					{chapters.map((chapter, index) => (
 						<div key={chapter.id} className="flex gap-2 items-start">
-							<div className="w-24 shrink-0">
+							<div className="w-[5.5rem] shrink-0">
 								<label htmlFor={`${id}-time-${chapter.id}`} className="sr-only">
 									Chapter {index + 1} timestamp
 								</label>
@@ -178,7 +181,10 @@ export function SummaryEditor({
 										)
 									}
 									placeholder="00:00"
-									className="w-full px-2 py-2 text-sm font-mono bg-gray-1 border border-gray-5 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-9"
+									inputMode="numeric"
+									data-cap-input=""
+									data-own-padding=""
+									className="px-2.5 w-full font-sans tabular-nums"
 								/>
 							</div>
 							<div className="flex-1 min-w-0">
@@ -202,7 +208,8 @@ export function SummaryEditor({
 									}
 									maxLength={MAX_CHAPTER_TITLE_LENGTH}
 									placeholder="Chapter title"
-									className="w-full px-2 py-2 text-sm bg-gray-1 border border-gray-5 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-9"
+									data-cap-input=""
+									className="w-full"
 								/>
 							</div>
 							<button
@@ -213,9 +220,9 @@ export function SummaryEditor({
 										current.filter((item) => item.id !== chapter.id),
 									)
 								}
-								className="p-2 text-gray-10 rounded-lg hover:bg-gray-3 hover:text-red-9 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-9"
+								className="flex justify-center items-center rounded-lg transition-colors duration-150 size-8 shrink-0 text-fg-3 hover:bg-app-hover hover:text-app-danger-text focus-ring [@media(pointer:coarse)]:size-10"
 							>
-								<Trash2 className="size-4" />
+								<Trash2 aria-hidden className="size-4" strokeWidth={1.5} />
 							</button>
 						</div>
 					))}
@@ -244,9 +251,9 @@ export function SummaryEditor({
 					</Button>
 				</fieldset>
 			</div>
-			<div className="shrink-0 p-4 space-y-3 border-t border-gray-4 bg-gray-1">
+			<div className="p-4 space-y-3 border-t shrink-0 border-app-line bg-app-surface">
 				{(error || validationError) && (
-					<p role="alert" className="text-xs text-red-10">
+					<p role="alert" className="text-caption text-app-danger-text">
 						{error || validationError}
 					</p>
 				)}

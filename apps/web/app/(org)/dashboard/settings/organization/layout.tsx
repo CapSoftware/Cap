@@ -1,10 +1,10 @@
 import { getCurrentUser } from "@cap/database/auth/session";
-import { Card, CardDescription, CardHeader, CardTitle } from "@cap/ui";
 import { redirect } from "next/navigation";
 import { getOrganizationAccess } from "@/actions/organization/authorization";
 import { canViewOrganizationSettings } from "@/lib/permissions/roles";
 import { DoodleFilters } from "./_components/doodles";
 import { SettingsNav } from "./_components/SettingsNav";
+import { SettingsRestricted } from "./SettingsRestricted";
 
 export default async function OrganizationSettingsLayout({
 	children,
@@ -29,14 +29,7 @@ export default async function OrganizationSettingsLayout({
 	if (!access || !canViewOrganizationSettings(access.role)) {
 		return (
 			<div className="flex flex-col gap-6 mx-auto w-full max-w-4xl">
-				<Card>
-					<CardHeader>
-						<CardTitle>Organization settings are restricted</CardTitle>
-						<CardDescription>
-							Ask an admin or owner to make the change.
-						</CardDescription>
-					</CardHeader>
-				</Card>
+				<SettingsRestricted />
 			</div>
 		);
 	}

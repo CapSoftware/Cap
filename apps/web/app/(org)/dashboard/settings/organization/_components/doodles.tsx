@@ -1,7 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
 import styles from "./doodles.module.css";
 
-const BOIL_FILTER_ID = "settings-doodle-boil";
+const BOIL_FILTERS = [
+	{ id: "settings-doodle-boil-a", seed: 1 },
+	{ id: "settings-doodle-boil-b", seed: 5 },
+];
 const STROKE = 3;
 
 export const doodleHost = styles.host;
@@ -24,36 +27,31 @@ export function DoodleFilters() {
 			style={{ position: "absolute", width: 0, height: 0 }}
 		>
 			<defs>
-				<filter
-					id={BOIL_FILTER_ID}
-					x="-20%"
-					y="-20%"
-					width="140%"
-					height="140%"
-				>
-					<feTurbulence
-						type="fractalNoise"
-						baseFrequency="0.09"
-						numOctaves="2"
-						seed="1"
-						result="noise"
+				{BOIL_FILTERS.map((filter) => (
+					<filter
+						key={filter.id}
+						id={filter.id}
+						x="-20%"
+						y="-20%"
+						width="140%"
+						height="140%"
 					>
-						<animate
-							attributeName="seed"
-							values="1;3;5;7"
-							dur="0.6s"
-							repeatCount="indefinite"
-							calcMode="discrete"
+						<feTurbulence
+							type="fractalNoise"
+							baseFrequency="0.09"
+							numOctaves="2"
+							seed={filter.seed}
+							result="noise"
 						/>
-					</feTurbulence>
-					<feDisplacementMap
-						in="SourceGraphic"
-						in2="noise"
-						scale="1.6"
-						xChannelSelector="R"
-						yChannelSelector="G"
-					/>
-				</filter>
+						<feDisplacementMap
+							in="SourceGraphic"
+							in2="noise"
+							scale="1.6"
+							xChannelSelector="R"
+							yChannelSelector="G"
+						/>
+					</filter>
+				))}
 			</defs>
 		</svg>
 	);

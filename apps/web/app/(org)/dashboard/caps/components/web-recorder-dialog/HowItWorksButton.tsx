@@ -1,6 +1,7 @@
 "use client";
 
 import { CircleHelpIcon } from "lucide-react";
+import { Icon } from "@/components/app-ui/icon";
 
 interface HowItWorksButtonProps {
 	onClick: () => void;
@@ -11,10 +12,10 @@ export const HowItWorksButton = ({ onClick }: HowItWorksButtonProps) => {
 		<button
 			type="button"
 			onClick={onClick}
-			className="flex items-center justify-center gap-1 text-xs font-medium transition-colors hover:text-blue-12"
+			className="flex h-8 items-center justify-center gap-1.5 self-center rounded-lg px-2 text-caption font-medium text-fg-2 transition-colors duration-150 ease-snap hover:bg-app-hover hover:text-fg-1 focus-ring [@media(pointer:coarse)]:h-10"
 		>
-			<CircleHelpIcon className="size-3.5" aria-hidden />
-			How it works (tips)
+			<Icon icon={CircleHelpIcon} size={14} />
+			How it works
 		</button>
 	);
 };

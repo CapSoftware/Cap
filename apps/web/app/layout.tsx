@@ -1,7 +1,7 @@
 import "@/app/globals.css";
 import { buildEnv } from "@cap/env";
 import { OpenPanelComponent } from "@openpanel/nextjs";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import Script from "next/script";
 import type { PropsWithChildren } from "react";
@@ -70,6 +70,16 @@ export const metadata: Metadata = {
 			"Cap is the open source alternative to Loom. Lightweight, powerful, and cross-platform. Record and share in seconds.",
 		images: ["/api/og"],
 	},
+};
+
+// viewportFit makes env(safe-area-inset-*) non-zero on notched phones, and
+// resizes-content lets Android shrink the layout with the keyboard so
+// dialogs capped at 100dvh scroll instead of hiding under it.
+export const viewport: Viewport = {
+	width: "device-width",
+	initialScale: 1,
+	viewportFit: "cover",
+	interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({ children }: PropsWithChildren) {

@@ -5,9 +5,8 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@cap/ui";
-import { faInfoCircle } from "@fortawesome/free-solid-svg-icons/faInfoCircle";
-import { faWandMagicSparkles } from "@fortawesome/free-solid-svg-icons/faWandMagicSparkles";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { Check, Info } from "lucide-react";
+import { Icon } from "@/components/app-ui/icon";
 import { Fit, Layout, useRive } from "@/lib/rive";
 import { useDashboardContext, useTheme } from "../../Contexts";
 
@@ -30,7 +29,7 @@ const CapAIDialog = ({ setOpen }: { setOpen: (open: boolean) => void }) => {
 			onOpenAutoFocus={(e) => e.preventDefault()}
 			className="w-[calc(100%-20px)] max-w-[500px]"
 		>
-			<DialogHeader icon={<FontAwesomeIcon icon={faInfoCircle} />}>
+			<DialogHeader icon={<Icon icon={Info} size={16} />}>
 				<DialogTitle className="flex gap-2 items-center text-lg font-medium text-gray-12">
 					Cap AI
 					<span className="inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full bg-gradient-to-br from-blue-400 to-blue-600 text-white">
@@ -59,10 +58,7 @@ const CapAIDialog = ({ setOpen }: { setOpen: (open: boolean) => void }) => {
 								key={feature}
 								className="flex flex-1 items-center border border-gray-5 py-2 px-2.5 rounded-xl min-w-fit bg-gray-3"
 							>
-								<FontAwesomeIcon
-									icon={faWandMagicSparkles}
-									className="mr-2 mt-0.5 text-blue-11 size-3"
-								/>
+								<Icon icon={Check} size={14} className="mr-2 text-fg-3" />
 								<span className="text-gray-12">{feature}</span>
 							</li>
 						))}

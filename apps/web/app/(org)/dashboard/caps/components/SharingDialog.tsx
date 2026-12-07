@@ -2,6 +2,7 @@ import {
 	Button,
 	Dialog,
 	DialogContent,
+	DialogDescription,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle,
@@ -12,9 +13,16 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import { type ImageUpload, Space, type Video } from "@cap/web-domain";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, Copy, Globe2, Lock, Search, Share2 } from "lucide-react";
+import { Check, Copy, Globe2, Lock, Search, Share2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
 import { shareCap } from "@/actions/caps/share";
 import {
@@ -70,7 +78,21 @@ interface SharingDialogProps {
 	user?: CurrentUser | null;
 	onUpgradeRequest?: (open: boolean) => void;
 	shareUrl?: string;
+	/** "access" edits who can watch only, for surfaces that copy and embed elsewhere. */
+	mode?: "full" | "access";
 }
+
+type SharingSave = {
+	capId: Video.VideoId;
+	spaceIds: string[];
+	public: boolean;
+	linkAccess?: "anyone" | "restricted";
+	passwordEnabled: boolean;
+	passwordValue: string;
+};
+
+const tabs = ["Share", "Embed"] as const;
+type Tab = (typeof tabs)[number];
 
 export const SharingDialog: React.FC<SharingDialogProps> = ({
 	isOpen,
@@ -90,7 +112,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	user: propUser,
 	onUpgradeRequest: propOnUpgradeRequest,
 	shareUrl: propShareUrl,
+	mode = "full",
 }) => {
+	const accessOnly = mode === "access";
 	const {
 		spacesData: contextSpacesData,
 		user: contextUser,
@@ -124,9 +148,14 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const [passwordValue, setPasswordValue] = useState("");
 	const [initialPasswordEnabled, setInitialPasswordEnabled] =
 		useState(hasPassword);
-	const tabs = ["Share", "Embed"] as const;
-	const [activeTab, setActiveTab] = useState<(typeof tabs)[number]>("Share");
+	const [activeTab, setActiveTab] = useState<Tab>("Share");
 	const [viewerEmail, setViewerEmail] = useState("");
+	const [confirmDiscard, setConfirmDiscard] = useState(false);
+	const saveButtonRef = useRef<HTMLButtonElement>(null);
+	const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+	const ids = useId();
+	const tabId = (tab: Tab) => `${ids}-tab-${tab}`;
+	const panelId = `${ids}-panel`;
 	const router = useRouter();
 	const { webUrl } = usePublicEnv();
 	const shareUrl =
@@ -181,43 +210,35 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		}
 	};
 
+	// Everything the save needs travels in the variables, so the toast and
+	// onSharingUpdated describe what was sent, not what is on screen now.
 	const updateSharing = useMutation({
-		mutationFn: async ({
-			capId,
-			spaceIds,
-			public: isPublic,
-		}: {
-			capId: Video.VideoId;
-			spaceIds: Space.SpaceIdOrOrganisationId[];
-			public: boolean;
-		}) => {
+		mutationFn: async (vars: SharingSave) => {
 			const result = await shareCap({
-				capId,
-				spaceIds,
-				public: isPublic,
-				...(linkAccessChanged
-					? { linkAccess: linkAnyone ? "anyone" : "restricted" }
-					: {}),
+				capId: vars.capId,
+				spaceIds: vars.spaceIds.map((id) => Space.SpaceId.make(id)),
+				public: vars.public,
+				...(vars.linkAccess ? { linkAccess: vars.linkAccess } : {}),
 			});
 
 			if (!result.success) {
 				throw new Error(result.error || "Failed to update sharing settings");
 			}
 
-			if (passwordEnabled && passwordValue.trim()) {
-				const pwResult = await setVideoPassword(capId, passwordValue);
+			if (vars.passwordEnabled && vars.passwordValue.trim()) {
+				const pwResult = await setVideoPassword(vars.capId, vars.passwordValue);
 				if (!pwResult.success) {
 					throw new Error(pwResult.error || "Failed to set password");
 				}
-			} else if (!passwordEnabled && initialPasswordEnabled) {
-				const pwResult = await removeVideoPassword(capId);
+			} else if (!vars.passwordEnabled && initialPasswordEnabled) {
+				const pwResult = await removeVideoPassword(vars.capId);
 				if (!pwResult.success) {
 					throw new Error(pwResult.error || "Failed to remove password");
 				}
 			}
 		},
-		onSuccess: () => {
-			const newSelectedSpaces = Array.from(selectedSpaces);
+		onSuccess: (_, vars) => {
+			const newSelectedSpaces = vars.spaceIds;
 			const initialSpaces = Array.from(initialSelectedSpaces);
 
 			const addedSpaceIds = newSelectedSpaces.filter(
@@ -227,14 +248,14 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				(id) => !newSelectedSpaces.includes(id),
 			);
 
-			const visibilityChanged = publicToggle !== initialPublicState;
-			const publicChanged = visibilityChanged || linkAccessChanged;
+			const visibilityChanged = vars.public !== initialPublicState;
+			const publicChanged = visibilityChanged || Boolean(vars.linkAccess);
 			const passwordChanged =
-				passwordEnabled !== initialPasswordEnabled ||
-				(passwordEnabled && passwordValue.trim().length > 0);
+				vars.passwordEnabled !== initialPasswordEnabled ||
+				(vars.passwordEnabled && vars.passwordValue.trim().length > 0);
 
 			if (passwordChanged) {
-				onPasswordUpdated?.(passwordEnabled);
+				onPasswordUpdated?.(vars.passwordEnabled);
 			}
 
 			if (
@@ -245,10 +266,10 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			) {
 				toast.success(
 					visibilityChanged
-						? publicToggle
+						? vars.public
 							? "Video is now public"
 							: "Video is now private"
-						: linkAnyone
+						: vars.linkAccess === "anyone"
 							? "Anyone with the link can now view"
 							: "Link limited to matching emails",
 				);
@@ -259,7 +280,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				removedSpaceIds.length === 0
 			) {
 				toast.success(
-					passwordEnabled
+					vars.passwordEnabled
 						? "Password protection enabled"
 						: "Password protection removed",
 				);
@@ -293,15 +314,8 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 				!passwordChanged
 			) {
 				toast.success(`Unshared from ${removedSpaceIds.length} spaces`);
-			} else if (
-				addedSpaceIds.length > 0 ||
-				removedSpaceIds.length > 0 ||
-				publicChanged ||
-				passwordChanged
-			) {
-				toast.success("Sharing settings updated");
 			} else {
-				toast.info("No changes to sharing settings");
+				toast.success("Sharing settings updated");
 			}
 			onSharingUpdated(newSelectedSpaces);
 			onClose();
@@ -349,11 +363,71 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			setInitialPasswordEnabled(hasPassword);
 			setSearchTerm("");
 			setViewerEmail("");
-			setActiveTab(tabs[0]);
+			setActiveTab("Share");
+			setConfirmDiscard(false);
 		}
-	}, [isOpen, sharedSpaces, isPublic, linkOpenToAnyone, hasPassword, tabs[0]]);
+	}, [isOpen, sharedSpaces, isPublic, linkOpenToAnyone, hasPassword]);
 
-	const handleToggleSpace = (spaceId: string) => {
+	const isDirty =
+		publicToggle !== initialPublicState ||
+		linkAccessChanged ||
+		passwordEnabled !== initialPasswordEnabled ||
+		(passwordEnabled && passwordValue.trim().length > 0) ||
+		selectedSpaces.size !== initialSelectedSpaces.size ||
+		[...selectedSpaces].some((id) => !initialSelectedSpaces.has(id));
+
+	// Esc, the overlay and the close button ask before throwing away edits.
+	// Asked once, a second Esc or outside click discards.
+	const handleOpenChange = (open: boolean) => {
+		if (open) return;
+		if (isDirty && !confirmDiscard && !updateSharing.isPending) {
+			setConfirmDiscard(true);
+			return;
+		}
+		onClose();
+	};
+
+	const keepEditing = () => {
+		setConfirmDiscard(false);
+		requestAnimationFrame(() => saveButtonRef.current?.focus());
+	};
+
+	const handleSave = () => {
+		if (updateSharing.isPending || !isDirty) return;
+		if (passwordEnabled && !initialPasswordEnabled && !passwordValue.trim()) {
+			toast.error("Please enter a password");
+			return;
+		}
+		const linkAccess: SharingSave["linkAccess"] = linkAccessChanged
+			? linkAnyone
+				? "anyone"
+				: "restricted"
+			: undefined;
+		updateSharing.mutate({
+			capId,
+			spaceIds: Array.from(selectedSpaces),
+			public: publicToggle,
+			linkAccess,
+			passwordEnabled,
+			passwordValue,
+		});
+	};
+
+	const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+		const index = tabs.indexOf(activeTab);
+		let next: Tab | undefined;
+		if (event.key === "ArrowRight") next = tabs[(index + 1) % tabs.length];
+		else if (event.key === "ArrowLeft")
+			next = tabs[(index - 1 + tabs.length) % tabs.length];
+		else if (event.key === "Home") next = tabs[0];
+		else if (event.key === "End") next = tabs[tabs.length - 1];
+		if (!next) return;
+		event.preventDefault();
+		setActiveTab(next);
+		tabRefs.current[next]?.focus();
+	};
+
+	const toggleSpace = (spaceId: string) => {
 		setSelectedSpaces((prev) => {
 			const newSet = new Set(prev);
 			if (newSet.has(spaceId)) {
@@ -423,375 +497,477 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			)
 		: allShareableItems;
 
+	const removingEmail = revokeViewer.isPending
+		? revokeViewer.variables
+		: undefined;
+
 	return (
-		<Dialog open={isOpen} onOpenChange={onClose}>
-			<DialogContent className="p-0 w-full max-w-md max-h-[90vh] overflow-y-auto">
+		<Dialog open={isOpen} onOpenChange={handleOpenChange}>
+			<DialogContent className="flex overflow-hidden flex-col p-0 w-[calc(100%-32px)] max-w-md h-[min(720px,calc(100dvh-32px))]">
 				<DialogHeader
+					className="shrink-0"
 					icon={<Icon icon={Share2} size={16} />}
-					description={
-						activeTab === "Share"
-							? "Select how you would like to share the cap"
-							: "Copy the embed code to share your cap"
-					}
 				>
-					<DialogTitle className="truncate w-full max-w-[320px]">
-						{activeTab === "Share" ? `Share ${capName}` : `Embed ${capName}`}
+					<DialogTitle>
+						{accessOnly || activeTab === "Share" ? "Who can watch" : "Embed"}
 					</DialogTitle>
+					<DialogDescription
+						title={capName}
+						className="p-0 truncate text-caption text-fg-2"
+					>
+						{capName}
+					</DialogDescription>
 				</DialogHeader>
 
-				<div
-					role="tablist"
-					className="flex gap-5 px-5 border-b border-app-line"
-				>
-					{tabs.map((tab) => (
-						<button
-							type="button"
-							role="tab"
-							aria-selected={activeTab === tab}
-							key={tab}
-							className={clsx(
-								"relative py-2.5 text-ui font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:text-fg-1",
-								activeTab === tab ? "text-fg-1" : "text-fg-3 hover:text-fg-2",
-							)}
-							onClick={() => setActiveTab(tab)}
-						>
-							{tab}
-							{activeTab === tab && (
-								<span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-fg-1" />
-							)}
-						</button>
-					))}
-				</div>
+				{!accessOnly && (
+					<div
+						role="tablist"
+						aria-label="Share options"
+						className="flex gap-4 px-5 border-b shrink-0 border-app-line"
+					>
+						{tabs.map((tab) => (
+							<button
+								type="button"
+								role="tab"
+								key={tab}
+								ref={(node) => {
+									tabRefs.current[tab] = node;
+								}}
+								id={tabId(tab)}
+								aria-selected={activeTab === tab}
+								aria-controls={panelId}
+								tabIndex={activeTab === tab ? 0 : -1}
+								className={clsx(
+									"relative px-1 h-10 font-medium rounded-md transition-colors duration-150 text-ui focus-ring",
+									activeTab === tab ? "text-fg-1" : "text-fg-2 hover:text-fg-1",
+								)}
+								onClick={() => setActiveTab(tab)}
+								onKeyDown={handleTabKeyDown}
+							>
+								{tab}
+								{activeTab === tab && (
+									<span className="absolute inset-x-1 -bottom-px h-0.5 rounded-full bg-fg-1" />
+								)}
+							</button>
+						))}
+					</div>
+				)}
 
-				<div className="p-5">
-					{activeTab === "Share" ? (
-						<>
-							{/* Public sharing toggle */}
-							<div className="mb-4 rounded-xl border bg-app-surface border-app-line">
-								<div className="flex justify-between items-center p-3">
-									<div className="flex gap-3 items-center">
-										<div className="flex justify-center items-center w-8 h-8 rounded-lg bg-app-sunken">
-											<Globe2 className="w-4 h-4 text-fg-2" strokeWidth={1.5} />
-										</div>
-										<div>
-											<p className="font-medium text-ui text-fg-1">
-												{!publicToggle
-													? "Private"
-													: linkRestricted
-														? "Restricted link access"
-														: "Anyone with the link"}
-											</p>
-											<p className="text-caption text-fg-3">
-												{!publicToggle
-													? "Only people with access can view"
-													: linkRestricted
-														? `Only users with matching ${allowedEmailDomain?.trim().includes(",") ? "emails" : "email"} can view`
-														: "Anyone on the internet with the link can view"}
-											</p>
-										</div>
-									</div>
-									<Switch
+				{/* Going back into the form answers the discard prompt. */}
+				{/* biome-ignore lint/a11y/noStaticElementInteractions: focus moving back into the form dismisses the discard prompt. */}
+				<div
+					className="overflow-y-auto flex-1 min-h-0 overscroll-contain"
+					onFocus={() => setConfirmDiscard(false)}
+				>
+					{/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the label is only set when the role is tabpanel. */}
+					<div
+						role={accessOnly ? undefined : "tabpanel"}
+						id={accessOnly ? undefined : panelId}
+						aria-labelledby={accessOnly ? undefined : tabId(activeTab)}
+						className="p-5"
+					>
+						{accessOnly || activeTab === "Share" ? (
+							<fieldset disabled={updateSharing.isPending} className="contents">
+								<legend className="sr-only">Sharing settings</legend>
+								<ShareCard className="mb-4">
+									<ToggleRow
+										icon={publicToggle ? Globe2 : Lock}
+										title={
+											!publicToggle
+												? "Private"
+												: linkRestricted
+													? "Restricted link access"
+													: "Anyone with the link"
+										}
+										description={
+											!publicToggle
+												? "Only people with access can view"
+												: linkRestricted
+													? `Only users with matching ${allowedEmailDomain?.trim().includes(",") ? "emails" : "email"} can view`
+													: "Anyone on the internet with the link can view"
+										}
+										ariaLabel="Public link"
 										checked={publicToggle}
 										onCheckedChange={setPublicToggle}
 									/>
-								</div>
-								{publicToggle && canOverrideLink && (
-									<div className="grid grid-cols-2 gap-0.5 p-0.5 mx-3 mb-3 rounded-lg bg-app-sunken">
-										{[
-											{ anyone: false, label: "Matching emails only" },
-											{ anyone: true, label: "Anyone with the link" },
-										].map((option) => (
-											<button
-												type="button"
-												aria-pressed={linkAnyone === option.anyone}
-												key={option.label}
-												onClick={() => setLinkAnyone(option.anyone)}
-												className={clsx(
-													"h-7 px-2 text-caption font-medium rounded-md transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:shadow-app-ring",
-													linkAnyone === option.anyone
-														? "bg-app-surface text-fg-1 shadow-app-xs"
-														: "text-fg-3 hover:text-fg-1",
-												)}
-											>
-												{option.label}
-											</button>
-										))}
-									</div>
-								)}
-							</div>
-
-							<div className="p-3 mb-4 rounded-xl border bg-app-surface border-app-line">
-								<div className="flex items-center justify-between gap-2">
-									<p className="font-medium text-ui text-fg-1">
-										People with access
-									</p>
-									<Button
-										size="xs"
-										variant="gray"
-										className="shrink-0 whitespace-nowrap"
-										onClick={copyShareUrl}
-									>
-										<Icon icon={Copy} size={14} />
-										Copy link
-									</Button>
-								</div>
-								<p className="mt-1 mb-2.5 text-caption text-fg-3">
-									Invite someone by email. They can view with a Cap account
-									using that address.
-								</p>
-								<div className="flex gap-2">
-									<Input
-										className="min-w-0 flex-1"
-										type="email"
-										placeholder="viewer@example.com"
-										value={viewerEmail}
-										disabled={inviteViewer.isPending}
-										onChange={(event) => setViewerEmail(event.target.value)}
-									/>
-									<Button
-										size="sm"
-										variant="dark"
-										className="shrink-0"
-										spinner={inviteViewer.isPending}
-										disabled={
-											inviteViewer.isPending ||
-											!viewerEmail.trim() ||
-											publicToggle !== initialPublicState
-										}
-										onClick={() => inviteViewer.mutate()}
-									>
-										Invite
-									</Button>
-								</div>
-								{publicToggle !== initialPublicState && (
-									<p className="mt-2 text-caption text-fg-3">
-										Save the link access change before inviting viewers.
-									</p>
-								)}
-								{viewerGrants.isError && (
-									<p className="mt-2 text-xs text-red-11">
-										Could not load invited viewers.
-									</p>
-								)}
-								{viewerGrants.data && viewerGrants.data.length > 0 && (
-									<div className="mt-3 space-y-1">
-										{viewerGrants.data.map(({ email }) => (
-											<div
-												key={email}
-												className="flex items-center justify-between gap-2 text-ui text-fg-2"
-											>
-												<span className="truncate">{email}</span>
-												<Button
-													size="xs"
-													variant="gray"
-													disabled={revokeViewer.isPending}
-													onClick={() => revokeViewer.mutate(email)}
+									{publicToggle && canOverrideLink && (
+										<div className="grid grid-cols-2 gap-0.5 p-0.5 mx-3 mb-3 rounded-lg bg-app-sunken">
+											{[
+												{ anyone: false, label: "Matching emails only" },
+												{ anyone: true, label: "Anyone with the link" },
+											].map((option) => (
+												<button
+													type="button"
+													aria-pressed={linkAnyone === option.anyone}
+													key={option.label}
+													onClick={() => setLinkAnyone(option.anyone)}
+													className={clsx(
+														"h-8 px-2 text-caption font-medium rounded-md transition-[background-color,color] duration-150 focus-ring",
+														linkAnyone === option.anyone
+															? "bg-app-surface text-fg-1 shadow-app-xs"
+															: "text-fg-2 hover:text-fg-1",
+													)}
 												>
-													Remove
-												</Button>
+													{option.label}
+												</button>
+											))}
+										</div>
+									)}
+								</ShareCard>
+
+								<ShareCard className="p-3 mb-4">
+									<div className="flex gap-2 justify-between items-center">
+										<p className="font-medium text-ui text-fg-1">
+											People with access
+										</p>
+										{!accessOnly && (
+											<Button
+												size="md"
+												variant="gray"
+												className="whitespace-nowrap shrink-0"
+												onClick={copyShareUrl}
+											>
+												<Icon icon={Copy} size={14} />
+												Copy link
+											</Button>
+										)}
+									</div>
+									<p className="mt-1 mb-2.5 text-caption text-fg-2">
+										Invite someone by email. They can view with a Cap account
+										using that address.
+									</p>
+									<div className="flex gap-2">
+										<Input
+											className="flex-1 min-w-0"
+											type="email"
+											aria-label="Invite by email"
+											placeholder="viewer@example.com"
+											value={viewerEmail}
+											disabled={inviteViewer.isPending}
+											onChange={(event) => setViewerEmail(event.target.value)}
+										/>
+										<Button
+											size="md"
+											variant="gray"
+											className="shrink-0"
+											spinner={inviteViewer.isPending}
+											spinnerColor="currentColor"
+											disabled={
+												inviteViewer.isPending ||
+												!viewerEmail.trim() ||
+												publicToggle !== initialPublicState
+											}
+											onClick={() => inviteViewer.mutate()}
+										>
+											Invite
+										</Button>
+									</div>
+									{publicToggle !== initialPublicState && (
+										<p className="mt-2 text-caption text-fg-2">
+											Save the link access change before inviting viewers.
+										</p>
+									)}
+									{viewerGrants.isError && (
+										<p className="mt-2 text-caption text-app-danger-text">
+											Could not load invited viewers.
+										</p>
+									)}
+									{viewerGrants.data && viewerGrants.data.length > 0 && (
+										<ul className="mt-2">
+											{viewerGrants.data.map(({ email }) => (
+												<li
+													key={email}
+													className="flex gap-2 items-center h-8 [@media(pointer:coarse)]:h-10"
+												>
+													<span
+														className="flex-1 min-w-0 truncate text-ui text-fg-1"
+														title={email}
+													>
+														{email}
+													</span>
+													<button
+														type="button"
+														aria-label={`Remove ${email}`}
+														disabled={removingEmail === email}
+														onClick={() => revokeViewer.mutate(email)}
+														className="grid place-items-center rounded-md transition-colors duration-150 shrink-0 size-8 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring disabled:opacity-50 disabled:pointer-events-none [@media(pointer:coarse)]:size-10"
+													>
+														<Icon icon={X} size={14} />
+													</button>
+												</li>
+											))}
+										</ul>
+									)}
+								</ShareCard>
+
+								{inheritedPasswordLabel && (
+									<ShareCard className="flex gap-3 justify-between items-center p-3 mb-4">
+										<div className="flex gap-3 items-center min-w-0">
+											<RowIcon icon={Lock} />
+											<div className="min-w-0">
+												<p className="font-medium text-ui text-fg-1">
+													Password required
+												</p>
+												<p className="truncate text-caption text-fg-2">
+													{inheritedPasswordLabel}
+												</p>
 											</div>
-										))}
-									</div>
+										</div>
+										<span className="inline-flex gap-1 items-center px-2 h-6 font-medium rounded-full shrink-0 bg-app-sunken text-caption text-fg-2">
+											<Icon icon={Lock} size={12} />
+											Required
+										</span>
+									</ShareCard>
 								)}
-							</div>
 
-							{inheritedPasswordLabel && (
-								<div className="flex justify-between items-center p-3 mb-4 rounded-xl border bg-app-surface border-app-line">
-									<div className="flex gap-3 items-center">
-										<div className="flex justify-center items-center w-8 h-8 rounded-lg bg-app-sunken">
-											<Lock className="w-4 h-4 text-fg-2" strokeWidth={1.5} />
-										</div>
-										<div>
-											<p className="font-medium text-ui text-fg-1">
-												Password required
-											</p>
-											<p className="text-caption text-fg-3">
-												{inheritedPasswordLabel}
-											</p>
-										</div>
-									</div>
-									<Switch checked disabled />
-								</div>
-							)}
-
-							<div
-								className={clsx(
-									"mb-4 rounded-xl border bg-app-surface border-app-line",
-									passwordEnabled && "overflow-hidden",
-								)}
-							>
-								<div className="flex justify-between items-center p-3">
-									<div className="flex gap-3 items-center">
-										<div className="flex justify-center items-center w-8 h-8 rounded-lg bg-app-sunken">
-											<Lock className="w-4 h-4 text-fg-2" strokeWidth={1.5} />
-										</div>
-										<div>
-											<p className="font-medium text-ui text-fg-1">
-												{passwordEnabled
-													? initialPasswordEnabled
-														? "Password protected"
-														: "Password protection"
-													: inheritedPasswordLabel
-														? "Add another password"
-														: "Add password"}
-											</p>
-											<p className="text-caption text-fg-3">
-												{passwordEnabled
-													? inheritedPasswordLabel
-														? "Viewers can use this password or a space password"
-														: "Viewers must enter a password to view"
-													: "Restrict access with a password"}
-											</p>
-										</div>
-									</div>
-									<Switch
+								<ShareCard className="mb-4">
+									<ToggleRow
+										icon={Lock}
+										title={
+											passwordEnabled
+												? initialPasswordEnabled
+													? "Password protected"
+													: "Password protection"
+												: inheritedPasswordLabel
+													? "Add another password"
+													: "Add password"
+										}
+										description={
+											passwordEnabled
+												? inheritedPasswordLabel
+													? "Viewers can use this password or a space password"
+													: "Viewers must enter a password to view"
+												: "Restrict access with a password"
+										}
 										checked={passwordEnabled}
 										onCheckedChange={handlePasswordToggle}
 									/>
-								</div>
-								{passwordEnabled && (
-									<div className="px-3 pb-3">
-										<Input
-											type="password"
-											placeholder={
-												initialPasswordEnabled
-													? "Enter new password"
-													: "Set a password"
-											}
-											value={passwordValue}
-											onChange={(e) => setPasswordValue(e.target.value)}
-										/>
-										{initialPasswordEnabled && !passwordValue && (
-											<p className="mt-1.5 text-caption text-fg-3">
-												Leave blank to keep existing password
+									{passwordEnabled && (
+										<div className="px-3 pb-3">
+											<Input
+												type="password"
+												aria-label="Password"
+												placeholder={
+													initialPasswordEnabled
+														? "Enter new password"
+														: "Set a password"
+												}
+												value={passwordValue}
+												onChange={(e) => setPasswordValue(e.target.value)}
+											/>
+											{initialPasswordEnabled && !passwordValue && (
+												<p className="mt-1.5 text-caption text-fg-2">
+													Leave blank to keep existing password
+												</p>
+											)}
+										</div>
+									)}
+								</ShareCard>
+
+								<ShareCard>
+									<div
+										className={clsx(
+											libraryDoodleHost,
+											"flex gap-3 items-center p-3 pb-2",
+										)}
+									>
+										<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken">
+											<SpaceDoodle size={20} />
+										</span>
+										<div className="min-w-0">
+											<p className="font-medium text-ui text-fg-1">Spaces</p>
+											<p className="text-caption text-fg-2 text-pretty">
+												Members of a space can watch it there. It also stays in
+												My Caps. To file it in a folder, use Move.
+											</p>
+										</div>
+									</div>
+									{allShareableItems.length > SPACE_SEARCH_THRESHOLD && (
+										<div className="relative px-3 pb-2">
+											<Icon
+												icon={Search}
+												size={16}
+												className="absolute left-6 top-1/2 -translate-y-1/2 pointer-events-none text-fg-3"
+											/>
+											<Input
+												type="text"
+												placeholder="Search spaces"
+												aria-label="Search spaces"
+												value={searchTerm}
+												className="pl-9 h-9"
+												onChange={(e) => setSearchTerm(e.target.value)}
+											/>
+										</div>
+									)}
+									<div className="pb-1">
+										{filteredSpaces.length > 0 ? (
+											filteredSpaces.map((space) => (
+												<SpaceRow
+													key={space.id}
+													space={space}
+													selected={selectedSpaces.has(space.id)}
+													onToggle={() => toggleSpace(space.id)}
+												/>
+											))
+										) : (
+											<p className="px-3 py-4 text-center text-ui text-fg-2">
+												{allShareableItems.length > 0
+													? "No spaces match your search"
+													: "No spaces yet"}
 											</p>
 										)}
 									</div>
-								)}
+								</ShareCard>
+							</fieldset>
+						) : (
+							<div className="space-y-4">
+								<textarea
+									readOnly
+									rows={3}
+									value={embedCode}
+									aria-label="Embed code"
+									onFocus={(e) => e.currentTarget.select()}
+									className="block p-3 w-full font-mono break-words rounded-lg border resize-none border-app-line bg-app-sunken text-caption text-fg-2 focus-ring"
+								/>
+								<EmbedOptionsFields
+									value={embedToggles}
+									onChange={setEmbedToggles}
+									canHideBranding={canHideEmbedBranding}
+								/>
 							</div>
-
-							<div className="rounded-xl border bg-app-surface border-app-line">
-								<div
-									className={clsx(
-										libraryDoodleHost,
-										"flex gap-3 items-center p-3 pb-2",
-									)}
-								>
-									<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken">
-										<SpaceDoodle size={20} />
-									</span>
-									<div className="min-w-0">
-										<p className="font-medium text-ui text-fg-1">Spaces</p>
-										<p className="text-caption text-fg-3 text-pretty">
-											Members of a space can watch it there. It also stays in My
-											Caps. To file it in a folder, use Move.
-										</p>
-									</div>
-								</div>
-								{allShareableItems.length > SPACE_SEARCH_THRESHOLD && (
-									<div className="relative px-3 pb-2">
-										<Search
-											className="absolute left-6 top-1/2 size-4 -translate-y-1/2 pointer-events-none text-fg-3"
-											strokeWidth={1.5}
-										/>
-										<Input
-											type="text"
-											placeholder="Search spaces"
-											aria-label="Search spaces"
-											value={searchTerm}
-											className="pl-9 h-9"
-											onChange={(e) => setSearchTerm(e.target.value)}
-										/>
-									</div>
-								)}
-								<div className="overflow-y-auto pb-1 max-h-56 custom-scroll">
-									{filteredSpaces.length > 0 ? (
-										filteredSpaces.map((space) => (
-											<SpaceRow
-												key={space.id}
-												space={space}
-												selected={selectedSpaces.has(space.id)}
-												onToggle={() => handleToggleSpace(space.id)}
-											/>
-										))
-									) : (
-										<p className="px-3 py-4 text-center text-ui text-fg-3">
-											{allShareableItems.length > 0
-												? "No spaces match your search"
-												: "No spaces yet"}
-										</p>
-									)}
-								</div>
-							</div>
-						</>
-					) : (
-						<div className="space-y-4">
-							<div className="p-3 rounded-lg border bg-app-sunken border-app-line">
-								<code className="font-mono break-all text-caption text-fg-2">
-									{embedCode}
-								</code>
-							</div>
-							<EmbedOptionsFields
-								value={embedToggles}
-								onChange={setEmbedToggles}
-								canHideBranding={canHideEmbedBranding}
-							/>
-							<Button
-								className="w-full font-medium"
-								variant="dark"
-								onClick={handleCopyEmbedCode}
-							>
-								<Icon icon={Copy} size={14} />
-								Copy embed code
-							</Button>
-						</div>
-					)}
+						)}
+					</div>
 				</div>
 
-				<DialogFooter>
-					{activeTab === "Share" ? (
-						<>
-							<Button size="sm" variant="gray" onClick={onClose}>
-								Cancel
-							</Button>
-							<Button
-								spinner={updateSharing.isPending}
-								disabled={updateSharing.isPending}
-								size="sm"
-								variant="dark"
-								onClick={() => {
-									if (
-										passwordEnabled &&
-										!initialPasswordEnabled &&
-										!passwordValue.trim()
-									) {
-										toast.error("Please enter a password");
-										return;
-									}
-									updateSharing.mutate({
-										capId,
-										spaceIds: Array.from(selectedSpaces).map((v) =>
-											Space.SpaceId.make(v),
-										),
-										public: publicToggle,
-									});
-								}}
-							>
-								{updateSharing.isPending ? "Saving..." : "Save"}
-							</Button>
-						</>
-					) : (
-						<Button size="sm" variant="gray" onClick={onClose}>
-							Close
+				{confirmDiscard ? (
+					// biome-ignore lint/a11y/useSemanticElements: DialogFooter renders its own element.
+					<DialogFooter
+						role="group"
+						aria-labelledby={`${ids}-discard`}
+						className="flex-row flex-wrap items-center shrink-0"
+					>
+						<p
+							id={`${ids}-discard`}
+							className="mr-auto font-medium text-ui text-fg-1"
+						>
+							Discard changes?
+						</p>
+						<Button size="md" variant="gray" autoFocus onClick={keepEditing}>
+							Keep editing
 						</Button>
-					)}
-				</DialogFooter>
+						<Button size="md" variant="destructive" onClick={onClose}>
+							Discard
+						</Button>
+					</DialogFooter>
+				) : (
+					<DialogFooter className="shrink-0">
+						{accessOnly || activeTab === "Share" ? (
+							<>
+								<Button size="md" variant="gray" onClick={onClose}>
+									Cancel
+								</Button>
+								<Button
+									ref={saveButtonRef}
+									spinner={updateSharing.isPending}
+									spinnerColor="currentColor"
+									disabled={!isDirty}
+									aria-busy={updateSharing.isPending || undefined}
+									size="md"
+									variant="dark"
+									className="aria-busy:pointer-events-none"
+									onClick={handleSave}
+								>
+									Save
+								</Button>
+							</>
+						) : (
+							<>
+								<Button size="md" variant="gray" onClick={onClose}>
+									Close
+								</Button>
+								<Button size="md" variant="dark" onClick={handleCopyEmbedCode}>
+									<Icon icon={Copy} size={14} />
+									Copy embed code
+								</Button>
+							</>
+						)}
+					</DialogFooter>
+				)}
 			</DialogContent>
 		</Dialog>
 	);
 };
 
 const SPACE_SEARCH_THRESHOLD = 6;
+
+const ShareCard = ({
+	className,
+	children,
+}: {
+	className?: string;
+	children: React.ReactNode;
+}) => (
+	<div
+		className={clsx(
+			"rounded-xl border bg-app-surface border-app-line",
+			className,
+		)}
+	>
+		{children}
+	</div>
+);
+
+const RowIcon = ({ icon }: { icon: typeof Lock }) => (
+	<span className="flex justify-center items-center rounded-lg size-8 shrink-0 bg-app-sunken text-fg-2">
+		<Icon icon={icon} size={16} />
+	</span>
+);
+
+// The whole row is the switch's label, so the title and caption are part of
+// the target and name the switch.
+const ToggleRow = ({
+	icon,
+	title,
+	description,
+	ariaLabel,
+	checked,
+	onCheckedChange,
+}: {
+	icon: typeof Lock;
+	title: string;
+	description: string;
+	ariaLabel?: string;
+	checked: boolean;
+	onCheckedChange: (checked: boolean) => void;
+}) => {
+	const id = useId();
+	return (
+		<label
+			htmlFor={`${id}-switch`}
+			className="flex gap-3 justify-between items-center p-3 cursor-pointer"
+		>
+			<span className="flex gap-3 items-center min-w-0">
+				<RowIcon icon={icon} />
+				<span className="flex flex-col min-w-0">
+					<span id={`${id}-title`} className="font-medium text-ui text-fg-1">
+						{title}
+					</span>
+					<span id={`${id}-desc`} className="text-caption text-fg-2">
+						{description}
+					</span>
+				</span>
+			</span>
+			<Switch
+				id={`${id}-switch`}
+				aria-label={ariaLabel}
+				aria-labelledby={ariaLabel ? undefined : `${id}-title`}
+				aria-describedby={`${id}-desc`}
+				checked={checked}
+				onCheckedChange={onCheckedChange}
+			/>
+		</label>
+	);
+};
 
 const SpaceRow = ({
 	space,
@@ -807,29 +983,38 @@ const SpaceRow = ({
 	selected: boolean;
 	onToggle: () => void;
 }) => (
+	// biome-ignore lint/a11y/useSemanticElements: a full-row toggle button that acts as a checkbox.
 	<button
 		type="button"
-		aria-pressed={selected}
+		role="checkbox"
+		aria-checked={selected}
 		title={space.name}
 		onClick={onToggle}
-		className="flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover"
+		className="flex gap-3 items-center px-3 w-full h-10 text-left transition-colors duration-150 hover:bg-app-hover focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:[outline-offset:-2px] focus-visible:outline-[var(--app-accent)]"
 	>
-		<SignedImageUrl
-			image={space.iconUrl}
-			name={space.name}
-			letterClass="text-[11px]"
-			className="flex-shrink-0 size-5"
-		/>
+		<span aria-hidden className="shrink-0">
+			<SignedImageUrl
+				image={space.iconUrl}
+				name={space.name}
+				letterClass="text-[11px]"
+				className="flex-shrink-0 size-5"
+			/>
+		</span>
 		<span className="flex-1 min-w-0 truncate text-ui text-fg-1">
 			{space.name}
 		</span>
 		{space.hasPassword && (
-			<Lock
+			<Icon
+				icon={Lock}
+				size={14}
+				role="img"
+				aria-hidden={false}
 				aria-label="Password protected"
-				className="size-3.5 text-amber-600"
+				className="shrink-0 text-fg-3"
 			/>
 		)}
 		<span
+			aria-hidden
 			className={clsx(
 				"flex justify-center items-center rounded border transition-colors duration-150 size-4 shrink-0",
 				selected

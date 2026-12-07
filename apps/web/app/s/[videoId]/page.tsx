@@ -28,7 +28,7 @@ import {
 	getCustomThumbnailVersion,
 } from "@cap/web-backend/src/Storage/custom-thumbnail";
 import { VideosPolicy } from "@cap/web-backend/src/Videos/VideosPolicy";
-import { Comment, type ImageUpload, type Policy, Video } from "@cap/web-domain";
+import { type ImageUpload, type Policy, Video } from "@cap/web-domain";
 import { and, eq, type InferSelectModel, isNull, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import type { Metadata } from "next";
@@ -392,15 +392,15 @@ export async function generateMetadata(
 				}),
 			VerifyVideoPasswordError: () =>
 				Effect.succeed({
-					title: "Cap: Password Protected Video",
-					description: "This video is password protected.",
+					title: "Cap: Password protected",
+					description: "This Cap is password protected.",
 					openGraph: {
 						images: [{ url: ogImageUrl, width: 1200, height: 630 }],
 					},
 					twitter: {
 						card: "summary_large_image",
-						title: "Cap: Password Protected Video",
-						description: "This video is password protected.",
+						title: "Cap: Password protected",
+						description: "This Cap is password protected.",
 						images: [ogImageUrl],
 					},
 					robots: "noindex, nofollow",
@@ -521,7 +521,7 @@ export default async function ShareVideoPage(props: PageProps<"/s/[videoId]">) {
 				// ordinary document flow.
 				<div
 					key={videoId}
-					className="flex overflow-x-clip flex-col min-h-screen bg-gray-2 lg:h-screen lg:min-h-0 lg:overflow-hidden"
+					className="flex overflow-x-clip flex-col min-h-screen bg-app-bg [color-scheme:light] lg:h-screen lg:min-h-0 lg:overflow-hidden"
 					{...playerBrandAttributes(
 						getPlayerBrand({
 							ownerIsPro: userIsPro(data.video.owner),
@@ -612,12 +612,6 @@ async function AuthorizedContent({
 			: Promise.resolve();
 
 	const userId = user?.id;
-	const commentId = optionFromTOrFirst(searchParams.comment).pipe(
-		Option.map(Comment.CommentId.make),
-	);
-	const replyId = optionFromTOrFirst(searchParams.reply).pipe(
-		Option.map(Comment.CommentId.make),
-	);
 	const recordingStopped = hasRecordingStoppedParam(searchParams);
 	const earlySegmentPlayback =
 		recordingStopped &&
@@ -828,24 +822,6 @@ async function AuthorizedContent({
 		const db = yield* Database;
 		const imageUploads = yield* ImageUploads;
 
-		let toplLevelCommentId = Option.none<Comment.CommentId>();
-
-		if (Option.isSome(replyId)) {
-			const [parentComment] = yield* db.use((db) =>
-				db
-					.select({ parentCommentId: comments.parentCommentId })
-					.from(comments)
-					.where(eq(comments.id, replyId.value))
-					.limit(1),
-			);
-			toplLevelCommentId = Option.fromNullable(parentComment?.parentCommentId);
-		}
-
-		const commentToBringToTheTop = Option.orElse(
-			toplLevelCommentId,
-			() => commentId,
-		);
-
 		return yield* db
 			.use((db) =>
 				db
@@ -868,13 +844,7 @@ async function AuthorizedContent({
 					.from(comments)
 					.leftJoin(users, eq(comments.authorId, users.id))
 					.where(eq(comments.videoId, videoId))
-					.orderBy(
-						Option.match(commentToBringToTheTop, {
-							onSome: (commentId) =>
-								sql`CASE WHEN ${comments.id} = ${commentId} THEN 0 ELSE 1 END, ${comments.createdAt}`,
-							onNone: () => comments.createdAt,
-						}),
-					),
+					.orderBy(comments.createdAt),
 			)
 			.pipe(
 				Effect.map((comments) =>
