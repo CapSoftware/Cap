@@ -1551,26 +1551,24 @@ impl HistoryView {
         self.scan += 1;
         let generation = self.scan;
         let prefs = self.prefs.clone();
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let now = now_millis();
-            let (items, earlier_links) = cx
+            let items = cx
                 .background_executor()
                 .spawn(async move {
                     // Hidden items are dropped after the scan, so they must
                     // not use up the band's slots.
                     let limit = MAX_ITEMS + prefs.hidden.len();
-                    let items = scan(&prefs, now, limit);
-                    let earlier = items
-                        .iter()
-                        .filter(|item| {
-                            item.kind == Kind::Screenshot
-                                && crate::screenshot_card::link_shows_earlier(&item.bundle)
-                        })
-                        .map(|item| item.bundle.clone())
-                        .collect();
-                    (items, earlier)
+                    scan(&prefs, now, limit)
                 })
                 .await;
+            // The marks hash edits, so they come in after the band shows.
+            let shared: Vec<PathBuf> = items
+                .iter()
+                .filter(|item| item.kind == Kind::Screenshot)
+                .map(|item| item.bundle.clone())
+                .collect();
             this.update(cx, |view, cx| {
                 if view.scan != generation {
                     return;
@@ -1578,9 +1576,34 @@ impl HistoryView {
                 view.loaded = true;
                 view.now = now;
                 view.in_window = items;
-                view.earlier_links = earlier_links;
                 view.apply_prefs(cx);
                 view.prepare_drag(cx);
+                tracing::info!(
+                    count = view.in_window.len(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "capture history items loaded"
+                );
+            })
+            .ok();
+            let earlier = cx
+                .background_executor()
+                .spawn(async move {
+                    shared
+                        .into_iter()
+                        .filter(|bundle| crate::screenshot_card::link_shows_earlier(bundle))
+                        .collect::<std::collections::HashSet<PathBuf>>()
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.scan == generation {
+                    tracing::info!(
+                        count = earlier.len(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "capture history earlier links marked"
+                    );
+                    view.earlier_links = earlier;
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -2733,10 +2756,15 @@ impl HistoryView {
                                 inset: false,
                             }])
                             .child(body)
-                            .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
                             .when(self.earlier_links.contains(&item.bundle), |card| {
+                                let theme = if self.dark {
+                                    crate::theme::Theme::dark()
+                                } else {
+                                    crate::theme::Theme::light()
+                                };
                                 card.child(
                                     div()
+                                        .id(SharedString::from(format!("history-earlier-{slot}")))
                                         .absolute()
                                         .right(px(6.))
                                         .top(px(6.))
@@ -2748,12 +2776,20 @@ impl HistoryView {
                                         .justify_center()
                                         .child(
                                             svg()
-                                                .path("icons/link.svg")
+                                                .path("icons/refresh-cw.svg")
                                                 .size(px(12.))
                                                 .text_color(rgba(0xffffffff)),
-                                        ),
+                                        )
+                                        .tooltip(move |_, cx| {
+                                            crate::ui::Tooltip::new(
+                                                &theme,
+                                                tr::screenshot_card::link_earlier(),
+                                            )
+                                            .view(cx)
+                                        }),
                                 )
                             })
+                            .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
                             .when(item.kind != Kind::Screenshot, |card| {
                                 // A recording shows its length once read.
                                 card.child(

@@ -4954,7 +4954,7 @@ moved_to_recycle_bin = "Movido a la Papelera de reciclaje"
 trash_failed = "No se pudo mover a la Papelera"
 no_recycle_bin = "Esta unidad no tiene Papelera de reciclaje, así que no se eliminó nada."
 undo = "Deshacer"
-link_earlier = "Este enlace muestra una versión anterior"
+link_earlier = "El enlace muestra una versión anterior"
 update_link = "Actualizar enlace"
 
 [screenshot_card.menu]
