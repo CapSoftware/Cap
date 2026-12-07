@@ -212,9 +212,20 @@ fn low_storage_error_code() -> Option<&'static str> {
 /// A Studio recording whose capture failed part way is marked Failed with its
 /// media kept. The desktop editor salvages such a project when the user opens
 /// it; the CLI has no editor, so the recording that just failed and an explicit
-/// export run the same salvage. Recordings still saving in this process are
+/// export each run a salvage. Recordings still saving in this process are
 /// skipped by `inspect_recording`.
 pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String> {
+    salvage_failed_studio_with(project_path, true)
+}
+
+/// The salvage an export runs first. An export must not write a stand-in
+/// picture into a video and report success, so this recovers only picture the
+/// recording kept: one that kept nothing but sound stays as it failed.
+pub(crate) fn salvage_failed_studio_picture(project_path: &Path) -> Result<bool, String> {
+    salvage_failed_studio_with(project_path, false)
+}
+
+fn salvage_failed_studio_with(project_path: &Path, stand_in: bool) -> Result<bool, String> {
     let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
         return Ok(false);
     };
@@ -227,7 +238,12 @@ pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String>
     let Some(incomplete) = RecoveryManager::inspect_recording(project_path) else {
         return Ok(false);
     };
-    if incomplete.recoverable_segments.is_empty() {
+    let recoverable = if stand_in {
+        !incomplete.recoverable_segments.is_empty()
+    } else {
+        incomplete.has_recorded_picture()
+    };
+    if !recoverable {
         return Ok(false);
     }
     if let Ok(storage) = disk_space::recording_storage(project_path, FinalizationKind::Studio)
@@ -242,14 +258,17 @@ pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String>
             project_path.display()
         ));
     }
-    RecoveryManager::salvage(&incomplete)
-        .map(|_| true)
-        .map_err(|error| {
-            format!(
-                "Could not recover the recording: {error}. Its files are kept at {}",
-                project_path.display()
-            )
-        })
+    let salvaged = if stand_in {
+        RecoveryManager::salvage(&incomplete)
+    } else {
+        RecoveryManager::salvage_recorded_picture(&incomplete)
+    };
+    salvaged.map(|_| true).map_err(|error| {
+        format!(
+            "Could not recover the recording: {error}. Its files are kept at {}",
+            project_path.display()
+        )
+    })
 }
 
 fn mib(bytes: u64) -> u64 {

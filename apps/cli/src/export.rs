@@ -823,7 +823,7 @@ fn parse_tracks(
 /// that are already progressive.
 async fn ensure_remuxed(project_path: PathBuf) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        crate::record::salvage_failed_studio(&project_path)?;
+        crate::record::salvage_failed_studio_picture(&project_path)?;
         cap_recording::recovery::RecoveryManager::remux_if_needed(&project_path)
             .map_err(|e| format!("Failed to remux recording before export: {e}"))
     })
@@ -1291,6 +1291,95 @@ mod tests {
         .save_for_project()
         .unwrap();
         project
+    }
+
+    /// A Studio recording whose capture failed and that kept only its
+    /// microphone.
+    fn failed_recording_with_sound_only() -> tempfile::TempDir {
+        use cap_enc_ffmpeg::{ogg::OggFile, opus::OpusEncoder};
+        use cap_project::{Cursors, MultipleSegments, StudioRecordingMeta, StudioRecordingStatus};
+        use ffmpeg::{ChannelLayout, format::Sample, format::sample::Type};
+
+        ffmpeg::init().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let segment = project.path().join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        let mut sound = OggFile::init(
+            segment.join("audio-input.ogg"),
+            OpusEncoder::factory(cap_media_info::AudioInfo::new_raw(
+                Sample::F32(Type::Packed),
+                48_000,
+                1,
+            )),
+        )
+        .unwrap();
+        for block in 0..150i64 {
+            let mut frame =
+                ffmpeg::frame::Audio::new(Sample::F32(Type::Packed), 1024, ChannelLayout::MONO);
+            frame.set_rate(48_000);
+            frame.set_pts(Some(block * 1024));
+            for (index, value) in frame.data_mut(0)[..4096].chunks_exact_mut(4).enumerate() {
+                let position = (block * 1024) as f32 + index as f32;
+                let sample = (position * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.25;
+                value.copy_from_slice(&sample.to_ne_bytes());
+            }
+            sound
+                .queue_frame(
+                    frame,
+                    std::time::Duration::from_secs_f64(block as f64 * 1024.0 / 48_000.0),
+                )
+                .unwrap();
+        }
+        sound.finish().unwrap().unwrap();
+        RecordingMeta {
+            project_path: project.path().to_path_buf(),
+            platform: None,
+            pretty_name: "Failed with sound only".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::MultipleSegments {
+                inner: MultipleSegments {
+                    segments: Vec::new(),
+                    cursors: Cursors::default(),
+                    status: Some(StudioRecordingStatus::Failed {
+                        error: "display: capture failed".into(),
+                    }),
+                    cursor_shape_version: 0,
+                    audio_only: false,
+                },
+            })),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        project
+    }
+
+    #[tokio::test]
+    async fn export_does_not_stand_in_for_a_picture_that_was_never_recorded() {
+        let project = failed_recording_with_sound_only();
+        let segment = project.path().join("content/segments/segment-0");
+        let meta = project.path().join("recording-meta.json");
+        let failed = std::fs::read(&meta).unwrap();
+        let names = |directory: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let left_behind = names(&segment);
+
+        ensure_remuxed(project.path().to_path_buf()).await.unwrap();
+
+        assert_eq!(names(&segment), left_behind);
+        assert_eq!(std::fs::read(&meta).unwrap(), failed);
+
+        assert_eq!(
+            crate::record::salvage_failed_studio(project.path()),
+            Ok(true)
+        );
+        assert!(segment.join("display.mp4").is_file());
     }
 
     #[tokio::test]
