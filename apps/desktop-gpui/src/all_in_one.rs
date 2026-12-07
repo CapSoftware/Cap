@@ -365,7 +365,8 @@ pub enum BarSide {
 
 /// The bar's top-left for a `size` bar following `selection`: centred under
 /// it, else above it, else just inside its bottom edge, and always on the
-/// work area so it clears the menu bar, Dock and taskbar. `scale` snaps it
+/// work area: clear of the menu bar, Dock and taskbar on macOS and Windows,
+/// on the monitor on Linux, whose work area is the whole monitor. `scale` snaps it
 /// to the display's pixels so it moves with the selection without shimmer.
 pub fn follow_origin(
     selection: AreaRect,

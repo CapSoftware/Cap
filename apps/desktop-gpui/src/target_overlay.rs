@@ -6184,9 +6184,10 @@ impl OverlayWindow {
     /// window server says the button is up and the drag is still going, it
     /// ends where the pointer last was.
     ///
-    /// A pointer carried onto another display sends this window no events,
-    /// so the drag follows it from the window server, held to this display
-    /// one axis at a time.
+    /// A pointer carried onto another display may send this window no
+    /// events, so the drag also follows it from the window server, held to
+    /// this display one axis at a time; [`Self::drag_beyond_display`] takes
+    /// the events that do arrive.
     fn watch_for_release(&mut self, generation: u64, cx: &mut Context<Self>) {
         // Only a drag the button is really holding: the picker probe drags
         // with the button up.

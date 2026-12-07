@@ -790,11 +790,12 @@ impl OverlayWindow {
             .items_center()
     }
 
-    fn hud_hint_side(&self) -> crate::ui::HintSide {
-        if self.hud.hints_above {
-            crate::ui::HintSide::Above
-        } else {
-            crate::ui::HintSide::Below
+    /// Below the bar, or above all of it when the bar is at the foot of the
+    /// screen, whichever control or pill the hint belongs to.
+    fn hud_hint(&self, hint: Hint) -> Hint {
+        match self.hud.area.filter(|_| self.hud.hints_above) {
+            Some(bar) => hint.pinned(crate::ui::HintSide::Above).clear_of(px(bar.y)),
+            None => hint.pinned(crate::ui::HintSide::Below),
         }
     }
 
@@ -817,12 +818,10 @@ impl OverlayWindow {
             let enabled = self.hud_mode_enabled(mode, cx);
             let ready = enabled && (!mode.needs_area() || has_area);
             let id = mode_id(mode);
-            let side = self.hud_hint_side();
             let hint = if enabled {
-                Hint::new(mode_hint(mode)).pinned(side)
+                self.hud_hint(Hint::new(mode_hint(mode)))
             } else {
-                Hint::new(mode_hint(mode))
-                    .pinned(side)
+                self.hud_hint(Hint::new(mode_hint(mode)))
                     .body(tr::all_in_one::hint::not_available())
             };
             let button = div()
@@ -1042,14 +1041,14 @@ impl OverlayWindow {
             .child(self.hinted(
                 toggle,
                 "aio-fullscreen-toggle",
-                Hint::new(tr::all_in_one::hint::toggle_fullscreen()).pinned(self.hud_hint_side()),
+                self.hud_hint(Hint::new(tr::all_in_one::hint::toggle_fullscreen())),
                 cx,
             ))
             .child(Self::hud_divider())
             .child(self.hinted(
                 ratio,
                 "aio-ratio",
-                Hint::new(tr::all_in_one::ratio::title()).pinned(self.hud_hint_side()),
+                self.hud_hint(Hint::new(tr::all_in_one::ratio::title())),
                 cx,
             ));
         bar.child(size)
