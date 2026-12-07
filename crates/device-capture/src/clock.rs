@@ -7,6 +7,11 @@ const WINDOW: Duration = Duration::from_secs(10);
 const MAX_SLEW_PER_SEC: f64 = 0.0005;
 // One stream's backlog never puts the device clock this far behind the other.
 const RESTART_JUMP_S: f64 = 10.0;
+const RELINK_LEARN: Duration = Duration::from_secs(2);
+// On the same clock a reconnected device's time moves on by about the host
+// time that passed; its first packet can be late by its start-up backlog.
+const RELINK_CLOCK_TOLERANCE_S: f64 = 3.0;
+const RELINK_SAMPLES: u32 = 20;
 
 /// Maps timestamps from a device's own monotonic clock onto this host's
 /// `Instant` timeline.
@@ -26,6 +31,18 @@ pub struct DeviceClock {
     offset: Option<f64>,
     last_arrival: f64,
     last_device: Option<f64>,
+    link_bias: f64,
+    relink: Option<Relink>,
+}
+
+/// A new connection to the same device: its delay floor is learned while the
+/// mapping keeps the offset it had, then the floor difference is taken out of
+/// its samples so the mapped timeline carries on without a step.
+#[derive(Debug)]
+struct Relink {
+    since: Option<f64>,
+    min: f64,
+    samples: u32,
 }
 
 impl DeviceClock {
@@ -37,6 +54,20 @@ impl DeviceClock {
             offset: None,
             last_arrival: 0.0,
             last_device: None,
+            link_bias: 0.0,
+            relink: None,
+        }
+    }
+
+    /// The device is reached over a new connection (a replug or a restarted
+    /// capture session) while its clock keeps running.
+    pub fn relink(&mut self) {
+        if self.offset.is_some() {
+            self.relink = Some(Relink {
+                since: None,
+                min: f64::INFINITY,
+                samples: 0,
+            });
         }
     }
 
@@ -62,8 +93,45 @@ impl DeviceClock {
             self.window.clear();
             self.offset = None;
             self.last_device = None;
+            self.link_bias = 0.0;
+            self.relink = None;
+        }
+        if self
+            .relink
+            .as_ref()
+            .is_some_and(|relink| relink.since.is_none())
+            && let Some(last) = self.last_device
+            && ((device_s - last) - (arrival_s - self.last_arrival)).abs()
+                > RELINK_CLOCK_TOLERANCE_S
+        {
+            tracing::debug!(device_s, "device clock restarted while it was away");
+            self.window.clear();
+            self.offset = None;
+            self.last_device = None;
+            self.link_bias = 0.0;
+            self.relink = None;
         }
         self.last_device = Some(self.last_device.map_or(device_s, |last| last.max(device_s)));
+
+        if let Some(relink) = self.relink.as_mut() {
+            let since = *relink.since.get_or_insert(arrival_s);
+            relink.min = relink.min.min(sample);
+            relink.samples = relink.samples.saturating_add(1);
+            self.last_arrival = arrival_s;
+            if arrival_s - since < RELINK_LEARN.as_secs_f64() || relink.samples < RELINK_SAMPLES {
+                return;
+            }
+            if let Some(offset) = self.offset {
+                self.link_bias = relink.min - offset;
+                tracing::debug!(
+                    floor_change_ms = self.link_bias * 1000.0,
+                    "device reconnected; mapping carried over"
+                );
+            }
+            self.relink = None;
+            self.window.clear();
+        }
+        let sample = sample - self.link_bias;
 
         while self
             .window
@@ -233,6 +301,83 @@ mod tests {
             close(next, back + ms(45)),
             "{:?}",
             next.duration_since(back)
+        );
+    }
+
+    fn settle_on(clock: &mut DeviceClock, base: Instant, from_ms: u64, to_ms: u64, delay_ms: u64) {
+        for t in (from_ms..to_ms).step_by(20) {
+            clock.observe(t * 1000, base + ms(t + delay_ms));
+        }
+    }
+
+    fn mapped_ms(clock: &DeviceClock, base: Instant, device_ms: u64) -> f64 {
+        clock
+            .map(device_ms * 1000)
+            .unwrap()
+            .duration_since(base)
+            .as_secs_f64()
+            * 1000.0
+    }
+
+    #[test]
+    fn a_reconnect_with_a_slower_link_keeps_the_mapping() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        settle_on(&mut clock, base, 1_000, 20_000, 30);
+        let before = mapped_ms(&clock, base, 25_000);
+        clock.relink();
+        settle_on(&mut clock, base, 25_000, 60_000, 55);
+        let after = mapped_ms(&clock, base, 25_000);
+        assert!((after - before).abs() < 0.01, "moved {}", after - before);
+    }
+
+    #[test]
+    fn a_reconnect_with_a_faster_link_keeps_the_mapping() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        settle_on(&mut clock, base, 1_000, 20_000, 40);
+        let before = mapped_ms(&clock, base, 25_000);
+        clock.relink();
+        settle_on(&mut clock, base, 25_000, 60_000, 12);
+        let after = mapped_ms(&clock, base, 25_000);
+        assert!((after - before).abs() < 0.01, "moved {}", after - before);
+    }
+
+    #[test]
+    fn a_reconnect_after_a_reboot_learns_the_new_clock() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        for t in (0..10_000u64).step_by(20) {
+            clock.observe(900_000_000 + t * 1000, base + ms(t + 30));
+        }
+        clock.relink();
+        let back = 40_000u64;
+        for t in (0..5_000u64).step_by(20) {
+            clock.observe(3_000_000 + t * 1000, base + ms(back + t + 25));
+        }
+        let mapped = mapped_ms(&clock, base, 3_000 + 4_000);
+        assert!(
+            (mapped - (back + 4_000 + 25) as f64).abs() < 0.01,
+            "mapped {mapped}"
+        );
+    }
+
+    #[test]
+    fn a_reboot_with_a_similar_uptime_is_still_learned_again() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        for t in (0..10_000u64).step_by(20) {
+            clock.observe(60_000_000 + t * 1000, base + ms(t + 30));
+        }
+        clock.relink();
+        let back = 45_000u64;
+        for t in (0..5_000u64).step_by(20) {
+            clock.observe(65_000_000 + t * 1000, base + ms(back + t + 25));
+        }
+        let mapped = mapped_ms(&clock, base, 65_000 + 4_000);
+        assert!(
+            (mapped - (back + 4_000 + 25) as f64).abs() < 0.01,
+            "mapped {mapped}"
         );
     }
 
