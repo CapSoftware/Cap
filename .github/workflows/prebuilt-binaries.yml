@@ -14,10 +14,9 @@ name: Prebuilt binaries
 #     and its head again on each push while the label stays;
 #   - a push to prebuilt/<name> builds that commit (fetch_binaries.py
 #     --build-if-missing pushes any commit there with the tools on top, and the
-#     result keys the same as the commit itself);
-#   - a dispatch builds the branch it runs on, nothing else.
-# macOS arm64 by default; the prebuilt-all-targets label or targets=macos,windows,linux
-# adds Windows and Linux.
+#     result keys the same as the commit itself).
+# macOS arm64 by default; the prebuilt-all-targets label adds Windows and Linux.
+# There is no dispatch: nothing here runs in the default branch's context.
 
 on:
   push:
@@ -69,15 +68,10 @@ on:
       - "scripts/proof/**"
       - ".github/actions/install-desktop-deps/**"
       - ".github/workflows/prebuilt-binaries.yml"
-  workflow_dispatch:
-    inputs:
-      targets:
-        description: "Comma-separated: macos, windows, linux"
-        default: "macos"
 
 # Adding an unrelated label lands in its own group, so it never cancels a build.
 concurrency:
-  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ inputs.targets }}-${{ github.event.action == 'labeled' && !contains(fromJSON('["proof-kit", "prebuilt-all-targets"]'), github.event.label.name) && github.event.label.name || 'build' }}
+  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'labeled' && !contains(fromJSON('["proof-kit", "prebuilt-all-targets"]'), github.event.label.name) && github.event.label.name || 'build' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -156,14 +150,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMITS: ${{ steps.key.outputs.commits }}
-          EVENT: ${{ github.event_name }}
-          INPUT_TARGETS: ${{ inputs.targets }}
           ALL_TARGETS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets') }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" == workflow_dispatch ]]; then
-            wanted="${INPUT_TARGETS:-macos}"
-          elif [[ "$ALL_TARGETS_LABEL" == true ]]; then
+          if [[ "$ALL_TARGETS_LABEL" == true ]]; then
             wanted="macos,windows,linux"
           else
             wanted="macos"
