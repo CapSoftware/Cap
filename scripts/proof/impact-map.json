@@ -573,6 +573,15 @@
 		},
 		{
 			"paths": [
+				"apps/desktop-gpui/src/platform/**",
+				"apps/desktop-gpui/src/app_windows/**"
+			],
+			"rows": ["ci.tests", "playback.reference", "ui.screenshots"],
+			"evidence": "window and platform code sets how often the app draws (occlusion, display links), so playback speed and cost can move",
+			"timing": true
+		},
+		{
+			"paths": [
 				"apps/desktop-gpui/src/main.rs",
 				"apps/desktop-gpui/src/startup.rs",
 				"apps/desktop-gpui/src/store.rs",
@@ -594,10 +603,8 @@
 				"apps/desktop-gpui/src/local_page.rs",
 				"apps/desktop-gpui/src/app_sounds*",
 				"apps/desktop-gpui/src/app_sounds/**",
-				"apps/desktop-gpui/src/app_windows/**",
 				"apps/desktop-gpui/src/auth/**",
 				"apps/desktop-gpui/src/tray/**",
-				"apps/desktop-gpui/src/platform/**",
 				"apps/desktop-gpui/src/linux_*.rs",
 				"apps/desktop-gpui/src/automation.rs",
 				"apps/desktop-gpui/src/automation/**"

@@ -186,7 +186,7 @@ def cmd_baseline(args):
     bins_b = aa_copy(args.bins, ctx.work)
     out = {
         "schema": SCHEMA, "key": args.key, "sha": args.sha, "machine": args.machine,
-        "fingerprint": fingerprint(), "reps": args.reps,
+        "fingerprint": fingerprint(), "reps": args.reps, "definitions": fixtures.definitions(args.fixtures),
         "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "skipped": skipped, "rows": {},
     }
@@ -444,6 +444,9 @@ def cmd_compare(args):
     usable = baseline is not None and baseline.get("machine") == args.machine and comparable(baseline.get("fingerprint", {}), fingerprint())
     if baseline is not None and not usable:
         log("stored baseline is from another machine ({}); measuring the base beside the head".format(baseline.get("fingerprint")))
+    elif usable and baseline.get("definitions") != fixtures.definitions(args.fixtures):
+        usable = False
+        log("stored baseline measured other rows or fixtures; measuring the base beside the head")
     expect = set(e for e in (args.expect_change or "").split(",") if e)
     timing_rows = set(r for r in (args.timing_rows or "").split(",") if r)
     started = time.time()

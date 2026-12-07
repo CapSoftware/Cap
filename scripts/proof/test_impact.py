@@ -130,6 +130,11 @@ class MapTest(unittest.TestCase):
         self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
         self.assertEqual(plan["timing_areas"], [])
 
+    def test_draw_cadence_code_times_playback(self):
+        plan = self.plan(["apps/desktop-gpui/src/platform/macos_occlusion.rs"])
+        self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
+        self.assertEqual(plan["timing_areas"], ["playback"])
+
     def test_capture_overlays_need_no_kit_rows(self):
         plan = self.plan(["apps/desktop-gpui/src/target_overlay.rs", "apps/desktop-gpui/src/screenshot_editor.rs",
                           "apps/desktop-gpui/src/picker_ui_benchmark.rs"])
