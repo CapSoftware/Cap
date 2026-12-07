@@ -1622,10 +1622,14 @@ mod capture_hold {
                     return false;
                 }
                 view.hidden_for_capture = hidden;
-                if crate::platform::x11_window_id(window).is_some()
-                    && let Err(error) = crate::platform::set_x11_window_visible(window, !hidden)
-                {
-                    tracing::debug!(%error, "recording bar could not leave the screen");
+                if crate::platform::x11_window_id(window).is_some() {
+                    if let Err(error) = crate::platform::set_x11_window_visible(window, !hidden) {
+                        tracing::debug!(%error, "recording bar could not leave the screen");
+                    }
+                } else {
+                    // Wayland: the empty frame still takes the pointer, which
+                    // would keep a scrolling capture's wheel from the app below.
+                    crate::linux_input::set_click_through(window, hidden);
                 }
                 tracing::info!(hidden, "recording bar for a screenshot");
                 cx.notify();
