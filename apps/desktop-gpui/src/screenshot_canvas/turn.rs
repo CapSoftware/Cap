@@ -79,7 +79,8 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
         tokio::task::spawn_blocking(move || {
             let path = super::output::edited_path(&target);
             let part = target.join(".edited.png.part");
-            super::output::write_image(&image, super::output::SaveFormat::Png, &part)?;
+            let meta = super::output::file_meta(&target);
+            super::output::write_image(&image, super::output::SaveFormat::Png, &part, &meta)?;
             std::fs::rename(&part, &path).map_err(|error| {
                 let _ = std::fs::remove_file(&part);
                 error.to_string()

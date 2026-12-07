@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cap_gpui_kernels::image_meta::{self, ImageMeta};
 use cap_project::ProjectConfiguration;
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use chrono::{DateTime, FixedOffset, Local, Utc};
@@ -90,13 +91,24 @@ impl CaptureInfo {
     }
 }
 
+fn display_scale(display: &scap_targets::Display) -> Option<f64> {
+    let physical = display.physical_size()?.width();
+    let logical = display.logical_size()?.width();
+    (logical > 0.).then(|| physical / logical)
+}
+
+pub fn target_meta(target: &ScreenCaptureTarget) -> ImageMeta {
+    let display = target.display();
+    capture_meta(&CaptureInfo {
+        scale: display.as_ref().and_then(display_scale),
+        display_id: display.map(|display| display.id().to_string()),
+        ..CaptureInfo::default()
+    })
+}
+
 pub fn capture_info(target: &ScreenCaptureTarget) -> CaptureInfo {
     let display = target.display();
-    let scale = display.as_ref().and_then(|display| {
-        let physical = display.physical_size()?.width();
-        let logical = display.logical_size()?.width();
-        (logical > 0.).then(|| physical / logical)
-    });
+    let scale = display.as_ref().and_then(display_scale);
     let window = match target {
         ScreenCaptureTarget::Window { id } => scap_targets::Window::from_id(id),
         _ => crate::devices::topmost_foreign_window_at_cursor(),
@@ -427,17 +439,43 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
 }
 
 pub fn finish_pixels(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> RgbaImage {
+    finish(image, settings, info).0
+}
+
+/// [`finish_pixels`] and the file's [`output_meta`] together: a failed sRGB
+/// conversion keeps the capture's own colours and its own profile.
+pub fn finish_with_meta(
+    image: RgbaImage,
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    bundle: Option<&Path>,
+) -> (RgbaImage, ImageMeta) {
+    let (image, srgb_failed) = finish(image, settings, info);
+    let mut meta = output_meta(settings, info, bundle);
+    if srgb_failed {
+        meta.colour = pixel_meta(bundle, info).colour;
+    }
+    (image, meta)
+}
+
+fn finish(image: RgbaImage, settings: &OutputSettings, info: &CaptureInfo) -> (RgbaImage, bool) {
     let mut image = image;
+    let mut srgb_failed = false;
     if settings.scale_retina_to_1x {
         image = encode::scale_to_1x(image, info.scale());
     }
     if settings.convert_to_srgb && !info.srgb {
-        image = encode::convert_to_srgb(image, info.display_id.as_deref());
+        image = encode::try_convert_to_srgb(image, info.display_id.as_deref()).unwrap_or_else(
+            |image| {
+                srgb_failed = true;
+                image
+            },
+        );
     }
     if settings.add_border {
         image = encode::add_border(&image);
     }
-    image
+    (image, srgb_failed)
 }
 
 pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> bool {
@@ -446,13 +484,67 @@ pub fn leaves_pixels_alone(settings: &OutputSettings, info: &CaptureInfo) -> boo
         && !(settings.scale_retina_to_1x && info.scale() > 1.0)
 }
 
-pub fn encode_file(image: &RgbaImage, settings: &OutputSettings) -> Result<Vec<u8>, String> {
-    encode::encode(
-        image,
-        settings.file_format,
-        settings.jpeg_quality,
-        settings.convert_to_srgb,
-    )
+/// The resolution and colour profile a capture's own PNG is written with: its
+/// scale, and the profile of the display it came from where Cap can read one.
+pub fn capture_meta(info: &CaptureInfo) -> ImageMeta {
+    ImageMeta {
+        dpi: info.scale.and_then(ImageMeta::dpi_for_scale),
+        colour: encode::display_profile(info.display_id.as_deref())
+            .map_or(image_meta::Colour::Untagged, image_meta::Colour::Profile),
+    }
+}
+
+/// What a file of the capture's own pixels says about itself: the resolution
+/// it was taken at and the colour profile its pixels are in (the capture
+/// file's own, or sRGB for pixels rendered as sRGB). The capture file's own
+/// resolution wins, so a capture keeps its size when another system saves it.
+pub fn pixel_meta(bundle: Option<&Path>, info: &CaptureInfo) -> ImageMeta {
+    let source = bundle
+        .and_then(crate::screenshot_editor::bundle_image_path)
+        .and_then(|path| {
+            use std::io::Read as _;
+            let mut head = Vec::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(1 << 20)
+                .read_to_end(&mut head)
+                .ok()?;
+            Some(image_meta::read_png(&head))
+        })
+        .unwrap_or_default();
+    ImageMeta {
+        dpi: source.dpi.or_else(|| info.scale.and_then(ImageMeta::dpi_for_scale)),
+        colour: if info.srgb {
+            image_meta::Colour::Srgb
+        } else {
+            source.colour
+        },
+    }
+}
+
+/// [`pixel_meta`] after [`finish_pixels`]: scale 1 once scaled to 1x, and sRGB
+/// when the sRGB option is on.
+pub fn output_meta(
+    settings: &OutputSettings,
+    info: &CaptureInfo,
+    bundle: Option<&Path>,
+) -> ImageMeta {
+    let mut meta = pixel_meta(bundle, info);
+    if settings.scale_retina_to_1x && info.scale() > 1.0 {
+        meta.dpi = Some(meta.dpi.map_or(image_meta::POINT_DPI, |dpi| dpi / info.scale()));
+    }
+    if settings.convert_to_srgb {
+        meta.colour = image_meta::Colour::Srgb;
+    }
+    meta
+}
+
+pub fn encode_file(
+    image: &RgbaImage,
+    settings: &OutputSettings,
+    meta: &ImageMeta,
+) -> Result<Vec<u8>, String> {
+    encode::encode(image, settings.file_format, settings.jpeg_quality, meta)
 }
 
 // ---------------------------------------------------------------------------
@@ -486,6 +578,7 @@ pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>
 pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Result<PathBuf, String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
+    let source = bundle.clone();
     let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
     });
@@ -493,7 +586,7 @@ pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Resu
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         let dest = cx
             .background_executor()
-            .spawn(async move { write_to(path, image, &settings, &info) })
+            .spawn(async move { write_to(path, image, &settings, &info, Some(&source)) })
             .await?;
         tracing::info!(path = %dest.display(), "screenshot saved to a chosen path");
         Ok(dest)
@@ -518,13 +611,14 @@ pub fn rewrite_saved_file(
         settings.file_format = format;
     }
     let info = CaptureInfo::load(&bundle);
+    let source = bundle.clone();
     let pixels: Task<anyhow::Result<RgbaImage>> = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
     });
     cx.spawn(async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
         cx.background_executor()
-            .spawn(async move { write_to(path, image, &settings, &info) })
+            .spawn(async move { write_to(path, image, &settings, &info, Some(&source)) })
             .await
     })
 }
@@ -536,10 +630,11 @@ pub fn write_to(
     image: RgbaImage,
     settings: &OutputSettings,
     info: &CaptureInfo,
+    bundle: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let path = with_extension(path, settings.file_format);
-    let image = finish_pixels(image, settings, info);
-    let bytes = encode_file(&image, settings)?;
+    let (image, meta) = finish_with_meta(image, settings, info, bundle);
+    let bytes = encode_file(&image, settings, &meta)?;
     std::fs::write(&path, &bytes)
         .map(|()| path.clone())
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
@@ -572,6 +667,7 @@ pub fn save_image(
 fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
     let settings = OutputSettings::load();
     let info = source.bundle().map(CaptureInfo::load).unwrap_or_default();
+    let bundle = source.bundle().map(Path::to_path_buf);
     let pixels: Task<anyhow::Result<RgbaImage>> = match source {
         Source::Bundle(bundle) => gpui_tokio::Tokio::spawn_result(cx, async move {
             bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
@@ -595,8 +691,9 @@ fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
         let dest = cx
             .background_executor()
             .spawn(async move {
-                let image = finish_pixels(image, &encode_settings, &info);
-                let bytes = encode_file(&image, &encode_settings)?;
+                let (image, meta) =
+                    finish_with_meta(image, &encode_settings, &info, bundle.as_deref());
+                let bytes = encode_file(&image, &encode_settings, &meta)?;
                 write_new_file(&dir, &name, &bytes)
             })
             .await?;
@@ -683,19 +780,20 @@ pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     {
         return Task::ready(result);
     }
+    let source = bundle.clone();
     let pixels = gpui_tokio::Tokio::spawn_result(cx, async move {
         bundle_pixels(bundle).await.map_err(anyhow::Error::msg)
     });
     cx.spawn(async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
-        copy_pixels(image, settings, info, cx).await
+        copy_pixels(image, settings, info, Some(source), cx).await
     })
 }
 
 pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = bundle.as_deref().map(CaptureInfo::load).unwrap_or_default();
-    cx.spawn(async move |cx| copy_pixels(image, settings, info, cx).await)
+    cx.spawn(async move |cx| copy_pixels(image, settings, info, bundle, cx).await)
 }
 
 /// The copy of a capture whose own PNG is the file and the image: the file is
@@ -735,6 +833,7 @@ async fn copy_pixels(
     image: RgbaImage,
     settings: OutputSettings,
     info: CaptureInfo,
+    bundle: Option<PathBuf>,
     cx: &mut gpui::AsyncApp,
 ) -> Result<(), String> {
     let format = settings.clipboard_format;
@@ -743,9 +842,9 @@ async fn copy_pixels(
     let (png, file) = cx
         .background_executor()
         .spawn(async move {
-            let image = finish_pixels(image, &settings, &info);
+            let (image, meta) = finish_with_meta(image, &settings, &info, bundle.as_deref());
             let file_bytes = if format.includes_file() {
-                Some(encode_file(&image, &settings)?)
+                Some(encode_file(&image, &settings, &meta)?)
             } else {
                 None
             };
@@ -758,7 +857,7 @@ async fn copy_pixels(
                 {
                     Some(bytes.clone())
                 }
-                _ => Some(encode::clipboard_png(&image)?),
+                _ => Some(encode::clipboard_png(&image, &without_srgb(meta))?),
             };
             let file = match file_bytes {
                 Some(bytes) => Some(clipboard::write_clipboard_file(copy, &name, &bytes)?),
@@ -796,6 +895,17 @@ async fn deliver_copy(
         (None, Some(file), _) => crate::platform::copy_file_to_clipboard(&file, cx),
         _ => Err("Nothing to copy".to_string()),
     })
+}
+
+/// The image flavour never carried the sRGB marker; it keeps the resolution.
+fn without_srgb(meta: ImageMeta) -> ImageMeta {
+    match meta.colour {
+        image_meta::Colour::Srgb => ImageMeta {
+            colour: image_meta::Colour::Untagged,
+            ..meta
+        },
+        _ => meta,
+    }
 }
 
 pub fn migrate_settings() {
@@ -882,8 +992,15 @@ mod tests {
         for (x, y, pixel) in rgb.enumerate_pixels_mut() {
             *pixel = image::Rgb([(x * 7 % 251) as u8, (y * 13 % 241) as u8, ((x ^ y) % 239) as u8]);
         }
-        cap_gpui_kernels::codec::write_png_file(
-            std::fs::File::create(&path).unwrap(),
+        let captured = ImageMeta {
+            dpi: ImageMeta::dpi_for_scale(2.),
+            colour: image_meta::Colour::Profile(vec![5u8; 300].into()),
+        };
+        cap_gpui_kernels::codec::write_png(
+            image_meta::PngChunkWriter::new(
+                std::io::BufWriter::new(std::fs::File::create(&path).unwrap()),
+                image_meta::png_chunks(&captured),
+            ),
             rgb.as_raw(),
             rgb.width(),
             rgb.height(),
@@ -895,8 +1012,36 @@ mod tests {
         let original = std::fs::read(&path).unwrap();
         assert!(encode::is_rgb8_png(&original));
         let decoded = image::load_from_memory(&original).unwrap().to_rgba8();
-        let file = encode_file(&decoded, &OutputSettings::default()).unwrap();
+        let settings = OutputSettings::default();
+        let meta = output_meta(&settings, &info(), Some(dir.path()));
+        assert_eq!(meta.colour, captured.colour);
+        let file = encode_file(&decoded, &settings, &meta).unwrap();
         assert_eq!(file, original);
+    }
+
+    #[test]
+    fn a_capture_keeps_its_saved_resolution_on_any_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let rgb: Vec<u8> = vec![90; 8 * 4 * 3];
+        let png = cap_gpui_kernels::png::encode(&rgb, 8, 4, image::ExtendedColorType::Rgb8).unwrap();
+        let from_a_mac = ImageMeta {
+            dpi: Some(144.),
+            colour: image_meta::Colour::Untagged,
+        };
+        std::fs::write(
+            dir.path().join("original.png"),
+            image_meta::tag_png(png, &from_a_mac),
+        )
+        .unwrap();
+        let settings = OutputSettings::default();
+        let dpi = output_meta(&settings, &info(), Some(dir.path())).dpi.unwrap();
+        assert!((dpi - 144.).abs() < 0.01, "{dpi}");
+        let at_1x = OutputSettings {
+            scale_retina_to_1x: true,
+            ..OutputSettings::default()
+        };
+        let dpi = output_meta(&at_1x, &info(), Some(dir.path())).dpi.unwrap();
+        assert!((dpi - 72.).abs() < 0.01, "{dpi}");
     }
 
     /// Fullscreen once every 0.7 s puts ~85 captures in one minute-named
@@ -984,13 +1129,13 @@ mod tests {
     fn the_clipboard_image_is_rgb_when_opaque_and_keeps_its_pixels() {
         let mut opaque = RgbaImage::from_pixel(30, 20, image::Rgba([10, 200, 30, 255]));
         opaque.put_pixel(3, 4, image::Rgba([250, 1, 2, 255]));
-        let png = encode::clipboard_png(&opaque).unwrap();
+        let png = encode::clipboard_png(&opaque, &ImageMeta::default()).unwrap();
         assert!(encode::is_rgb8_png(&png));
         assert_eq!(image::load_from_memory(&png).unwrap().to_rgba8(), opaque);
 
         let mut clear = opaque.clone();
         clear.put_pixel(0, 0, image::Rgba([1, 2, 3, 0]));
-        let png = encode::clipboard_png(&clear).unwrap();
+        let png = encode::clipboard_png(&clear, &ImageMeta::default()).unwrap();
         assert!(!encode::is_rgb8_png(&png));
         assert_eq!(image::load_from_memory(&png).unwrap().to_rgba8(), clear);
     }
@@ -1014,10 +1159,14 @@ mod tests {
             convert_to_srgb: false,
             ..OutputSettings::default()
         };
-        let written = write_to(dir.path().join("Shot"), image, &settings, &info()).unwrap();
+        let written = write_to(dir.path().join("Shot"), image, &settings, &info(), None).unwrap();
         assert_eq!(written, dir.path().join("Shot.jpg"));
         let bytes = std::fs::read(&written).unwrap();
         assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Jpeg);
+        assert_eq!(
+            (bytes[13], u16::from_be_bytes([bytes[14], bytes[15]])),
+            (1, image_meta::POINT_DPI as u16)
+        );
         let decoded = image::load_from_memory(&bytes).unwrap();
         // 40 x 20 at 2x is 20 x 10 points, plus a 1 px border each side.
         assert_eq!((decoded.width(), decoded.height()), (22, 12));
@@ -1027,9 +1176,21 @@ mod tests {
             RgbaImage::new(8, 8),
             &OutputSettings::default(),
             &info(),
+            None,
         )
         .unwrap();
         assert_eq!(plain, dir.path().join("Plain.png"));
+        let meta = image_meta::read_png(&std::fs::read(&plain).unwrap());
+        assert!((meta.dpi.unwrap() - 2. * image_meta::POINT_DPI).abs() < 0.01);
+
+        let srgb = OutputSettings {
+            convert_to_srgb: true,
+            ..OutputSettings::default()
+        };
+        assert_eq!(
+            output_meta(&srgb, &info(), None).colour,
+            image_meta::Colour::Srgb
+        );
     }
 
     fn info() -> CaptureInfo {

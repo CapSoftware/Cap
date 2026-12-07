@@ -241,7 +241,12 @@ impl ScreenshotEditorWindow {
                     cx.background_executor()
                         .spawn(async move {
                             let name = next_flattened_name(&bundle);
-                            super::output::write_image(&image, super::output::SaveFormat::Png, &bundle.join(&name))
+                            super::output::write_image(
+                                &image,
+                                super::output::SaveFormat::Png,
+                                &bundle.join(&name),
+                                &super::output::file_meta(&bundle),
+                            )
                                 .map(|()| name)
                         })
                         .await
