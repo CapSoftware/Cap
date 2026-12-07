@@ -548,13 +548,11 @@ impl RenderOnce for Button {
             .when_some(faded_fill, |this, fill| this.bg(fill))
             .when_some(border, |this, border| this.border_1().border_color(border))
             .when(dim_disabled, |this| this.opacity(0.5))
-            .when(!disabled, |this| {
-                this.on_hover(move |hovered, _, cx| {
-                    fade.update(cx, |fade, cx| {
-                        fade.set_hovered(*hovered);
-                        cx.notify();
-                    });
-                })
+            .on_hover(move |hovered, _, cx| {
+                fade.update(cx, |fade, cx| {
+                    fade.set_hovered(*hovered);
+                    cx.notify();
+                });
             })
             .children(icon.map(|icon| {
                 svg()
@@ -858,16 +856,18 @@ impl RenderOnce for IconButton {
             } else {
                 idle
             }))
+            .when(hover_bg.is_some() || hover_color.is_some(), |this| {
+                this.on_hover(move |hovered, _, cx| {
+                    fade.update(cx, |fade, cx| {
+                        fade.set_hovered(*hovered);
+                        cx.notify();
+                    });
+                })
+            })
             .when(
                 !disabled && (hover_bg.is_some() || hover_color.is_some()),
                 |this| {
-                    this.on_hover(move |hovered, _, cx| {
-                        fade.update(cx, |fade, cx| {
-                            fade.set_hovered(*hovered);
-                            cx.notify();
-                        });
-                    })
-                    .hover(move |style| {
+                    this.hover(move |style| {
                         let style = match hover_bg.filter(|_| !fades) {
                             Some(bg) => style.bg(bg),
                             None => style,

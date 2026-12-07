@@ -786,8 +786,7 @@ impl ScreenshotEditorWindow {
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
             .when(!active, |this| {
-                this.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
-                    .active(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
+                this.active(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
             })
             .child(
                 svg()
@@ -842,6 +841,9 @@ impl ScreenshotEditorWindow {
                     .shadow(selected_tool_shadow(&theme))
             })
             .when(!active && menu_open, |this| this.bg(Hsla::from(theme.editor.ctl_active)))
+            .when(!active && !menu_open, |this| {
+                this.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+            })
             .child(
                 canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
                     .absolute()
