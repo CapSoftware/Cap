@@ -124,7 +124,8 @@ class MapTest(unittest.TestCase):
         self.assertEqual({r["id"] for r in plan["rows"]["ci"]}, {"ci.tests"})
 
     def test_app_shell_runs_the_app_without_cli_rows(self):
-        plan = self.plan(["apps/desktop-gpui/src/store.rs", "apps/desktop-gpui/src/tray/menu.rs"])
+        plan = self.plan(["apps/desktop-gpui/src/store.rs", "apps/desktop-gpui/src/tray/menu.rs",
+                          "apps/desktop-gpui/src/automation.rs"])
         self.assertEqual(plan["unmapped"], [])
         self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
         self.assertEqual(plan["timing_areas"], [])
