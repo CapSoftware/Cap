@@ -14,7 +14,10 @@ import {
 import { deleteTranscript } from "@/lib/developer-transcript-store";
 import { markDeveloperVideoDeleted } from "@/lib/developer-video-delete";
 import { DEVELOPER_VIDEO_LATE_WRITE_HOURS } from "@/lib/developer-video-purge";
-import { INFRA_TEST_VIDEO_LIFETIME_MS } from "@/lib/infra-test-mode";
+import {
+	INFRA_TEST_VIDEO_LIFETIME_MS,
+	INFRA_TEST_VIDEO_WINDOW_MS,
+} from "@/lib/infra-test-mode";
 
 const EXPIRY_BATCH = 200;
 
@@ -67,17 +70,16 @@ const deletedTestVideo = and(
 	isNotNull(developerVideos.deletedAt),
 );
 
+// Asked again on every run until the video's row is removed, including for
+// transcripts already marked deleted, because a storage delete that fails is
+// only logged. Deleting objects that are already gone is harmless.
 export async function removeDeletedTestVideoTranscripts(limit = EXPIRY_BATCH) {
 	const transcripts = await db()
 		.select({ id: developerTranscripts.id, appId: developerTranscripts.appId })
 		.from(developerTranscripts)
 		.innerJoin(developerVideos, deletedTestVideo)
-		.where(
-			and(
-				eq(developerTranscripts.test, true),
-				isNull(developerTranscripts.deletedAt),
-			),
-		)
+		.where(eq(developerTranscripts.test, true))
+		.orderBy(sql`${developerTranscripts.deletedAt} IS NULL DESC`, sql`RAND()`)
 		.limit(limit);
 	let removed = 0;
 	for (const transcript of transcripts) {
@@ -95,9 +97,13 @@ export async function removeDeletedTestVideoTranscripts(limit = EXPIRY_BATCH) {
 }
 
 // A test video's row is removed once the purge has deleted its files a second
-// time, after the window in which a stopped encode could still write, and
-// once none of its transcripts is left.
-export async function removePurgedTestDeveloperVideos(limit = EXPIRY_BATCH) {
+// time, after the window in which a stopped encode could still write, once
+// none of its transcripts is left, and once it no longer counts toward the
+// owner's daily test videos.
+export async function removePurgedTestDeveloperVideos(
+	limit = EXPIRY_BATCH,
+	now: Date = new Date(),
+) {
 	const hours = sql.raw(String(DEVELOPER_VIDEO_LATE_WRITE_HOURS));
 	const openTranscripts = db()
 		.select({ id: developerTranscripts.id })
@@ -119,6 +125,10 @@ export async function removePurgedTestDeveloperVideos(limit = EXPIRY_BATCH) {
 				isNotNull(developerVideos.filesDeletedAt),
 				sql`${developerVideos.filesDeletedAt} >= ${developerVideos.deletedAt} + INTERVAL ${hours} HOUR`,
 				notExists(openTranscripts),
+				lte(
+					developerVideos.createdAt,
+					new Date(now.getTime() - INFRA_TEST_VIDEO_WINDOW_MS),
+				),
 			),
 		)
 		.limit(limit);

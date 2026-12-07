@@ -390,6 +390,7 @@ describe.runIf(Boolean(databaseUrl))(
 			const { appId } = await seedApp(id());
 			const video = await seedVideo(appId, {
 				test: true,
+				createdAt: sql`NOW() - INTERVAL 25 HOUR` as never,
 				deletedAt: sql`NOW() - INTERVAL 5 HOUR` as never,
 				filesDeletedAt: sql`NOW()` as never,
 			});
@@ -416,10 +417,57 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(left).toEqual([]);
 		});
 
+		it("keeps a deleted test video counted until a day after it was created", async () => {
+			const owner = id();
+			const { appId } = await seedApp(owner);
+			for (let index = 0; index < INFRA_TEST_VIDEOS_PER_DAY; index++) {
+				await seedVideo(appId, {
+					test: true,
+					createdAt: sql`NOW() - INTERVAL 6 HOUR` as never,
+					deletedAt: sql`NOW() - INTERVAL 5 HOUR` as never,
+					filesDeletedAt: sql`NOW()` as never,
+				});
+			}
+
+			await removePurgedTestDeveloperVideos(10_000);
+
+			const left = await database()
+				.select({ id: developerVideos.id })
+				.from(developerVideos)
+				.where(eq(developerVideos.appId, appId));
+			expect(left).toHaveLength(INFRA_TEST_VIDEOS_PER_DAY);
+			expect((await createInfraVideo({ appId, test: true })).status).toBe(429);
+		});
+
+		it("asks storage again for transcripts already marked deleted", async () => {
+			const { appId } = await seedApp(id());
+			const video = await seedVideo(appId, {
+				test: true,
+				deletedAt: sql`NOW()` as never,
+			});
+			const transcriptId = id();
+			await database()
+				.insert(developerTranscripts)
+				.values({
+					id: transcriptId,
+					appId,
+					status: "complete",
+					sourceType: "video",
+					videoId: video,
+					test: true,
+					deletedAt: sql`NOW()` as never,
+				});
+
+			await expireTestDeveloperVideos(new Date(), 10_000);
+
+			expect(fixture.deletedTranscripts).toContain(transcriptId);
+		});
+
 		it("keeps a deleted test video row while one of its transcripts is left", async () => {
 			const { appId } = await seedApp(id());
 			const video = await seedVideo(appId, {
 				test: true,
+				createdAt: sql`NOW() - INTERVAL 25 HOUR` as never,
 				deletedAt: sql`NOW() - INTERVAL 5 HOUR` as never,
 				filesDeletedAt: sql`NOW()` as never,
 			});
