@@ -5570,5 +5570,6 @@ label = "去掉刘海旁的黑条"
 description = "截取全屏 App 所在的显示器时，去掉摄像头刘海旁的黑色条带。"
 
 [recording_options]
+settings = "录制设置"
 system_audio = "系统音频"
 more = "更多设置"

@@ -5570,5 +5570,6 @@ label = "Notch-Streifen weglassen"
 description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den schwarzen Streifen neben der Kamera-Notch weg."
 
 [recording_options]
+settings = "Aufnahmeeinstellungen"
 system_audio = "Systemaudio"
 more = "Weitere Einstellungen"

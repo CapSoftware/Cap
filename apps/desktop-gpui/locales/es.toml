@@ -5570,5 +5570,6 @@ label = "Quitar la franja del notch"
 description = "Las capturas de la pantalla omiten la franja negra junto al notch de la cámara cuando una app está a pantalla completa."
 
 [recording_options]
+settings = "Ajustes de grabación"
 system_audio = "Audio del sistema"
 more = "Más ajustes"

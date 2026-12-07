@@ -47,6 +47,9 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 
 /// `h-[42px]` in deviceRowStyles.ts.
 const DEVICE_ROW_HEIGHT: f32 = 42.;
+/// Space above the logo row. Windows draws a divider under its caption row,
+/// so the logo and the mode badge get clear of it there.
+pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(target_os = "windows") { 12. } else { 4. };
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
@@ -8089,7 +8092,7 @@ impl MainWindow {
             .flex_row()
             .items_start()
             .justify_between()
-            .mt(px(4.))
+            .mt(px(LOGO_ROW_TOP))
             .flex_shrink_0()
             .child(
                 // As tall as the mode pill, so the logo centres on the row of
@@ -9390,29 +9393,55 @@ impl MainWindow {
             .group(id)
     }
 
-    /// System audio: a switch rather than a picker, and the cog for the
-    /// recording settings beside it. A click anywhere else on the row flips
-    /// the switch too, as the whole row did before.
-    fn render_system_audio_row(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// System audio: a switch rather than a picker, with the recording
+    /// settings button standing beside the row as a control of its own. A
+    /// click anywhere else on the row flips the switch too, as the whole row
+    /// did before.
+    fn render_system_audio_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
         let allowed = self.device_changes_allowed(cx);
-        self.device_row_shell(
-            "system-audio-row",
-            "icons/screen.svg",
-            crate::recording_options::system_audio_label().into(),
-            None,
-        )
-        .child(crate::recording_options::switch_and_cog(
-            &self.theme,
-            "system-audio",
-            self.system_audio,
-            !allowed,
-            self.recording_options.is_some(),
-            self.recording_options_cog.clone(),
-            cx.listener(|this, _, _, cx| {
+        let open = self.recording_options.is_some();
+        let row = self
+            .device_row_shell(
+                "system-audio-row",
+                "icons/screen.svg",
+                crate::recording_options::system_audio_label().into(),
+                None,
+            )
+            .w_auto()
+            .flex_1()
+            .min_w_0()
+            .child(crate::recording_options::switch(
+                &theme,
+                "system-audio",
+                self.system_audio,
+                !allowed,
+                cx.listener(|this, _, _, cx| {
+                    if this.device_changes_allowed(cx) {
+                        this.set_system_audio(!this.system_audio, cx);
+                    }
+                }),
+            ))
+            .on_click(cx.listener(|this, _, _window, cx| {
                 if this.device_changes_allowed(cx) {
                     this.set_system_audio(!this.system_audio, cx);
                 }
-            }),
+            }))
+            .group("system-audio-row");
+        let cog = crate::recording_options::cog_button(
+            &theme,
+            "system-audio",
+            open,
+            self.recording_options_cog.clone(),
+            move |button| {
+                glass_button(button, theme, false)
+                    .size(px(DEVICE_ROW_HEIGHT))
+                    .rounded(px(10.))
+                    // The row's resting fill plus its hover and press washes.
+                    .when(open, |button| button.bg(glass_tint(theme, 0.12, 0.17)))
+                    .hover(move |style| style.bg(glass_tint(theme, 0.09, 0.13)))
+                    .active(move |style| style.bg(glass_tint(theme, 0.12, 0.17)))
+            },
             cx.listener(|this, _, _, cx| {
                 this.recording_options = match this.recording_options {
                     Some(_) => None,
@@ -9420,13 +9449,14 @@ impl MainWindow {
                 };
                 cx.notify();
             }),
-        ))
-        .on_click(cx.listener(|this, _, _window, cx| {
-            if this.device_changes_allowed(cx) {
-                this.set_system_audio(!this.system_audio, cx);
-            }
-        }))
-        .group("system-audio-row")
+        );
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .w_full()
+            .child(row)
+            .child(cog)
     }
 
     fn render_recording_options(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -9444,7 +9474,10 @@ impl MainWindow {
             "main-recording-options",
             options,
             &self.recording_options_cog,
-            false,
+            // As wide as the device rows, from the row's left edge to the cog's
+            // right edge.
+            MAIN_WINDOW_WIDTH - 26.,
+            None,
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);
