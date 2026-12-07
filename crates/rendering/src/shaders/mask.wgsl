@@ -74,8 +74,8 @@ fn box_half_size() -> vec2<f32> {
 // The source read at `uv` moved into the mask's box, so a blur or a
 // pixelation is made of the box's own pixels only.
 fn sample_inside(uv: vec2<f32>) -> vec4<f32> {
-    let half = max(box_half_size() - 0.5 * source_texel(), vec2<f32>(0.0));
-    let inside = clamp(uv, uniforms.rect_center - half, uniforms.rect_center + half);
+    let reach = max(box_half_size() - 0.5 * source_texel(), vec2<f32>(0.0));
+    let inside = clamp(uv, uniforms.rect_center - reach, uniforms.rect_center + reach);
     return textureSampleLevel(source_texture, source_sampler, inside, 0.0);
 }
 
@@ -106,9 +106,9 @@ fn enlarge_sample(uv: vec2<f32>) -> vec4<f32> {
 // The mean of the cell `uv` falls in. `cells` of them tile the mask's box on
 // each axis, and the reduced copy's texels are at most a quarter of a cell.
 fn cell_average(uv: vec2<f32>) -> vec4<f32> {
-    let half = box_half_size();
-    let low = uniforms.rect_center - half;
-    let cell = 2.0 * half / uniforms.cells;
+    let extent = box_half_size();
+    let low = uniforms.rect_center - extent;
+    let cell = 2.0 * extent / uniforms.cells;
     let origin = low + clamp(floor((uv - low) / cell), vec2<f32>(0.0), uniforms.cells - 1.0) * cell;
     var color = vec4<f32>(0.0);
     for (var y = 0; y < 4; y++) {

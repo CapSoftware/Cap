@@ -549,6 +549,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pixelation_cell_spans_more_than_half_the_shorter_side() {
+        let output = XY::new(1920, 1080);
+        for stored_effect in [4.0, 16.0, 80.0] {
+            for size in [
+                XY::new(0.3, 0.05),
+                XY::new(0.05, 0.3),
+                XY::new(0.35, 0.35),
+                XY::new(1.0, 1.0),
+            ] {
+                let mut segment = sample_segment();
+                segment.pixelation = stored_effect;
+                segment.size = size;
+                let mask = &interpolate_masks(output, 1.0, &[segment])[0];
+                let short = (size.x * 1920.0).min(size.y * 1080.0) as f32;
+                assert!(
+                    mask.effect_size * 2.0 > short,
+                    "amount {stored_effect} size {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sensitive_mask_effect_follows_a_keyframed_size() {
         let mut segment = sample_segment();
         segment.size = XY::new(0.3, 0.05);

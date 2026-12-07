@@ -89,7 +89,6 @@ impl Reduced {
     }
 }
 
-/// A rectangle of a texture in UV, the same in every reduced copy.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Region {
     min: [f32; 2],
@@ -116,7 +115,6 @@ impl Region {
         }
     }
 
-    /// How many cells of at least `cell` output pixels tile it on each axis.
     fn cells(self, cell: f32, output: [u32; 2]) -> [f32; 2] {
         [0, 1].map(|axis| {
             let side = (self.max[axis] - self.min[axis]) * output[axis] as f32;
@@ -162,7 +160,6 @@ struct MaskPass<'a> {
     target_size: [u32; 2],
     blended: bool,
     load: wgpu::LoadOp<wgpu::Color>,
-    /// The part of the target to draw; all of it when `None`.
     region: Option<Region>,
     uniforms: MaskUniforms,
 }
@@ -413,8 +410,6 @@ impl MaskLayer {
         (level.size, level.copy.clone())
     }
 
-    /// Fills `region` of the reduced copy `level` from `frame`, through every
-    /// copy above it.
     #[allow(clippy::too_many_arguments)]
     fn reduce(
         &mut self,
