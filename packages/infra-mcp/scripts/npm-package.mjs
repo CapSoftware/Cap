@@ -23,6 +23,7 @@ cpSync(join(root, "..", "..", "LICENSE"), join(out, "LICENSE"));
 
 const manifest = {
 	name: "@cap.so/infra-mcp",
+	mcpName: "so.cap/infra",
 	version: source.version,
 	description: source.description,
 	type: "module",
