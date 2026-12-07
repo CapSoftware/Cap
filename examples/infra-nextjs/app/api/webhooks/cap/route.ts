@@ -26,14 +26,14 @@ export async function POST(request: Request) {
 
 	const event = JSON.parse(rawBody) as CapEvent;
 	if (event.type === "video.ready") {
-		console.log(`Video ready: ${event.data.id} ${event.data.name}`);
+		console.log("Video ready:", event.data.id, event.data.name);
 		after(() =>
 			startCaptions(event.data.id).catch((error: unknown) =>
-				console.error(`Captions for ${event.data.id} did not start`, error),
+				console.error("Captions did not start:", event.data.id, error),
 			),
 		);
 	} else if (event.type === "video.errored") {
-		console.error(`Video failed: ${event.data.id} ${event.data.errorReason}`);
+		console.error("Video failed:", event.data.id, event.data.errorReason);
 	}
 	return new Response(null, { status: 200 });
 }
