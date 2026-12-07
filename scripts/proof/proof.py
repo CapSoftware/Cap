@@ -262,10 +262,11 @@ def require_incomplete(row, lines, failed):
             " or ".join(row.require_any))))
 
 
-def drift_moved(row, stored, base_now):
-    """Metrics whose control reps of main disagree with the stored baseline."""
+def drift_moved(row, stored, base_now, machine=""):
+    """Metrics whose control reps of main disagree with the stored baseline.
+    Report-only metrics never send main to be measured again."""
     moved = [n for n, k in row.metrics.items() if k != "equal" and n in stored["metrics"]
-             and stats.precise(stored["metrics"][n])
+             and stats.precise(stored["metrics"][n]) and not stats.report_only(n, machine)
              and stats.drifted([r[n] for r in base_now if r.get(n) is not None], stored["metrics"][n])]
     for n, m in stored["metrics"].items():
         if m["kind"] == "equal" and m.get("deterministic"):
@@ -275,13 +276,13 @@ def drift_moved(row, stored, base_now):
     return moved
 
 
-def disagree(row, stored, base_now, head_vals):
+def disagree(row, stored, base_now, head_vals, machine=""):
     """Metrics the head moves against stored main but not against main's
     control reps now: main is measured again beside the head to decide."""
     out = []
     for n, kind in row.metrics.items():
         m = stored["metrics"].get(n)
-        if kind == "equal" or m is None or not stats.precise(m):
+        if kind == "equal" or m is None or not stats.precise(m) or stats.report_only(n, machine):
             continue
         head = [r[n] for r in head_vals if r.get(n) is not None]
         now = [r[n] for r in base_now if r.get(n) is not None]
@@ -353,7 +354,7 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect, machine
         if verdict in ("REGRESSION", "IMPROVED") and base["envelope_pct"] > stats.NOISY_PCT:
             verdict = "WATCH"
             note += "; too noisy on this machine to gate"
-        elif verdict in ("REGRESSION", "IMPROVED") and stats.report_only(name, machine):
+        elif verdict in ("REGRESSION", "IMPROVED") and stats.report_only(name, machine, change):
             verdict = "WATCH"
             note += "; resource use is reported, not gated, on hosted runners"
         if verdict == "REGRESSION":
@@ -387,7 +388,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
             while len(head_vals) < ctx.max_reps:
                 decided = True
                 for n in perf:
-                    if n not in stored["metrics"]:
+                    if n not in stored["metrics"] or stats.report_only(n, ctx.machine):
                         continue
                     m = stored["metrics"][n]
                     values = [r[n] for r in head_vals if r.get(n) is not None]
@@ -402,8 +403,8 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
         else:
             rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest", first=control)["head"]
             head_vals = head_vals + rest
-        moved = drift_moved(row, stored, base_now)
-        moved += [n for n in disagree(row, stored, base_now, head_vals) if n not in moved]
+        moved = drift_moved(row, stored, base_now, ctx.machine)
+        moved += [n for n in disagree(row, stored, base_now, head_vals, ctx.machine) if n not in moved]
         if moved:
             mode = "drifted ({})".format(", ".join(moved))
     if mode != "stored":

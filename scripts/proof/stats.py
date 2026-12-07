@@ -26,15 +26,21 @@ FLOOR_PCT = 1.0
 # and memory; the minis measure them.
 NOISY_PCT = 10.0
 # Resource use on shared hosted runners drifts across hours and runners by
-# more than one run's envelope (main measured against main moved CPU 10-60%
-# and memory 25% on 12-07), so there it is reported, never gated. A worker
-# mini gates it.
-REPORT_ONLY_HOSTED = ("cpu_s", "cpu_s_per_s", "rss_mb_median", "peak_rss_mb", "drain_ms")
+# more than one run's envelope (main measured against main moved CPU up to
+# +64%, memory +24% and Notes drain +48% on 12-07). There a change up to the
+# limit below is reported, not gated; beyond it, it still fails. A worker
+# mini gates it at its envelope.
+REPORT_ONLY_HOSTED = {"cpu_s": 100.0, "cpu_s_per_s": 100.0, "drain_ms": 100.0,
+                      "rss_mb_median": 50.0, "peak_rss_mb": 50.0}
 HOSTED_MACHINES = ("blacksmith", "meetings-reliability")
 
 
-def report_only(name, machine):
-    return name in REPORT_ONLY_HOSTED and str(machine or "").startswith(HOSTED_MACHINES)
+def report_only(name, machine, change=None):
+    """True when this metric's change is reported, not gated, on machine.
+    Without a change, whether the metric is report-only there at all."""
+    if name not in REPORT_ONLY_HOSTED or not str(machine or "").startswith(HOSTED_MACHINES):
+        return False
+    return change is None or abs(change) <= REPORT_ONLY_HOSTED[name]
 
 
 def precise(summary):
