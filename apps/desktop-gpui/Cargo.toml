@@ -156,6 +156,9 @@ minisign-verify = "0.2.4"
 rfd = { version = "0.15", default-features = false, features = [
     "xdg-portal",
     "tokio",
+    # Windows: confirmation dialogs name their own buttons (a task dialog,
+    # which needs the Common Controls 6 dependency gpui's manifest declares).
+    "common-controls-v6",
 ] }
 # The screenshot export compositor (`src/screenshot_export.rs`): the canvas-2d
 # work `renderScreenshotExportCanvas` does in the webview -- shape rasterizing,
