@@ -1049,8 +1049,6 @@ no_matching_cameras = "Aucune caméra correspondante"
 no_matching_microphones = "Aucun micro correspondant"
 no_microphone = "Aucun micro"
 no_microphones = "Aucun micro trouvé"
-system_audio_off = "Sans audio système"
-system_audio_on = "Avec l'audio système"
 
 [main.device.picture]
 label = "Image"
@@ -1700,7 +1698,6 @@ locked_body = "Cliquez pour la déverrouiller afin de pouvoir la déplacer, la r
 choose_source = "Choisissez un micro ou activez l'audio système"
 description = "Enregistrez votre micro et le son de votre ordinateur, sans l'écran ni la caméra"
 meter_hint = "Dites quelque chose pour vérifier le niveau"
-system_audio = "Audio système"
 system_audio_only = "Seul l'audio système sera enregistré"
 
 [overlay.camera_only]
@@ -3798,7 +3795,7 @@ open_sentence = "Ouvrir vos notes."
 
 [meeting.tray]
 new_note = "Nouvelle note"
-start = "Lancer les notes"
+start = "Lancer une note"
 stop = "Arrêter l'enregistrement · {time}"
 open_notes = "Ouvrir Notes"
 next = "{time} {title}"
@@ -4153,9 +4150,9 @@ record_detail = "Cap écoute et rédige le résumé"
 blank_detail = "Une page vierge, sans enregistrement"
 more = "Autres façons de commencer"
 recording = "Enregistrement {elapsed}"
-replace_label = "Lancer de nouvelles notes"
+replace_label = "Lancer une nouvelle note"
 replace_detail = "Arrête d'abord la réunion en cours d'enregistrement"
-replace_confirm = "Arrêter cette réunion et lancer de nouvelles notes"
+replace_confirm = "Arrêter cette réunion et lancer une nouvelle note"
 
 [documents.sidebar]
 recent = "Récents"
@@ -4469,11 +4466,11 @@ no_calendar = "Connectez un calendrier pour voir vos réunions ici."
 meeting_mode_off = "Activez la détection des réunions pour voir ce qui arrive."
 calendar_settings = "Réglages du calendrier"
 empty_title = "Vos notes apparaîtront ici"
-empty_body = "Appuyez sur Lancer les notes au début d'une réunion. Cap écoute et la rédige quand vous arrêtez."
+empty_body = "Appuyez sur Lancer une note au début d'une réunion. Cap écoute et la rédige quand vous arrêtez."
 just_you = "Vous seul"
 people = { one = "{count} personne", other = "{count} personnes" }
 note = "Note"
-start_notes = "Lancer les notes"
+start_notes = "Lancer une note"
 
 [documents.panel]
 hide = "Masquer la transcription"
@@ -4558,9 +4555,6 @@ welcome_title = "Vous êtes sur Cap Pro"
 [meeting.row]
 recording = "Enregistrement · {title} · {time}"
 untitled = "Réunion"
-starts_in = "{title} · dans {minutes} min"
-now = "{title} · maintenant"
-record = "Enregistrer"
 stop = "Arrêter"
 
 [settings.dictionary]
@@ -5578,3 +5572,7 @@ upgrade = "Passer à Pro"
 [screenshot_output.notch_crop]
 label = "Retirer la bande de l'encoche"
 description = "Les captures de l'écran laissent de côté la bande noire autour de l'encoche de la caméra quand une app est en plein écran."
+
+[recording_options]
+system_audio = "Audio système"
+more = "Plus de réglages"

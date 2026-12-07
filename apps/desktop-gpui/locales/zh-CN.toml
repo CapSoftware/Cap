@@ -1049,8 +1049,6 @@ no_matching_cameras = "没有匹配的摄像头"
 no_matching_microphones = "没有匹配的麦克风"
 no_microphone = "无麦克风"
 no_microphones = "未找到麦克风"
-system_audio_off = "不录制系统音频"
-system_audio_on = "录制系统音频"
 
 [main.device.picture]
 label = "图片"
@@ -1700,7 +1698,6 @@ locked_body = "点击即可解锁，以便移动、调整大小或重新绘制�
 choose_source = "请选择麦克风或开启系统音频"
 description = "只录制麦克风和电脑的声音，不录屏幕和摄像头"
 meter_hint = "说句话来检查音量"
-system_audio = "系统音频"
 system_audio_only = "仅录制系统音频"
 
 [overlay.camera_only]
@@ -4558,9 +4555,6 @@ welcome_title = "你已开通 Cap Pro"
 [meeting.row]
 recording = "正在录制 · {title} · {time}"
 untitled = "会议"
-starts_in = "{title} · {minutes} 分钟后"
-now = "{title} · 进行中"
-record = "录制"
 stop = "停止"
 
 [settings.dictionary]
@@ -5578,3 +5572,7 @@ upgrade = "升级"
 [screenshot_output.notch_crop]
 label = "去掉刘海旁的黑条"
 description = "截取全屏 App 所在的显示器时，去掉摄像头刘海旁的黑色条带。"
+
+[recording_options]
+system_audio = "系统音频"
+more = "更多设置"

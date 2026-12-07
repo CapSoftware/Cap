@@ -1049,8 +1049,6 @@ no_matching_cameras = "Keine passenden Kameras"
 no_matching_microphones = "Keine passenden Mikrofone"
 no_microphone = "Kein Mikrofon"
 no_microphones = "Keine Mikrofone gefunden"
-system_audio_off = "Kein Systemaudio"
-system_audio_on = "Systemaudio aufnehmen"
 
 [main.device.picture]
 label = "Bild"
@@ -1700,7 +1698,6 @@ locked_body = "Klicken, um ihn zu entsperren, damit er wieder verschoben, in der
 choose_source = "Wählen Sie ein Mikrofon oder schalten Sie Systemaudio ein"
 description = "Nehmen Sie Ihr Mikrofon und den Ton Ihres Computers auf, ohne Bildschirm und Kamera"
 meter_hint = "Sagen Sie etwas, um den Pegel zu prüfen"
-system_audio = "Systemaudio"
 system_audio_only = "Nur Systemaudio wird aufgenommen"
 
 [overlay.camera_only]
@@ -3798,7 +3795,7 @@ open_sentence = "Ihre Notizen öffnen."
 
 [meeting.tray]
 new_note = "Neue Notiz"
-start = "Notizen starten"
+start = "Notiz starten"
 stop = "Aufnahme stoppen · {time}"
 open_notes = "Notizen öffnen"
 next = "{time} {title}"
@@ -4153,9 +4150,9 @@ record_detail = "Cap hört zu und schreibt die Zusammenfassung"
 blank_detail = "Eine leere Seite, ohne Aufnahme"
 more = "Weitere Möglichkeiten"
 recording = "Aufnahme {elapsed}"
-replace_label = "Neue Notizen starten"
+replace_label = "Neue Notiz starten"
 replace_detail = "Beendet zuerst das laufende Meeting"
-replace_confirm = "Dieses Meeting beenden und neue Notizen starten"
+replace_confirm = "Dieses Meeting beenden und neue Notiz starten"
 
 [documents.sidebar]
 recent = "Zuletzt"
@@ -4469,11 +4466,11 @@ no_calendar = "Verbinden Sie einen Kalender, um Ihre Meetings hier zu sehen."
 meeting_mode_off = "Schalten Sie die Meeting-Erkennung ein, um anstehende Termine zu sehen."
 calendar_settings = "Kalendereinstellungen"
 empty_title = "Hier erscheinen Ihre Notizen"
-empty_body = "Drücken Sie zu Beginn eines Meetings auf Notizen starten. Cap hört zu und schreibt alles zusammen, sobald Sie stoppen."
+empty_body = "Drücken Sie zu Beginn eines Meetings auf Notiz starten. Cap hört zu und schreibt alles zusammen, sobald Sie stoppen."
 just_you = "Nur Sie"
 people = { one = "{count} Person", other = "{count} Personen" }
 note = "Notiz"
-start_notes = "Notizen starten"
+start_notes = "Notiz starten"
 
 [documents.panel]
 hide = "Transkript ausblenden"
@@ -4558,9 +4555,6 @@ welcome_title = "Sie haben jetzt Cap Pro"
 [meeting.row]
 recording = "Aufnahme · {title} · {time}"
 untitled = "Meeting"
-starts_in = "{title} · in {minutes} Min."
-now = "{title} · jetzt"
-record = "Aufnehmen"
 stop = "Stopp"
 
 [settings.dictionary]
@@ -5578,3 +5572,7 @@ upgrade = "Upgraden"
 [screenshot_output.notch_crop]
 label = "Notch-Streifen weglassen"
 description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den schwarzen Streifen neben der Kamera-Notch weg."
+
+[recording_options]
+system_audio = "Systemaudio"
+more = "Weitere Einstellungen"

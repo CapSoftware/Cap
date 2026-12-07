@@ -122,6 +122,7 @@ mod print_screen;
 mod presets;
 mod project_save;
 mod recording;
+mod recording_options;
 mod recordings_overlay;
 mod screenshot;
 mod screenshot_annotations;

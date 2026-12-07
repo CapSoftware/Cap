@@ -1049,8 +1049,6 @@ no_matching_cameras = "कोई मिलता-जुलता कैमरा
 no_matching_microphones = "कोई मिलता-जुलता माइक्रोफ़ोन नहीं"
 no_microphone = "कोई माइक्रोफ़ोन नहीं"
 no_microphones = "कोई माइक्रोफ़ोन नहीं मिला"
-system_audio_off = "सिस्टम ऑडियो नहीं"
-system_audio_on = "सिस्टम ऑडियो रिकॉर्ड करें"
 
 [main.device.picture]
 label = "तस्वीर"
@@ -1700,7 +1698,6 @@ locked_body = "अनलॉक करने के लिए क्लिक क
 choose_source = "कोई माइक्रोफ़ोन चुनें या सिस्टम ऑडियो चालू करें"
 description = "स्क्रीन या कैमरा के बिना अपना माइक्रोफ़ोन और कंप्यूटर की आवाज़ रिकॉर्ड करें"
 meter_hint = "लेवल जांचने के लिए कुछ बोलें"
-system_audio = "सिस्टम ऑडियो"
 system_audio_only = "सिर्फ़ सिस्टम ऑडियो रिकॉर्ड होगा"
 
 [overlay.camera_only]
@@ -3798,7 +3795,7 @@ open_sentence = "अपने नोट्स खोलें।"
 
 [meeting.tray]
 new_note = "नया नोट"
-start = "नोट्स शुरू करें"
+start = "नोट शुरू करें"
 stop = "रिकॉर्डिंग रोकें · {time}"
 open_notes = "नोट्स खोलें"
 next = "{time} {title}"
@@ -4153,9 +4150,9 @@ record_detail = "Cap सुनता है और सारांश लिख�
 blank_detail = "खाली पेज, कुछ रिकॉर्ड नहीं होता"
 more = "शुरू करने के और तरीके"
 recording = "रिकॉर्डिंग {elapsed}"
-replace_label = "नए नोट्स शुरू करें"
+replace_label = "नया नोट शुरू करें"
 replace_detail = "पहले रिकॉर्ड हो रही मीटिंग रोकता है"
-replace_confirm = "यह मीटिंग रोकें और नए नोट्स शुरू करें"
+replace_confirm = "यह मीटिंग रोकें और नया नोट शुरू करें"
 
 [documents.sidebar]
 recent = "हाल के"
@@ -4469,11 +4466,11 @@ no_calendar = "अपनी मीटिंग यहाँ देखने क�
 meeting_mode_off = "आने वाली मीटिंग देखने के लिए मीटिंग पहचान चालू करें।"
 calendar_settings = "कैलेंडर सेटिंग्स"
 empty_title = "आपके नोट्स यहाँ दिखेंगे"
-empty_body = "मीटिंग शुरू होते ही नोट्स शुरू करें दबाएँ। Cap सुनता है और रोकने पर सब लिख देता है।"
+empty_body = "मीटिंग शुरू होते ही नोट शुरू करें दबाएँ। Cap सुनता है और रोकने पर सब लिख देता है।"
 just_you = "सिर्फ़ आप"
 people = { one = "{count} व्यक्ति", other = "{count} लोग" }
 note = "नोट"
-start_notes = "नोट्स शुरू करें"
+start_notes = "नोट शुरू करें"
 
 [documents.panel]
 hide = "ट्रांसक्रिप्ट छिपाएँ"
@@ -4558,9 +4555,6 @@ welcome_title = "अब आप Cap Pro पर हैं"
 [meeting.row]
 recording = "रिकॉर्ड हो रहा है · {title} · {time}"
 untitled = "मीटिंग"
-starts_in = "{title} · {minutes} मिनट में"
-now = "{title} · अभी"
-record = "रिकॉर्ड करें"
 stop = "रोकें"
 
 [settings.dictionary]
@@ -5578,3 +5572,7 @@ upgrade = "अपग्रेड करें"
 [screenshot_output.notch_crop]
 label = "नॉच वाली पट्टी हटाएँ"
 description = "फ़ुल स्क्रीन में चल रहे ऐप के डिस्प्ले स्क्रीनशॉट में कैमरा नॉच के पास की काली पट्टी नहीं आती।"
+
+[recording_options]
+system_audio = "सिस्टम ऑडियो"
+more = "और सेटिंग्स"

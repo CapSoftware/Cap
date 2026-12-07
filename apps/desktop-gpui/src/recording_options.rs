@@ -1,0 +1,397 @@
+//! System audio's switch and settings cog, and the small popover of recording
+//! settings the cog opens. The main window and the record overlay both draw
+//! these from here, so the two never drift.
+//!
+//! The popover only shows settings that already exist under Settings >
+//! General > Recording, saved to the same store keys; its last row opens that
+//! section for the rest.
+
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    Anchor, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+};
+use serde_json::Value;
+
+use crate::{i18n::tr, store, theme::Theme, ui};
+
+/// Where a cog was last painted, so the popover opens against it.
+pub type CogBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+const POPOVER_WIDTH: f32 = 288.;
+/// Room the popover needs above its cog before it opens upward.
+const POPOVER_ROOM: f32 = 236.;
+const ROW_HEIGHT: f32 = 36.;
+
+/// The countdown choices, the same four the Settings select offers.
+const COUNTDOWNS: [(u32, fn() -> &'static str); 4] = [
+    (0, tr::settings::general::recording::countdown::off),
+    (3, tr::settings::general::recording::countdown::seconds_3),
+    (5, tr::settings::general::recording::countdown::seconds_5),
+    (10, tr::settings::general::recording::countdown::seconds_10),
+];
+
+/// What the popover shows, read when it opens and kept in step with each
+/// change made from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub countdown: u32,
+    pub studio_sound: bool,
+    pub auto_zoom: bool,
+    pub capture_keyboard: bool,
+}
+
+/// One change made from the popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Countdown(u32),
+    StudioSound(bool),
+    AutoZoom(bool),
+    CaptureKeyboard(bool),
+}
+
+impl Options {
+    pub fn load() -> Self {
+        let settings = store::GeneralSettings::load();
+        Self {
+            countdown: settings.recording_countdown.unwrap_or(0),
+            studio_sound: settings.studio_sound_by_default,
+            auto_zoom: settings.auto_zoom_on_clicks,
+            capture_keyboard: settings.capture_keyboard_events,
+        }
+    }
+
+    /// Saves `change` to the key Settings uses for it. The snapshot follows
+    /// only when the store took the write, so the popover never shows a
+    /// value that is not on disk.
+    pub fn apply(&mut self, change: Change, cx: &mut App) {
+        let saved = match change {
+            Change::Countdown(seconds) => store::set_store_setting(
+                store::GENERAL_SETTINGS,
+                "recordingCountdown",
+                Value::from(seconds),
+            ),
+            Change::StudioSound(on) => store::set_studio_sound_by_default(on),
+            Change::AutoZoom(on) => store::set_store_setting(
+                store::GENERAL_SETTINGS,
+                "autoZoomOnClicks",
+                Value::Bool(on),
+            ),
+            Change::CaptureKeyboard(on) => store::set_store_setting(
+                store::GENERAL_SETTINGS,
+                "captureKeyboardEvents",
+                Value::Bool(on),
+            ),
+        };
+        if !saved {
+            tracing::warn!(?change, "could not save a recording setting");
+            *self = Self::load();
+            return;
+        }
+        self.set(change);
+        // An open Settings window shows the same rows.
+        if let Some(settings) = cx.global::<crate::app_windows::AppWindows>().settings {
+            settings
+                .update(cx, |view, _, cx| view.reload_general_settings(cx))
+                .ok();
+        }
+    }
+
+    fn set(&mut self, change: Change) {
+        match change {
+            Change::Countdown(seconds) => self.countdown = seconds,
+            Change::StudioSound(on) => self.studio_sound = on,
+            Change::AutoZoom(on) => self.auto_zoom = on,
+            Change::CaptureKeyboard(on) => self.capture_keyboard = on,
+        }
+    }
+}
+
+/// The label a system audio row carries, whatever the switch says.
+pub fn system_audio_label() -> &'static str {
+    tr::recording_options::system_audio()
+}
+
+/// The trailing pair on a system audio row: the switch, then the cog that
+/// opens the popover. The switch's click does not reach the row under it.
+#[allow(clippy::too_many_arguments)]
+pub fn switch_and_cog(
+    theme: &Theme,
+    id: &'static str,
+    checked: bool,
+    disabled: bool,
+    open: bool,
+    cog: CogBounds,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_cog: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let measured = cog.clone();
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-switch")))
+                .px(px(4.))
+                .py(px(4.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    ui::Toggle::glass(
+                        theme,
+                        ElementId::from(SharedString::from(format!("{id}-toggle"))),
+                        checked,
+                    )
+                    .label(system_audio_label())
+                    .disabled(theme, disabled)
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        on_toggle(event, window, cx);
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    ui::IconButton::glass(
+                        theme,
+                        SharedString::from(format!("{id}-cog")),
+                        "icons/gear.svg",
+                    )
+                    .size(px(26.))
+                    .icon_size(px(15.))
+                    .color(theme.gray(11))
+                    .active(open)
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        on_cog(event, window, cx);
+                    }),
+                )
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| measured.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
+        )
+}
+
+/// The popover, placed against `cog`: above it when there is room, below it
+/// otherwise.
+pub fn popover(
+    theme: &Theme,
+    id: &'static str,
+    options: Options,
+    cog: &CogBounds,
+    on_change: impl Fn(&Change, &mut Window, &mut App) + 'static,
+    on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
+) -> Option<impl IntoElement> {
+    let anchor = cog.get()?;
+    let theme = *theme;
+    let on_change = Rc::new(on_change);
+    let upward = f32::from(anchor.top()) >= POPOVER_ROOM;
+    let (corner, at) = if upward {
+        (
+            Anchor::BottomRight,
+            anchor.top_right() - gpui::point(px(0.), px(6.)),
+        )
+    } else {
+        (
+            Anchor::TopRight,
+            anchor.bottom_right() + gpui::point(px(0.), px(6.)),
+        )
+    };
+
+    let toggle_row =
+        |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
+            let on_change = on_change.clone();
+            div()
+                .id(SharedString::from(format!("{id}-{key}")))
+                .h(px(ROW_HEIGHT))
+                .px(px(10.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.05)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(theme.gray(12))
+                        .child(label),
+                )
+                .child(
+                    ui::Toggle::glass(
+                        &theme,
+                        ElementId::from(SharedString::from(format!("{id}-{key}-toggle"))),
+                        checked,
+                    )
+                    .label(label),
+                )
+                .on_click(move |_, window, cx| on_change(&change(!checked), window, cx))
+        };
+
+    let countdown = {
+        let on_change = on_change.clone();
+        div()
+            .h(px(ROW_HEIGHT))
+            .px(px(10.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .text_color(theme.gray(12))
+                    .child(tr::settings::general::recording::countdown::label()),
+            )
+            .child(
+                ui::SegmentedControl::settings(
+                    &theme,
+                    SharedString::from(format!("{id}-countdown")),
+                    COUNTDOWNS
+                        .iter()
+                        .map(|(seconds, label)| {
+                            ui::SegmentOption::new(label(), *seconds == options.countdown)
+                        })
+                        .collect(),
+                )
+                .item_padding(px(8.), px(0.))
+                .on_select(move |index, window, cx| {
+                    if let Some((seconds, _)) = COUNTDOWNS.get(*index) {
+                        on_change(&Change::Countdown(*seconds), window, cx);
+                    }
+                }),
+            )
+    };
+
+    let more = div()
+        .id(SharedString::from(format!("{id}-more")))
+        .h(px(32.))
+        .px(px(10.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(theme.gray(11))
+        .hover(move |style| {
+            style
+                .bg(Theme::with_alpha(theme.gray_12, 0.05))
+                .text_color(theme.gray(12))
+        })
+        .child(tr::recording_options::more())
+        .child(
+            svg()
+                .path("icons/chevron-right.svg")
+                .size(px(12.))
+                .text_color(theme.gray(10)),
+        )
+        .on_click(on_more);
+
+    Some(
+        gpui::deferred(
+            gpui::anchored()
+                .anchor(corner)
+                .position(at)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    ui::Popover::plain(&theme)
+                        .relative()
+                        .id(id)
+                        .occlude()
+                        .w(px(POPOVER_WIDTH))
+                        .p(px(4.))
+                        .gap(px(2.))
+                        .child(countdown)
+                        .child(toggle_row(
+                            "studio-sound",
+                            tr::settings::general::recording::studio_sound::label(),
+                            options.studio_sound,
+                            Change::StudioSound,
+                        ))
+                        .child(toggle_row(
+                            "auto-zoom",
+                            tr::settings::general::recording::auto_zoom::label(),
+                            options.auto_zoom,
+                            Change::AutoZoom,
+                        ))
+                        .child(toggle_row(
+                            "capture-keyboard",
+                            tr::settings::general::recording::capture_keyboard::label(),
+                            options.capture_keyboard,
+                            Change::CaptureKeyboard,
+                        ))
+                        .child(div().mx(px(10.)).my(px(2.)).h(px(1.)).bg(theme.gray(4)))
+                        .child(more)
+                        .on_mouse_down_out(move |event, window, cx| {
+                            // A press on the cog closes the popover through the
+                            // cog's own click, so it is not reopened here.
+                            if !anchor.contains(&event.position) {
+                                on_dismiss(&(), window, cx);
+                            }
+                        }),
+                ),
+        )
+        .with_priority(1),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_moves_only_its_own_field() {
+        let mut options = Options {
+            countdown: 0,
+            studio_sound: true,
+            auto_zoom: false,
+            capture_keyboard: false,
+        };
+        options.set(Change::Countdown(5));
+        options.set(Change::AutoZoom(true));
+        assert_eq!(
+            options,
+            Options {
+                countdown: 5,
+                studio_sound: true,
+                auto_zoom: true,
+                capture_keyboard: false,
+            }
+        );
+        options.set(Change::StudioSound(false));
+        options.set(Change::CaptureKeyboard(true));
+        assert!(!options.studio_sound && options.capture_keyboard);
+    }
+
+    #[test]
+    fn countdowns_match_the_settings_select() {
+        assert_eq!(
+            COUNTDOWNS.map(|(seconds, _)| seconds),
+            [0, 3, 5, 10],
+            "the popover offers what Settings offers"
+        );
+    }
+}
