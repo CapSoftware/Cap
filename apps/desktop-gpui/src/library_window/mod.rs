@@ -531,12 +531,15 @@ impl LibraryWindow {
             }
             let started = Instant::now();
             let for_scan = library.clone();
-            let (scan, print) = cx
+            let (scan, print, versions) = cx
                 .background_executor()
                 .spawn(async move {
-                    let scan = load::scan(for_scan);
+                    let mut scan = load::scan(for_scan);
                     let print = load::fingerprint(&scan);
-                    (scan, print)
+                    let versions: HashMap<PathBuf, u128> = std::mem::take(&mut scan.thumb_versions)
+                        .into_iter()
+                        .collect();
+                    (scan, print, versions)
                 })
                 .await;
             tracing::info!(
@@ -556,6 +559,7 @@ impl LibraryWindow {
                 // event touched nothing listed here): keep what is on screen,
                 // with its visuals and speaker names.
                 if plan.take_scan {
+                    this.thumbs.set_versions(versions);
                     this.scan_print = Some(print);
                     this.visuals.extend(std::mem::take(&mut scan.seed_visuals));
                     visuals::apply(&mut scan.items, &this.visuals, &HashMap::new());

@@ -1511,7 +1511,7 @@ fn source_mtime_nanos(path: &Path) -> Option<u128> {
 /// preserves both is undetectable without reading the file. The high and low
 /// halves cannot overlap (mtime is well under 2^64 nanos, length is shifted
 /// above it), so this is a lossless encoding rather than a hash.
-fn source_version(path: &Path) -> Option<u128> {
+pub(crate) fn source_version(path: &Path) -> Option<u128> {
     let metadata = path.metadata().ok()?;
     let mtime = metadata
         .modified()

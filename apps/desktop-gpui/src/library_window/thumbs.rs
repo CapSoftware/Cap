@@ -5,6 +5,11 @@
 //! stay decoded; the oldest are handed back so the window can free them from
 //! the GPU atlas. Asking for a picture never decodes on the main thread: it is
 //! queued and drawn when the decode lands.
+//!
+//! Each picture remembers the file version it was decoded for. When a scan
+//! finds the file rewritten in place (an edited screenshot, a new recording
+//! preview), the picture is decoded again; the old one stays on screen until
+//! the new one lands, so nothing flashes.
 
 use std::{
     cell::RefCell,
@@ -27,12 +32,15 @@ pub enum Picture {
 
 #[derive(Default)]
 pub struct Thumbs {
-    ready: HashMap<PathBuf, Arc<RenderImage>>,
+    ready: HashMap<PathBuf, (Arc<RenderImage>, Option<u128>)>,
     order: VecDeque<PathBuf>,
-    loading: HashSet<PathBuf>,
+    /// Paths being decoded, with the version current when the decode began.
+    loading: HashMap<PathBuf, Option<u128>>,
     failed: HashSet<PathBuf>,
     wanted: RefCell<Vec<PathBuf>>,
     evicted: Vec<Arc<RenderImage>>,
+    /// Each picture file's version as the last scan found it.
+    versions: HashMap<PathBuf, u128>,
 }
 
 impl Thumbs {
@@ -48,16 +56,34 @@ impl Thumbs {
     /// The picture, or whether it is still loading or will never come (a
     /// missing or unreadable file). Queued on first ask.
     pub fn picture(&self, path: &Path) -> Picture {
-        if let Some(image) = self.ready.get(path) {
+        if let Some((image, version)) = self.ready.get(path) {
+            if self.is_stale(path, *version)
+                && !self.loading.contains_key(path)
+                && !self.failed.contains(path)
+            {
+                self.wanted.borrow_mut().push(path.to_path_buf());
+            }
             return Picture::Ready(image.clone());
         }
         if self.failed.contains(path) {
             return Picture::Failed;
         }
-        if !self.loading.contains(path) {
+        if !self.loading.contains_key(path) {
             self.wanted.borrow_mut().push(path.to_path_buf());
         }
         Picture::Loading
+    }
+
+    fn is_stale(&self, path: &Path, version: Option<u128>) -> bool {
+        self.versions
+            .get(path)
+            .is_some_and(|current| version != Some(*current))
+    }
+
+    /// The picture files' versions from a new scan. Pictures decoded for an
+    /// older version are decoded again the next time they are drawn.
+    pub fn set_versions(&mut self, versions: HashMap<PathBuf, u128>) {
+        self.versions = versions;
     }
 
     /// Paths asked for since the last call, each once, now marked loading.
@@ -65,13 +91,24 @@ impl Thumbs {
         let mut wanted = std::mem::take(self.wanted.get_mut());
         wanted.sort();
         wanted.dedup();
-        wanted.retain(|p| !self.ready.contains_key(p) && self.loading.insert(p.clone()));
+        wanted.retain(|p| {
+            let fresh = self
+                .ready
+                .get(p)
+                .is_some_and(|(_, version)| !self.is_stale(p, *version));
+            if fresh || self.loading.contains_key(p) {
+                return false;
+            }
+            self.loading
+                .insert(p.clone(), self.versions.get(p).copied());
+            true
+        });
         wanted
     }
 
     pub fn insert(&mut self, path: PathBuf, image: Arc<RenderImage>) {
-        self.loading.remove(&path);
-        if let Some(old) = self.ready.insert(path.clone(), image) {
+        let version = self.loading.remove(&path).flatten();
+        if let Some((old, _)) = self.ready.insert(path.clone(), (image, version)) {
             self.evicted.push(old);
         } else {
             self.order.push_back(path);
@@ -80,7 +117,7 @@ impl Thumbs {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if let Some(image) = self.ready.remove(&oldest) {
+            if let Some((image, _)) = self.ready.remove(&oldest) {
                 self.evicted.push(image);
             }
         }
@@ -88,6 +125,8 @@ impl Thumbs {
 
     pub fn fail(&mut self, path: PathBuf) {
         self.loading.remove(&path);
+        // A rewrite that could not be read keeps the picture already shown
+        // and is not asked for again until the next scan.
         self.failed.insert(path);
     }
 
@@ -152,6 +191,48 @@ mod tests {
         thumbs.forget_failures();
         thumbs.get(&a);
         assert_eq!(thumbs.take_wanted(), vec![a]);
+    }
+
+    #[test]
+    fn a_file_rewritten_in_place_is_decoded_again_without_a_blank_frame() {
+        let mut thumbs = Thumbs::default();
+        let a = PathBuf::from("/shot.png");
+        thumbs.set_versions(HashMap::from([(a.clone(), 1)]));
+        thumbs.get(&a);
+        assert_eq!(thumbs.take_wanted(), vec![a.clone()]);
+        thumbs.insert(a.clone(), image());
+        // The same version: drawn from memory, never decoded again.
+        assert!(thumbs.get(&a).is_some());
+        assert!(thumbs.take_wanted().is_empty());
+
+        // A rescan found the file edited: the old picture stays up while
+        // the new one decodes, once.
+        thumbs.set_versions(HashMap::from([(a.clone(), 2)]));
+        assert!(thumbs.get(&a).is_some());
+        assert!(thumbs.get(&a).is_some());
+        assert_eq!(thumbs.take_wanted(), vec![a.clone()]);
+        assert!(thumbs.get(&a).is_some());
+        assert!(thumbs.take_wanted().is_empty());
+        thumbs.insert(a.clone(), image());
+        assert_eq!(thumbs.take_evicted().len(), 1, "the old picture is freed");
+        assert!(thumbs.get(&a).is_some());
+        assert!(thumbs.take_wanted().is_empty());
+    }
+
+    #[test]
+    fn a_rewrite_that_cannot_be_read_keeps_the_picture_shown() {
+        let mut thumbs = Thumbs::default();
+        let a = PathBuf::from("/shot.png");
+        thumbs.set_versions(HashMap::from([(a.clone(), 1)]));
+        thumbs.get(&a);
+        thumbs.take_wanted();
+        thumbs.insert(a.clone(), image());
+        thumbs.set_versions(HashMap::from([(a.clone(), 2)]));
+        thumbs.get(&a);
+        thumbs.take_wanted();
+        thumbs.fail(a.clone());
+        assert!(matches!(thumbs.picture(&a), Picture::Ready(_)));
+        assert!(thumbs.take_wanted().is_empty(), "not retried every frame");
     }
 
     #[test]

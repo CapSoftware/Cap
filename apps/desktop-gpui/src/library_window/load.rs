@@ -18,6 +18,9 @@ pub struct Scan {
     pub folders_loaded: bool,
     pub visual_jobs: Vec<visuals::Job>,
     pub seed_visuals: std::collections::HashMap<ItemKey, visuals::Visual>,
+    /// Each picture file's version (see [`crate::library::source_version`]),
+    /// so a file rewritten in place changes the scan and its picture.
+    pub thumb_versions: Vec<(PathBuf, u128)>,
 }
 
 /// Everything a scan found, as one number: two scans of a library that did
@@ -36,8 +39,8 @@ pub fn fingerprint(scan: &Scan) -> u64 {
     let _ = std::fmt::Write::write_fmt(
         &mut hasher,
         format_args!(
-            "{:?}{:?}{}{:?}",
-            scan.items, scan.folders, scan.folders_loaded, scan.visual_jobs
+            "{:?}{:?}{}{:?}{:?}",
+            scan.items, scan.folders, scan.folders_loaded, scan.visual_jobs, scan.thumb_versions
         ),
     );
     hasher.0.finish()
@@ -283,12 +286,20 @@ pub fn scan(library: Option<Library>) -> Scan {
         }
     }
     sort_newest_first(&mut items);
+    let thumb_versions = items
+        .iter()
+        .filter_map(|item| {
+            let path = item.thumbnail.as_ref()?;
+            Some((path.clone(), crate::library::source_version(path)?))
+        })
+        .collect();
     Scan {
         items,
         folders,
         folders_loaded,
         visual_jobs,
         seed_visuals,
+        thumb_versions,
     }
 }
 
@@ -539,6 +550,7 @@ pub fn seed(count: usize, images: &[PathBuf], now: DateTime<Utc>) -> Scan {
         folders_loaded: false,
         visual_jobs: Vec::new(),
         seed_visuals,
+        thumb_versions: Vec::new(),
     }
 }
 
@@ -651,5 +663,12 @@ mod tests {
         let mut unknown = scan("Demo", "/r/a.cap");
         unknown.folders_loaded = false;
         assert_ne!(fingerprint(&unknown), shown, "folders no longer known");
+        let mut edited = scan("Demo", "/r/a.cap");
+        edited.thumb_versions = vec![("/r/a.cap/screenshots/display.jpg".into(), 2)];
+        assert_ne!(
+            fingerprint(&edited),
+            shown,
+            "a picture was rewritten in place"
+        );
     }
 }
