@@ -1049,8 +1049,6 @@ no_matching_cameras = "No hay cámaras que coincidan"
 no_matching_microphones = "No hay micrófonos que coincidan"
 no_microphone = "Sin micrófono"
 no_microphones = "No se encontraron micrófonos"
-system_audio_off = "Sin audio del sistema"
-system_audio_on = "Con audio del sistema"
 
 [main.device.picture]
 label = "Imagen"
@@ -1700,7 +1698,6 @@ locked_body = "Haz clic para desbloquearla y poder moverla, redimensionarla o di
 choose_source = "Elige un micrófono o activa el audio del sistema"
 description = "Graba tu micrófono y el sonido de tu ordenador, sin pantalla ni cámara"
 meter_hint = "Di algo para comprobar el nivel"
-system_audio = "Audio del sistema"
 system_audio_only = "Solo se grabará el audio del sistema"
 
 [overlay.camera_only]
@@ -3790,7 +3787,7 @@ open_sentence = "Abre tus notas."
 
 [meeting.tray]
 new_note = "Nueva nota"
-start = "Empezar notas"
+start = "Empezar nota"
 stop = "Detener grabación · {time}"
 open_notes = "Abrir Notas"
 next = "{time} {title}"
@@ -4145,9 +4142,9 @@ record_detail = "Cap escucha y escribe el resumen"
 blank_detail = "Una página en blanco, sin grabar"
 more = "Otras formas de empezar"
 recording = "Grabando {elapsed}"
-replace_label = "Empezar notas nuevas"
+replace_label = "Empezar una nota nueva"
 replace_detail = "Primero detiene la reunión que se está grabando"
-replace_confirm = "Detener esta reunión y empezar notas nuevas"
+replace_confirm = "Detener esta reunión y empezar una nota nueva"
 
 [documents.sidebar]
 recent = "Recientes"
@@ -4461,11 +4458,11 @@ no_calendar = "Conecta un calendario para ver aquí tus reuniones."
 meeting_mode_off = "Activa la detección de reuniones para ver lo que viene."
 calendar_settings = "Ajustes del calendario"
 empty_title = "Tus notas aparecerán aquí"
-empty_body = "Pulsa Empezar notas cuando empiece una reunión. Cap escucha y la resume cuando paras."
+empty_body = "Pulsa Empezar nota cuando empiece una reunión. Cap escucha y la resume cuando paras."
 just_you = "Solo tú"
 people = { one = "{count} persona", other = "{count} personas" }
 note = "Nota"
-start_notes = "Empezar notas"
+start_notes = "Empezar nota"
 
 [documents.panel]
 hide = "Ocultar transcripción"
@@ -4550,9 +4547,6 @@ welcome_title = "Ya tienes Cap Pro"
 [meeting.row]
 recording = "Grabando · {title} · {time}"
 untitled = "Reunión"
-starts_in = "{title} · en {minutes} min"
-now = "{title} · ahora"
-record = "Grabar"
 stop = "Detener"
 
 [settings.dictionary]
@@ -5574,3 +5568,7 @@ upgrade = "Mejorar plan"
 [screenshot_output.notch_crop]
 label = "Quitar la franja del notch"
 description = "Las capturas de la pantalla omiten la franja negra junto al notch de la cámara cuando una app está a pantalla completa."
+
+[recording_options]
+system_audio = "Audio del sistema"
+more = "Más ajustes"
