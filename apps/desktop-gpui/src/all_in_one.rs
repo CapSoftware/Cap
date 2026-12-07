@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::main_window::{Mode, TargetType};
 use crate::target_overlay::{AreaRect, TargetSelect};
+use scap_targets::DisplayId;
 
 pub const HOTKEY: &str = "allInOne";
 
@@ -334,11 +335,10 @@ pub const EDGE_MARGIN: f32 = 14.;
 /// Cap's area picker bar sits this far below the top of the display.
 pub const BAR_TOP: f32 = 48.;
 
-/// The bar's top-left: top centre of the work area, the same whatever is
-/// selected. `modes` is the bar before a selection and `full` the bar once
-/// the rest joins it on the right; the modes keep their place unless the
-/// full bar would then run off the work area, when the full bar is centred
-/// from the start instead.
+/// The bar's top-left before there is a selection: top centre of the work
+/// area. `modes` is the bar's width and `full` the widest it may grow to in
+/// place; the modes keep their place unless the full bar would then run off
+/// the work area, when the full bar is centred from the start instead.
 pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
     let left = work.x + EDGE_MARGIN;
     let right = work.x + work.width - EDGE_MARGIN;
@@ -351,37 +351,84 @@ pub fn bar_origin(work: AreaRect, modes: f32, full: f32) -> (f32, f32) {
     (x.round(), (work.y + EDGE_MARGIN).max(BAR_TOP))
 }
 
-pub const SIZE_LABEL_GAP: f32 = 8.;
+/// How far the bar sits from the selection it follows.
+pub const BAR_GAP: f32 = 30.;
+/// Room a hint under the bar needs before it goes above instead.
+const HINT_ROOM: f32 = 44.;
 
-/// Wide enough for the label's text at 12 pt with 8 pt either side.
-pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
-    crate::capture_overlay::big_enough_to_capture(rect.width, rect.height).then_some(rect)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarSide {
+    Below,
+    Above,
+    Inside,
 }
 
-pub fn size_label_width(label: &str) -> f32 {
-    16. + 7. * label.chars().count() as f32
-}
-
-/// Under the selection, else above it, else just inside its bottom edge;
-/// centred on it and kept on the display.
-pub fn size_label_origin(
+/// The bar's top-left for a `size` bar following `selection`: centred under
+/// it, else above it, else just inside its bottom edge, and always on the
+/// work area so it clears the menu bar, Dock and taskbar. `scale` snaps it
+/// to the display's pixels so it moves with the selection without shimmer.
+pub fn follow_origin(
     selection: AreaRect,
     (width, height): (f32, f32),
-    display: (f32, f32),
-) -> (f32, f32) {
-    let gap = SIZE_LABEL_GAP;
-    let x = (selection.x + (selection.width - width) / 2.)
-        .clamp(gap, (display.0 - width - gap).max(gap));
-    let below = selection.y + selection.height + gap;
-    let above = selection.y - gap - height;
-    let y = if below + height <= display.1 - gap {
-        below
-    } else if above >= gap {
-        above
+    work: AreaRect,
+    scale: f32,
+) -> ((f32, f32), BarSide) {
+    let left = work.x + EDGE_MARGIN;
+    let right = work.x + work.width - EDGE_MARGIN;
+    let top = work.y + EDGE_MARGIN;
+    let bottom = work.y + work.height - EDGE_MARGIN;
+    let x = (selection.x + (selection.width - width) / 2.).clamp(left, (right - width).max(left));
+    let selection_bottom = selection.y + selection.height;
+    let below = selection_bottom + BAR_GAP;
+    let above = selection.y - BAR_GAP - height;
+    let (y, side) = if below + height <= bottom {
+        (below.max(top), BarSide::Below)
+    } else if above >= top {
+        (above.min(bottom - height), BarSide::Above)
     } else {
-        (selection.y + selection.height - gap - height).max(gap)
+        let inside = (selection_bottom - BAR_GAP - height).min(bottom - height);
+        (inside.max(top), BarSide::Inside)
     };
-    (x.round(), y.round())
+    ((snap(x, scale), snap(y, scale)), side)
+}
+
+/// Whether the bar's hints go above it: under it they would leave the work
+/// area.
+pub fn hints_above(bar: AreaRect, work: AreaRect) -> bool {
+    bar.y + bar.height + HINT_ROOM > work.y + work.height
+}
+
+fn snap(value: f32, scale: f32) -> f32 {
+    if scale > 0. && scale.is_finite() {
+        (value * scale).round() / scale
+    } else {
+        value.round()
+    }
+}
+
+fn overlaps(a: AreaRect, b: AreaRect, slack: f32) -> bool {
+    a.x < b.x + b.width + slack
+        && b.x < a.x + a.width + slack
+        && a.y < b.y + b.height + slack
+        && b.y < a.y + a.height + slack
+}
+
+/// The help line's top: at the foot of the work area, or at its head when
+/// the bar is down there, or nowhere when the bar takes both.
+pub fn help_top(work: AreaRect, height: f32, foot: f32, bar: Option<AreaRect>) -> Option<f32> {
+    let line = |y: f32| AreaRect {
+        x: work.x,
+        y,
+        width: work.width,
+        height,
+    };
+    [work.y + work.height - foot - height, work.y + foot]
+        .into_iter()
+        .find(|y| bar.is_none_or(|bar| !overlaps(line(*y), bar, 0.)))
+}
+
+pub fn usable_selection(rect: AreaRect) -> Option<AreaRect> {
+    crate::capture_overlay::big_enough_to_capture(rect.width, rect.height).then_some(rect)
 }
 
 /// The measured reference: hints after about 1.5 s, shown in one frame.
@@ -621,6 +668,12 @@ struct Session {
     /// Until when that picker holds its tint back, and for which handoff.
     window_reveal_at: Option<(u64, Instant)>,
     help: bool,
+    /// The display whose overlay holds the selection, and with it the bar.
+    owner: Option<DisplayId>,
+    /// The selection a reopen after a display change carries over.
+    carried: Option<RememberedArea>,
+    /// Which open the display watch belongs to; an older watch stops.
+    watch: u64,
     _observer: Option<gpui::Subscription>,
 }
 
@@ -685,8 +738,166 @@ pub fn wants_window_hover(mode: Option<TargetType>, cx: &App) -> bool {
 
 pub fn end(cx: &mut App) {
     if cx.has_global::<Session>() {
-        cx.global_mut::<Session>().phase = Phase::Closed;
+        let session = cx.global_mut::<Session>();
+        session.phase = Phase::Closed;
+        session.owner = None;
     }
+}
+
+/// The display whose overlay holds the selection and the bar, if any does.
+pub fn selection_display(cx: &App) -> Option<DisplayId> {
+    cx.try_global::<Session>()
+        .filter(|_| active(cx))
+        .and_then(|session| session.owner.clone())
+}
+
+/// `display` now holds the selection: any other overlay lets its own go,
+/// so there is one selection and one bar across the displays.
+pub fn claim_selection(display: &DisplayId, cx: &mut App) {
+    if !cx.has_global::<Session>() || selection_display(cx).as_ref() == Some(display) {
+        return;
+    }
+    cx.global_mut::<Session>().owner = Some(display.clone());
+    crate::app_windows::refresh_target_overlays(cx);
+}
+
+/// `display` no longer has a selection: the bar goes back to the display
+/// under the pointer.
+pub fn release_selection(display: &DisplayId, cx: &mut App) {
+    if selection_display(cx).as_ref() != Some(display) {
+        return;
+    }
+    cx.global_mut::<Session>().owner = None;
+    crate::app_windows::refresh_target_overlays(cx);
+}
+
+/// What a display's overlay does with the selection it has, given which
+/// display holds the session's selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    /// Nothing to change.
+    Keep,
+    /// It has the only selection: it holds the bar now.
+    Claim,
+    /// Another display took the selection: this one lets its own go.
+    Yield,
+    /// It held the selection and has none now.
+    Release,
+}
+
+pub fn ownership(mine: &DisplayId, owner: Option<&DisplayId>, selected: bool) -> Ownership {
+    match (owner, selected) {
+        (None, true) => Ownership::Claim,
+        (Some(owner), true) if owner != mine => Ownership::Yield,
+        (Some(owner), false) if owner == mine => Ownership::Release,
+        _ => Ownership::Keep,
+    }
+}
+
+/// The selection a reopen carried over for `screen`, taken once.
+pub fn take_carried(screen_id: &str, cx: &mut App) -> Option<RememberedArea> {
+    let session = cx.try_global::<Session>()?;
+    if session.carried.as_ref()?.screen_id != screen_id {
+        return None;
+    }
+    cx.global_mut::<Session>().carried.take()
+}
+
+/// What tells one display layout from another: each display's id, place,
+/// size and pixels. A display plugged in or out, moved or rescaled changes it.
+type DisplayLayout = Vec<(String, (i64, i64, i64, i64), Option<(u64, u64)>)>;
+
+fn display_layout() -> DisplayLayout {
+    let mut layout: DisplayLayout = scap_targets::Display::list()
+        .iter()
+        .map(|display| {
+            let bounds = display
+                .raw_handle()
+                .logical_bounds()
+                .map_or((0, 0, 0, 0), |b| {
+                    (
+                        b.position().x().round() as i64,
+                        b.position().y().round() as i64,
+                        b.size().width().round() as i64,
+                        b.size().height().round() as i64,
+                    )
+                });
+            let pixels = display
+                .physical_size()
+                .map(|size| (size.width().round() as u64, size.height().round() as u64));
+            (display.id().to_string(), bounds, pixels)
+        })
+        .collect();
+    layout.sort();
+    layout
+}
+
+const DISPLAY_WATCH: Duration = Duration::from_millis(500);
+
+/// While the bar is up, a display plugged in or out (or moved, or rescaled)
+/// reopens it on the new layout, with the selection it had.
+fn watch_displays(cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    session.watch += 1;
+    let watch = session.watch;
+    let current =
+        move |cx: &App| active(cx) && cx.try_global::<Session>().is_some_and(|s| s.watch == watch);
+    cx.spawn(async move |cx| {
+        let layout =
+            |cx: &gpui::AsyncApp| cx.background_executor().spawn(async { display_layout() });
+        let before = layout(cx).await;
+        let mut changed: Option<DisplayLayout> = None;
+        loop {
+            cx.background_executor().timer(DISPLAY_WATCH).await;
+            if !cx.update(|cx| current(cx)) {
+                return;
+            }
+            let now = layout(cx).await;
+            // An empty list is a failed query, not every display gone. A new
+            // layout has to hold for two looks: displays settle in steps.
+            if now.is_empty() || now == before {
+                changed = None;
+                continue;
+            }
+            if changed.as_ref() != Some(&now) {
+                changed = Some(now);
+                continue;
+            }
+            cx.update(|cx| {
+                if current(cx) {
+                    tracing::info!("Quick Capture reopens on the new display layout");
+                    reopen(cx);
+                }
+            });
+            return;
+        }
+    })
+    .detach();
+}
+
+pub fn overlay_on(
+    display: &DisplayId,
+    cx: &App,
+) -> Option<gpui::WindowHandle<crate::target_overlay::OverlayWindow>> {
+    cx.global::<crate::app_windows::AppWindows>()
+        .overlays
+        .iter()
+        .find(|(id, _)| id == display)
+        .map(|(_, handle)| *handle)
+}
+
+fn reopen(cx: &mut App) {
+    let owner = selection_display(cx);
+    let carried = owner.and_then(|owner| {
+        overlay_on(&owner, cx)?
+            .update(cx, |view, _, cx| view.all_in_one_selection(cx))
+            .ok()
+            .flatten()
+    });
+    end(cx);
+    crate::app_windows::close_target_overlays(cx);
+    cx.global_mut::<Session>().carried = carried;
+    start(false, cx);
 }
 
 /// The picker's global Escape reaches the HUD first: it closes an open ratio
@@ -799,6 +1010,9 @@ pub fn open(cx: &mut App) {
             window_pending: None,
             window_reveal_at: None,
             help: false,
+            owner: None,
+            carried: None,
+            watch: 0,
             _observer: Some(observer),
         });
     }
@@ -809,19 +1023,31 @@ pub fn open(cx: &mut App) {
     if std::env::var_os("CAP_GPUI_NO_OVERLAY_BACKDROP").is_some() {
         crate::overlay_backdrop::set_disabled(true);
     }
-    cx.global_mut::<Session>().window_pending = None;
-    cx.global_mut::<Session>().window_reveal_at = None;
-    let mut help = false;
-    crate::store::update_store_section(STORE, |section| {
-        help = count_help_open(section);
-        help
-    });
-    cx.global_mut::<Session>().help = help;
+    cx.global_mut::<Session>().carried = None;
+    start(true, cx);
+}
+
+/// `fresh` is a new open, which counts towards the help line's first opens;
+/// a reopen after a display change keeps the line as it was.
+fn start(fresh: bool, cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    session.window_pending = None;
+    session.window_reveal_at = None;
+    session.owner = None;
+    if fresh {
+        let mut help = false;
+        crate::store::update_store_section(STORE, |section| {
+            help = count_help_open(section);
+            help
+        });
+        cx.global_mut::<Session>().help = help;
+    }
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
-    tracing::info!("All-In-One opened");
+    tracing::info!(fresh, "All-In-One opened");
     crate::app_windows::arm_screenshot_picker(TargetType::Area, cx);
     #[cfg(target_os = "macos")]
     take_keyboard(cx);
+    watch_displays(cx);
 }
 
 /// The single keys need the keyboard as soon as the HUD shows. A macOS picker
@@ -839,7 +1065,11 @@ fn take_keyboard(cx: &mut App) {
                 if !active(cx) {
                     return Err(());
                 }
-                let cursor = scap_targets::Display::get_containing_cursor().map(|d| d.id());
+                // The display with the selection takes the keys, since its
+                // overlay has the bar; else the one under the pointer.
+                let owner = cx.try_global::<Session>().and_then(|s| s.owner.clone());
+                let cursor = owner
+                    .or_else(|| scap_targets::Display::get_containing_cursor().map(|d| d.id()));
                 let overlays = &cx.global::<crate::app_windows::AppWindows>().overlays;
                 let handle = overlays
                     .iter()
@@ -941,6 +1171,7 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr as _;
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> AreaRect {
         AreaRect {
@@ -1262,44 +1493,136 @@ mod tests {
         assert_eq!(remembered_in(&section), None);
     }
 
+    const WORK: AreaRect = AreaRect {
+        x: 0.,
+        y: 25.,
+        width: 1440.,
+        height: 875.,
+    };
+    const BAR: (f32, f32) = (1048., 54.);
+
     #[test]
-    fn the_size_label_rides_the_bottom_edge_then_the_top_then_inside() {
-        let label = (79., 24.);
-        assert_eq!(
-            size_label_origin(rect(100., 100., 600., 300.), label, DISPLAY),
-            (361., 408.)
-        );
-        assert_eq!(
-            size_label_origin(rect(100., 600., 600., 290.), label, DISPLAY),
-            (361., 568.)
-        );
-        assert_eq!(
-            size_label_origin(rect(0., 0., 1440., 900.), label, DISPLAY),
-            (681., 868.)
-        );
+    fn the_bar_sits_centred_under_the_selection() {
+        let (origin, side) = follow_origin(rect(400., 200., 640., 300.), BAR, WORK, 1.);
+        assert_eq!(side, BarSide::Below);
+        assert_eq!(origin, (196., 530.));
     }
 
     #[test]
-    fn the_size_label_never_leaves_an_ultrawide() {
-        let g9 = (5120., 1440.);
-        let label = (size_label_width("20 × 20"), 24.);
-        for selection in [
-            rect(5100., 700., 20., 20.),
-            rect(0., 700., 10., 10.),
-            rect(5110., 1430., 10., 10.),
-            rect(0., 0., 5120., 1440.),
-            rect(2400., 0., 300., 1440.),
-        ] {
-            let (x, y) = size_label_origin(selection, label, g9);
+    fn the_bar_follows_every_move_point_for_point() {
+        let mut last = None;
+        for step in 0..40 {
+            let x = 300. + step as f32 * 7.;
+            let y = 150. + step as f32 * 3.;
+            let ((bar_x, bar_y), _) = follow_origin(rect(x, y, 600., 300.), BAR, WORK, 1.);
+            assert_eq!(bar_x, (x + 300. - BAR.0 / 2.).round(), "step {step}");
+            assert_eq!(bar_y, y + 300. + BAR_GAP, "step {step}");
+            if let Some((last_x, last_y)) = last {
+                assert!(bar_x >= last_x && bar_y > last_y);
+            }
+            last = Some((bar_x, bar_y));
+        }
+    }
+
+    #[test]
+    fn the_bar_goes_above_then_inside_when_there_is_no_room_below() {
+        let low = rect(400., 700., 600., 150.);
+        let ((_, y), side) = follow_origin(low, BAR, WORK, 1.);
+        assert_eq!(side, BarSide::Above);
+        assert_eq!(y, 700. - BAR_GAP - BAR.1);
+        let full = rect(0., 0., 1440., 900.);
+        let ((_, y), side) = follow_origin(full, BAR, WORK, 1.);
+        assert_eq!(side, BarSide::Inside);
+        assert_eq!(y, 900. - BAR_GAP - BAR.1);
+        let tall = rect(400., 40., 600., 820.);
+        let ((_, y), side) = follow_origin(tall, BAR, WORK, 1.);
+        assert_eq!(side, BarSide::Inside);
+        assert_eq!(y, 860. - BAR_GAP - BAR.1);
+    }
+
+    #[test]
+    fn the_bar_never_leaves_the_work_area() {
+        let displays = [
+            WORK,
+            rect(0., 0., 1024., 768.),
+            rect(0., 38., 5120., 1402.),
+            rect(0., 0., 1920., 1040.),
+            rect(0., 0., 800., 600.),
+        ];
+        for work in displays {
+            let display = (work.x + work.width, work.y + work.height);
+            for selection in [
+                rect(0., 0., 20., 20.),
+                rect(display.0 - 20., 0., 20., 20.),
+                rect(0., display.1 - 20., 20., 20.),
+                rect(display.0 - 20., display.1 - 20., 20., 20.),
+                rect(0., 0., display.0, display.1),
+                rect(display.0 / 2., display.1 / 2., 5., 5.),
+                rect(0., work.y, display.0, 40.),
+            ] {
+                for scale in [1., 1.5, 2.] {
+                    let ((x, y), _) = follow_origin(selection, BAR, work, scale);
+                    let fits = BAR.0 + EDGE_MARGIN * 2. <= work.width;
+                    if fits {
+                        assert!(x >= work.x + EDGE_MARGIN - 0.5, "{work:?} {selection:?}");
+                        assert!(x + BAR.0 <= work.x + work.width - EDGE_MARGIN + 0.5);
+                    }
+                    assert!(y >= work.y + EDGE_MARGIN - 0.5, "{work:?} {selection:?}");
+                    assert!(y + BAR.1 <= work.y + work.height - EDGE_MARGIN + 0.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_bar_lands_on_device_pixels() {
+        let selection = rect(100.3, 100.2, 600.25, 300.1);
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            let ((x, y), _) = follow_origin(selection, BAR, WORK, scale);
             assert!(
-                x >= SIZE_LABEL_GAP && x + label.0 <= g9.0 - SIZE_LABEL_GAP,
-                "{selection:?}"
+                (x * scale - (x * scale).round()).abs() < 1e-3,
+                "{scale} {x}"
             );
             assert!(
-                y >= SIZE_LABEL_GAP && y + label.1 <= g9.1 - SIZE_LABEL_GAP,
-                "{selection:?}"
+                (y * scale - (y * scale).round()).abs() < 1e-3,
+                "{scale} {y}"
             );
         }
+    }
+
+    #[test]
+    fn hints_go_above_a_bar_at_the_foot_of_the_screen() {
+        let bar = |y: f32| rect(200., y, BAR.0, BAR.1);
+        assert!(!hints_above(bar(530.), WORK));
+        assert!(hints_above(bar(900. - EDGE_MARGIN - BAR.1), WORK));
+    }
+
+    #[test]
+    fn the_help_line_steps_out_of_the_bars_way() {
+        let foot = 900. - 24. - 30.;
+        assert_eq!(help_top(WORK, 30., 24., None), Some(foot));
+        assert_eq!(
+            help_top(WORK, 30., 24., Some(rect(200., 48., BAR.0, BAR.1))),
+            Some(foot)
+        );
+        let low = rect(200., foot - 10., BAR.0, BAR.1);
+        assert_eq!(help_top(WORK, 30., 24., Some(low)), Some(25. + 24.));
+        let everywhere = rect(0., 0., 1440., 900.);
+        assert_eq!(help_top(WORK, 30., 24., Some(everywhere)), None);
+    }
+
+    #[test]
+    fn one_display_holds_the_selection() {
+        let (a, b) = (
+            DisplayId::from_str("1").unwrap(),
+            DisplayId::from_str("2").unwrap(),
+        );
+        assert_eq!(ownership(&a, None, true), Ownership::Claim);
+        assert_eq!(ownership(&a, None, false), Ownership::Keep);
+        assert_eq!(ownership(&a, Some(&a), true), Ownership::Keep);
+        assert_eq!(ownership(&a, Some(&a), false), Ownership::Release);
+        assert_eq!(ownership(&a, Some(&b), true), Ownership::Yield);
+        assert_eq!(ownership(&a, Some(&b), false), Ownership::Keep);
     }
 
     #[test]

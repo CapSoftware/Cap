@@ -4322,9 +4322,13 @@ impl OverlayWindow {
         // Taken so the hint restarts whenever a render leaves it out, as a
         // gpui animation's element state would.
         let hint_started = self.selection_hint_started.take();
+        self.sync_all_in_one_owner(cx);
         let interacting = self.drag.is_some();
-        // `shouldShowOverlay = isInteracting() || isActiveDisplay()`.
-        let visible = self.recording_area || interacting || self.is_active_display(window, cx);
+        // `shouldShowOverlay = isInteracting() || isActiveDisplay()`. Quick
+        // Capture's selection and bar also stay up while the pointer is on
+        // another display.
+        let pointer_here = interacting || self.is_active_display(window, cx);
+        let visible = self.recording_area || pointer_here || self.hud_holds_selection(cx);
         let crop = self.crop;
         let shown = self.displayed_crop(window);
         if self.reshape.is_some() {
@@ -4431,6 +4435,9 @@ impl OverlayWindow {
                             this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
                         }),
                     )
+            })
+            .when(interactive && self.drag.is_some(), |root| {
+                root.child(self.drag_beyond_display(cx))
             });
 
         if !visible {
@@ -4546,7 +4553,11 @@ impl OverlayWindow {
         }
         let scrolling = crate::scrolling_capture::picker_armed();
         if self.screenshot_aids(cx) && !scrolling {
-            self.show_picker_cursor(cx);
+            // A display kept up for its selection leaves the cursor to the
+            // display the pointer is on.
+            if pointer_here {
+                self.show_picker_cursor(cx);
+            }
             // All-In-One draws no crosshair, magnifier or readout over its
             // selection, whatever the crosshair setting.
             if !self.all_in_one_shown(cx) {
@@ -4583,8 +4594,7 @@ impl OverlayWindow {
         if self.all_in_one_shown(cx) {
             return root
                 .children(self.render_all_in_one_window(cx))
-                .children(self.render_all_in_one_size_label(shown))
-                .children(self.render_all_in_one(shown, cx))
+                .children(self.render_all_in_one(shown, window.scale_factor(), cx))
                 .children(self.render_all_in_one_help(cx));
         }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
@@ -4593,6 +4603,57 @@ impl OverlayWindow {
         } else {
             root
         }
+    }
+
+    /// A drag that leaves this overlay for another display keeps going: the
+    /// selection holds at this display's edge, and the release still ends
+    /// it. gpui's element listeners only hear the pointer over the window,
+    /// so these listen to the whole window and take what lands outside it.
+    fn drag_beyond_display(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let outside = |window: &Window, position: Point<Pixels>| {
+                    let size = window.viewport_size();
+                    position.x < px(0.)
+                        || position.y < px(0.)
+                        || position.x >= size.width
+                        || position.y >= size.height
+                };
+                let moved = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || event.pressed_button != Some(MouseButton::Left)
+                        || !outside(window, event.position)
+                    {
+                        return;
+                    }
+                    moved
+                        .update(cx, |this, cx| {
+                            this.area_mouse_move(event.position, snap_off(&event.modifiers), cx)
+                        })
+                        .ok();
+                });
+                let released = this.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                        || !outside(window, event.position)
+                    {
+                        return;
+                    }
+                    released
+                        .update(cx, |this, cx| {
+                            this.pointer_modifiers = event.modifiers;
+                            this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
+                        })
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     /// The zones carry only a cursor: the drag itself is dispatched from the
@@ -6230,10 +6291,11 @@ impl OverlayWindow {
         if self.recording_area {
             return;
         }
-        if matches!(self.drag, Some(AreaDrag::Draw { .. }))
-            && self.hud_holds_click((f32::from(position.x), f32::from(position.y)))
-        {
-            return;
+        if matches!(self.drag, Some(AreaDrag::Draw { .. })) {
+            if self.hud_holds_click((f32::from(position.x), f32::from(position.y))) {
+                return;
+            }
+            self.hud_claim(cx);
         }
         let x = f32::from(position.x).clamp(0., self.display_size.0);
         let y = f32::from(position.y).clamp(0., self.display_size.1);

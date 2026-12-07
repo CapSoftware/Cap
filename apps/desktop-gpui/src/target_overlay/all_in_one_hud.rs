@@ -16,7 +16,6 @@ const SIZE_SECTION_WIDTH: f32 = 212.;
 const CAPTURE_WIDTH: f32 = 108.;
 const EXTRA_WIDTH: f32 = DIVIDER_WIDTH + SIZE_SECTION_WIDTH + DIVIDER_WIDTH + CAPTURE_WIDTH;
 const FULL_BAR_WIDTH: f32 = MODE_BAR_WIDTH + EXTRA_WIDTH;
-const SIZE_LABEL_HEIGHT: f32 = 24.;
 const HELP_HEIGHT: f32 = 30.;
 const HELP_BOTTOM: f32 = 24.;
 
@@ -31,6 +30,8 @@ pub(super) struct Hud {
     /// Where a press on the dim went down, while it is still a click.
     press: Option<(f32, f32)>,
     over_bar: bool,
+    /// The bar is near the foot of the screen: its hints go above it.
+    hints_above: bool,
 }
 
 fn mode_id(mode: HudMode) -> &'static str {
@@ -102,13 +103,16 @@ fn screen_owns(screen: &AreaScreen, saved: &RememberedArea) -> bool {
 }
 
 impl OverlayWindow {
-    pub(super) fn seed_all_in_one(&mut self, cx: &App) {
+    pub(super) fn seed_all_in_one(&mut self, cx: &mut App) {
         if !all_in_one::active(cx) {
             return;
         }
         self.area_locked = false;
         self.area_ratio = all_in_one::stored_ratio();
-        self.crop = all_in_one::last_selection()
+        // A reopen after a display change brings back the selection it had,
+        // even with Remember last selection off.
+        self.crop = all_in_one::take_carried(&self.area_screen.id, cx)
+            .or_else(all_in_one::last_selection)
             .filter(|saved| screen_owns(&self.area_screen, saved))
             .map(|saved| saved.bounds.clamped(self.display_size))
             .and_then(all_in_one::usable_selection);
@@ -153,6 +157,72 @@ impl OverlayWindow {
             )
             .children(bars.iter().map(|&b| bar(b, 1.).bg(gpui::white())));
         region.children(AreaHandle::ALL.into_iter().map(area_handle_zone))
+    }
+
+    /// The selection as the session would keep it, for a reopen.
+    pub(crate) fn all_in_one_selection(&self, cx: &App) -> Option<RememberedArea> {
+        let crop = self.crop.and_then(all_in_one::usable_selection)?;
+        self.all_in_one_shown(cx).then(|| RememberedArea {
+            screen_id: self.area_screen.id.clone(),
+            screen_uuid: self.area_screen.uuid.clone(),
+            bounds: crop,
+        })
+    }
+
+    /// One selection and one bar across the displays: the overlay with the
+    /// selection holds the bar, and a selection drawn on another display
+    /// takes both from it.
+    pub(super) fn sync_all_in_one_owner(&mut self, cx: &mut Context<Self>) {
+        if !self.all_in_one_shown(cx) || self.hud.handed_off {
+            return;
+        }
+        let owner = all_in_one::selection_display(cx);
+        match all_in_one::ownership(&self.display_id, owner.as_ref(), self.crop.is_some()) {
+            all_in_one::Ownership::Keep => {}
+            all_in_one::Ownership::Claim => {
+                let display = self.display_id.clone();
+                cx.defer(move |cx| all_in_one::claim_selection(&display, cx));
+            }
+            all_in_one::Ownership::Yield if self.drag.is_none() => {
+                self.crop = None;
+                self.reshape = None;
+                self.area_snapped = None;
+                self.hud.edit = None;
+                self.hud.ratio_menu = None;
+                self.hud.closing_menu = None;
+                self.hud.before_fullscreen = None;
+            }
+            all_in_one::Ownership::Yield => {}
+            all_in_one::Ownership::Release => {
+                let display = self.display_id.clone();
+                cx.defer(move |cx| all_in_one::release_selection(&display, cx));
+            }
+        }
+    }
+
+    /// A drag that starts drawing here takes the selection from any other
+    /// display at once, so the bar never shows on two.
+    pub(super) fn hud_claim(&mut self, cx: &mut Context<Self>) {
+        if self.all_in_one_shown(cx)
+            && all_in_one::selection_display(cx).as_ref() != Some(&self.display_id)
+        {
+            let display = self.display_id.clone();
+            cx.defer(move |cx| all_in_one::claim_selection(&display, cx));
+        }
+    }
+
+    /// Whether the bar belongs on another display, the one with the
+    /// selection.
+    pub(super) fn hud_elsewhere(&self, cx: &App) -> Option<DisplayId> {
+        all_in_one::selection_display(cx).filter(|owner| *owner != self.display_id)
+    }
+
+    /// Keeps this display's overlay up while the pointer is on another one:
+    /// its selection and bar stay where they are.
+    pub(super) fn hud_holds_selection(&self, cx: &App) -> bool {
+        self.crop.is_some()
+            && self.all_in_one_shown(cx)
+            && all_in_one::selection_display(cx).as_ref() == Some(&self.display_id)
     }
 
     pub(super) fn hud_press(&mut self, point: Option<(f32, f32)>) {
@@ -240,7 +310,7 @@ impl OverlayWindow {
     }
 
     pub(super) fn render_all_in_one_help(&self, cx: &App) -> Option<gpui::AnyElement> {
-        if !all_in_one::help_shown(cx) || self.hud.handed_off {
+        if !all_in_one::help_shown(cx) || self.hud.handed_off || self.hud_elsewhere(cx).is_some() {
             return None;
         }
         let line = match all_in_one::help_line(self.drag.is_some(), self.crop.is_some())? {
@@ -248,12 +318,13 @@ impl OverlayWindow {
             all_in_one::HelpLine::Selected => tr::all_in_one::help_selected(),
         };
         let work = self.controls_work_area.clamped(self.display_size);
+        let top = all_in_one::help_top(work, HELP_HEIGHT, HELP_BOTTOM, self.hud.area)?;
         Some(
             div()
                 .absolute()
                 .left(px(work.x))
                 .w(px(work.width))
-                .top(px(work.y + work.height - HELP_BOTTOM - HELP_HEIGHT))
+                .top(px(top))
                 .flex()
                 .justify_center()
                 .child(
@@ -491,6 +562,22 @@ impl OverlayWindow {
         if self.hud.handed_off {
             return true;
         }
+        // The keys go where the bar is: the display with the selection.
+        if let Some(owner) = self.hud_elsewhere(cx)
+            && self.hud.edit.is_none()
+            && self.hud.ratio_menu.is_none()
+            && self.drag.is_none()
+            && self.hud_key(keystroke).is_some()
+            && let Some(handle) = all_in_one::overlay_on(&owner, cx)
+        {
+            let keystroke = keystroke.clone();
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |view, _, cx| view.all_in_one_key(&keystroke, cx))
+                    .ok();
+            });
+            return true;
+        }
         let key = keystroke.key.as_str();
         if let Some(menu) = &mut self.hud.ratio_menu {
             match menu.on_key(key) {
@@ -528,15 +615,7 @@ impl OverlayWindow {
             return false;
         }
         let modifiers = &keystroke.modifiers;
-        let other = modifiers.alt
-            || modifiers.shift
-            || modifiers.function
-            || if cfg!(target_os = "macos") {
-                modifiers.control
-            } else {
-                modifiers.platform
-            };
-        match all_in_one::key_action(key, modifiers.secondary(), other) {
+        match self.hud_key(keystroke) {
             Some(HudKey::CopySelection) => self.hud_copy(cx),
             Some(HudKey::Capture) => self.hud_pick(HudMode::Area, *modifiers, cx),
             Some(HudKey::Mode(mode)) => {
@@ -547,6 +626,19 @@ impl OverlayWindow {
             None => return false,
         }
         true
+    }
+
+    fn hud_key(&self, keystroke: &gpui::Keystroke) -> Option<HudKey> {
+        let modifiers = &keystroke.modifiers;
+        let other = modifiers.alt
+            || modifiers.shift
+            || modifiers.function
+            || if cfg!(target_os = "macos") {
+                modifiers.control
+            } else {
+                modifiers.platform
+            };
+        all_in_one::key_action(keystroke.key.as_str(), modifiers.secondary(), other)
     }
 
     pub(super) fn render_all_in_one_menu(
@@ -585,10 +677,13 @@ impl OverlayWindow {
     pub(super) fn render_all_in_one(
         &mut self,
         shown: Option<AreaRect>,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // The bar is up from the first frame and never moves. A fresh
-        // selection being drawn closes the size edit and ratio menu.
+        // The bar is up from the first frame: at the top until there is a
+        // selection, then under it (or above, or inside), following it in
+        // the same frame as it is drawn, moved or resized. A fresh selection
+        // being drawn closes the size edit and ratio menu.
         let drawing = match &self.drag {
             Some(AreaDrag::Draw { previous, .. }) => self.crop != *previous,
             Some(AreaDrag::Move { start, .. } | AreaDrag::Resize { start, .. }) => {
@@ -602,7 +697,7 @@ impl OverlayWindow {
             self.hud.ratio_menu = None;
             self.hud.closing_menu = None;
         }
-        if self.hud.handed_off {
+        if self.hud.handed_off || self.hud_elsewhere(cx).is_some() {
             return None;
         }
         let selected = shown.is_some();
@@ -610,22 +705,23 @@ impl OverlayWindow {
         // A work area too narrow for the whole bar puts size, ratio and
         // Capture in a second pill under the modes.
         let stacked = all_in_one::hud_stacks(work.width, FULL_BAR_WIDTH);
-        let (x, y) = if stacked {
-            all_in_one::bar_origin(work, MODE_BAR_WIDTH, MODE_BAR_WIDTH)
-        } else {
-            all_in_one::bar_origin(work, MODE_BAR_WIDTH, FULL_BAR_WIDTH)
-        };
         let size = match (stacked, selected) {
             (true, true) => (MODE_BAR_WIDTH, PILL_HEIGHT * 2. + PILL_GAP),
             (false, true) => (FULL_BAR_WIDTH, PILL_HEIGHT),
             (_, false) => (MODE_BAR_WIDTH, PILL_HEIGHT),
         };
-        self.hud.area = Some(AreaRect {
+        let (x, y) = match shown {
+            Some(selection) => all_in_one::follow_origin(selection, size, work, scale).0,
+            None => all_in_one::bar_origin(work, MODE_BAR_WIDTH, MODE_BAR_WIDTH),
+        };
+        let area = AreaRect {
             x,
             y,
             width: size.0,
             height: size.1,
-        });
+        };
+        self.hud.area = Some(area);
+        self.hud.hints_above = all_in_one::hints_above(area, work);
         let modes = self.mode_buttons(self.hud_pill(), cx);
         let bar = if stacked {
             div()
@@ -664,37 +760,6 @@ impl OverlayWindow {
         )
     }
 
-    /// The selection's size on its edge: under it, else above it, else just
-    /// inside, and always on the display.
-    pub(super) fn render_all_in_one_size_label(
-        &self,
-        shown: Option<AreaRect>,
-    ) -> Option<impl IntoElement> {
-        let shown = shown.filter(|_| !self.hud.handed_off)?;
-        let label = format!("{} × {}", shown.width.round(), shown.height.round());
-        let width = all_in_one::size_label_width(&label);
-        let (x, y) =
-            all_in_one::size_label_origin(shown, (width, SIZE_LABEL_HEIGHT), self.display_size);
-        Some(
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(width))
-                .h(px(SIZE_LABEL_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .bg(gpui::rgba(0x141416e0))
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(gpui::white())
-                .whitespace_nowrap()
-                .child(label),
-        )
-    }
-
     /// A solid pill rather than glass over the desktop still: the still
     /// painted around a glass pane shows as a lighter box on light pages.
     fn hud_pill(&self) -> gpui::Div {
@@ -727,6 +792,14 @@ impl OverlayWindow {
             .items_center()
     }
 
+    fn hud_hint_side(&self) -> crate::ui::HintSide {
+        if self.hud.hints_above {
+            crate::ui::HintSide::Above
+        } else {
+            crate::ui::HintSide::Below
+        }
+    }
+
     fn hud_divider() -> gpui::Div {
         div()
             .w(px(DIVIDER_WIDTH))
@@ -746,11 +819,12 @@ impl OverlayWindow {
             let enabled = self.hud_mode_enabled(mode, cx);
             let ready = enabled && (!mode.needs_area() || has_area);
             let id = mode_id(mode);
+            let side = self.hud_hint_side();
             let hint = if enabled {
-                Hint::new(mode_hint(mode)).pinned(crate::ui::HintSide::Below)
+                Hint::new(mode_hint(mode)).pinned(side)
             } else {
                 Hint::new(mode_hint(mode))
-                    .pinned(crate::ui::HintSide::Below)
+                    .pinned(side)
                     .body(tr::all_in_one::hint::not_available())
             };
             let button = div()
@@ -967,20 +1041,17 @@ impl OverlayWindow {
                     .child("×"),
             )
             .child(self.render_size_field(SizeField::Height, cx))
-            .child(
-                self.hinted(
-                    toggle,
-                    "aio-fullscreen-toggle",
-                    Hint::new(tr::all_in_one::hint::toggle_fullscreen())
-                        .pinned(crate::ui::HintSide::Below),
-                    cx,
-                ),
-            )
+            .child(self.hinted(
+                toggle,
+                "aio-fullscreen-toggle",
+                Hint::new(tr::all_in_one::hint::toggle_fullscreen()).pinned(self.hud_hint_side()),
+                cx,
+            ))
             .child(Self::hud_divider())
             .child(self.hinted(
                 ratio,
                 "aio-ratio",
-                Hint::new(tr::all_in_one::ratio::title()).pinned(crate::ui::HintSide::Below),
+                Hint::new(tr::all_in_one::ratio::title()).pinned(self.hud_hint_side()),
                 cx,
             ));
         bar.child(size)
