@@ -223,8 +223,12 @@ pub fn read_folders_once<E>(read: impl FnOnce() -> Result<Vec<Folder>, E>) -> (V
 pub fn scan(library: Option<Library>) -> Scan {
     let mut items = Vec::new();
     let mut visual_jobs = Vec::new();
+    let mut thumb_versions = Vec::new();
     for rec in crate::library::list_recordings() {
         let at = millis_to_utc(rec.sort_time_millis);
+        if let (Some(path), Some(version)) = (&rec.thumbnail, rec.thumbnail_version) {
+            thumb_versions.push((path.clone(), version));
+        }
         visual_jobs.push(visuals::recording_job(
             ItemKey::Path(rec.path.clone()),
             rec.path.clone(),
@@ -242,6 +246,11 @@ pub fn scan(library: Option<Library>) -> Scan {
         ));
     }
     for shot in crate::library::list_screenshots() {
+        if let Some(version) = shot.thumbnail_version {
+            let picture = shot.thumbnail.as_ref().unwrap_or(&shot.path);
+            thumb_versions.push((picture.clone(), version));
+        }
+
         items.push(Item::new(
             ItemKey::Path(shot.bundle.clone()),
             ItemKind::Screenshot,
@@ -286,13 +295,6 @@ pub fn scan(library: Option<Library>) -> Scan {
         }
     }
     sort_newest_first(&mut items);
-    let thumb_versions = items
-        .iter()
-        .filter_map(|item| {
-            let path = item.thumbnail.as_ref()?;
-            Some((path.clone(), crate::library::source_version(path)?))
-        })
-        .collect();
     Scan {
         items,
         folders,

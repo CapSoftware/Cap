@@ -39,6 +39,9 @@ pub struct Thumbs {
     wanted: RefCell<Vec<PathBuf>>,
     evicted: Vec<Arc<RenderImage>>,
     versions: HashMap<PathBuf, u128>,
+    /// Ready pictures decoded for an older version, worked out once per scan
+    /// so drawing never looks versions up.
+    stale: HashSet<PathBuf>,
 }
 
 impl Thumbs {
@@ -54,8 +57,9 @@ impl Thumbs {
     /// The picture, or whether it is still loading or will never come (a
     /// missing or unreadable file). Queued on first ask.
     pub fn picture(&self, path: &Path) -> Picture {
-        if let Some((image, version)) = self.ready.get(path) {
-            if is_stale(&self.versions, path, *version)
+        if let Some((image, _)) = self.ready.get(path) {
+            if !self.stale.is_empty()
+                && self.stale.contains(path)
                 && !self.loading.contains_key(path)
                 && !self.failed.contains(path)
             {
@@ -73,6 +77,12 @@ impl Thumbs {
     }
 
     pub fn set_versions(&mut self, versions: HashMap<PathBuf, u128>) {
+        self.stale = self
+            .ready
+            .iter()
+            .filter(|(path, (_, version))| is_stale(&versions, path, *version))
+            .map(|(path, _)| path.clone())
+            .collect();
         self.versions = versions;
     }
 
@@ -82,10 +92,7 @@ impl Thumbs {
         wanted.sort();
         wanted.dedup();
         wanted.retain(|p| {
-            let fresh = self
-                .ready
-                .get(p)
-                .is_some_and(|(_, version)| !is_stale(&self.versions, p, *version));
+            let fresh = self.ready.contains_key(p) && !self.stale.contains(p);
             if fresh || self.loading.contains_key(p) {
                 return false;
             }
@@ -98,6 +105,12 @@ impl Thumbs {
 
     pub fn insert(&mut self, path: PathBuf, image: Arc<RenderImage>) {
         let version = self.loading.remove(&path).flatten();
+        // A scan that landed while this decoded may already know a newer file.
+        if is_stale(&self.versions, &path, version) {
+            self.stale.insert(path.clone());
+        } else {
+            self.stale.remove(&path);
+        }
         if let Some((old, _)) = self.ready.insert(path.clone(), (image, version)) {
             self.evicted.push(old);
         } else {
@@ -110,6 +123,7 @@ impl Thumbs {
             if let Some((image, _)) = self.ready.remove(&oldest) {
                 self.evicted.push(image);
             }
+            self.stale.remove(&oldest);
         }
     }
 
@@ -213,6 +227,19 @@ mod tests {
         assert_eq!(thumbs.take_evicted().len(), 1, "the old picture is freed");
         assert!(thumbs.get(&a).is_some());
         assert!(thumbs.take_wanted().is_empty());
+    }
+
+    #[test]
+    fn a_decode_that_lands_after_a_newer_scan_is_decoded_again() {
+        let mut thumbs = Thumbs::default();
+        let a = PathBuf::from("/shot.png");
+        thumbs.set_versions(HashMap::from([(a.clone(), 1)]));
+        thumbs.get(&a);
+        thumbs.take_wanted();
+        thumbs.set_versions(HashMap::from([(a.clone(), 2)]));
+        thumbs.insert(a.clone(), image());
+        assert!(thumbs.get(&a).is_some());
+        assert_eq!(thumbs.take_wanted(), vec![a]);
     }
 
     #[test]
