@@ -199,6 +199,26 @@ class StageAndVerifyTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(dest, "a", "y")))
             self.assertFalse(os.path.exists(os.path.join(dest, "y")))
 
+    def test_repeated_names_cannot_swap_links(self):
+        def link(name, target):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.SYMTYPE
+            member.linkname = target
+            return member
+
+        evil = [link("a", "p/q/b/../../../PWNED.txt"), link("p/q/b", "../.."), tarfile.TarInfo("a"),
+                link("a", "c"), link("p/q/b", "c")]
+        self.assertIsNotNone(fetch_binaries.unsafe_members(evil))
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "a.tar")
+            with tarfile.open(archive, "w") as tar:
+                for member in evil:
+                    tar.addfile(member, io.BytesIO(b"") if member.isfile() else None)
+            tree = os.path.join(tmp, "run", "dest", "x", "tree")
+            with tarfile.open(archive) as tar:
+                self.assertIsNotNone(fetch_binaries.extract_safely(tar, tar.getmembers(), tree))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "run", "PWNED.txt")))
+
     def test_extract_safely_keeps_a_framework(self):
         def link(name, target):
             member = tarfile.TarInfo(name)
