@@ -558,18 +558,13 @@ impl CardView {
             MenuAction::SaveAs => self.save_as(id, window, cx),
             MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
             MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
-            MenuAction::ExtractText => {
-                let recognize = super::hooks(cx).extract_text;
-                let image = self
-                    .model
-                    .read(cx)
-                    .card(id)
-                    .and_then(|card| card.ready_content())
-                    .map(std::path::Path::to_path_buf);
-                if let (Some(recognize), Some(image)) = (recognize, image) {
-                    cx.defer(move |cx| recognize(image, cx));
+            MenuAction::ExtractText => self.update_stack(cx, |stack, cx| {
+                // Read from the capture as last edited, after an older edit
+                // is drawn again.
+                if !stack.wait_on_stack(id, cx, move |stack, cx| extract_text(stack, id, cx)) {
+                    extract_text(stack, id, cx);
                 }
-            }
+            }),
             MenuAction::Upload => self.update_stack(cx, |stack, cx| stack.upload(id, cx)),
             MenuAction::LinkOptions => self.link_options(id, window, cx),
             MenuAction::Preview => self.update_stack(cx, |stack, cx| stack.toggle_preview(id, cx)),
@@ -597,6 +592,19 @@ impl CardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An older edit is drawn again first; the hand-off then goes on.
+        let (handle, view, again) = (window.window_handle(), cx.weak_entity(), action.clone());
+        let waits = self.model.update(cx, |stack, cx| {
+            stack.wait_for_edit(id, cx, move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.hand_off(id, again, window, cx))
+                        .ok();
+                });
+            })
+        });
+        if waits {
+            return;
+        }
         let Some(file) = self.model.read(cx).hand_off(id) else {
             return;
         };
@@ -1692,6 +1700,18 @@ fn upload_ring(spin: Option<f32>, color: Hsla) -> impl IntoElement {
                     .text_color(gpui::white()),
             )
         })
+}
+
+/// Copy Text: the text in the card's capture as last edited.
+fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
+    let recognize = super::hooks(cx).extract_text;
+    let image = stack
+        .card(id)
+        .and_then(|card| card.ready_content())
+        .map(std::path::Path::to_path_buf);
+    if let (Some(recognize), Some(image)) = (recognize, image) {
+        cx.defer(move |cx| recognize(image, cx));
+    }
 }
 
 #[cfg(test)]

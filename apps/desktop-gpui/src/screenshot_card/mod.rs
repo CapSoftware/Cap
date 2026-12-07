@@ -3894,6 +3894,9 @@ impl Stack {
     }
 
     pub fn toggle_preview(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.wait_on_stack(id, cx, move |stack, cx| stack.toggle_preview(id, cx)) {
+            return;
+        }
         let was_open = self.preview.map(|(open, _)| open).or(self.preview_opening);
         self.close_preview(cx);
         if was_open == Some(id) {
@@ -4195,8 +4198,43 @@ impl Stack {
         )
     }
 
+    /// Whether the card's capture waits for its older edit to be drawn
+    /// again; if so, `retry` runs once it is (or the person is told why not),
+    /// outside any update.
+    pub(crate) fn wait_for_edit(
+        &self,
+        id: u64,
+        cx: &mut App,
+        retry: impl FnOnce(&mut App) + 'static,
+    ) -> bool {
+        let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
+            return false;
+        };
+        if !crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+            return false;
+        }
+        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, retry);
+        true
+    }
+
+    /// [`Self::wait_for_edit`] with `retry` run on the stack.
+    fn wait_on_stack(
+        &self,
+        id: u64,
+        cx: &mut Context<Self>,
+        retry: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> bool {
+        let stack = cx.weak_entity();
+        self.wait_for_edit(id, cx, move |cx| {
+            stack.update(cx, retry).ok();
+        })
+    }
+
     /// Pins the capture above other windows; the card stays.
     pub fn pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.wait_on_stack(id, cx, move |stack, cx| stack.pin(id, cx)) {
+            return;
+        }
         if let Some(png) = self
             .card(id)
             .and_then(|card| card.ready_content())
@@ -4321,7 +4359,10 @@ impl Stack {
             }
         }
         let card = &*card;
-        let content = card.ready_content()?.to_path_buf();
+        let Some(content) = card.ready_content().map(Path::to_path_buf) else {
+            crate::screenshot_canvas::stale_edit::asked(&card.bundle);
+            return None;
+        };
         let file = card
             .drag_file
             .clone()

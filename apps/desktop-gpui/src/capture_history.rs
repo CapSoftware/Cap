@@ -921,6 +921,14 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
     named_drag_copy(&item.bundle, &item.file()?)
 }
 
+/// Drops the named drag copies made for `bundle`, from this run or an
+/// earlier one. Blocking.
+pub(crate) fn drop_drag_copies(bundle: &Path) {
+    if let Some(name) = bundle.file_name() {
+        let _ = std::fs::remove_dir_all(drag_dir().join(name));
+    }
+}
+
 /// Blocking: copies the image.
 pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
     let bundle_key = bundle
@@ -1642,7 +1650,14 @@ impl HistoryView {
     /// make it in the background; a drag that beats them makes it here,
     /// which on APFS is a clone, not a byte copy.
     fn drag_file(&mut self, item: &HistoryItem) -> Option<PathBuf> {
-        let file = item.file()?;
+        let Some(file) = item.file() else {
+            // A drag cannot wait for an older edit to be drawn again; the
+            // person is told if that fails.
+            if item.kind == Kind::Screenshot {
+                crate::screenshot_canvas::stale_edit::asked(&item.bundle);
+            }
+            return None;
+        };
         if item.kind != Kind::Screenshot {
             return Some(file);
         }
@@ -1676,6 +1691,21 @@ impl HistoryView {
         self.spring = None;
         self.overscroll = 0.;
         self.velocity = 0.;
+    }
+
+    /// `bundle`'s older edit was drawn again while the band is open: its
+    /// thumbnail and preview come from it now.
+    fn edit_drawn(&mut self, bundle: &Path, cx: &mut Context<Self>) {
+        let thumbnail = crate::screenshot_canvas::output::edited_image(bundle);
+        for item in self.in_window.iter_mut().chain(self.items.iter_mut()) {
+            if item.kind == Kind::Screenshot && item.bundle == bundle {
+                item.thumbnail = thumbnail.clone();
+            }
+        }
+        if self.preview {
+            self.show_preview(cx);
+        }
+        cx.notify();
     }
 
     fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1747,11 +1777,31 @@ impl HistoryView {
             }
             Action::Preview => {
                 let on = !self.preview;
+                // An older edit shows once it is drawn again.
+                if on
+                    && let Some(item) = item.filter(|item| {
+                        item.kind == Kind::Screenshot
+                            && crate::screenshot_canvas::stale_edit::is_stale(&item.bundle)
+                    })
+                {
+                    let view = cx.weak_entity();
+                    let bundle = item.bundle.clone();
+                    crate::screenshot_canvas::stale_edit::when_ready(&item.bundle, cx, move |cx| {
+                        view.update(cx, |view, cx| view.edit_drawn(&bundle, cx))
+                            .ok();
+                    });
+                }
                 self.set_preview(on, cx);
             }
             Action::Copy => {
                 if let Some(item) = item {
-                    cx.defer(move |cx| copy(&item, cx));
+                    cx.defer(move |cx| {
+                        // An older edit is drawn again first.
+                        let bundle = item.bundle.clone();
+                        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, move |cx| {
+                            copy(&item, cx)
+                        });
+                    });
                 }
             }
             // Like Bring Back, the band stays open; the link work shows on
@@ -3636,7 +3686,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Mi TV (Area) 2026-12-04 11.28 PM.cap");
         std::fs::create_dir_all(&bundle).unwrap();
-        crate::screenshot_output::capture_config().write(&bundle).unwrap();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
         let original = bundle.join("original.png");
         std::fs::write(&original, b"original").unwrap();
         std::fs::write(
@@ -3793,7 +3845,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Shot.cap");
         std::fs::create_dir_all(&bundle).unwrap();
-        crate::screenshot_output::capture_config().write(&bundle).unwrap();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
         let original = bundle.join("original.png");
         std::fs::write(&original, b"original").unwrap();
         let shot = HistoryItem {

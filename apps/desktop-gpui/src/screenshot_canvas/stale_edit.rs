@@ -12,6 +12,8 @@ use cap_gpui_kernels::image_meta;
 use cap_project::{AnnotationType, ProjectConfiguration};
 use gpui::App;
 
+use crate::i18n::tr;
+
 const KEYWORD: &str = "Cap render";
 const VERSION: &str = "2";
 
@@ -145,6 +147,14 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
     if !written {
         return Ok(false);
     }
+    // Thumbnails and drag copies made from the older edit go with it.
+    let edited = super::output::edited_path(bundle);
+    let gone = bundle.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::library::drop_cached_thumbnails(&edited);
+        crate::capture_history::drop_drag_copies(&gone);
+    })
+    .await;
     tracing::info!(
         bundle = %bundle.display(),
         elapsed_ms = started.elapsed().as_millis() as u64,
@@ -155,7 +165,7 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
 
 /// Redraws `bundle`'s edit first if it is stale, from a task on the main
 /// thread's executor. An error means the edit is still stale and must not be
-/// handed out.
+/// handed out; the person is told why.
 pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
     let check = bundle.to_path_buf();
     if !cx
@@ -177,30 +187,75 @@ pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String
         .spawn(async move { is_stale(&check) })
         .await
     {
-        return Err("The screenshot is still being prepared".into());
+        let error = "The screenshot's redactions could not be drawn again";
+        refused(&bundle, error);
+        return Err(error.into());
     }
     Ok(())
 }
 
-fn queue() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> {
-    static QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> = OnceLock::new();
+/// Runs `then` once `bundle`'s edit can be handed out: at once, or after it
+/// is drawn again. When that fails, nothing runs and the person is told.
+pub fn when_ready(bundle: &Path, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    if !is_stale(bundle) {
+        then(cx);
+        return;
+    }
+    let bundle = bundle.to_path_buf();
+    cx.spawn(async move |cx| {
+        if ensure(&bundle, cx).await.is_ok() {
+            let _ = cx.update(then);
+        }
+    })
+    .detach();
+}
+
+/// A redraw for the worker, and whether a person asked for the capture.
+type Job = (PathBuf, bool);
+
+fn queue() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<Job>> {
+    static QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<Job>> = OnceLock::new();
     &QUEUE
 }
 
+fn refusals() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> {
+    static REFUSALS: OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> = OnceLock::new();
+    &REFUSALS
+}
+
 /// Asks the background worker to redraw `bundle`'s edit; for callers that
-/// cannot wait and hand out nothing meanwhile.
+/// draw from it and show nothing meanwhile.
 pub fn request(bundle: &Path) {
     if let Some(queue) = queue().get() {
-        let _ = queue.send(bundle.to_path_buf());
+        let _ = queue.send((bundle.to_path_buf(), false));
+    }
+}
+
+/// [`request`] for a hand-out the person asked for that cannot wait (a drag):
+/// if the redraw fails, they are told why nothing went out.
+pub fn asked(bundle: &Path) {
+    if let Some(queue) = queue().get() {
+        let _ = queue.send((bundle.to_path_buf(), true));
+    }
+}
+
+/// Tells the person a hand-out of `bundle` was refused because its edit
+/// could not be drawn again. Any thread; shown once per capture at a time.
+pub fn refused(bundle: &Path, error: &str) {
+    tracing::warn!(bundle = %bundle.display(), %error, "an older edit was not handed out");
+    if let Some(refusals) = refusals().get() {
+        let _ = refusals.send(bundle.to_path_buf());
     }
 }
 
 /// Starts the worker and queues every saved capture whose edit is stale.
 pub fn init(cx: &mut App) {
-    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<Job>();
     if queue().set(send.clone()).is_err() {
         return;
     }
+    let (refused_send, mut refused_receive) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
+    let _ = refusals().set(refused_send);
     let (drawn_send, mut drawn_receive) = tokio::sync::mpsc::unbounded_channel::<()>();
     gpui_tokio::Tokio::spawn(cx, async move {
         let root = crate::library::screenshots_dir();
@@ -221,14 +276,15 @@ pub fn init(cx: &mut App) {
             tracing::info!(count = found.len(), "older edits to draw again");
         }
         for bundle in found {
-            let _ = send.send(bundle);
+            let _ = send.send((bundle, false));
         }
-        while let Some(bundle) = receive.recv().await {
+        while let Some((bundle, asked)) = receive.recv().await {
             match refresh(bundle.clone()).await {
                 Ok(true) => {
                     let _ = drawn_send.send(());
                 }
                 Ok(false) => {}
+                Err(error) if asked => refused(&bundle, &error),
                 Err(error) => {
                     tracing::warn!(bundle = %bundle.display(), %error, "could not draw an older edit again")
                 }
@@ -251,6 +307,25 @@ pub fn init(cx: &mut App) {
                     });
                 }
             });
+        }
+    })
+    .detach();
+    cx.spawn(async move |_| {
+        let mut told: HashMap<PathBuf, Instant> = HashMap::new();
+        while let Some(bundle) = refused_receive.recv().await {
+            // One hand-out can be refused on more than one path at once.
+            if told
+                .get(&bundle)
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
+            {
+                continue;
+            }
+            // A modal alert re-enters gpui, so it runs outside any update.
+            crate::platform::alert_dialog(
+                tr::screenshot_canvas::redraw::failed_title(),
+                tr::screenshot_canvas::redraw::failed(),
+            );
+            told.insert(bundle, Instant::now());
         }
     })
     .detach();

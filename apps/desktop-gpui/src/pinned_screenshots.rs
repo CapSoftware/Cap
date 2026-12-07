@@ -593,14 +593,11 @@ pub fn pin_screenshot_at(path: PathBuf, origin: Option<Point<Pixels>>, cx: &mut 
         // older edit is drawn again first.
         let png = match owning_bundle(&png) {
             Some(bundle) => {
-                if let Err(error) =
-                    crate::screenshot_canvas::stale_edit::ensure(&bundle, cx).await
+                // On failure the person is told why there is no pin.
+                if crate::screenshot_canvas::stale_edit::ensure(&bundle, cx)
+                    .await
+                    .is_err()
                 {
-                    tracing::warn!(%error, "pinning waits on the capture");
-                    platform::alert_dialog(
-                        tr::pinned_screenshots::error_title(),
-                        tr::pinned_screenshots::error_unreadable(),
-                    );
                     return;
                 }
                 match png.file_name() {

@@ -5462,6 +5462,10 @@ add_screenshot = "Ajouter une image"
 background = "Ajouter un fond (B)"
 crop_resize = "Rogner et redimensionner (K)"
 
+[screenshot_canvas.redraw]
+failed = "Cap n'a pas pu redessiner les masquages de cette capture, donc rien n'a été copié, enregistré ni partagé. Ouvrez-la dans l'éditeur pour les refaire."
+failed_title = "Impossible de préparer la capture"
+
 [screenshot_canvas.save]
 done_tooltip = "Terminé (Ctrl+S)"
 done_tooltip_mac = "Terminé (⌘S)"

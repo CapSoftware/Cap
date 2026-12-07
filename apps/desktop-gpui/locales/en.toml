@@ -5464,6 +5464,10 @@ add_screenshot = "Add image"
 background = "Add background (B)"
 crop_resize = "Crop & Resize (K)"
 
+[screenshot_canvas.redraw]
+failed = "Cap couldn't redraw this screenshot's redactions, so nothing was copied, saved or shared. Open it in the editor to redo them."
+failed_title = "Couldn't prepare the screenshot"
+
 [screenshot_canvas.save]
 done_tooltip = "Done (Ctrl+S)"
 done_tooltip_mac = "Done (⌘S)"

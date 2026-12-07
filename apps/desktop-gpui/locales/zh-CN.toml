@@ -5462,6 +5462,10 @@ add_screenshot = "添加图片"
 background = "添加背景 (B)"
 crop_resize = "裁剪和调整大小 (K)"
 
+[screenshot_canvas.redraw]
+failed = "Cap 无法重新绘制这张截图的遮盖，因此没有复制、保存或分享任何内容。请在编辑器中打开它并重新添加遮盖。"
+failed_title = "无法准备截图"
+
 [screenshot_canvas.save]
 done_tooltip = "完成 (Ctrl+S)"
 done_tooltip_mac = "完成 (⌘S)"

@@ -352,14 +352,23 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
 
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
     // An edit drawn before redactions followed the text is drawn again
-    // first; while it cannot be, nothing is handed out.
-    crate::screenshot_canvas::stale_edit::refresh(bundle.clone()).await?;
+    // first; while it cannot be, nothing is handed out and the person is
+    // told why.
+    let refreshed = crate::screenshot_canvas::stale_edit::refresh(bundle.clone()).await;
     let check = bundle.clone();
-    if tokio::task::spawn_blocking(move || crate::screenshot_canvas::stale_edit::is_stale(&check))
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Err("The screenshot is still being prepared".into());
+    let stale =
+        tokio::task::spawn_blocking(move || crate::screenshot_canvas::stale_edit::is_stale(&check))
+            .await
+            .map_err(|error| error.to_string())?;
+    if let Err(error) = refreshed.and_then(|_| {
+        if stale {
+            Err("The screenshot's redactions could not be drawn again".to_string())
+        } else {
+            Ok(())
+        }
+    }) {
+        crate::screenshot_canvas::stale_edit::refused(&bundle, &error);
+        return Err(error);
     }
     // The last Done edit is the capture as the user left it: what it blurs or
     // pixelates lives only in that image, so it is the source when it exists.
