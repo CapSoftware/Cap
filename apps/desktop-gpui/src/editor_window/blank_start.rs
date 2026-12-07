@@ -500,7 +500,14 @@ impl EditorWindow {
                     .flex_none()
                     .text_color(gpui::white()),
             )
-            .child(tr::editor::clips::import());
+            .child(if self.clip_import_running() {
+                tr::editor::clips::importing()
+            } else {
+                tr::editor::clips::import()
+            });
+        if self.clip_import_running() {
+            return button.cursor_default().opacity(0.6).into_any_element();
+        }
         let this = cx.entity().downgrade();
         ui::Menu::trigger(button, move |bounds, window, cx| {
             this.update(cx, |this, cx| {
@@ -534,6 +541,9 @@ impl EditorWindow {
                     fade.set_hovered(*hovered);
                     cx.notify();
                 });
+            })
+            .when(self.clip_import_running(), |button| {
+                button.cursor_default().opacity(0.6)
             })
             .on_click(cx.listener(|this, _, _, cx| this.record_new_clip(cx)))
             .child(

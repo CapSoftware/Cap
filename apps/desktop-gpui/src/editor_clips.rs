@@ -1267,6 +1267,10 @@ impl EditorWindow {
             .into_any_element()
     }
 
+    pub(crate) fn clip_import_running(&self) -> bool {
+        self.clips.importing
+    }
+
     /// Opens the recorder for a recording that lands in this project as a
     /// new clip.
     pub(crate) fn record_new_clip(&mut self, cx: &mut Context<Self>) {
