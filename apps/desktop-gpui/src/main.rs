@@ -89,6 +89,8 @@ mod live_draw;
 mod local_page;
 mod login_item;
 mod looks;
+#[cfg(target_os = "macos")]
+mod mac_services;
 mod main_window;
 mod media_access;
 mod meetings;

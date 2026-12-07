@@ -4799,6 +4799,7 @@ set_up = { text = "Set up", context = "Button on the onboarding card that sets C
 title = "Use Cap for screenshots?"
 
 [url_api.notice]
+first_images = { text = "Cap opened the first {number} images", context = "Shown when more images were sent from the Services menu than Cap opens at once. {number} is always more than one." }
 image = { text = "Another app opened an image in Cap", context = "Short notice after a cap-desktop:// link from another app opened an image file in Cap." }
 open_failed = { text = "Couldn't open that image: {error}", context = "Short notice when an image opened from outside Cap cannot be opened. {error} is a technical reason, usually in English." }
 opening = { text = "Another app asked Cap to open “{name}”", context = "Short notice shown just before Cap reads a file another app named in a cap-desktop:// link; macOS may then ask whether Cap can use that folder. {name} is the file name." }
