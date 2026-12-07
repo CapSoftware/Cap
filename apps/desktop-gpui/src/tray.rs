@@ -2991,7 +2991,7 @@ mod tests {
             &after[import - 6..import],
             &[
                 "-".to_string(),
-                "Start notes".to_string(),
+                "Start note".to_string(),
                 "New note".to_string(),
                 "Open Notes".to_string(),
                 "2:00 PM Design review".to_string(),
@@ -3040,7 +3040,7 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            matches!(&idle[0], Entry::Item { title, item: Some(TrayItem::MeetingToggle), .. } if title == "Start notes"),
+            matches!(&idle[0], Entry::Item { title, item: Some(TrayItem::MeetingToggle), .. } if title == "Start note"),
             "starting is the first thing in the menu"
         );
         assert!(matches!(
