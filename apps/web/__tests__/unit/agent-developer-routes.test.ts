@@ -537,6 +537,7 @@ describe("developer routes of the agent API", () => {
 			renditions: videoRow().renditions,
 			transcriptionStatus: null,
 			takenDown: false,
+			test: false,
 			hlsUrl:
 				"http://localhost/api/developer/playback/playback-id-000000000001/master.m3u8",
 			mp4Url:
