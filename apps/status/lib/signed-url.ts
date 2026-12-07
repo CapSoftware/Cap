@@ -20,5 +20,7 @@ export function probeUrl(
 		keyPairId,
 		privateKey,
 		dateLessThan: new Date(now + SIGNED_PROBE_URL_SECONDS * 1000),
+		algorithm:
+			env.CAP_CLOUDFRONT_SIGNING_SHA256?.trim() === "1" ? "SHA256" : undefined,
 	});
 }
