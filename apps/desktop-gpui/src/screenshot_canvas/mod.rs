@@ -30,12 +30,10 @@ use crate::screenshot_editor::ScreenshotEditorWindow;
 use crate::ui;
 use model::{Affine, CanvasEdit};
 
-/// The bars and side panels: the video editor's window surface.
 pub(crate) fn chrome_bg(theme: &crate::theme::Theme) -> gpui::Hsla {
     theme.editor.window.into()
 }
 
-/// The hairline between the bars and the stage.
 pub(crate) fn chrome_line(theme: &crate::theme::Theme) -> gpui::Hsla {
     theme.editor.line.into()
 }

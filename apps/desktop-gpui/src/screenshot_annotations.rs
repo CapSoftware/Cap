@@ -1429,8 +1429,10 @@ pub struct AnnotationState {
     /// which is what maps a pointer into frame space.
     layer: BoundsCell,
     gesture: Option<Gesture>,
-    /// The annotation the pointer is over, for the text hover wash.
+    /// The annotation a press would take, outlined under the pointer.
     hover: Option<String>,
+    /// The measured hit area of a hovered text, which its outline follows.
+    hover_text_rect: Option<Rect>,
     hover_cursor: Option<CursorStyle>,
     /// `copiedAnnotation` (`Editor.tsx:53-54`).
     clipboard: Option<Annotation>,
@@ -1506,6 +1508,7 @@ struct LayerPaint {
     selected: Option<String>,
     editing: Option<String>,
     hover: Option<String>,
+    hover_text_rect: Option<Rect>,
     select_tool: bool,
     scale: f32,
     handle_size: f64,
@@ -2695,6 +2698,19 @@ impl ScreenshotEditorWindow {
         let hover = target.filter(|id| self.selected_annotation.as_ref() != Some(id));
         let changed =
             hover != self.annotation_state.hover || cursor != self.annotation_state.hover_cursor;
+        if changed {
+            self.annotation_state.hover_text_rect = hover
+                .as_deref()
+                .and_then(|id| self.annotation(id))
+                .filter(|annotation| annotation.annotation_type == AnnotationType::Text)
+                .map(|annotation| {
+                    text_hit_rect(
+                        annotation,
+                        handle_size,
+                        self.text_extent(annotation, window),
+                    )
+                });
+        }
         self.annotation_state.hover = hover;
         self.annotation_state.hover_cursor = cursor;
         if changed {
@@ -2703,6 +2719,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn clear_annotation_hover(&mut self, cx: &mut Context<Self>) {
+        self.annotation_state.hover_text_rect = None;
         if self.annotation_state.hover.take().is_some()
             || self.annotation_state.hover_cursor.take().is_some()
         {
@@ -3120,6 +3137,7 @@ impl ScreenshotEditorWindow {
                 .as_ref()
                 .map(|edit| edit.id.clone()),
             hover: self.annotation_state.hover.clone(),
+            hover_text_rect: self.annotation_state.hover_text_rect,
             select_tool: self.tool == Tool::Select,
             scale,
             handle_size: HANDLE_SCREEN_SIZE / scale.max(0.001) as f64,
@@ -3147,9 +3165,15 @@ impl ScreenshotEditorWindow {
                 }))
                 // An editor cursor must not outlive the canvas where gpui's
                 // style beyond it is the same and would not replace it.
-                .on_hover(cx.listener(|this, hovered: &bool, _window, _cx| {
-                    if !*hovered && std::mem::take(&mut this.annotation_state.custom_cursor) {
+                .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                    if *hovered {
+                        return;
+                    }
+                    if std::mem::take(&mut this.annotation_state.custom_cursor) {
                         tool_bar::set_system_cursor(false);
+                    }
+                    if this.annotation_state.gesture.is_none() {
+                        this.clear_annotation_hover(cx);
                     }
                 }))
                 .child(
@@ -4484,7 +4508,14 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                     .find(|annotation| annotation.id == id)
             })
     {
-        paint_hover(hovered, origin, scale, paint.handle_size, window);
+        paint_hover(
+            hovered,
+            paint.hover_text_rect,
+            origin,
+            scale,
+            paint.handle_size,
+            window,
+        );
     }
     let show_selection = paint.select_tool
         || paint
@@ -5235,6 +5266,7 @@ const HOVER_ALPHA: f32 = 0.22;
 
 fn paint_hover(
     annotation: &Annotation,
+    text_rect: Option<Rect>,
     origin: Point<Pixels>,
     scale: f32,
     handle_size: f64,
@@ -5245,7 +5277,10 @@ fn paint_hover(
         return;
     }
     let blue = op_color(([TOOL_SELECTION.0, TOOL_SELECTION.1, TOOL_SELECTION.2], 1.));
-    let rect = screen_rect(origin, scale, selection_rect(annotation, handle_size));
+    let frame_rect = text_rect
+        .filter(|_| annotation.annotation_type == AnnotationType::Text)
+        .unwrap_or_else(|| selection_rect(annotation, handle_size));
+    let rect = screen_rect(origin, scale, frame_rect);
     let mut outline = PathBuilder::stroke(px(2.));
     push_rounded_rect(&mut outline, rect, 2.);
     paint_fill(outline, blue.opacity(HOVER_ALPHA * 2.), window);

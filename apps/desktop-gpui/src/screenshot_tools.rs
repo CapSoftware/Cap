@@ -1796,6 +1796,16 @@ pub fn edge_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) ->
         }
         AnnotationType::Text => false,
         AnnotationType::Draw => {
+            // The painted curve stays inside its samples' box, so a press
+            // outside it never needs the curve built.
+            let rect = normalized_rect(annotation);
+            if point.0 < rect.x - reach
+                || point.0 > rect.x + rect.width + reach
+                || point.1 < rect.y - reach
+                || point.1 > rect.y + rect.height + reach
+            {
+                return false;
+            }
             crate::screenshot_annotations::smooth_path_points(&draw_points(annotation))
                 .windows(2)
                 .any(|pair| distance_to_segment(point, pair[0], pair[1]) <= reach)
