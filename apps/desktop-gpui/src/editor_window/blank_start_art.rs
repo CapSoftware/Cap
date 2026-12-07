@@ -34,15 +34,14 @@ const AUDIO_TOP: f32 = 48.;
 const AUDIO_HEIGHT: f32 = 20.;
 const LANE_RADIUS: f32 = 8.;
 const CLIP_RADIUS: f32 = 6.;
-/// Left edge and width of each clip on the video lane.
 const CLIPS: [(f32, f32); 3] = [(0., 96.), (100., 64.), (168., 52.)];
 const CLIPS_END: f32 = 220.;
 const AUDIO_WIDTH: f32 = 156.;
-/// Where a dropped file would land: the free end of the video lane.
-const SLOT: (f32, f32) = (224., 40.);
+const SLOT: (f32, f32) = (224., 36.);
+/// Keeps the resting playhead's dot inside the picture.
+const LEFT: f32 = 4.;
 const CLIP_TRAVEL: f32 = 44.;
 
-/// Everything that moves, in lane units: offsets in points, the rest 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pose {
     clip_offset: [f32; 3],
@@ -71,7 +70,6 @@ fn ease_out_cubic(p: f32) -> f32 {
     1. - (1. - p).powi(3)
 }
 
-/// A soft spring: overshoots by a few points and settles.
 fn ease_out_back(p: f32) -> f32 {
     const C1: f32 = 1.2;
     const C3: f32 = C1 + 1.;
@@ -110,7 +108,6 @@ fn sweep_pose(t: f32) -> Pose {
     pose
 }
 
-/// The pose `t` seconds into a run, and whether the run is over.
 pub(super) fn frame(t: f32, intro: bool, sweeps: u32) -> (Pose, bool) {
     let t = t.max(0.);
     let lead = if intro { INTRO } else { 0. };
@@ -231,7 +228,7 @@ impl Render for BlankStartArt {
 
 fn at(bounds: Bounds<Pixels>, x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(
-        bounds.origin + point(px(x), px(y)),
+        bounds.origin + point(px(x + LEFT), px(y)),
         size(px(width.max(0.)), px(height.max(0.))),
     )
 }
@@ -295,7 +292,7 @@ fn paint(bounds: Bounds<Pixels>, theme: &Theme, pose: Pose, hot: bool, window: &
     let lane_radius = Corners::all(px(LANE_RADIUS));
     for (top, height) in [(VIDEO_TOP, VIDEO_HEIGHT), (AUDIO_TOP, AUDIO_HEIGHT)] {
         window.paint_quad(
-            gpui::fill(at(bounds, 0., top, WIDTH, height), lane).corner_radii(lane_radius),
+            gpui::fill(at(bounds, 0., top, WIDTH - LEFT, height), lane).corner_radii(lane_radius),
         );
     }
 
@@ -377,8 +374,9 @@ fn paint(bounds: Bounds<Pixels>, theme: &Theme, pose: Pose, hot: bool, window: &
 
     if pose.playhead_alpha > 0. {
         let color = Hsla::from(editor.playhead).opacity(pose.playhead_alpha);
-        let x = playhead_x.clamp(1., CLIPS_END - 1.);
-        window.paint_quad(gpui::fill(at(bounds, x - 1., 4., 2., HEIGHT - 4.), color));
+        let x = playhead_x.clamp(0., CLIPS_END);
+        let bottom = AUDIO_TOP + AUDIO_HEIGHT;
+        window.paint_quad(gpui::fill(at(bounds, x - 1., 4., 2., bottom - 4.), color));
         window.paint_quad(
             gpui::fill(at(bounds, x - 4., 0., 8., 8.), color).corner_radii(Corners::all(px(4.))),
         );
@@ -400,7 +398,7 @@ mod tests {
         assert_eq!(landed, Pose::REST);
         let total = INTRO + FIRST_SWEEPS as f32 * SWEEP + 0.001;
         assert_eq!(frame(total, true, FIRST_SWEEPS), (Pose::REST, true));
-        assert_eq!(frame(total + 60., true, FIRST_SWEEPS).1, true);
+        assert!(frame(total + 60., true, FIRST_SWEEPS).1);
     }
 
     #[test]
