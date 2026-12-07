@@ -823,7 +823,7 @@ fn parse_tracks(
 /// that are already progressive.
 async fn ensure_remuxed(project_path: PathBuf) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        crate::record::salvage_failed_studio_picture(&project_path)?;
+        crate::record::salvage_failed_studio(&project_path)?;
         cap_recording::recovery::RecoveryManager::remux_if_needed(&project_path)
             .map_err(|e| format!("Failed to remux recording before export: {e}"))
     })
@@ -1355,31 +1355,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn export_does_not_stand_in_for_a_picture_that_was_never_recorded() {
+    async fn a_failed_recording_that_kept_only_sound_is_left_as_it_failed() {
+        fn kept(project: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+            let mut kept = vec![(
+                PathBuf::from("recording-meta.json"),
+                std::fs::read(project.join("recording-meta.json")).unwrap(),
+            )];
+            let mut pending = vec![project.join("content")];
+            while let Some(directory) = pending.pop() {
+                for entry in std::fs::read_dir(&directory).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        pending.push(path);
+                    } else {
+                        kept.push((
+                            path.strip_prefix(project).unwrap().to_path_buf(),
+                            std::fs::read(&path).unwrap(),
+                        ));
+                    }
+                }
+            }
+            kept.sort();
+            kept
+        }
+
         let project = failed_recording_with_sound_only();
-        let segment = project.path().join("content/segments/segment-0");
-        let meta = project.path().join("recording-meta.json");
-        let failed = std::fs::read(&meta).unwrap();
-        let names = |directory: &Path| {
-            let mut names: Vec<_> = std::fs::read_dir(directory)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            names.sort();
-            names
-        };
-        let left_behind = names(&segment);
-
-        ensure_remuxed(project.path().to_path_buf()).await.unwrap();
-
-        assert_eq!(names(&segment), left_behind);
-        assert_eq!(std::fs::read(&meta).unwrap(), failed);
+        let failed = kept(project.path());
 
         assert_eq!(
             crate::record::salvage_failed_studio(project.path()),
-            Ok(true)
+            Ok(false)
         );
-        assert!(segment.join("display.mp4").is_file());
+        assert!(kept(project.path()) == failed);
+
+        let exports = tempfile::tempdir().unwrap();
+        let destination = exports.path().join("export.mp4");
+        let exported = Export::export_project(
+            project.path(),
+            Some(destination.clone()),
+            settings_from_flags(&ExportFlags::default()).unwrap(),
+            false,
+            false,
+            false,
+            &Arc::new(Mutex::new(stdout())),
+        )
+        .await;
+
+        assert!(exported.is_err(), "the export must still refuse");
+        assert!(!destination.exists());
+        assert!(kept(project.path()) == failed);
     }
 
     #[tokio::test]
