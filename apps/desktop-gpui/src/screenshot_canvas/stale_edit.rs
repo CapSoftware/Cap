@@ -504,7 +504,6 @@ mod tests {
         std::fs::write(dir.path().join("project-config.json"), b"{ not json").unwrap();
         assert!(project_lost(dir.path(), &load(dir.path())));
 
-        std::thread::sleep(std::time::Duration::from_millis(20));
         crate::screenshot_output::capture_config()
             .write(dir.path())
             .unwrap();

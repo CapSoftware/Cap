@@ -865,7 +865,6 @@ enum ToastKind {
     Loading,
     Success,
     Error,
-    /// Stays while the editor is open.
     Notice,
 }
 
