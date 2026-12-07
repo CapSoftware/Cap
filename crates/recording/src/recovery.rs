@@ -850,7 +850,7 @@ impl RecoveryManager {
             segment.display_fragments = vec![stand_in.clone()];
             Self::validate_staged_segment(project, segment, video_validation)?;
             let display = segment_dir.join("display.mp4");
-            replace_file(&stand_in, &display)?;
+            rename_recovery_path(&stand_in, &display)?;
             segment.display_fragments = vec![display];
             Self::start_display_with_sound(meta, &segment_dir, segment)
         })();
