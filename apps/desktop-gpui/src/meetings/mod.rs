@@ -2703,6 +2703,7 @@ impl Meetings {
     /// `to`, which the closed lid chose, did not open: the note moves on to
     /// the next input not tried, and with none left goes back to `built_in`
     /// with the lid line, as it cannot stay on an input that is not open.
+    /// With the lid open by then it goes back to `built_in` without the line.
     fn lid_open_failed(
         &mut self,
         doc_id: &str,
@@ -2755,7 +2756,16 @@ impl Meetings {
                     return;
                 }
                 if input_kind::lid() == Some(false) {
-                    this.lid_back_to_built_in(&built_in, cx);
+                    if !this.lid_back_to_built_in(&built_in, cx)
+                        && let Some(recording) = this.recording.as_mut()
+                    {
+                        // The feed is held, so nothing moves now: the built-in
+                        // microphone is the note's own again, which is where
+                        // the watch takes a note whose input has stalled.
+                        recording.mic_own = Some(built_in);
+                        recording.mic_moved = None;
+                        recording.lid_trial = None;
+                    }
                     return;
                 }
                 let moved = next.is_some_and(|next| {
@@ -3149,9 +3159,11 @@ impl Meetings {
         self.mark_active(cx);
     }
 
-    /// The closed lid's move to `to` did not open and no other input is left,
-    /// so the note is on the built-in microphone: it is named again, so its
-    /// silence is judged, and the lid line says why. A pick made since stands.
+    /// The closed lid's move to `to` did not open and the note could not move
+    /// on (no other input is left, or a screen recording holds the feed), so
+    /// the built-in microphone is its own again: it is named again where the
+    /// feed is free, so its silence is judged, and the lid line says why. A
+    /// pick made since stands.
     fn lid_move_failed(
         &mut self,
         doc_id: &str,
