@@ -344,7 +344,7 @@ jobs:
             {
               echo "core: $core ($(du -h "$core" | cut -f1))"
               echo "executable: ${exe:-unknown}"
-              timeout -k 5 120 gdb -batch -nx -ex "set pagination off" -ex "set print frame-arguments none" -ex "bt 60" -ex "thread apply all bt 30" ${exe:+"$exe"} "$core" 2>&1 || true
+              timeout -k 5 120 gdb -batch -nx -iex "set pagination off" -iex "set print frame-arguments none" -ex "bt 60" -ex "thread apply all bt 30" ${exe:+"$exe"} "$core" 2>&1 || true
             } > "$out"
             echo "::group::$(basename "$core")"
             head -120 "$out"
