@@ -67,7 +67,9 @@ class MapTest(unittest.TestCase):
         workflows = HERE.parents[1] / ".github" / "workflows"
         if not workflows.is_dir():
             self.skipTest("workflows not checked out")
-        filtered = {"ci.meetings": ["meetings-reliability.yml"], "ci.draw-bench": ["gpui-bench.yml", "gpui-app-bench.yml"]}
+        filtered = {"ci.meetings": ["meetings-reliability.yml"], "ci.draw-bench": ["gpui-bench.yml", "gpui-app-bench.yml"],
+                    "ci.windows-encoder": ["windows-recording-encoder.yml"], "ci.av-sync": ["sync-tests.yml"],
+                    "ci.instant": ["instant-reliability.yml"], "ci.linux-desktop": ["linux-desktop-reliability.yml"]}
         for row_id, files in filtered.items():
             patterns = []
             for name in files:
@@ -129,6 +131,27 @@ class MapTest(unittest.TestCase):
         self.assertEqual(plan["unmapped"], [])
         self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
         self.assertEqual(plan["timing_areas"], [])
+
+    def test_camera_effects_render_in_playback_and_export(self):
+        rows = kit_and_box(self.plan(["crates/camera-effects/src/blur_pipeline.rs"]))
+        self.assertTrue({"export.reference", "playback.reference", "golden.frames"} <= rows)
+
+    def test_media_info_keeps_the_engine_rows(self):
+        rows = kit_and_box(self.plan(["crates/media-info/src/lib.rs"]))
+        self.assertTrue({"export.reference", "playback.reference", "recording.studio", "golden.frames"} <= rows)
+
+    def test_gpu_adapter_choice_needs_both_windows_boxes(self):
+        rows = kit_and_box(self.plan(["crates/d3d-adapter/src/lib.rs"]))
+        self.assertTrue({"box.windows-gpu", "box.no-gpu"} <= rows)
+
+    def test_system_audio_needs_recording_and_notes(self):
+        rows = kit_and_box(self.plan(["crates/scap-cpal/src/lib.rs"]))
+        self.assertTrue({"recording.studio", "notes.scripted", "box.device-unplug"} <= rows)
+
+    def test_windows_encoder_ci_only_where_it_runs(self):
+        plan = self.plan(["crates/scap-direct3d/src/lib.rs"])
+        self.assertNotIn("ci.windows-encoder", {r["id"] for r in plan["rows"]["ci"]})
+        self.assertIn("box.windows-gpu", {r["id"] for r in plan["rows"]["box"]})
 
     def test_mic_recovery_needs_the_device_rows(self):
         plan = self.plan(["apps/desktop-gpui/src/meetings/mic_watch.rs"])
