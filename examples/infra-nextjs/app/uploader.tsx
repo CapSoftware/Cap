@@ -32,9 +32,9 @@ async function readJson<T>(response: Response): Promise<T> {
 	return json as T;
 }
 
-async function waitForVideo(videoId: string) {
+async function waitForVideo(videoId: string, live: () => boolean) {
 	const giveUpAt = Date.now() + 15 * 60 * 1000;
-	while (Date.now() < giveUpAt) {
+	while (Date.now() < giveUpAt && live()) {
 		const response = await fetch(`/api/videos/${videoId}`);
 		if (response.status !== 429) {
 			const video = await readJson<Video>(response);
@@ -45,9 +45,12 @@ async function waitForVideo(videoId: string) {
 	throw new Error("The video is still processing. Try again later.");
 }
 
-async function addCaptions(videoId: string): Promise<Captions> {
+async function addCaptions(
+	videoId: string,
+	live: () => boolean,
+): Promise<Captions> {
 	let transcriptId: string | null = null;
-	for (let attempt = 1; attempt <= 10 && !transcriptId; attempt++) {
+	for (let attempt = 1; attempt <= 10 && !transcriptId && live(); attempt++) {
 		const response = await fetch(`/api/videos/${videoId}/captions`, {
 			method: "POST",
 		});
@@ -62,7 +65,7 @@ async function addCaptions(videoId: string): Promise<Captions> {
 	if (!transcriptId) return "unavailable";
 
 	const giveUpAt = Date.now() + 10 * 60 * 1000;
-	while (Date.now() < giveUpAt) {
+	while (Date.now() < giveUpAt && live()) {
 		await sleep(3000);
 		const transcript = await fetch(
 			`/api/videos/${videoId}/captions?transcript=${transcriptId}`,
@@ -94,10 +97,13 @@ const CAPTION_LABELS: Record<Captions, string> = {
 export function Uploader() {
 	const [stage, setStage] = useState<Stage>({ kind: "idle" });
 	const [captions, setCaptions] = useState<Captions>("off");
-	const input = useRef<HTMLInputElement>(null);
+	const latest = useRef(0);
 
 	async function start(file: File) {
+		const run = ++latest.current;
+		const live = () => latest.current === run;
 		setCaptions("off");
+		let videoId: string;
 		try {
 			setStage({ kind: "uploading", progress: 0 });
 			const session = await fetch("/api/uploads", {
@@ -109,31 +115,38 @@ export function Uploader() {
 					response,
 				),
 			);
+			videoId = session.videoId;
 			let furthest = 0;
 			await uploadFile(file, session, (progress) => {
 				furthest = Math.max(furthest, progress);
-				setStage({ kind: "uploading", progress: furthest });
+				if (live()) setStage({ kind: "uploading", progress: furthest });
 			});
 
+			if (!live()) return;
 			setStage({ kind: "processing" });
-			const video = await waitForVideo(session.videoId);
+			const video = await waitForVideo(videoId, live);
+			if (!live()) return;
 			if (video.status === "errored") {
 				throw new Error(
 					video.errorReason ?? "The video could not be processed",
 				);
 			}
 			setStage({ kind: "ready", video });
-
-			setCaptions("adding");
-			setCaptions(await addCaptions(session.videoId));
 		} catch (error) {
-			setStage({
-				kind: "failed",
-				message: error instanceof Error ? error.message : String(error),
-			});
-		} finally {
-			if (input.current) input.current.value = "";
+			if (live()) {
+				setStage({
+					kind: "failed",
+					message: error instanceof Error ? error.message : String(error),
+				});
+			}
+			return;
 		}
+
+		setCaptions("adding");
+		const result = await addCaptions(videoId, live).catch(
+			(): Captions => "unavailable",
+		);
+		if (live()) setCaptions(result);
 	}
 
 	const busy = stage.kind === "uploading" || stage.kind === "processing";
@@ -142,12 +155,12 @@ export function Uploader() {
 		<section className="uploader">
 			<label className={busy ? "pick busy" : "pick"}>
 				<input
-					ref={input}
 					type="file"
 					accept="video/*"
 					disabled={busy}
 					onChange={(event) => {
 						const file = event.target.files?.[0];
+						event.target.value = "";
 						if (file) start(file);
 					}}
 				/>
