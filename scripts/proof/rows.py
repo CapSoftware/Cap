@@ -244,10 +244,10 @@ PLAYBACK_METRICS = {
 
 
 
-def primary_screen(cap):
+def primary_screen(cap, env):
     """`cap record start` needs --screen; the id comes from `cap targets screens`."""
     out = subprocess.run([cap, "targets", "screens", "--format", "json"], stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, text=True, timeout=60).stdout
+                         stderr=subprocess.DEVNULL, text=True, env=env, timeout=60).stdout
     screens = json.loads(out or "[]")
     if isinstance(screens, dict):
         screens = screens.get("screens") or []
@@ -270,7 +270,7 @@ def recording_row(mode, seconds=10, fps=60):
     def run(ctx, bins, rep_dir):
         path = rep_dir / "rec.cap"
         cap = binary(bins, "cap")
-        args = [cap, "record", "start", "--mode", mode, "--duration", str(seconds), "--screen", primary_screen(cap),
+        args = [cap, "record", "start", "--mode", mode, "--duration", str(seconds), "--screen", primary_screen(cap, ctx.env(rep_dir)),
                 "--fps", str(fps), "--path", str(path), "--format", "json"]
         # A still screen delivers only the frames that change; animate it so
         # the recording has a frame to capture at every tick.
