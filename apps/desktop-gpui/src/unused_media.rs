@@ -43,7 +43,8 @@ pub(crate) struct Request {
 
 impl Request {
     /// In-memory check run as the editor closes: `None` unless some recording
-    /// segment is referenced by no clip on the timeline.
+    /// segment other than a blank project's canvas is referenced by no clip on
+    /// the timeline.
     pub(crate) fn new(
         config: &ProjectConfiguration,
         recordings: &ProjectRecordingsMeta,

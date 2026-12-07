@@ -13943,8 +13943,7 @@ impl EditorWindow {
                 )
             })
             // `TrackManager`'s trigger. Drawn after the scrub surface so a
-            // press anywhere on it opens the tray, even where a long label
-            // reaches past `TRACK_GUTTER - START_SNAP_PX`.
+            // press anywhere on it opens the tray.
             .child(
                 div()
                     .id("add-track")
