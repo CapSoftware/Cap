@@ -39,7 +39,12 @@ FACTS_RE = re.compile(r"^facts (\{.*\})$", re.M)
 
 def read_case(case_dir):
     text = (case_dir / "check.txt").read_text(errors="replace")
-    result = {"checks_failed": sum(1 for line in text.splitlines() if line.startswith("FAIL "))}
+    failed = sum(1 for line in text.splitlines() if line.startswith("FAIL "))
+    # The checkers end with ALL_PASS or SOME_FAILED (a case with too few
+    # observations fails with no FAIL line); anything but ALL_PASS failed.
+    if "ALL_PASS" not in text.split():
+        failed = max(failed, 1)
+    result = {"checks_failed": failed}
     facts = FACTS_RE.search(text)
     if facts:
         try:
@@ -71,6 +76,18 @@ def read_run(run_dir, platform):
     return rows
 
 
+def read_sources(path):
+    """The main runs a baseline pools: [{run, sha, created}], oldest first."""
+    if not path or not Path(path).is_file():
+        return []
+    sources = []
+    for line in Path(path).read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            sources.append({"run": parts[0], "sha": parts[1], "created": parts[2]})
+    return sorted(sources, key=lambda s: s["created"])
+
+
 def cmd_baseline(args):
     collected = {}
     runs = sorted(p for p in Path(args.runs).iterdir() if p.is_dir())
@@ -82,7 +99,7 @@ def cmd_baseline(args):
                 if values.get("checks_failed", 0) == 0:
                     collected.setdefault(row_id, []).append(values)
     out = {"schema": 1, "key": args.key, "sha": args.sha, "machine": "meetings-reliability",
-           "runs": [r.name for r in runs], "rows": {}}
+           "runs": [r.name for r in runs], "rows": {}, "sources": read_sources(args.sources)}
     if not collected:
         print("no Notes cases found under {}".format(args.runs), file=sys.stderr)
         return 1
@@ -136,7 +153,10 @@ def cmd_compare(args):
                 lines.append("| {} | {} | {:.4g} | {:.4g} | {:+.1f}% (env {}%) | {} |".format(
                     row_id, name, base["median"], values[name], change, base["envelope_pct"], verdict))
     verdict = "FAIL" if failed else "PASS"
-    print("**{}** Notes {} against {} main runs\n".format(verdict, args.platform, len(baseline.get("runs", []))))
+    sources = baseline.get("sources") or []
+    span = " ({} to {}, {} revisions)".format(sources[0]["created"][:10], sources[-1]["created"][:10],
+                                             len({s["sha"] for s in sources})) if sources else ""
+    print("**{}** Notes {} against {} main runs{}\n".format(verdict, args.platform, len(baseline.get("runs", [])), span))
     print("\n".join(lines))
     return 1 if failed else 0
 
@@ -152,6 +172,7 @@ def main(argv=None):
     base.add_argument("--out", required=True)
     base.add_argument("--key")
     base.add_argument("--sha")
+    base.add_argument("--sources", help="run id, head sha and time per main run (tsv), kept as provenance")
     comp = sub.add_parser("compare")
     comp.add_argument("--baseline", required=True)
     comp.add_argument("--run", required=True)
