@@ -7,6 +7,12 @@ use cap_project::{
 use crate::{MaskRenderMode, PreparedMask};
 
 const MASK_EFFECT_BASE_HEIGHT: f32 = 1080.0;
+/// A sensitive mask's effect is sized from its box's shorter side as well as
+/// from the chosen amount.
+const BLUR_SIGMA_PER_SHORT_SIDE: f32 = 0.38;
+const PIXEL_CELL_PER_SHORT_SIDE: f32 = 0.5;
+/// The blur shader's reach in standard deviations.
+pub(crate) const BLUR_REACH_SIGMAS: f32 = 3.0;
 
 fn sorted_by_time<T: Clone>(keys: &[T], time: impl Fn(&T) -> f64) -> Cow<'_, [T]> {
     if keys.is_sorted_by(|a, b| time(a) <= time(b)) {
@@ -97,6 +103,7 @@ pub fn interpolate_masks(
         let position =
             interpolate_vector(segment.center, &segment.keyframes.position, relative_time);
         let size = interpolate_vector(segment.size, &segment.keyframes.size, relative_time);
+        let sensitive = matches!(segment.mask_type, MaskKind::Sensitive);
         let (mode, opacity, effect_amount) = match segment.mask_type {
             MaskKind::Sensitive => {
                 let (mode, effect_amount) = sensitive_effect(segment.pixelation);
@@ -123,12 +130,24 @@ pub fn interpolate_masks(
         let clamped_size = XY::new(size.x.clamp(0.01, 2.0), size.y.clamp(0.01, 2.0));
 
         let min_axis = clamped_size.x.min(clamped_size.y).abs();
-        let segment_feather = if let MaskKind::Highlight = segment.mask_type {
-            0.0
+        let segment_feather = if sensitive {
+            segment.feather.clamp(0.0, 1.0)
         } else {
-            segment.feather
+            0.0
         };
         let feather = (min_axis * 0.5 * segment_feather.max(0.0)).max(0.0001) as f32;
+        // A sensitive mask fades out beyond its box, so the whole box is at
+        // full strength.
+        let drawn_size = if sensitive {
+            XY::new(
+                clamped_size.x + 2.0 * f64::from(feather),
+                clamped_size.y + 2.0 * f64::from(feather),
+            )
+        } else {
+            clamped_size
+        };
+        let short_side = (clamped_size.x * f64::from(output_size.x))
+            .min(clamped_size.y * f64::from(output_size.y));
 
         prepared.push(PreparedMask {
             track: segment.track,
@@ -137,12 +156,12 @@ pub fn interpolate_masks(
                 position.y.clamp(0.0, 1.0) as f32,
             ),
             size: XY::new(
-                clamped_size.x.clamp(0.0, 2.0) as f32,
-                clamped_size.y.clamp(0.0, 2.0) as f32,
+                drawn_size.x.clamp(0.0, 4.0) as f32,
+                drawn_size.y.clamp(0.0, 4.0) as f32,
             ),
             feather,
             opacity: opacity as f32,
-            effect_size: scaled_effect_size(output_size, effect_amount),
+            effect_size: effect_size(mode, output_size, effect_amount, short_side as f32),
             darkness: segment.darkness.clamp(0.0, 1.0) as f32,
             mode,
             output_size,
@@ -159,7 +178,9 @@ fn sensitive_effect(stored_effect: f64) -> (MaskRenderMode, f64) {
     } else {
         contract.default_amount
     };
-    if stored_effect >= contract.blur_encoding_offset {
+    if stored_effect >= contract.solid_encoding_offset {
+        (MaskRenderMode::Solid, 0.0)
+    } else if stored_effect >= contract.blur_encoding_offset {
         (
             MaskRenderMode::Blur,
             normalize_effect_amount(stored_effect - contract.blur_encoding_offset),
@@ -184,6 +205,22 @@ fn normalize_effect_amount(amount: f64) -> f64 {
 fn scaled_effect_size(output_size: XY<u32>, amount: f64) -> f32 {
     let resolution_scale = output_size.y as f32 / MASK_EFFECT_BASE_HEIGHT;
     amount as f32 * resolution_scale
+}
+
+/// The effect's size in output pixels: a blur's reach, a pixelation's cell.
+fn effect_size(mode: MaskRenderMode, output_size: XY<u32>, amount: f64, short_side: f32) -> f32 {
+    let chosen = scaled_effect_size(output_size, amount);
+    // A box without a usable size is treated as the whole frame.
+    let short_side = if short_side.is_finite() {
+        short_side
+    } else {
+        output_size.x.min(output_size.y) as f32
+    };
+    match mode {
+        MaskRenderMode::Blur => chosen + BLUR_REACH_SIGMAS * BLUR_SIGMA_PER_SHORT_SIDE * short_side,
+        MaskRenderMode::Pixelate => chosen + PIXEL_CELL_PER_SHORT_SIDE * short_side,
+        MaskRenderMode::Highlight | MaskRenderMode::Solid => chosen,
+    }
 }
 
 #[cfg(test)]
@@ -473,9 +510,108 @@ mod tests {
         assert_eq!(smaller.len(), 1);
         assert_eq!(low.len(), 1);
         assert_eq!(high.len(), 1);
-        assert_eq!(smaller[0].effect_size, 12.0);
-        assert_eq!(low[0].effect_size, 18.0);
-        assert_eq!(high[0].effect_size, 36.0);
+        assert_eq!(
+            smaller[0].effect_size,
+            12.0 + PIXEL_CELL_PER_SHORT_SIDE * 180.0
+        );
+        assert_eq!(low[0].effect_size, 18.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0);
+        assert_eq!(
+            high[0].effect_size,
+            36.0 + PIXEL_CELL_PER_SHORT_SIDE * 540.0
+        );
+    }
+
+    #[test]
+    fn sensitive_mask_effect_grows_with_its_box() {
+        let output = XY::new(1920, 1080);
+        for stored_effect in [4.0, 80.0, 1004.0, 1080.0] {
+            let mut small = sample_segment();
+            small.pixelation = stored_effect;
+            small.size = XY::new(0.3, 0.05);
+            let mut large = small.clone();
+            large.size = XY::new(0.3, 0.2);
+            let mut wide = small.clone();
+            wide.size = XY::new(0.9, 0.05);
+
+            let small = &interpolate_masks(output, 1.0, &[small])[0];
+            let large = &interpolate_masks(output, 1.0, &[large])[0];
+            let wide = &interpolate_masks(output, 1.0, &[wide])[0];
+
+            let chosen = scaled_effect_size(output, sensitive_effect(stored_effect).1);
+            let per_side = match small.mode {
+                MaskRenderMode::Blur => BLUR_REACH_SIGMAS * BLUR_SIGMA_PER_SHORT_SIDE,
+                _ => PIXEL_CELL_PER_SHORT_SIDE,
+            };
+            assert_eq!(small.effect_size, chosen + per_side * 54.0);
+            assert_eq!(large.effect_size, chosen + per_side * 216.0);
+            assert_eq!(wide.effect_size, small.effect_size);
+        }
+    }
+
+    #[test]
+    fn a_pixelation_cell_spans_more_than_half_the_shorter_side() {
+        let output = XY::new(1920, 1080);
+        for stored_effect in [4.0, 16.0, 80.0] {
+            for size in [
+                XY::new(0.3, 0.05),
+                XY::new(0.05, 0.3),
+                XY::new(0.35, 0.35),
+                XY::new(1.0, 1.0),
+            ] {
+                let mut segment = sample_segment();
+                segment.pixelation = stored_effect;
+                segment.size = size;
+                let mask = &interpolate_masks(output, 1.0, &[segment])[0];
+                let short = (size.x * 1920.0).min(size.y * 1080.0) as f32;
+                assert!(
+                    mask.effect_size * 2.0 > short,
+                    "amount {stored_effect} size {size:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sensitive_mask_effect_follows_a_keyframed_size() {
+        let mut segment = sample_segment();
+        segment.size = XY::new(0.3, 0.05);
+        segment.keyframes.size = vec![vector_key(0.0, 0.3, 0.05), vector_key(2.0, 0.3, 0.25)];
+
+        let sizes = [0.0, 1.0, 2.0].map(|time| {
+            interpolate_masks(XY::new(1920, 1080), time, std::slice::from_ref(&segment))[0]
+                .effect_size
+        });
+
+        assert_eq!(sizes[0], 18.0 + PIXEL_CELL_PER_SHORT_SIDE * 54.0);
+        assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2]);
+        assert_eq!(sizes[2], 18.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0);
+    }
+
+    #[test]
+    fn sensitive_mask_is_at_full_strength_across_its_box() {
+        let mut segment = sample_segment();
+        segment.size = XY::new(0.4, 0.2);
+        segment.feather = 0.1;
+        let sensitive = interpolate_masks(XY::new(1920, 1080), 1.0, std::slice::from_ref(&segment));
+        assert_eq!(sensitive[0].feather, 0.01);
+        assert_eq!(sensitive[0].size, XY::new(0.42, 0.22));
+
+        segment.mask_type = MaskKind::Highlight;
+        let highlight = interpolate_masks(XY::new(1920, 1080), 1.0, &[segment]);
+        assert_eq!(highlight[0].size, XY::new(0.4, 0.2));
+        assert_eq!(highlight[0].effect_size, 0.0);
+    }
+
+    #[test]
+    fn solid_mask_has_no_amount() {
+        for stored_effect in [2000.0, 2016.0, 2080.0, 1.0e9] {
+            let mut segment = sample_segment();
+            segment.pixelation = stored_effect;
+            let masks = interpolate_masks(XY::new(1920, 1080), 1.0, &[segment]);
+            assert_eq!(masks[0].mode, MaskRenderMode::Solid);
+            assert_eq!(masks[0].effect_size, 0.0);
+            assert_eq!(masks[0].opacity, 1.0);
+        }
     }
 
     #[test]
@@ -495,11 +631,12 @@ mod tests {
 
     #[test]
     fn persisted_effect_encoding_matches_the_desktop_contract() {
-        for (stored_effect, expected_mode, expected_size) in [
+        for (stored_effect, expected_mode, expected_amount) in [
             (18.0, MaskRenderMode::Pixelate, 18.0),
             (1001.0, MaskRenderMode::Blur, 4.0),
             (1024.0, MaskRenderMode::Blur, 24.0),
             (1080.0, MaskRenderMode::Blur, 80.0),
+            (1999.0, MaskRenderMode::Blur, 80.0),
         ] {
             let mut segment = sample_segment();
             segment.pixelation = stored_effect;
@@ -507,7 +644,10 @@ mod tests {
             let masks = interpolate_masks(XY::new(1920, 1080), 1.0, &[segment]);
 
             assert_eq!(masks[0].mode, expected_mode);
-            assert_eq!(masks[0].effect_size, expected_size);
+            assert_eq!(
+                masks[0].effect_size,
+                effect_size(expected_mode, XY::new(1920, 1080), expected_amount, 270.0)
+            );
             assert_eq!(masks[0].opacity, 1.0);
         }
     }
@@ -520,6 +660,9 @@ mod tests {
         let masks = interpolate_masks(XY::new(1920, 1080), 1.0, &[segment]);
 
         assert_eq!(masks[0].mode, MaskRenderMode::Pixelate);
-        assert_eq!(masks[0].effect_size, 16.0);
+        assert_eq!(
+            masks[0].effect_size,
+            16.0 + PIXEL_CELL_PER_SHORT_SIDE * 270.0
+        );
     }
 }

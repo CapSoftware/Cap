@@ -2188,6 +2188,7 @@ outside_darkness = "Oscuridad exterior"
 pixel_size = "Tamaño de píxel"
 pixelate = "Pixelar"
 sensitive = "Sensible"
+solid = "Sólido"
 title = "Máscara {number}"
 
 [editor.panel.scene]

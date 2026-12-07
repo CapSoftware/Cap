@@ -2188,6 +2188,7 @@ outside_darkness = "外側の暗さ"
 pixel_size = "ピクセルサイズ"
 pixelate = "モザイク"
 sensitive = "機密"
+solid = "塗りつぶし"
 title = "マスク{number}"
 
 [editor.panel.scene]

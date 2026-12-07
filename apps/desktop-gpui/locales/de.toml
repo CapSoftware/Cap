@@ -2188,6 +2188,7 @@ outside_darkness = "Abdunklung außen"
 pixel_size = "Pixelgröße"
 pixelate = "Verpixeln"
 sensitive = "Vertraulich"
+solid = "Deckend"
 title = "Maske {number}"
 
 [editor.panel.scene]
