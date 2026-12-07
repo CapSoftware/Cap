@@ -830,6 +830,35 @@ impl ExactFrame {
     }
 }
 
+/// What a decoder answers when it has no frame at all for a request.
+/// Playback and previews get a blank frame to show in its place. An export
+/// request (it carries an [`ExactFrame`]) gets none: left unanswered, it
+/// reaches the export as a failed decode, which reads the frame again and
+/// stops when it stays missing.
+fn stand_in_frame(
+    decoder: &'static str,
+    name: &str,
+    frame: u32,
+    export: bool,
+    width: u32,
+    height: u32,
+) -> Option<DecodedFrame> {
+    if export {
+        tracing::warn!(
+            decoder,
+            name,
+            frame,
+            "Video decoder has no frame for an export request; leaving it unanswered"
+        );
+        return None;
+    }
+    Some(DecodedFrame::new(
+        vec![0u8; (width * height * 4) as usize],
+        width,
+        height,
+    ))
+}
+
 /// The source's Y'CbCr matrix from its colour tag, for decoders that do not
 /// see FFmpeg frames (Media Foundation), and whether its chroma is 4:2:0.
 /// BT.601 and unknown chroma when the file cannot be read.
@@ -3822,6 +3851,78 @@ mod managed_worker_tests {
         assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
         drop(handle);
         join.join().unwrap();
+    }
+
+    /// One sample, a keyframe, which never decodes: the reader has no frame
+    /// at all, with no decode error left to report once it has read to the end.
+    fn undecodable() -> cap_video_decode::scripted::Registration {
+        let registration =
+            cap_video_decode::scripted::register(cap_video_decode::scripted::Script {
+                time_base: (1, 30),
+                frames: vec![cap_video_decode::scripted::ScriptFrame {
+                    pts: 0,
+                    keyframe: true,
+                }],
+                last_duration: 1,
+            });
+        registration.fail_ffmpeg_decode_from(0);
+        registration
+    }
+
+    fn is_blank(frame: &DecodedFrame) -> bool {
+        !frame.data().is_empty() && frame.data().iter().all(|&byte| byte == 0)
+    }
+
+    /// An export request is never answered with a blank frame: it comes back
+    /// without one, which the export counts as a failed decode. Playback and
+    /// previews keep the blank frame.
+    async fn assert_only_previews_get_a_blank_frame(handle: &AsyncVideoDecoderHandle) {
+        for initial in [true, false] {
+            let answer = handle.get_frame_for_export(0.0, initial).await;
+            assert!(
+                matches!(answer, Ok(None)),
+                "export request, initial {initial}: {:?}",
+                answer.map(|frame| frame.map(|frame| is_blank(&frame)))
+            );
+        }
+        let playback = handle.get_frame(0.0).await.expect("playback frame");
+        assert!(is_blank(&playback));
+        let preview = handle.get_frame_initial(0.0).await.expect("preview frame");
+        assert!(is_blank(&preview));
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_with_no_frame_leaves_an_export_request_unanswered() {
+        let registration = undecodable();
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+            .await
+            .unwrap();
+        assert_eq!(handle.decoder_type(), DecoderType::FFmpegSoftware);
+        assert_only_previews_get_a_blank_frame(&handle).await;
+    }
+
+    /// The same through the reader that takes over when hardware decoding
+    /// fails before its first picture.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn ffmpeg_software_fallback_with_no_frame_leaves_an_export_request_unanswered() {
+        let registration = undecodable();
+        registration.fail_ffmpeg_hardware_decode_from(0);
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, true, 30).await;
+        assert_eq!(handle.decoder_type(), DecoderType::FFmpegSoftware);
+        assert_only_previews_get_a_blank_frame(&handle).await;
+        drop(handle);
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn only_requests_outside_an_export_get_a_stand_in_frame() {
+        assert!(stand_in_frame("FFmpeg", "display", 3, true, 4, 2).is_none());
+        let frame = stand_in_frame("FFmpeg", "display", 3, false, 4, 2).expect("stand-in");
+        assert_eq!((frame.width(), frame.height()), (4, 2));
+        assert_eq!(frame.data().len(), 32);
+        assert!(is_blank(&frame));
     }
 
     /// Playback is unchanged by a decode error: it keeps showing the newest
