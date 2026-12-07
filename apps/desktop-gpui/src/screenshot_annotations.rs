@@ -1421,6 +1421,15 @@ struct MaskOverlay {
     image: Arc<RenderImage>,
 }
 
+/// The glyph run measured for a hovered text, with what it was measured from:
+/// the outline uses it only while the text and its size are unchanged.
+#[derive(Clone, PartialEq)]
+struct HoverText {
+    text: Option<String>,
+    height: f64,
+    extent: TextExtent,
+}
+
 /// Everything the annotation engine keeps that is not the annotations
 /// themselves. One field on the window rather than fifteen.
 #[derive(Default)]
@@ -1431,8 +1440,8 @@ pub struct AnnotationState {
     gesture: Option<Gesture>,
     /// The annotation a press would take, outlined under the pointer.
     hover: Option<String>,
-    /// The measured hit area of a hovered text, which its outline follows.
-    hover_text_rect: Option<Rect>,
+    /// A hovered text's measured glyph run, for its outline.
+    hover_text: Option<HoverText>,
     hover_cursor: Option<CursorStyle>,
     /// `copiedAnnotation` (`Editor.tsx:53-54`).
     clipboard: Option<Annotation>,
@@ -1508,7 +1517,7 @@ struct LayerPaint {
     selected: Option<String>,
     editing: Option<String>,
     hover: Option<String>,
-    hover_text_rect: Option<Rect>,
+    hover_text: Option<HoverText>,
     select_tool: bool,
     scale: f32,
     handle_size: f64,
@@ -2699,16 +2708,15 @@ impl ScreenshotEditorWindow {
         let changed =
             hover != self.annotation_state.hover || cursor != self.annotation_state.hover_cursor;
         if changed {
-            self.annotation_state.hover_text_rect = hover
+            self.annotation_state.hover_text = hover
                 .as_deref()
                 .and_then(|id| self.annotation(id))
-                .filter(|annotation| annotation.annotation_type == AnnotationType::Text)
-                .map(|annotation| {
-                    text_hit_rect(
-                        annotation,
-                        handle_size,
-                        self.text_extent(annotation, window),
-                    )
+                .and_then(|annotation| {
+                    Some(HoverText {
+                        text: annotation.text.clone(),
+                        height: annotation.height,
+                        extent: self.text_extent(annotation, window)?,
+                    })
                 });
         }
         self.annotation_state.hover = hover;
@@ -2719,7 +2727,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn clear_annotation_hover(&mut self, cx: &mut Context<Self>) {
-        self.annotation_state.hover_text_rect = None;
+        self.annotation_state.hover_text = None;
         if self.annotation_state.hover.take().is_some()
             || self.annotation_state.hover_cursor.take().is_some()
         {
@@ -3137,7 +3145,7 @@ impl ScreenshotEditorWindow {
                 .as_ref()
                 .map(|edit| edit.id.clone()),
             hover: self.annotation_state.hover.clone(),
-            hover_text_rect: self.annotation_state.hover_text_rect,
+            hover_text: self.annotation_state.hover_text.clone(),
             select_tool: self.tool == Tool::Select,
             scale,
             handle_size: HANDLE_SCREEN_SIZE / scale.max(0.001) as f64,
@@ -4510,7 +4518,7 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
     {
         paint_hover(
             hovered,
-            paint.hover_text_rect,
+            paint.hover_text.as_ref(),
             origin,
             scale,
             paint.handle_size,
@@ -5266,7 +5274,7 @@ const HOVER_ALPHA: f32 = 0.22;
 
 fn paint_hover(
     annotation: &Annotation,
-    text_rect: Option<Rect>,
+    measured: Option<&HoverText>,
     origin: Point<Pixels>,
     scale: f32,
     handle_size: f64,
@@ -5277,9 +5285,16 @@ fn paint_hover(
         return;
     }
     let blue = op_color(([TOOL_SELECTION.0, TOOL_SELECTION.1, TOOL_SELECTION.2], 1.));
-    let frame_rect = text_rect
-        .filter(|_| annotation.annotation_type == AnnotationType::Text)
-        .unwrap_or_else(|| selection_rect(annotation, handle_size));
+    let extent = measured
+        .filter(|measured| {
+            measured.text == annotation.text && measured.height == annotation.height
+        })
+        .map(|measured| measured.extent);
+    let frame_rect = if annotation.annotation_type == AnnotationType::Text {
+        text_hit_rect(annotation, handle_size, extent)
+    } else {
+        selection_rect(annotation, handle_size)
+    };
     let rect = screen_rect(origin, scale, frame_rect);
     let mut outline = PathBuilder::stroke(px(2.));
     push_rounded_rect(&mut outline, rect, 2.);
