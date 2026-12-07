@@ -92,9 +92,17 @@ jobs:
         run: |
           set -euo pipefail
           target="--pr $PR"
+          branch=()
           if [[ -n "${HEAD_IN}${BASE_IN}" ]]; then
             [[ "$HEAD_IN" =~ ^[0-9a-f]{40}$ && "$BASE_IN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::head and base must both be full shas"; exit 1; }
             target="--head $HEAD_IN --base $BASE_IN"
+            # Keep the pull request's branch for the scripted meetings, but only
+            # while it is this repository's and still points at the pinned head.
+            pr_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.head.sha, .head.repo.full_name, .head.ref] | @tsv')"
+            IFS=$'\t' read -r pr_sha pr_repo pr_ref <<< "$pr_head"
+            if [[ "$pr_sha" == "$HEAD_IN" && "$pr_repo" == "$GITHUB_REPOSITORY" ]]; then
+              branch=(--branch "$pr_ref")
+            fi
           fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             spec="${REF_NAME#proof-kit/}"
@@ -108,7 +116,7 @@ jobs:
             fi
           fi
           # shellcheck disable=SC2086
-          python3 scripts/proof/kit.py "$AREA" $target --repo . --plan-json "$RUNNER_TEMP/plan.json" > /dev/null
+          python3 scripts/proof/kit.py "$AREA" $target ${branch[@]+"${branch[@]}"} --repo . --plan-json "$RUNNER_TEMP/plan.json" > /dev/null
           {
             echo "target=$target"
             echo "head=$(jq -r .head "$RUNNER_TEMP/plan.json")"
