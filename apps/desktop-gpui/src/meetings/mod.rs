@@ -2585,7 +2585,8 @@ impl Meetings {
                                 let feeds = crate::feeds::Feeds::global(cx).read(cx);
                                 let still = this.settings.recording.microphone == Microphone::Auto
                                     && feeds.microphone.as_deref() == Some(judged.as_str())
-                                    && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id);
+                                    && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                                    && input_kind::lid_closed();
                                 if still {
                                     this.show_lid_line(cx);
                                 }
@@ -3053,7 +3054,7 @@ impl Meetings {
             recording.mic_actor = actor;
             recording.mic_own.get_or_insert(name.clone());
         }
-        if kind == input_kind::InputKind::BuiltIn {
+        if kind == input_kind::InputKind::BuiltIn && input_kind::lid_closed() {
             self.show_lid_line(cx);
         }
         Some(name)
