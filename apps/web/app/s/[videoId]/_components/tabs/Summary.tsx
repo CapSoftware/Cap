@@ -205,7 +205,7 @@ export const Summary: React.FC<SummaryProps> = ({
 					body="Every recording gets a summary and chapters you can jump to."
 					actions={
 						<AppButton
-							variant="secondary"
+							variant="primary"
 							size="md"
 							onClick={() => {
 								setUpgradeMounted(true);

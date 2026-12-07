@@ -993,9 +993,9 @@ export const ShareHeader = ({
 							</span>
 						</p>
 						<AppButton
-							variant="ghost"
+							variant="primary"
 							size="sm"
-							className="hit text-app-accent-text hover:text-app-accent-text"
+							className="shrink-0"
 							onClick={() => setUpgradeModalOpen(true)}
 						>
 							Upgrade
