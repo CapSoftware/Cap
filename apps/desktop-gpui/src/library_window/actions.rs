@@ -25,8 +25,6 @@ pub enum Action {
     Delete,
 }
 
-/// A recording or screenshot as its actions need it, read from disk when it
-/// is clicked or its menu opens, so it is never older than the files.
 #[derive(Clone, Debug)]
 pub enum Target {
     Recording {
@@ -51,9 +49,8 @@ impl Target {
     }
 }
 
-/// What a click does: the editor for a studio recording (never the one being
-/// captured right now), the share link or else the folder for an instant
-/// one, the editor for a screenshot.
+/// Matches the main window's old library cards: an instant recording opens
+/// its link or folder, and the recording being captured stays inert.
 pub fn primary(target: &Target, active: Option<&Path>) -> Option<Action> {
     match target {
         Target::Recording { item, .. } => match item.mode {
@@ -155,7 +152,6 @@ impl LibraryWindow {
     }
 }
 
-/// The actions that need no window: what a click does.
 pub fn run_plain(action: Action, target: Target, cx: &mut App) {
     match (action, target) {
         (Action::Edit, Target::Recording { item, .. }) => {
@@ -227,9 +223,6 @@ fn save_screenshot(
     .detach();
 }
 
-/// The same confirmation and steps as the main window's library had: an
-/// open editor closes first, a failure is said out loud, and every list of
-/// recordings looks again once it is gone.
 fn delete_recording(path: PathBuf, window: &mut Window, cx: &mut Context<LibraryWindow>) {
     cx.spawn_in(window, async move |_, cx| {
         if !crate::platform::confirm_dialog(

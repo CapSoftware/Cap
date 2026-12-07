@@ -18,8 +18,8 @@ pub struct Scan {
     pub folders_loaded: bool,
     pub visual_jobs: Vec<visuals::Job>,
     pub seed_visuals: std::collections::HashMap<ItemKey, visuals::Visual>,
-    /// Each picture file's version (see [`crate::library::source_version`]),
-    /// so a file rewritten in place changes the scan and its picture.
+    /// Part of the fingerprint: a picture rewritten in place changes nothing
+    /// else in the scan.
     pub thumb_versions: Vec<(PathBuf, u128)>,
 }
 

@@ -56,7 +56,6 @@ use cap_meetings::apps::AppInfo;
 
 pub const TITLE: &str = "Cap Library";
 
-/// The hover group of one recording, screenshot or note on the page.
 const ITEM_GROUP: &str = "library-item";
 
 #[derive(Default)]
@@ -158,8 +157,6 @@ impl Layout {
     }
 }
 
-/// What a pick in the window's menu does: an item's action, or one of the
-/// New button's.
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
     Item(actions::Action),
@@ -244,10 +241,8 @@ pub struct LibraryWindow {
     search: Entity<TextInputState>,
     query: String,
     editor: Option<RuleEditor>,
-    /// The open menu (an item's or the New button's) and what it acts on.
     menu: Option<menu::OpenMenu<Pick>>,
     menu_target: Option<actions::Target>,
-    /// The item whose menu is open: it keeps its hover look meanwhile.
     menu_item: Option<u32>,
     /// Bumped by every menu open or close, so a read that finishes after a
     /// newer one started is dropped.
@@ -291,8 +286,6 @@ pub fn enabled() -> bool {
     std::env::var_os("CAP_GPUI_LIBRARY_PANEL").is_none()
 }
 
-/// Looks at the disk again if the window is open: something outside it
-/// (an import, a delete, a new capture) changed what it lists.
 pub fn refresh(cx: &mut App) {
     let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) else {
         return;
@@ -1088,9 +1081,7 @@ impl LibraryWindow {
         }
     }
 
-    /// A recording's or screenshot's menu at `position`, read from disk
-    /// first so it offers what the item can do now. Notes have their own
-    /// window for that.
+    /// Notes get no menu here: the notes window owns their actions.
     fn open_item_menu(
         &mut self,
         index: u32,
@@ -1145,7 +1136,6 @@ impl LibraryWindow {
         .detach();
     }
 
-    /// Under the New button, the menu's right edge on the button's.
     fn new_menu_at(&self, window: &Window) -> gpui::Point<gpui::Pixels> {
         let inset = if self.direction == Direction::Calm {
             style::PAGE_INSET
@@ -1196,9 +1186,7 @@ impl LibraryWindow {
         }
     }
 
-    /// The "more" button of a recording or screenshot: shown while the
-    /// pointer is over the item or its menu is open, and always there for
-    /// screen readers.
+    /// Faded out rather than left out, so screen readers always reach it.
     fn more_button(&self, index: u32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let p = self.palette;
         let open = self.menu_item == Some(index);

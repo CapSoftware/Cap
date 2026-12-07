@@ -34,12 +34,10 @@ pub enum Picture {
 pub struct Thumbs {
     ready: HashMap<PathBuf, (Arc<RenderImage>, Option<u128>)>,
     order: VecDeque<PathBuf>,
-    /// Paths being decoded, with the version current when the decode began.
     loading: HashMap<PathBuf, Option<u128>>,
     failed: HashSet<PathBuf>,
     wanted: RefCell<Vec<PathBuf>>,
     evicted: Vec<Arc<RenderImage>>,
-    /// Each picture file's version as the last scan found it.
     versions: HashMap<PathBuf, u128>,
 }
 
@@ -74,8 +72,6 @@ impl Thumbs {
         Picture::Loading
     }
 
-    /// The picture files' versions from a new scan. Pictures decoded for an
-    /// older version are decoded again the next time they are drawn.
     pub fn set_versions(&mut self, versions: HashMap<PathBuf, u128>) {
         self.versions = versions;
     }
@@ -141,7 +137,6 @@ impl Thumbs {
     }
 }
 
-/// Decoded for another version than the last scan found on disk.
 fn is_stale(versions: &HashMap<PathBuf, u128>, path: &Path, version: Option<u128>) -> bool {
     versions
         .get(path)
