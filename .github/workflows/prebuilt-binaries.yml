@@ -4,23 +4,24 @@ name: Prebuilt binaries
 # (scripts/proof/build-inputs.txt) and keeps them as the artifact
 # cap-bin-<inputs key>-<target>. Proofs on worker machines and runners fetch
 # them with scripts/proof/fetch_binaries.py instead of compiling. A commit
-# whose inputs match an earlier build (a web-only commit, or a pull request's
-# squash merge of the same desktop tree) reuses that build and costs only the
+# whose inputs match an earlier build reuses that build and costs only the
 # plan job.
 #
-# Pushes and pull requests build macOS arm64. Add the prebuilt-all-targets
-# label to a pull request, or dispatch with targets=macos,windows,linux, for
-# Windows and Linux. A dispatch builds the branch it runs on, nothing else. To
-# build any other commit (a release tag, an old merge base), push it with the
-# tools on top to prebuilt/<name>; fetch_binaries.py --build-if-missing does
-# that for you, and the result keys the same as the commit itself.
+# Builds run only on request, so other pull requests and main pushes start
+# nothing here:
+#   - a pull request with the proof-kit or prebuilt-all-targets label builds
+#     its head and its merge base with main (each skipped when already built),
+#     and its head again on each push while the label stays;
+#   - a push to prebuilt/<name> builds that commit (fetch_binaries.py
+#     --build-if-missing pushes any commit there with the tools on top, and the
+#     result keys the same as the commit itself);
+#   - a dispatch builds the branch it runs on, nothing else.
+# macOS arm64 by default; the prebuilt-all-targets label or targets=macos,windows,linux
+# adds Windows and Linux.
 
 on:
-  # A push to prebuilt/<anything> builds that commit, for one that is neither
-  # on main nor a pull request head.
   push:
     branches:
-      - main
       - "prebuilt/**"
     paths:
       - ".cargo/**"
@@ -45,7 +46,7 @@ on:
       - ".github/actions/install-desktop-deps/**"
       - ".github/workflows/prebuilt-binaries.yml"
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - ".cargo/**"
       - "Cargo.toml"
@@ -74,8 +75,9 @@ on:
         description: "Comma-separated: macos, windows, linux"
         default: "macos"
 
+# Adding an unrelated label lands in its own group, so it never cancels a build.
 concurrency:
-  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ inputs.targets }}
+  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ inputs.targets }}-${{ github.event.action == 'labeled' && !contains(fromJSON('["proof-kit", "prebuilt-all-targets"]'), github.event.label.name) && github.event.label.name || 'build' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -85,7 +87,11 @@ permissions:
 jobs:
   plan:
     name: Plan
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       (contains(github.event.pull_request.labels.*.name, 'proof-kit') || contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets')) &&
+       (github.event.action != 'labeled' || github.event.label.name == 'proof-kit' || github.event.label.name == 'prebuilt-all-targets'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     outputs:
@@ -101,6 +107,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           path: src
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
 
       - name: Checkout the proof tools
         uses: actions/checkout@v4
@@ -119,21 +127,35 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/heads/prebuilt/') }}
         run: python3 tools/scripts/proof/build_key.py check --repo src
 
+      # A pull request also builds its merge base with main, the base a proof
+      # compares against (stacked pull requests too: proofs are against main).
       - name: Inputs key
         id: key
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           key="$(python3 tools/scripts/proof/build_key.py key --repo src --verbose HEAD)"
           sha="$(git -C src rev-parse HEAD)"
+          commits="$(jq -nc --arg s "$sha" --arg k "$key" '[{sha: $s, key: $k}]')"
+          echo "Commit \`${sha:0:10}\`, inputs key \`$key\`" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$EVENT" == pull_request ]]; then
+            base="$(git -C src merge-base HEAD origin/main)"
+            base_key="$(python3 tools/scripts/proof/build_key.py key --repo src "$base")"
+            echo "Merge base \`${base:0:10}\`, inputs key \`$base_key\`" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$base_key" != "$key" ]]; then
+              commits="$(jq -c --arg s "$base" --arg k "$base_key" '. + [{sha: $s, key: $k}]' <<< "$commits")"
+            fi
+          fi
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Commit \`${sha:0:10}\`, inputs key \`$key\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
 
       - name: Targets to build
         id: targets
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.key.outputs.key }}
+          COMMITS: ${{ steps.key.outputs.commits }}
           EVENT: ${{ github.event_name }}
           INPUT_TARGETS: ${{ inputs.targets }}
           ALL_TARGETS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets') }}
@@ -153,35 +175,38 @@ jobs:
               --jq ".workflow_runs[] | select(.name == \"$GITHUB_WORKFLOW\" and .id < $GITHUB_RUN_ID) | .id" || true
           done | sort -u > "$RUNNER_TEMP/earlier-runs"
           IFS=',' read -ra names <<< "$wanted"
-          for name in "${names[@]}"; do
-            name="$(echo "$name" | tr -d ' ')"
-            case "$name" in
-              macos) target=aarch64-apple-darwin; runner=blacksmith-6vcpu-macos-15 ;;
-              windows) target=x86_64-pc-windows-msvc; runner=blacksmith-8vcpu-windows-2025 ;;
-              linux) target=x86_64-unknown-linux-gnu; runner=blacksmith-8vcpu-ubuntu-2404 ;;
-              *) echo "::error::unknown target $name"; exit 1 ;;
-            esac
-            artifact="cap-bin-$KEY-$target"
-            existing="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=20" \
-              --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
-            # Waiting is only safe on a build that is already under way for
-            # this target and key; otherwise building twice is the safe side.
-            running=""
-            for id in $(cat "$RUNNER_TEMP/earlier-runs"); do
-              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
-                  --jq '.jobs[] | select(.conclusion != "failure" and .conclusion != "cancelled") | .name' \
-                  | grep -qxF "Release binaries ($name, $KEY)"; then
-                running="$id"; break
+          for commit in $(jq -r '.[] | "\(.sha):\(.key)"' <<< "$COMMITS"); do
+            SHA="${commit%%:*}"; KEY="${commit##*:}"
+            for name in "${names[@]}"; do
+              name="$(echo "$name" | tr -d ' ')"
+              case "$name" in
+                macos) target=aarch64-apple-darwin; runner=blacksmith-6vcpu-macos-15 ;;
+                windows) target=x86_64-pc-windows-msvc; runner=blacksmith-8vcpu-windows-2025 ;;
+                linux) target=x86_64-unknown-linux-gnu; runner=blacksmith-8vcpu-ubuntu-2404 ;;
+                *) echo "::error::unknown target $name"; exit 1 ;;
+              esac
+              artifact="cap-bin-$KEY-$target"
+              existing="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact&per_page=20" \
+                --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
+              # Waiting is only safe on a build that is already under way for
+              # this target and key; otherwise building twice is the safe side.
+              running=""
+              for id in $(cat "$RUNNER_TEMP/earlier-runs"); do
+                if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                    --jq '.jobs[] | select(.conclusion != "failure" and .conclusion != "cancelled") | .name' \
+                    | grep -qxF "Release binaries ($name, $KEY)"; then
+                  running="$id"; break
+                fi
+              done
+              if [[ -n "$existing" ]]; then
+                echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
+              elif [[ -n "$running" ]]; then
+                echo "- $name: run $running is building \`$artifact\`; verify waits for it" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- $name: building \`$artifact\`" >> "$GITHUB_STEP_SUMMARY"
+                build="$(jq -c --arg n "$name" --arg t "$target" --arg r "$runner" --arg s "$SHA" --arg k "$KEY" '. + [{name: $n, target: $t, runner: $r, sha: $s, key: $k}]' <<< "$build")"
               fi
             done
-            if [[ -n "$existing" ]]; then
-              echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
-            elif [[ -n "$running" ]]; then
-              echo "- $name: run $running is building \`$artifact\`; verify waits for it" >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "- $name: building \`$artifact\`" >> "$GITHUB_STEP_SUMMARY"
-              build="$(jq -c --arg n "$name" --arg t "$target" --arg r "$runner" '. + [{name: $n, target: $t, runner: $r}]' <<< "$build")"
-            fi
           done
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "any=$([[ "$build" == "[]" ]] && echo false || echo true)" >> "$GITHUB_OUTPUT"
@@ -189,7 +214,7 @@ jobs:
 
   build:
     # The key in the name lets another run's plan see this build is under way.
-    name: Release binaries (${{ matrix.settings.name }}, ${{ needs.plan.outputs.key }})
+    name: Release binaries (${{ matrix.settings.name }}, ${{ matrix.settings.key }})
     needs: plan
     if: needs.plan.outputs.any == 'true'
     strategy:
@@ -206,7 +231,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: cap-bin-${{ needs.plan.outputs.key }}-${{ matrix.settings.target }}
+          NAME: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
         run: |
           n=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=5" --jq '[.artifacts[] | select(.expired | not)] | length')
           if [[ "$n" != 0 ]]; then
@@ -218,7 +243,7 @@ jobs:
         if: steps.again.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ matrix.settings.sha }}
           persist-credentials: false
 
       - name: Checkout the proof tools
@@ -249,7 +274,7 @@ jobs:
         with:
           target: ${{ matrix.settings.target }}
           prefix-key: v1-rust-prebuilt
-          save-cache: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+          save-cache: false
           workspaces: |
             . -> target
             apps/desktop-gpui -> target
@@ -265,8 +290,8 @@ jobs:
         if: steps.again.outputs.skip != 'true'
         shell: bash
         env:
-          KEY: ${{ needs.plan.outputs.key }}
-          SHA: ${{ needs.plan.outputs.sha }}
+          KEY: ${{ matrix.settings.key }}
+          SHA: ${{ matrix.settings.sha }}
         run: |
           set -euo pipefail
           py=python3; command -v python3 >/dev/null || py=python
@@ -276,7 +301,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.again.outputs.skip != 'true'
         with:
-          name: cap-bin-${{ needs.plan.outputs.key }}-${{ matrix.settings.target }}
+          name: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
           path: ${{ runner.temp }}/cap-bin
           if-no-files-found: error
           compression-level: 0
