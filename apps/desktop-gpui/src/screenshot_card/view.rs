@@ -980,7 +980,7 @@ impl CardView {
             .min_w_0()
             .map(|this| {
                 if words {
-                    this.flex_grow()
+                    this.flex_grow(1.)
                 } else {
                     this.flex_1()
                 }
