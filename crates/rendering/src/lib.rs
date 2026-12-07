@@ -7903,6 +7903,55 @@ mod export_wait_tests {
         );
     }
 
+    /// A display track that ends 15 s before the timeline does. Every export
+    /// frame past its last sample decodes on the first request, to that
+    /// sample, so none of them counts as a failed frame.
+    #[tokio::test]
+    async fn a_track_that_ends_before_the_timeline_holds_its_last_frame() {
+        let registration =
+            cap_video_decode::scripted::register(cap_video_decode::scripted::Script {
+                time_base: (1, FPS as i32),
+                frames: (0..i64::from(FPS))
+                    .map(|pts| cap_video_decode::scripted::ScriptFrame {
+                        pts,
+                        keyframe: pts % 10 == 0,
+                    })
+                    .collect(),
+                last_duration: 1,
+            });
+        let screen =
+            decoder::spawn_decoder("display", registration.path().to_path_buf(), FPS, 0.0, true)
+                .await
+                .expect("decoder");
+        let decoders = RecordingSegmentDecoders {
+            screen,
+            camera: None,
+            source_video: None,
+            segment_offset: 0.0,
+            transition_readers: None,
+        };
+        for frame in 0..16 * FPS {
+            let frames = decoders
+                .get_frames_for_export(
+                    frame as f32 / FPS as f32,
+                    false,
+                    true,
+                    Default::default(),
+                    frame == 0,
+                )
+                .await
+                .expect("decode")
+                .unwrap_or_else(|| panic!("frame {frame} came back without a picture"));
+            let screen = frames.screen_frame.expect("screen frame");
+            let row = screen.y_plane().unwrap_or_else(|| screen.data());
+            assert_eq!(
+                cap_video_decode::scripted::frame_id(&row[..row.len().min(16)]),
+                Some(frame.min(FPS - 1)),
+                "frame {frame}"
+            );
+        }
+    }
+
     /// The first export frame gives up after five requests and a later one
     /// after two. The export loop counts the frames that end this way.
     #[tokio::test(start_paused = true)]

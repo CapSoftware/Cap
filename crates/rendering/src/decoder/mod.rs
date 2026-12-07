@@ -3916,6 +3916,70 @@ mod managed_worker_tests {
         join.join().unwrap();
     }
 
+    /// Samples 0..30 at 30 fps: a track one second long.
+    fn one_second() -> cap_video_decode::scripted::Script {
+        cap_video_decode::scripted::Script {
+            time_base: (1, 30),
+            frames: (0..30)
+                .map(|pts| cap_video_decode::scripted::ScriptFrame {
+                    pts,
+                    keyframe: pts % 10 == 0,
+                })
+                .collect(),
+            last_duration: 1,
+        }
+    }
+
+    /// Reads a one second track front to back for 15 s past its end, as the
+    /// export of a timeline that runs on does. Every request past the last
+    /// sample is answered with that sample: the picture is held, and no
+    /// request comes back without a frame.
+    async fn assert_the_last_frame_is_held_past_the_end(handle: &AsyncVideoDecoderHandle) {
+        let mut wrong = Vec::new();
+        for k in 0..480u32 {
+            let expected = k.min(29);
+            let time = (k as f32 + 0.25) / 30.0;
+            match handle.get_frame_for_export(time, k == 0).await {
+                Ok(Some(frame)) if scripted_sample(&frame) == Some(expected) => {}
+                other => wrong.push((k, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
+            }
+        }
+        assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_export_holds_the_last_frame_past_the_end_of_the_track() {
+        let registration = cap_video_decode::scripted::register(one_second());
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+            .await
+            .unwrap();
+        assert_the_last_frame_is_held_past_the_end(&handle).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn ffmpeg_software_fallback_export_holds_the_last_frame_past_the_end_of_the_track() {
+        let registration = cap_video_decode::scripted::register(one_second());
+        registration.fail_ffmpeg_hardware_decode_from(0);
+        let (handle, join) =
+            ordinary_worker_with_fps(registration.path().to_path_buf(), 0.0, true, 30).await;
+        assert_eq!(handle.decoder_type(), DecoderType::FFmpegSoftware);
+        assert_the_last_frame_is_held_past_the_end(&handle).await;
+        drop(handle);
+        join.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn avassetreader_export_holds_the_last_frame_past_the_end_of_the_track() {
+        let registration = cap_video_decode::scripted::register(one_second());
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, false)
+            .await
+            .unwrap();
+        assert_eq!(handle.decoder_type(), DecoderType::AVAssetReader);
+        assert_the_last_frame_is_held_past_the_end(&handle).await;
+    }
+
     #[test]
     fn only_requests_outside_an_export_get_a_stand_in_frame() {
         assert!(stand_in_frame("FFmpeg", "display", 3, true, 4, 2).is_none());
