@@ -2957,6 +2957,19 @@ impl Meetings {
                 {
                     return;
                 }
+                // Its signal can turn real while the inputs are looked up, with
+                // the event for it still on its way: then it keeps the note.
+                let alive = recording
+                    .signal_for
+                    .as_ref()
+                    .filter(|(name, _)| *name == on)
+                    .and_then(|(_, input)| recording.mic_signal.judged(*input))
+                    .is_some_and(|judged| judged.alive);
+                if alive {
+                    tracing::info!(%on, "the lid-closed move's input carries a real signal");
+                    Self::end_lid_trial(recording);
+                    return;
+                }
                 tracing::info!(?next, "the closed lid moves the note on");
                 match next {
                     Some(next) => {
