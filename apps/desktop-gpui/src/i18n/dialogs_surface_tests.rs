@@ -463,6 +463,15 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Record using only your camera and microphone",
         ),
         (
+            tr::overlay::phone::description(),
+            "Records your phone's screen with your camera and microphone",
+        ),
+        (
+            tr::overlay::phone::sound_off(),
+            "Turn on system audio to record its sound",
+        ),
+        (tr::overlay::phone::sound_on(), "Its sound is recorded too"),
+        (
             tr::overlay::audio_only::description(),
             "Record your microphone and your computer's sound, without the screen or camera",
         ),

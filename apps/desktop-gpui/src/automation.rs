@@ -586,7 +586,9 @@ fn capture_target_kind(target: &ScreenCaptureTarget) -> Option<CaptureTargetKind
         ScreenCaptureTarget::Window { .. } => Some(CaptureTargetKind::Window),
         ScreenCaptureTarget::Display { .. } => Some(CaptureTargetKind::Display),
         ScreenCaptureTarget::Area { .. } => Some(CaptureTargetKind::Area),
-        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly => None,
+        ScreenCaptureTarget::CameraOnly
+        | ScreenCaptureTarget::AudioOnly
+        | ScreenCaptureTarget::Device { .. } => None,
     }
 }
 

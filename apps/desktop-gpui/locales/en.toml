@@ -1159,6 +1159,22 @@ instant = "Instant"
 screenshot = "Screenshot"
 studio = "Studio"
 
+[main.phone]
+allow_debugging = "Allow USB debugging on it"
+connecting = "Connecting…"
+heading = "Phones and tablets"
+hint = "Plug in a phone or tablet with a cable to record its screen"
+iphone_note = "While Cap records it, your iPhone reconnects once, shows a simpler status bar and plays its sound on this Mac."
+locked = "Unlock it to record"
+needs_adb = "Android phones need Android platform tools (adb)"
+needs_mac = "Recording an iPhone needs a Mac"
+needs_trust = "Unlock it and tap Trust"
+no_permission = "Cap can't open this USB device"
+offline = "Not responding"
+ready = "Ready to record"
+select_to_connect = "Select to connect"
+tile = { text = "Phone", max_px = 82, size = 12 }
+
 [main.plan]
 commercial = "Commercial"
 personal = "Personal"
@@ -1287,6 +1303,7 @@ starting = { text = "Starting", max_px = 73, size = 14 }
 [controls.disconnected]
 camera = "Camera disconnected. Recording continues without camera overlay."
 microphone = "Microphone disconnected. Silence will be used until it reconnects."
+phone = "Phone disconnected. Recording continues without its screen."
 
 [controls.marker]
 add = "Add marker"
@@ -1690,6 +1707,11 @@ description = "Record your microphone and your computer's sound, without the scr
 meter_hint = "Say something to check your level"
 system_audio = "System audio"
 system_audio_only = "Recording system audio only"
+
+[overlay.phone]
+description = "Records your phone's screen with your camera and microphone"
+sound_off = "Turn on system audio to record its sound"
+sound_on = "Its sound is recorded too"
 
 [overlay.camera_only]
 description = "Record using only your camera and microphone"
@@ -3412,13 +3434,20 @@ browser = { text = "Browser", context = "Frame style: browser chrome around the 
 browser_description = "Browser chrome with address bar"
 button = { text = "Frame", context = "Toolbar button that opens the frame picker." }
 dark = "Dark"
+device = { text = "Device", context = "Frame style: a phone or tablet drawn around the recording." }
+device_description = "Phone or tablet around the recording"
+device_detected = "Recorded"
+finish = "Finish"
 global = "Global frame · Applies wherever Style inherits background."
 heading = { text = "Frame", context = "Heading of the frame picker popover." }
 light = "Light"
 macbook_description = "Laptop bezel around the recording"
 macos_description = "Window chrome with traffic lights"
+model = "Model"
 none = { text = "None", context = "Frame style: no frame." }
 none_description = "Show the recording as-is"
+other_phone = "Other Android phone"
+other_tablet = "Other Android tablet"
 style_changed = "This Style changed. Close and reopen Frame."
 style_only = { text = "Style {index} only · Global settings stay unchanged.", context = "{index} is the number of a style segment on the timeline, starting at 1." }
 style_only_override = { text = "Style {index} only · Editing enables its background override.", context = "{index} is the number of a style segment on the timeline, starting at 1." }

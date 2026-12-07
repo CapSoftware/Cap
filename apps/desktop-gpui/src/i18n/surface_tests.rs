@@ -153,6 +153,38 @@ fn main_surfaces_match_the_literals_they_replaced() {
             "Choose another picture",
         ),
         (tr::main::device::picture::filter(), "Images"),
+        (tr::main::phone::heading(), "Phones and tablets"),
+        (tr::main::phone::tile(), "Phone"),
+        (tr::main::phone::ready(), "Ready to record"),
+        (tr::main::phone::select_to_connect(), "Select to connect"),
+        (tr::main::phone::connecting(), "Connecting…"),
+        (tr::main::phone::needs_trust(), "Unlock it and tap Trust"),
+        (
+            tr::main::phone::allow_debugging(),
+            "Allow USB debugging on it",
+        ),
+        (
+            tr::main::phone::no_permission(),
+            "Cap can't open this USB device",
+        ),
+        (tr::main::phone::offline(), "Not responding"),
+        (
+            tr::main::phone::needs_mac(),
+            "Recording an iPhone needs a Mac",
+        ),
+        (tr::main::phone::locked(), "Unlock it to record"),
+        (
+            tr::main::phone::iphone_note(),
+            "While Cap records it, your iPhone reconnects once, shows a simpler status bar and plays its sound on this Mac.",
+        ),
+        (
+            tr::main::phone::hint(),
+            "Plug in a phone or tablet with a cable to record its screen",
+        ),
+        (
+            tr::main::phone::needs_adb(),
+            "Android phones need Android platform tools (adb)",
+        ),
         (tr::main::target::display(), "Display"),
         (tr::main::target::window(), "Window"),
         (tr::main::target::area(), "Area"),
@@ -492,6 +524,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (
             tr::controls::disconnected::camera(),
             "Camera disconnected. Recording continues without camera overlay.",
+        ),
+        (
+            tr::controls::disconnected::phone(),
+            "Phone disconnected. Recording continues without its screen.",
         ),
         (
             tr::camera::issue::not_found(),

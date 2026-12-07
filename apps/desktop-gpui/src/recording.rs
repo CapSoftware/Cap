@@ -553,6 +553,7 @@ async fn finalize_studio(
             .unwrap_or_default();
             apply_animated_gradient_to_project_config(&project_path, &capture_target, &library);
         }
+        apply_device_frame_to_project_config(&project_path);
         if crate::store::studio_sound_by_default()
             && let Err(error) = enable_studio_sound(&project_path)
         {
@@ -2170,6 +2171,35 @@ fn preparing_presentation_for(
 /// Style a new recording with the default preset, as the Tauri app's
 /// `project_config_from_recording` did. The file was just written by
 /// `cap-recording` with this build's types, so a typed round trip drops nothing.
+fn apply_device_frame_to_project_config(project_dir: &std::path::Path) {
+    let Some(device) = cap_project::RecordedDevice::load(project_dir) else {
+        return;
+    };
+    let mut project = match cap_project::ProjectConfiguration::load(project_dir) {
+        Ok(project) => project,
+        Err(error) => {
+            tracing::warn!(path = %project_dir.display(), "could not read new project config: {error}");
+            return;
+        }
+    };
+    project.background.frame = Some(cap_project::FrameConfiguration {
+        style: cap_project::FrameStyle::Device,
+        device: device.frame_configuration(None),
+        ..project.background.frame.clone().unwrap_or_default()
+    });
+    if project.aspect_ratio.is_none() {
+        project.aspect_ratio = Some(cap_project::AspectRatio::Wide);
+    }
+    if project.background.padding <= 0.0 {
+        project.background.padding = DEVICE_FRAME_PADDING;
+    }
+    if let Err(error) = project.write(project_dir) {
+        tracing::warn!(path = %project_dir.display(), "could not apply the device frame: {error}");
+    }
+}
+
+const DEVICE_FRAME_PADDING: f64 = 10.0;
+
 fn apply_default_preset_to_project_config(
     project_dir: &std::path::Path,
     presets: &crate::presets::PresetsStore,

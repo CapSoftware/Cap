@@ -1157,6 +1157,22 @@ instant = "Instant"
 screenshot = "Capture d'écran"
 studio = "Studio"
 
+[main.phone]
+allow_debugging = "Autorisez le débogage USB sur l'appareil"
+connecting = "Connexion…"
+heading = "Téléphones et tablettes"
+hint = "Branchez un téléphone ou une tablette avec un câble pour enregistrer son écran"
+iphone_note = "Pendant que Cap l'enregistre, votre iPhone se reconnecte une fois, affiche une barre d'état simplifiée et lit son son sur ce Mac."
+locked = "Déverrouillez-le pour enregistrer"
+needs_adb = "Les téléphones Android nécessitent Android platform tools (adb)"
+needs_mac = "L'enregistrement d'un iPhone nécessite un Mac"
+needs_trust = "Déverrouillez-le et touchez Se fier"
+no_permission = "Cap ne peut pas ouvrir cet appareil USB"
+offline = "Ne répond pas"
+ready = "Prêt à enregistrer"
+select_to_connect = "Sélectionnez pour connecter"
+tile = "Téléphone"
+
 [main.plan]
 commercial = "Commercial"
 personal = "Personnel"
@@ -1285,6 +1301,7 @@ starting = "Début"
 [controls.disconnected]
 camera = "Caméra déconnectée. L'enregistrement continue sans l'incrustation de la caméra."
 microphone = "Micro déconnecté. Du silence sera enregistré jusqu'à sa reconnexion."
+phone = "Téléphone déconnecté. L'enregistrement continue sans son écran."
 
 [controls.marker]
 add = "Ajouter un repère"
@@ -1688,6 +1705,11 @@ description = "Enregistrez votre micro et le son de votre ordinateur, sans l'éc
 meter_hint = "Dites quelque chose pour vérifier le niveau"
 system_audio = "Audio système"
 system_audio_only = "Seul l'audio système sera enregistré"
+
+[overlay.phone]
+description = "Enregistre l'écran de votre téléphone avec votre caméra et votre micro"
+sound_off = "Activez l'audio système pour enregistrer son son"
+sound_on = "Son son est aussi enregistré"
 
 [overlay.camera_only]
 description = "Enregistrez uniquement avec votre caméra et votre micro"
@@ -3410,13 +3432,20 @@ browser = "Navigateur"
 browser_description = "Fenêtre de navigateur avec barre d'adresse"
 button = "Cadre"
 dark = "Sombre"
+device = "Appareil"
+device_description = "Téléphone ou tablette autour de l'enregistrement"
+device_detected = "Enregistré"
+finish = "Finition"
 global = "Cadre global · S'applique partout où le style hérite de l'arrière-plan."
 heading = "Cadre"
 light = "Clair"
 macbook_description = "Contour d'ordinateur portable autour de l'enregistrement"
 macos_description = "Fenêtre avec boutons de contrôle colorés"
+model = "Modèle"
 none = "Aucun"
 none_description = "Afficher l'enregistrement tel quel"
+other_phone = "Autre téléphone Android"
+other_tablet = "Autre tablette Android"
 style_changed = "Ce style a changé. Fermez puis rouvrez le cadre."
 style_only = "Style {index} uniquement · Les paramètres globaux restent inchangés."
 style_only_override = "Style {index} uniquement · La modification active son arrière-plan personnalisé."

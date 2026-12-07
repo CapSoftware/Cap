@@ -1245,6 +1245,22 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Global frame · Applies wherever Style inherits background.",
         ),
         (tr::editor::window::frame::heading(), "Frame"),
+        (tr::editor::window::frame::device(), "Device"),
+        (
+            tr::editor::window::frame::device_description(),
+            "Phone or tablet around the recording",
+        ),
+        (tr::editor::window::frame::device_detected(), "Recorded"),
+        (tr::editor::window::frame::finish(), "Finish"),
+        (tr::editor::window::frame::model(), "Model"),
+        (
+            tr::editor::window::frame::other_phone(),
+            "Other Android phone",
+        ),
+        (
+            tr::editor::window::frame::other_tablet(),
+            "Other Android tablet",
+        ),
         (tr::editor::window::frame::light(), "Light"),
         (
             tr::editor::window::frame::macbook_description(),

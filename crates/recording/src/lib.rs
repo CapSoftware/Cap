@@ -3,6 +3,7 @@ pub mod camera_placement;
 mod capture_pipeline;
 pub mod cursor;
 pub mod defaults;
+mod device_repair;
 pub mod diagnostics;
 pub mod feeds;
 pub mod fragmentation;
@@ -102,6 +103,7 @@ pub struct RecordingBaseInputs {
     pub capture_system_audio: bool,
     pub mic_feed: Option<Arc<MicrophoneFeedLock>>,
     pub camera_feed: Option<Arc<CameraFeedLock>>,
+    pub device_feed: Option<Arc<feeds::device::DeviceFeed>>,
     #[cfg(target_os = "macos")]
     pub shareable_content: Option<SendableShareableContent>,
     #[cfg(target_os = "macos")]

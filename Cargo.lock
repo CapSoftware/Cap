@@ -1086,6 +1086,7 @@ dependencies = [
  "cap-automation",
  "cap-camera",
  "cap-cli-install",
+ "cap-device-capture",
  "cap-editor",
  "cap-enc-ffmpeg",
  "cap-export",
@@ -1333,6 +1334,21 @@ version = "0.1.0"
 dependencies = [
  "tracing",
  "windows 0.60.0",
+ "workspace-hack",
+]
+
+[[package]]
+name = "cap-device-capture"
+version = "0.1.0"
+dependencies = [
+ "cap-camera-avfoundation",
+ "cap-timestamp",
+ "cidre",
+ "plist",
+ "serde",
+ "sha2",
+ "thiserror 1.0.69",
+ "tracing",
  "workspace-hack",
 ]
 
@@ -1614,6 +1630,7 @@ dependencies = [
  "cap-cursor-capture",
  "cap-cursor-info",
  "cap-d3d-adapter",
+ "cap-device-capture",
  "cap-enc-avfoundation",
  "cap-enc-ffmpeg",
  "cap-enc-mediafoundation",

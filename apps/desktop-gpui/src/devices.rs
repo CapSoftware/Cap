@@ -1108,3 +1108,81 @@ mod tests {
         );
     }
 }
+
+/// Phones and tablets attached over USB. Blocking (usbmuxd and adb queries):
+/// background executor only.
+pub fn list_phones() -> Vec<cap_device_capture::DeviceDescriptor> {
+    cap_device_capture::list_devices()
+}
+
+/// A phone that is attached but not capturable yet can be picked: an iPhone
+/// on a Mac connects its screen capture interface on demand.
+pub fn phone_can_connect(phone: &cap_device_capture::DeviceDescriptor) -> bool {
+    phone.status == cap_device_capture::DeviceStatus::Connecting
+}
+
+pub fn connect_phone(phone: &cap_device_capture::DeviceDescriptor) {
+    #[cfg(target_os = "macos")]
+    if phone.platform == cap_device_capture::DevicePlatform::Ios {
+        cap_device_capture::ios::enable_screen_capture_devices();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = phone;
+}
+
+fn phone_capture_interface_on() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        cap_device_capture::ios::screen_capture_devices_enabled()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+pub fn phone_status_text(
+    phone: &cap_device_capture::DeviceDescriptor,
+    pending: bool,
+) -> &'static str {
+    use cap_device_capture::DeviceStatus;
+    if pending && !phone.status.is_ready() {
+        return crate::i18n::tr::main::phone::connecting();
+    }
+    match phone.status {
+        DeviceStatus::Ready => crate::i18n::tr::main::phone::ready(),
+        DeviceStatus::Unauthorized => crate::i18n::tr::main::phone::allow_debugging(),
+        DeviceStatus::Locked => crate::i18n::tr::main::phone::locked(),
+        DeviceStatus::NeedsTrust => crate::i18n::tr::main::phone::needs_trust(),
+        DeviceStatus::Connecting if !phone_capture_interface_on() => {
+            crate::i18n::tr::main::phone::select_to_connect()
+        }
+        DeviceStatus::Connecting => crate::i18n::tr::main::phone::connecting(),
+        DeviceStatus::NoPermission => crate::i18n::tr::main::phone::no_permission(),
+        DeviceStatus::Offline => crate::i18n::tr::main::phone::offline(),
+        DeviceStatus::NeedsMac => crate::i18n::tr::main::phone::needs_mac(),
+    }
+}
+
+pub fn phone_model_name(phone: &cap_device_capture::DeviceDescriptor) -> Option<&'static str> {
+    match phone.platform {
+        cap_device_capture::DevicePlatform::Ios => phone
+            .product_type
+            .as_deref()
+            .and_then(cap_project::device_for_product_type)
+            .map(|spec| spec.name),
+        cap_device_capture::DevicePlatform::Android => {
+            let spec = cap_project::device_for_android(
+                phone.product_type.as_deref(),
+                phone.model.as_deref(),
+                false,
+            );
+            (spec.id != cap_project::GENERIC_PHONE.id).then_some(spec.name)
+        }
+    }
+}
+
+pub fn android_tools_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| cap_device_capture::android::find_adb().is_some())
+}

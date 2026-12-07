@@ -1157,6 +1157,22 @@ instant = "Instant"
 screenshot = "Bildschirmfoto"
 studio = "Studio"
 
+[main.phone]
+allow_debugging = "USB-Debugging auf dem Gerät erlauben"
+connecting = "Verbinden…"
+heading = "Telefone und Tablets"
+hint = "Schließen Sie ein Telefon oder Tablet per Kabel an, um seinen Bildschirm aufzunehmen"
+iphone_note = "Während Cap es aufnimmt, verbindet sich Ihr iPhone einmal neu, zeigt eine einfachere Statusleiste und gibt seinen Ton auf diesem Mac wieder."
+locked = "Zum Aufnehmen entsperren"
+needs_adb = "Android-Telefone brauchen die Android Platform Tools (adb)"
+needs_mac = "Für iPhone-Aufnahmen ist ein Mac nötig"
+needs_trust = "Entsperren und auf „Vertrauen“ tippen"
+no_permission = "Cap kann dieses USB-Gerät nicht öffnen"
+offline = "Reagiert nicht"
+ready = "Bereit zur Aufnahme"
+select_to_connect = "Zum Verbinden auswählen"
+tile = "Telefon"
+
 [main.plan]
 commercial = "Kommerziell"
 personal = "Privat"
@@ -1285,6 +1301,7 @@ starting = "Startet"
 [controls.disconnected]
 camera = "Kamera getrennt. Die Aufnahme läuft ohne Kamera-Overlay weiter."
 microphone = "Mikrofon getrennt. Bis zur Wiederverbindung wird Stille aufgenommen."
+phone = "Telefon getrennt. Die Aufnahme läuft ohne seinen Bildschirm weiter."
 
 [controls.marker]
 add = "Marker hinzufügen"
@@ -1688,6 +1705,11 @@ description = "Nehmen Sie Ihr Mikrofon und den Ton Ihres Computers auf, ohne Bil
 meter_hint = "Sagen Sie etwas, um den Pegel zu prüfen"
 system_audio = "Systemaudio"
 system_audio_only = "Nur Systemaudio wird aufgenommen"
+
+[overlay.phone]
+description = "Nimmt den Bildschirm Ihres Telefons mit Ihrer Kamera und Ihrem Mikrofon auf"
+sound_off = "Schalten Sie Systemaudio ein, um seinen Ton aufzunehmen"
+sound_on = "Sein Ton wird mit aufgenommen"
 
 [overlay.camera_only]
 description = "Nur mit Kamera und Mikrofon aufnehmen"
@@ -3410,13 +3432,20 @@ browser = "Browser"
 browser_description = "Browserfenster mit Adressleiste"
 button = "Rahmen"
 dark = "Dunkel"
+device = "Gerät"
+device_description = "Telefon oder Tablet um die Aufnahme"
+device_detected = "Aufgenommen"
+finish = "Farbe"
 global = "Globaler Rahmen · Gilt überall, wo der Stil den Hintergrund übernimmt."
 heading = "Rahmen"
 light = "Hell"
 macbook_description = "Laptop-Rahmen um die Aufnahme"
 macos_description = "Fensterrahmen mit Ampel-Tasten"
+model = "Modell"
 none = "Keiner"
 none_description = "Die Aufnahme unverändert zeigen"
+other_phone = "Anderes Android-Telefon"
+other_tablet = "Anderes Android-Tablet"
 style_changed = "Dieser Stil hat sich geändert. Schließen und öffnen Sie den Rahmen erneut."
 style_only = "Nur Stil {index} · Globale Einstellungen bleiben unverändert."
 style_only_override = "Nur Stil {index} · Bearbeiten aktiviert die eigene Hintergrundeinstellung."

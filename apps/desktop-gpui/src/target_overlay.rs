@@ -1216,7 +1216,9 @@ pub(crate) fn backdrop_suits(mode: Option<TargetType>) -> bool {
     match mode {
         None => false,
         Some(TargetType::Display | TargetType::Window) => !cfg!(windows),
-        Some(TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly) => true,
+        Some(
+            TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly | TargetType::Device,
+        ) => true,
     }
 }
 
@@ -2029,6 +2031,13 @@ impl OverlayWindow {
             }),
             TargetType::CameraOnly => Some(ScreenCaptureTarget::CameraOnly),
             TargetType::AudioOnly => Some(ScreenCaptureTarget::AudioOnly),
+            TargetType::Device => cx
+                .global::<app_windows::AppWindows>()
+                .main
+                .read(cx)
+                .ok()
+                .and_then(|view| view.selected_phone().cloned())
+                .map(|phone| ScreenCaptureTarget::Device { id: phone.id }),
         }
     }
 
@@ -2584,6 +2593,7 @@ impl Render for OverlayWindow {
                 Some(TargetType::Area) => root.child(self.render_area_variant(window, cx)),
                 Some(TargetType::CameraOnly) => root.child(self.render_camera_variant(cx)),
                 Some(TargetType::AudioOnly) => root.child(self.render_audio_variant(cx)),
+                Some(TargetType::Device) => root.child(self.render_device_variant(cx)),
                 None => root,
             }
         };
@@ -4048,6 +4058,144 @@ impl OverlayWindow {
                     .px(px(24.))
                     .mb(px(16.))
                     .child(preview),
+            )
+            .child(self.render_controls_cluster(self.target(cx), false, cx))
+    }
+
+    fn render_device_variant(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let main = cx.global::<app_windows::AppWindows>().main;
+        let (phone, system_audio) = main
+            .read(cx)
+            .map(|view| (view.selected_phone().cloned(), view.system_audio()))
+            .unwrap_or((None, false));
+        let name = phone
+            .as_ref()
+            .map(|phone| phone.name.clone())
+            .unwrap_or_else(|| tr::main::phone::tile().to_string());
+        let ready = phone.as_ref().is_some_and(|phone| phone.status.is_ready());
+        let ink = |alpha: f32| gpui::hsla(0., 0., 1., alpha);
+        let dark = self.theme.is_dark();
+        let card_ink = |alpha: f32| gpui::hsla(0., 0., if dark { 1. } else { 0. }, alpha);
+        let status_dot = if ready {
+            gpui::hsla(0.39, 0.62, 0.52, 1.)
+        } else {
+            card_ink(0.3)
+        };
+        let caption = if system_audio {
+            tr::overlay::phone::sound_on()
+        } else {
+            tr::overlay::phone::sound_off()
+        };
+        let iphone = phone
+            .as_ref()
+            .is_some_and(|phone| phone.platform == cap_device_capture::DevicePlatform::Ios);
+        let glyph = div()
+            .relative()
+            .w(px(58.))
+            .h(px(118.))
+            .rounded(px(14.))
+            .border(px(2.5))
+            .border_color(card_ink(0.78))
+            .bg(card_ink(0.06))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(6.))
+                    .left(px(19.))
+                    .w(px(15.))
+                    .h(px(4.5))
+                    .rounded_full()
+                    .bg(card_ink(0.78)),
+            );
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0., 0., 0., 0.62))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .mb(px(20.))
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink(0.96))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(ink(0.6))
+                            .child(tr::overlay::phone::description()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("overlay-device-card")
+                    .w(px(CLUSTER_WIDTH))
+                    .mb(px(14.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(14.))
+                    .pt(px(22.))
+                    .pb(px(18.))
+                    .rounded(px(20.))
+                    .bg(if dark {
+                        gpui::hsla(0.63, 0.08, 0.09, 0.97)
+                    } else {
+                        gpui::hsla(0.63, 0.1, 0.985, 0.97)
+                    })
+                    .border_1()
+                    .border_color(card_ink(0.08))
+                    .shadow(vec![
+                        gpui::BoxShadow {
+                            color: gpui::hsla(0., 0., 0., 0.45),
+                            offset: gpui::point(px(0.), px(18.)),
+                            blur_radius: px(48.),
+                            spread_radius: px(-8.),
+                            inset: false,
+                        },
+                        gpui::BoxShadow {
+                            color: ink(if dark { 0.06 } else { 0.7 }),
+                            offset: gpui::point(px(0.), px(1.)),
+                            blur_radius: px(0.),
+                            spread_radius: px(0.),
+                            inset: true,
+                        },
+                    ])
+                    .child(glyph)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().size(px(6.)).rounded_full().bg(status_dot))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(card_ink(0.72))
+                                    .child(caption),
+                            ),
+                    )
+                    .when(iphone, |card| {
+                        card.child(
+                            div()
+                                .px(px(20.))
+                                .text_size(px(11.))
+                                .text_center()
+                                .text_color(card_ink(0.5))
+                                .child(tr::main::phone::iphone_note()),
+                        )
+                    }),
             )
             .child(self.render_controls_cluster(self.target(cx), false, cx))
     }

@@ -1573,6 +1573,7 @@ impl RecoveryManager {
                     }
                 }
             }
+            crate::device_repair::repair_interrupted_device_tracks(&staged)?;
             let analyzing = Instant::now();
             let staged_recording = Self::analyze_incomplete(&staged, &staged_meta)
                 .ok_or(RecoveryError::NoRecoverableSegments)?;

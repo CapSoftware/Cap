@@ -51,6 +51,7 @@ gpui_tokio = { git = "https://github.com/wingleeio/zed", rev = "5d1f83d9f27a19be
 # Device enumeration reuses the crates cap-recording records with, so the
 # device identities here are byte-identical to the ones it expects.
 cap-camera = { path = "../../crates/camera" }
+cap-device-capture = { path = "../../crates/device-capture" }
 scap-targets = { path = "../../crates/scap-targets" }
 # Same fork/rev as the root workspace: MicrophoneFeed enumerates through this.
 cpal = { git = "https://github.com/CapSoftware/cpal", rev = "a8c4b41d719b" }

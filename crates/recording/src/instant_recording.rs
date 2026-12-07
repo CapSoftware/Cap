@@ -1088,6 +1088,7 @@ impl ActorBuilder {
         spawn_instant_recording_actor_inner(
             self.output_path,
             RecordingBaseInputs {
+                device_feed: None,
                 capture_target: self.capture_target,
                 window_only: self.window_only,
                 capture_system_audio: self.system_audio,

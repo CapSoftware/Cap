@@ -1,4 +1,5 @@
 pub mod camera;
+pub mod device;
 pub mod microphone;
 
 /// Outcome of a synthetic device's hand-off. Device callbacks never wait for

@@ -39,7 +39,8 @@
 			"assets/backgrounds/purple/*": "assets/backgrounds/purple/",
 			"assets/music/*.mp3": "assets/music/",
 			"licenses/nemotron-3-diarization/*": "licenses/nemotron-3-diarization/",
-			"licenses/wespeaker-campplus/*": "licenses/wespeaker-campplus/"
+			"licenses/wespeaker-campplus/*": "licenses/wespeaker-campplus/",
+			"licenses/scrcpy/*": "licenses/scrcpy/"
 		},
 		"fileAssociations": [
 			{

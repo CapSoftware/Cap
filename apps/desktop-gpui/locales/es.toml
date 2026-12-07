@@ -1157,6 +1157,22 @@ instant = "Instant"
 screenshot = "Captura de pantalla"
 studio = "Studio"
 
+[main.phone]
+allow_debugging = "Permite la depuración USB en el dispositivo"
+connecting = "Conectando…"
+heading = "Teléfonos y tabletas"
+hint = "Conecta un teléfono o una tableta con un cable para grabar su pantalla"
+iphone_note = "Mientras Cap lo graba, tu iPhone se vuelve a conectar una vez, muestra una barra de estado más simple y reproduce su sonido en este Mac."
+locked = "Desbloquéalo para grabar"
+needs_adb = "Los teléfonos Android necesitan Android platform tools (adb)"
+needs_mac = "Para grabar un iPhone necesitas un Mac"
+needs_trust = "Desbloquéalo y toca Confiar"
+no_permission = "Cap no puede abrir este dispositivo USB"
+offline = "No responde"
+ready = "Listo para grabar"
+select_to_connect = "Selecciónalo para conectar"
+tile = "Teléfono"
+
 [main.plan]
 commercial = "Comercial"
 personal = "Personal"
@@ -1285,6 +1301,7 @@ starting = "Iniciando"
 [controls.disconnected]
 camera = "Cámara desconectada. La grabación continúa sin la cámara superpuesta."
 microphone = "Micrófono desconectado. Se grabará silencio hasta que se vuelva a conectar."
+phone = "Teléfono desconectado. La grabación continúa sin su pantalla."
 
 [controls.marker]
 add = "Añadir marcador"
@@ -1688,6 +1705,11 @@ description = "Graba tu micrófono y el sonido de tu ordenador, sin pantalla ni 
 meter_hint = "Di algo para comprobar el nivel"
 system_audio = "Audio del sistema"
 system_audio_only = "Solo se grabará el audio del sistema"
+
+[overlay.phone]
+description = "Graba la pantalla de tu teléfono con tu cámara y tu micrófono"
+sound_off = "Activa el audio del sistema para grabar su sonido"
+sound_on = "También se graba su sonido"
 
 [overlay.camera_only]
 description = "Graba solo con tu cámara y tu micrófono"
@@ -3410,13 +3432,20 @@ browser = "Navegador"
 browser_description = "Ventana de navegador con barra de direcciones"
 button = "Marco"
 dark = "Oscuro"
+device = "Dispositivo"
+device_description = "Teléfono o tableta alrededor de la grabación"
+device_detected = "Grabado"
+finish = "Acabado"
 global = "Marco global · Se aplica donde el estilo hereda el fondo."
 heading = "Marco"
 light = "Claro"
 macbook_description = "Bisel de portátil alrededor de la grabación"
 macos_description = "Ventana con botones de semáforo"
+model = "Modelo"
 none = "Ninguno"
 none_description = "Mostrar la grabación tal cual"
+other_phone = "Otro teléfono Android"
+other_tablet = "Otra tableta Android"
 style_changed = "Este estilo cambió. Cierra y vuelve a abrir el marco."
 style_only = "Solo el estilo {index} · Los ajustes globales no cambian."
 style_only_override = "Solo el estilo {index} · Al editar se activa su fondo propio."

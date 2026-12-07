@@ -1,5 +1,6 @@
 mod async_camera;
 mod core;
+mod device_passthrough;
 pub mod ffmpeg;
 #[cfg(any(windows, test))]
 mod frame_pacing;
@@ -16,6 +17,7 @@ mod start_gate;
 
 pub use async_camera::*;
 pub use core::*;
+pub use device_passthrough::*;
 pub use ffmpeg::*;
 pub use start_gate::*;
 
@@ -41,6 +43,11 @@ pub use oop_fragmented_m4s::*;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+
+#[cfg(target_os = "macos")]
+mod device_native;
+#[cfg(target_os = "macos")]
+pub use device_native::*;
 
 #[cfg(windows)]
 mod win;

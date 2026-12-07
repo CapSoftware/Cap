@@ -1580,6 +1580,7 @@ dependencies = [
  "cap-camera-effects",
  "cap-cli-install",
  "cap-cursor-info",
+ "cap-device-capture",
  "cap-diarize",
  "cap-editor",
  "cap-enc-ffmpeg",
@@ -1670,6 +1671,20 @@ dependencies = [
  "windows 0.60.0",
  "windows-sys 0.59.0",
  "x11rb",
+]
+
+[[package]]
+name = "cap-device-capture"
+version = "0.1.0"
+dependencies = [
+ "cap-camera-avfoundation",
+ "cap-timestamp",
+ "cidre",
+ "plist",
+ "serde",
+ "thiserror 1.0.69",
+ "tracing",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -2005,6 +2020,7 @@ dependencies = [
  "cap-cursor-capture",
  "cap-cursor-info",
  "cap-d3d-adapter",
+ "cap-device-capture",
  "cap-enc-avfoundation",
  "cap-enc-ffmpeg",
  "cap-enc-mediafoundation",

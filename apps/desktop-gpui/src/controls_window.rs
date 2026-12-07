@@ -1486,6 +1486,7 @@ fn disconnected_issue(disconnected: crate::session::DisconnectedInputs) -> Optio
             .microphone
             .then(tr::controls::disconnected::microphone),
         disconnected.camera.then(tr::controls::disconnected::camera),
+        disconnected.phone.then(tr::controls::disconnected::phone),
     ]
     .into_iter()
     .flatten()

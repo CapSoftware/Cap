@@ -12,7 +12,7 @@ use crate::{i18n::tr, ui};
 
 type Text = fn() -> &'static str;
 
-const FRAME_STYLES: [(FrameStyle, Text, Text, &str); 5] = [
+const FRAME_STYLES: [(FrameStyle, Text, Text, &str); 6] = [
     (
         FrameStyle::None,
         tr::editor::window::frame::none,
@@ -43,7 +43,42 @@ const FRAME_STYLES: [(FrameStyle, Text, Text, &str); 5] = [
         tr::editor::window::frame::macbook_description,
         "icons/laptop.svg",
     ),
+    (
+        FrameStyle::Device,
+        tr::editor::window::frame::device,
+        tr::editor::window::frame::device_description,
+        "icons/phone.svg",
+    ),
 ];
+
+const DEFAULT_DEVICE_MODEL: &str = "iphone-17-pro";
+
+const DEVICE_GROUPS: [cap_project::DeviceFamily; 4] = [
+    cap_project::DeviceFamily::Iphone,
+    cap_project::DeviceFamily::Ipad,
+    cap_project::DeviceFamily::AndroidPhone,
+    cap_project::DeviceFamily::AndroidTablet,
+];
+
+fn device_group_label(family: cap_project::DeviceFamily) -> &'static str {
+    match family {
+        cap_project::DeviceFamily::Iphone => "iPhone",
+        cap_project::DeviceFamily::Ipad => "iPad",
+        cap_project::DeviceFamily::AndroidPhone | cap_project::DeviceFamily::AndroidTablet => {
+            "Android"
+        }
+    }
+}
+
+fn device_model_label(spec: &cap_project::DeviceSpec) -> &'static str {
+    if spec.id == cap_project::GENERIC_PHONE.id {
+        tr::editor::window::frame::other_phone()
+    } else if spec.id == cap_project::GENERIC_TABLET.id {
+        tr::editor::window::frame::other_tablet()
+    } else {
+        spec.name
+    }
+}
 
 #[derive(Default)]
 pub(super) struct FrameControls {
@@ -128,6 +163,8 @@ enum FrameChange {
     Style(FrameStyle),
     Theme(FrameTheme),
     Text(FrameField, String),
+    DeviceModel(String),
+    DeviceFinish(String),
 }
 
 fn apply_frame_change(project: &mut ProjectConfiguration, change: FrameChange) -> bool {
@@ -145,6 +182,19 @@ fn apply_background_frame_change(
         FrameChange::Theme(theme) => frame.theme = theme,
         FrameChange::Text(FrameField::Url, text) => frame.url = text,
         FrameChange::Text(FrameField::Title, text) => frame.title = text,
+        FrameChange::DeviceModel(model) => {
+            let keeps_finish = cap_project::device_spec(&model)
+                .is_some_and(|spec| spec.finishes.iter().any(|f| f.id == frame.device.finish));
+            frame.device.model = model;
+            if !keeps_finish {
+                frame.device.finish = frame.device.spec().finishes[0].id.to_string();
+            }
+        }
+        FrameChange::DeviceFinish(finish) => frame.device.finish = finish,
+    }
+    if frame.style == FrameStyle::Device && frame.device.model.is_empty() {
+        frame.device.model = DEFAULT_DEVICE_MODEL.to_string();
+        frame.device.finish = frame.device.spec().finishes[0].id.to_string();
     }
     background.frame != previous
 }
@@ -377,7 +427,170 @@ impl EditorWindow {
     fn change_frame(&mut self, change: FrameChange, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_frame_text_edit(cx);
         self.focus_root(window, cx);
+        let picks_device = matches!(change, FrameChange::Style(FrameStyle::Device))
+            && self
+                .frame_background()
+                .frame
+                .as_ref()
+                .is_none_or(|frame| frame.device.model.is_empty());
         self.edit_frame(change, window, cx);
+        if picks_device && let Some(model) = self.recorded_device_model() {
+            self.edit_frame(FrameChange::DeviceModel(model.to_string()), window, cx);
+        }
+    }
+
+    fn recorded_device_model(&self) -> Option<&'static str> {
+        cap_project::RecordedDevice::load(&self.project_path)
+            .map(|device| device.frame_spec(None).id)
+    }
+
+    fn render_device_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let config = self
+            .frame_background()
+            .frame
+            .as_ref()
+            .map(|frame| frame.device.clone())
+            .unwrap_or_default();
+        let current = config.spec();
+        let finish = config.resolved_finish();
+        let recorded = self.recorded_device_model();
+        let label = |text: &'static str| {
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.gray(11))
+                .child(text)
+        };
+
+        let mut list = div()
+            .id("frame-device-models")
+            .flex()
+            .flex_col()
+            .max_h(px(196.))
+            .overflow_y_scroll()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.gray(3))
+            .p(px(4.));
+        let mut last_group = "";
+        for family in DEVICE_GROUPS {
+            for (index, spec) in cap_project::DEVICE_SPECS
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| spec.family == family)
+            {
+                let group = device_group_label(family);
+                if group != last_group {
+                    last_group = group;
+                    list = list.child(
+                        div()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .text_size(px(11.))
+                            .text_color(theme.editor.text_3)
+                            .child(group),
+                    );
+                }
+                let selected = spec.id == current.id;
+                let id = spec.id;
+                list = list.child(
+                    div()
+                        .id(("frame-device-model", index))
+                        .tab_index(0)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(selected, |row| row.bg(theme.gray(3)))
+                        .hover(|row| row.bg(theme.gray(3)))
+                        .focus_visible(|row| row.bg(theme.gray(4)))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.gray(12))
+                                .child(device_model_label(spec)),
+                        )
+                        .when(recorded == Some(spec.id), |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.blue_10)
+                                    .child(tr::editor::window::frame::device_detected()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_frame(FrameChange::DeviceModel(id.to_string()), window, cx)
+                        })),
+                );
+            }
+        }
+
+        let swatches =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(current.finishes.iter().enumerate().map(|(index, option)| {
+                    let selected = option.id == finish.id;
+                    let [r, g, b] = option.color;
+                    let color =
+                        gpui::rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
+                    let id = option.id;
+                    let name = option.name;
+                    div()
+                        .id(("frame-device-finish", index))
+                        .tab_index(0)
+                        .size(px(22.))
+                        .rounded_full()
+                        .p(px(2.))
+                        .border_2()
+                        .border_color(if selected {
+                            theme.blue_9.into()
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .bg(color)
+                                .border_1()
+                                .border_color(theme.gray(5)),
+                        )
+                        .tooltip(move |_, cx| ui::Tooltip::new(&theme, name).view(cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_frame(FrameChange::DeviceFinish(id.to_string()), window, cx)
+                        }))
+                }));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(label(tr::editor::window::frame::model()))
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(label(tr::editor::window::frame::finish()))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.editor.text_3)
+                            .child(finish.name),
+                    ),
+            )
+            .child(swatches)
     }
 
     pub(super) fn render_frame_controls(
@@ -531,51 +744,61 @@ impl EditorWindow {
                     },
                 ),
             ))
-            .when(style != FrameStyle::None, |panel| {
+            .when(style == FrameStyle::Device, |panel| {
                 panel.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
                         .p(px(12.))
                         .border_t_1()
                         .border_color(theme.gray(3))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.gray(11))
-                                        .child(tr::editor::window::frame::theme()),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .w(px(160.))
-                                        .h(px(32.))
-                                        .border_1()
-                                        .border_color(theme.gray(3))
-                                        .rounded(px(8.))
-                                        .p(px(1.))
-                                        .children(
-                                            [
-                                                (
-                                                    FrameTheme::Light,
-                                                    tr::editor::window::frame::light(),
-                                                ),
-                                                (
-                                                    FrameTheme::Dark,
-                                                    tr::editor::window::frame::dark(),
-                                                ),
-                                            ]
-                                            .into_iter()
-                                            .map(
-                                                |(value, label)| {
+                        .child(self.render_device_controls(cx)),
+                )
+            })
+            .when(
+                style != FrameStyle::None && style != FrameStyle::Device,
+                |panel| {
+                    panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .p(px(12.))
+                            .border_t_1()
+                            .border_color(theme.gray(3))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.gray(11))
+                                            .child(tr::editor::window::frame::theme()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .w(px(160.))
+                                            .h(px(32.))
+                                            .border_1()
+                                            .border_color(theme.gray(3))
+                                            .rounded(px(8.))
+                                            .p(px(1.))
+                                            .children(
+                                                [
+                                                    (
+                                                        FrameTheme::Light,
+                                                        tr::editor::window::frame::light(),
+                                                    ),
+                                                    (
+                                                        FrameTheme::Dark,
+                                                        tr::editor::window::frame::dark(),
+                                                    ),
+                                                ]
+                                                .into_iter()
+                                                .map(|(value, label)| {
                                                     div()
                                                         .id((
                                                             "frame-theme",
@@ -686,7 +909,7 @@ mod tests {
     fn frame_styles_and_button_labels_match_tauri() {
         assert_eq!(
             FRAME_STYLES.map(|option| (option.1)()),
-            ["None", "macOS", "Windows", "Browser", "MacBook"]
+            ["None", "macOS", "Windows", "Browser", "MacBook", "Device"]
         );
         assert_eq!(
             button_content(FrameStyle::None),
@@ -737,9 +960,45 @@ mod tests {
     fn frame_text_fields_match_tauri_visibility() {
         assert!(FrameField::for_style(FrameStyle::Browser) == Some(FrameField::Url));
         assert!(FrameField::for_style(FrameStyle::MacOS) == Some(FrameField::Title));
-        for style in [FrameStyle::None, FrameStyle::Windows, FrameStyle::Macbook] {
+        for style in [
+            FrameStyle::None,
+            FrameStyle::Windows,
+            FrameStyle::Macbook,
+            FrameStyle::Device,
+        ] {
             assert!(FrameField::for_style(style).is_none());
         }
+    }
+
+    #[test]
+    fn device_frame_defaults_and_keeps_a_valid_finish() {
+        let mut project = ProjectConfiguration::default();
+        assert!(apply_frame_change(
+            &mut project,
+            FrameChange::Style(FrameStyle::Device)
+        ));
+        let device = &project.background.frame.as_ref().unwrap().device;
+        assert_eq!(device.model, DEFAULT_DEVICE_MODEL);
+        assert_eq!(device.finish, device.spec().finishes[0].id);
+
+        apply_frame_change(
+            &mut project,
+            FrameChange::DeviceModel("iphone-16-pro".into()),
+        );
+        apply_frame_change(
+            &mut project,
+            FrameChange::DeviceFinish("desert-titanium".into()),
+        );
+        apply_frame_change(
+            &mut project,
+            FrameChange::DeviceModel("iphone-16-pro-max".into()),
+        );
+        let device = &project.background.frame.as_ref().unwrap().device;
+        assert_eq!(device.finish, "desert-titanium");
+
+        apply_frame_change(&mut project, FrameChange::DeviceModel("pixel-9-pro".into()));
+        let device = &project.background.frame.as_ref().unwrap().device;
+        assert_eq!(device.finish, "obsidian");
     }
 
     /// The pre-PR clone/fallback flow, kept test-only so the benchmark below
@@ -1056,7 +1315,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .style,
-            FrameStyle::Browser
+            FrameStyle::Macbook
         );
         assert_eq!(
             history
@@ -1067,7 +1326,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .style,
-            FrameStyle::Macbook
+            FrameStyle::Device
         );
     }
 }

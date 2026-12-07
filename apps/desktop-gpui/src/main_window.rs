@@ -644,6 +644,7 @@ pub enum TargetType {
     Area,
     CameraOnly,
     AudioOnly,
+    Device,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -842,6 +843,7 @@ impl TargetType {
             Self::Area => "Area",
             Self::CameraOnly => "Camera Only",
             Self::AudioOnly => "Audio Only",
+            Self::Device => "Device",
         }
     }
 
@@ -854,6 +856,7 @@ impl TargetType {
             Self::Area => tr::main::target::area(),
             Self::CameraOnly => tr::main::target::camera(),
             Self::AudioOnly => tr::main::target::audio(),
+            Self::Device => tr::main::phone::tile(),
         }
     }
 
@@ -864,6 +867,7 @@ impl TargetType {
             Self::Area => "icons/area.svg",
             Self::CameraOnly => "icons/camera.svg",
             Self::AudioOnly => "icons/tile-audio.svg",
+            Self::Device => "icons/phone.svg",
         }
     }
 }
@@ -1506,6 +1510,9 @@ pub struct MainWindow {
     /// Which display/window is selected for each split target.
     selected_display: Option<DisplayOption>,
     selected_window: Option<WindowOption>,
+    phones: Vec<cap_device_capture::DeviceDescriptor>,
+    selected_phone: Option<cap_device_capture::DeviceDescriptor>,
+    pending_phone: Option<(String, std::time::Instant)>,
     pub(crate) panel: Option<Panel>,
     mode_info_opened_at: std::time::Instant,
     pub(crate) mode_info_preview: Option<Mode>,
@@ -1909,6 +1916,9 @@ impl MainWindow {
             system_audio: crate::store::recording_system_audio(),
             selected_display: None,
             selected_window: None,
+            phones: Vec::new(),
+            selected_phone: None,
+            pending_phone: None,
             panel: None,
             mode_info_opened_at: std::time::Instant::now(),
             mode_info_preview: None,
@@ -2122,6 +2132,67 @@ impl MainWindow {
         self.install_windows(targets.windows, window, cx);
     }
 
+    fn install_phones(
+        &mut self,
+        phones: Vec<cap_device_capture::DeviceDescriptor>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((id, since)) = self.pending_phone.clone() {
+            if let Some(ready) = phones
+                .iter()
+                .find(|phone| phone.id == id && phone.status.is_ready())
+            {
+                self.pending_phone = None;
+                self.choose_phone(ready.clone(), cx);
+            } else if since.elapsed() > std::time::Duration::from_secs(20) {
+                self.pending_phone = None;
+            }
+        }
+        if let Some(selected) = self.selected_phone.as_mut()
+            && let Some(fresh) = phones.iter().find(|phone| phone.id == selected.id)
+        {
+            *selected = fresh.clone();
+        }
+        if phones != self.phones {
+            self.phones = phones;
+            cx.notify();
+        }
+    }
+
+    fn choose_phone(
+        &mut self,
+        phone: cap_device_capture::DeviceDescriptor,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_phone = Some(phone);
+        self.screenshot_hidden_target = None;
+        self.target = Some(TargetType::Device);
+        self.end_capture_mode(cx);
+        self.close_panel(cx);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    fn pick_phone(&mut self, phone: cap_device_capture::DeviceDescriptor, cx: &mut Context<Self>) {
+        if phone.status.is_ready() {
+            self.pending_phone = None;
+            self.choose_phone(phone, cx);
+            return;
+        }
+        if devices::phone_can_connect(&phone) {
+            devices::connect_phone(&phone);
+            self.pending_phone = Some((phone.id.clone(), std::time::Instant::now()));
+            cx.notify();
+        }
+    }
+
+    fn phone_tile_label(&self) -> &'static str {
+        self.selected_phone
+            .as_ref()
+            .and_then(devices::phone_model_name)
+            .unwrap_or_else(tr::main::phone::tile)
+    }
+
     fn install_displays(
         &mut self,
         displays: Vec<DisplayOption>,
@@ -2283,7 +2354,10 @@ impl MainWindow {
                 }))
             }
             // Area, Camera Only and Audio Only have no cards to fill.
-            TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly => None,
+            TargetType::Area
+            | TargetType::CameraOnly
+            | TargetType::AudioOnly
+            | TargetType::Device => None,
         }
     }
 
@@ -2303,7 +2377,7 @@ impl MainWindow {
     fn start_target_poll(&mut self, kind: TargetType, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             kind,
-            TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly
+            TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly | TargetType::Device
         ) {
             self.target_poll_task = None;
             return;
@@ -2312,13 +2386,22 @@ impl MainWindow {
         self.target_poll_task = Some(cx.spawn_in(window, async move |this, cx| {
             let mut last_display_capture: Option<std::time::Instant> = None;
             loop {
-                let list = cx
+                let with_phones = kind == TargetType::Display;
+                let (list, phones) = cx
                     .background_executor()
-                    .spawn(async { devices::TargetSnapshot::enumerate() })
+                    .spawn(async move {
+                        (
+                            devices::TargetSnapshot::enumerate(),
+                            with_phones.then(devices::list_phones),
+                        )
+                    })
                     .await;
 
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     this.install_target_lists(list, window, cx);
+                    if let Some(phones) = phones {
+                        this.install_phones(phones, cx);
+                    }
 
                     let stale = match kind {
                         TargetType::Display => {
@@ -2815,6 +2898,13 @@ impl MainWindow {
             TargetType::Area => None,
             TargetType::CameraOnly => Some(ScreenCaptureTarget::CameraOnly),
             TargetType::AudioOnly => Some(ScreenCaptureTarget::AudioOnly),
+            TargetType::Device => {
+                self.selected_phone
+                    .as_ref()
+                    .map(|phone| ScreenCaptureTarget::Device {
+                        id: phone.id.clone(),
+                    })
+            }
         }
     }
 
@@ -3232,7 +3322,7 @@ impl MainWindow {
         let editor_flow = self.session.read(cx).editor_recording_target().is_some();
         // An audio-only recording is always a Studio project: Instant uploads
         // a video and Screenshot captures one.
-        let mode = if editor_flow || target.is_audio_only() {
+        let mode = if editor_flow || target.is_audio_only() || target.device_id().is_some() {
             recording::RecordingMode::Studio
         } else {
             match requested.map_or_else(|| self.recording_mode(cx), recording_mode_for) {
@@ -3247,6 +3337,7 @@ impl MainWindow {
                 ScreenCaptureTarget::Area { .. } => TargetType::Area,
                 ScreenCaptureTarget::CameraOnly => TargetType::CameraOnly,
                 ScreenCaptureTarget::AudioOnly => TargetType::AudioOnly,
+                ScreenCaptureTarget::Device { .. } => TargetType::Device,
             };
             self.show_sign_in_prompt_for(kind, requested, cx);
             cx.defer(app_windows::show_main_window);
@@ -3707,6 +3798,10 @@ impl MainWindow {
     }
 
     /// The microphone the next recording will use.
+    pub(crate) fn selected_phone(&self) -> Option<&cap_device_capture::DeviceDescriptor> {
+        self.selected_phone.as_ref()
+    }
+
     pub fn system_audio(&self) -> bool {
         self.system_audio
     }
@@ -7642,9 +7737,17 @@ impl MainWindow {
                 }
             }
             // Area, Camera Only and Audio Only have nothing to pick between.
-            TargetType::Area | TargetType::CameraOnly | TargetType::AudioOnly => {}
+            TargetType::Area
+            | TargetType::CameraOnly
+            | TargetType::AudioOnly
+            | TargetType::Device => {}
         }
 
+        let phones = (target == TargetType::Display).then(|| self.render_phone_section(cx));
+
+        if cards.is_empty() && phones.is_some() {
+            return grid.children(phones);
+        }
         if cards.is_empty() {
             return grid.child(
                 self.render_empty_state(match (target, self.search.is_empty()) {
@@ -7673,6 +7776,125 @@ impl MainWindow {
                 })
                 .collect::<Vec<_>>(),
         )
+        .children(phones)
+    }
+
+    fn render_phone_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let phones: Vec<_> = self
+            .phones
+            .iter()
+            .filter(|phone| self.matches_search(&phone.name))
+            .cloned()
+            .collect();
+        let heading = div()
+            .pt(px(6.))
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(theme.gray_11)
+            .child(tr::main::phone::heading());
+        if phones.is_empty() {
+            if !self.search.is_empty() {
+                return div().into_any_element();
+            }
+            let mut hint = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .w_full()
+                .child(heading)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme.gray_10)
+                        .child(tr::main::phone::hint()),
+                );
+            if !devices::android_tools_available() {
+                hint = hint.child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(theme.gray_9)
+                        .child(tr::main::phone::needs_adb()),
+                );
+            }
+            return hint.into_any_element();
+        }
+
+        let mut cards: Vec<gpui::AnyElement> = Vec::new();
+        for phone in phones {
+            let selected = self.target == Some(TargetType::Device)
+                && self
+                    .selected_phone
+                    .as_ref()
+                    .is_some_and(|current| current.id == phone.id);
+            let pending = self
+                .pending_phone
+                .as_ref()
+                .is_some_and(|(id, _)| id == &phone.id);
+            let status = devices::phone_status_text(&phone, pending);
+            let usable = phone.status.is_ready() || devices::phone_can_connect(&phone);
+            let model = devices::phone_model_name(&phone).map(str::to_string);
+            let chosen = phone.clone();
+            let card = self
+                .render_target_card(
+                    SharedString::from(format!("phone-{}", phone.id)),
+                    target_thumbnails::TargetThumb {
+                        image: None,
+                        app_icon: None,
+                    },
+                    "icons/phone.svg",
+                    phone.name.clone(),
+                    model.filter(|model| model != &phone.name),
+                    Some(status.to_string()),
+                    selected,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.pick_phone(chosen.clone(), cx);
+                    }),
+                )
+                .when(!usable, |this| this.opacity(0.55));
+            cards.push(card.into_any_element());
+        }
+
+
+        let note = |text: &'static str| {
+            div()
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(theme.gray_10)
+                .child(text)
+        };
+        let has_iphone = self
+            .phones
+            .iter()
+            .any(|phone| phone.platform == cap_device_capture::DevicePlatform::Ios)
+            && cfg!(target_os = "macos");
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w_full()
+            .child(heading)
+            .children(
+                cards
+                    .chunks_mut(2)
+                    .map(|pair| {
+                        let mut row = div().flex().flex_row().gap(px(8.)).w_full().items_stretch();
+                        for card in pair.iter_mut() {
+                            row = row.child(std::mem::replace(card, div().into_any_element()));
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .when(has_iphone, |section| {
+                section.child(note(tr::main::phone::iphone_note()))
+            })
+            .when(!devices::android_tools_available(), |section| {
+                section.child(note(tr::main::phone::needs_adb()))
+            })
+            .into_any_element()
     }
 
     /// `TargetCard`: a 76px (`h-19`) thumbnail area over three 11px lines.
@@ -8910,7 +9132,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let selected = self.target == Some(target);
+        let selected = self.tile_selected(target);
         let dropdown_id = SharedString::from(format!("{}-dropdown", target.label()));
 
         div()
@@ -9036,10 +9258,11 @@ impl MainWindow {
         &self,
         id: impl Into<gpui::ElementId>,
         icon: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         selected: bool,
         split: bool,
     ) -> gpui::Stateful<gpui::Div> {
+        let label: SharedString = label.into();
         let theme = self.theme;
         let icon_color = if selected {
             theme.blue_10
@@ -9093,7 +9316,7 @@ impl MainWindow {
         split: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.target == Some(target);
+        let selected = self.tile_selected(target);
         let theme = self.theme;
         let index = match target {
             TargetType::Display => Some(0),
@@ -9101,10 +9324,19 @@ impl MainWindow {
             TargetType::Area => Some(2),
             _ => None,
         };
+        let phone = target == TargetType::Display && self.target == Some(TargetType::Device);
         self.tile_body(
             SharedString::from(target.label()),
-            target.icon(),
-            target.display_label(),
+            if phone {
+                TargetType::Device.icon()
+            } else {
+                target.icon()
+            },
+            if phone {
+                self.phone_tile_label()
+            } else {
+                target.display_label()
+            },
             selected,
             split,
         )
@@ -9119,6 +9351,11 @@ impl MainWindow {
         .on_click(cx.listener(move |this, _, _window, cx| {
             this.toggle_target(target, cx);
         }))
+    }
+
+    fn tile_selected(&self, target: TargetType) -> bool {
+        self.target == Some(target)
+            || (target == TargetType::Display && self.target == Some(TargetType::Device))
     }
 
     /// A tile click. `toggleTargetMode`: clicking the armed tile again is a

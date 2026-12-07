@@ -1,0 +1,22 @@
+[package]
+name = "cap-device-capture"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+cap-timestamp = { path = "../timestamp" }
+thiserror.workspace = true
+tracing.workspace = true
+serde = { workspace = true }
+plist = "1.7"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+sha2 = "0.10"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cidre = { workspace = true, features = ["cmio"] }
+cap-camera-avfoundation = { path = "../camera-avfoundation" }

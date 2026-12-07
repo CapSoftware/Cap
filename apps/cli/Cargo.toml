@@ -18,6 +18,7 @@ cap-utils = { path = "../../crates/utils" }
 relative-path = "1.9.3"
 cap-automation = { path = "../../crates/automation" }
 cap-camera = { path = "../../crates/camera" }
+cap-device-capture = { path = "../../crates/device-capture" }
 cap-cli-install = { path = "../../crates/cli-install" }
 scap-targets = { path = "../../crates/scap-targets" }
 serde = { workspace = true }
