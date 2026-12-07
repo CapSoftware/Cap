@@ -2,6 +2,7 @@
 //! source-list sidebar, a home made of the latest things, and folders that
 //! are either filled by hand or by rules.
 
+mod actions;
 #[doc(hidden)]
 pub mod app_icons;
 pub mod bench;
@@ -41,7 +42,10 @@ use self::rules::{
 use self::style::Palette;
 use crate::{
     i18n::tr,
-    meetings_ui::documents::format,
+    meetings_ui::documents::{
+        format,
+        menu::{self, Entry},
+    },
     platform,
     theme::{LocaleFont as _, Theme},
     ui::{
@@ -51,6 +55,9 @@ use crate::{
 use cap_meetings::apps::AppInfo;
 
 pub const TITLE: &str = "Cap Library";
+
+/// The hover group of one recording, screenshot or note on the page.
+const ITEM_GROUP: &str = "library-item";
 
 #[derive(Default)]
 struct LibraryWindowSlot(Option<AnyWindowHandle>);
@@ -151,6 +158,16 @@ impl Layout {
     }
 }
 
+/// What a pick in the window's menu does: an item's action, or one of the
+/// New button's.
+#[derive(Clone, Debug, PartialEq)]
+enum Pick {
+    Item(actions::Action),
+    NewNote,
+    ImportVideo,
+    ImportImage,
+}
+
 struct UpNext {
     title: String,
     start: chrono::DateTime<Utc>,
@@ -227,6 +244,11 @@ pub struct LibraryWindow {
     search: Entity<TextInputState>,
     query: String,
     editor: Option<RuleEditor>,
+    /// The open menu (an item's or the New button's) and what it acts on.
+    menu: Option<menu::OpenMenu<Pick>>,
+    menu_target: Option<actions::Target>,
+    /// The item whose menu is open: it keeps its hover look meanwhile.
+    menu_item: Option<u32>,
     up_next: Option<UpNext>,
     opened_at: Instant,
     first_paint: bool,
@@ -462,8 +484,11 @@ impl LibraryWindow {
                 },
             ));
         }
+        let focus = cx.focus_handle();
+        // Escape closes menus and the smart folder sheet from the start.
+        window.focus(&focus, cx);
         let mut this = Self {
-            focus: cx.focus_handle(),
+            focus,
             theme,
             palette,
             direction: Direction::from_env(),
@@ -480,6 +505,9 @@ impl LibraryWindow {
             search,
             query: String::new(),
             editor: None,
+            menu: None,
+            menu_target: None,
+            menu_item: None,
             up_next: None,
             opened_at,
             first_paint: false,
@@ -1005,29 +1033,199 @@ impl LibraryWindow {
         }
     }
 
-    fn open_item(&self, index: u32, cx: &mut Context<Self>) {
-        let Some(item) = self.scan.items.get(index as usize).cloned() else {
+    fn open_item(&self, index: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.scan.items.get(index as usize) else {
             return;
         };
-        // Made-up demo items have nothing behind them to open.
-        if matches!(&item.key, items::ItemKey::Doc(id) if id.starts_with("seed-")) {
-            return;
+        match &item.key {
+            items::ItemKey::Doc(id) => {
+                // Made-up demo items have nothing behind them to open.
+                if id.starts_with("seed-") {
+                    return;
+                }
+                let id = id.clone();
+                cx.defer(move |cx| crate::meetings_ui::documents::open(Some(id), cx));
+            }
+            items::ItemKey::Path(path) => {
+                let path = path.clone();
+                let screenshot = item.kind == ItemKind::Screenshot;
+                cx.spawn_in(window, async move |this, cx| {
+                    let target = cx
+                        .background_executor()
+                        .spawn(async move { actions::Target::read(&path, screenshot) })
+                        .await;
+                    let Some(target) = target else {
+                        return;
+                    };
+                    this.update_in(cx, |this, window, cx| {
+                        let active = crate::session::RecordingSession::active_project_dir_in(cx);
+                        if let Some(action) = actions::primary(&target, active.as_deref()) {
+                            this.run_action(action, target, window, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
         }
-        cx.defer(move |cx| match (&item.key, item.kind) {
-            (items::ItemKey::Doc(id), _) => {
-                crate::meetings_ui::documents::open(Some(id.clone()), cx)
-            }
-            (items::ItemKey::Path(path), ItemKind::Recording) => {
-                if path.exists() {
-                    crate::app_windows::open_editor(path.clone(), cx)
-                }
-            }
-            (items::ItemKey::Path(path), _) => {
-                if path.exists() {
-                    crate::app_windows::open_screenshot_editor(path.clone(), cx)
-                }
-            }
+    }
+
+    /// A recording's or screenshot's menu at `position`, read from disk
+    /// first so it offers what the item can do now. Notes have their own
+    /// window for that.
+    fn open_item_menu(
+        &mut self,
+        index: u32,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.scan.items.get(index as usize) else {
+            return;
+        };
+        let items::ItemKey::Path(path) = &item.key else {
+            return;
+        };
+        let path = path.clone();
+        let screenshot = item.kind == ItemKind::Screenshot;
+        cx.spawn_in(window, async move |this, cx| {
+            let target = cx
+                .background_executor()
+                .spawn(async move { actions::Target::read(&path, screenshot) })
+                .await;
+            let Some(target) = target else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                let active = crate::session::RecordingSession::active_project_dir_in(cx);
+                let entries = actions::entries(&target, active.as_deref())
+                    .into_iter()
+                    .map(|entry| Entry {
+                        label: entry.label,
+                        action: entry.action.map(Pick::Item),
+                        danger: entry.danger,
+                        checked: entry.checked,
+                        separator: entry.separator,
+                    })
+                    .collect();
+                this.menu = Some(menu::OpenMenu {
+                    id: "library-item-menu",
+                    position,
+                    entries,
+                });
+                this.menu_target = Some(target);
+                this.menu_item = Some(index);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_new_menu(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(menu::OpenMenu {
+            id: "library-new-menu",
+            position,
+            entries: vec![
+                Entry::new(tr::library::new_note(), Pick::NewNote),
+                Entry::separator(),
+                Entry::new(tr::library::import_video(), Pick::ImportVideo),
+                Entry::new(tr::library::import_image(), Pick::ImportImage),
+            ],
         });
+        self.menu_target = None;
+        self.menu_item = None;
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.menu_target = None;
+        self.menu_item = None;
+        cx.notify();
+    }
+
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.menu_target.take();
+        self.close_menu(cx);
+        match pick {
+            Pick::Item(action) => {
+                if let Some(target) = target {
+                    self.run_action(action, target, window, cx);
+                }
+            }
+            Pick::NewNote => cx.defer(crate::meetings_ui::documents::new_note),
+            Pick::ImportVideo => cx.defer(crate::import::pick_and_import_video),
+            Pick::ImportImage => cx.defer(crate::import::pick_and_import_image),
+        }
+    }
+
+    /// The "more" button of a recording or screenshot: shown while the
+    /// pointer is over the item or its menu is open, and always there for
+    /// screen readers.
+    fn more_button(&self, index: u32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let p = self.palette;
+        let open = self.menu_item == Some(index);
+        div()
+            .id(SharedString::from(format!("more-{index}")))
+            .role(gpui::Role::Button)
+            .aria_label(tr::meeting::prompt::more())
+            .aria_expanded(open)
+            .size(px(28.))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .when(open, |el| el.bg(p.hover))
+            .when(!open, |el| {
+                el.opacity(0.)
+                    .group_hover(ITEM_GROUP, |s| s.opacity(1.))
+                    .hover(move |s| s.bg(p.hover))
+            })
+            .child(
+                svg()
+                    .path("icons/more-horizontal.svg")
+                    .size(px(15.))
+                    .text_color(p.muted),
+            )
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    // A second click closes it: the press outside already did.
+                    if open {
+                        return;
+                    }
+                    let at = event.position();
+                    this.open_item_menu(
+                        index,
+                        gpui::point(at.x - px(14.), at.y + px(16.)),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.menu.as_ref()?;
+        let entity = cx.entity();
+        let dismiss = entity.clone();
+        Some(menu::float(
+            open.position,
+            menu::panel(
+                &self.palette,
+                open.id,
+                &open.entries,
+                200.,
+                Rc::new(move |pick: &Pick, window, cx| {
+                    let pick = pick.clone();
+                    entity.update(cx, |this, cx| this.pick(pick, window, cx));
+                }),
+                Rc::new(move |_, cx| dismiss.update(cx, |this, cx| this.close_menu(cx))),
+            ),
+        ))
     }
 
     // ---- smart folder editor ------------------------------------------
@@ -1596,6 +1794,18 @@ impl LibraryWindow {
         let search_w = (width * 0.34).clamp(style::SEARCH_MIN_WIDTH, style::SEARCH_WIDTH);
         let show_layout = true;
         let theme = self.theme;
+        let new_open = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.id == "library-new-menu");
+        let inset = if self.direction == Direction::Calm {
+            style::PAGE_INSET
+        } else {
+            0.
+        };
+        let new_right =
+            f32::from(window.viewport_size().width) - inset - (style::CONTENT_PAD - 6.) - 200.;
+        let new_bottom = inset + style::TOOLBAR_HEIGHT - 6.;
         let seg = |id: &'static str,
                    icon: &'static str,
                    on: bool,
@@ -1713,7 +1923,8 @@ impl LibraryWindow {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text)
                     .role(gpui::Role::Button)
-                    .aria_label(tr::library::new_note())
+                    .aria_label(tr::library::new())
+                    .aria_expanded(new_open)
                     .child(
                         svg()
                             .path("icons/plus.svg")
@@ -1721,8 +1932,14 @@ impl LibraryWindow {
                             .text_color(p.text),
                     )
                     .child(self.text(tr::library::new()))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.defer(crate::meetings_ui::documents::new_note);
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if new_open {
+                            this.close_menu(cx);
+                        } else {
+                            // Under the button, its right edges lined up.
+                            this.open_new_menu(gpui::point(px(new_right), px(new_bottom)), cx);
+                        }
                     })),
             )
             .into_any_element()
@@ -2162,8 +2379,12 @@ impl LibraryWindow {
         } else {
             title
         };
+        let has_menu = matches!(item.key, ItemKey::Path(_));
+        let menu_open = self.menu_item == Some(index);
         div()
             .id(SharedString::from(format!("card-{index}")))
+            .group(ITEM_GROUP)
+            .relative()
             .w(px(width))
             .flex_shrink_0()
             .flex()
@@ -2171,6 +2392,7 @@ impl LibraryWindow {
             .p(px(6.))
             .rounded(px(style::CARD_RADIUS + 4.))
             .cursor_pointer()
+            .when(menu_open, |el| el.bg(p.hover))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(item.title.clone()))
             .hover(move |s| s.bg(p.hover))
@@ -2189,7 +2411,24 @@ impl LibraryWindow {
                         meta_line(item)
                     ))),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_item(index, cx)))
+            .when(has_menu, |el| {
+                el.child(
+                    div().absolute().top(px(12.)).right(px(12.)).child(
+                        self.more_button(index, cx)
+                            .bg(p.popover)
+                            .border_1()
+                            .border_color(p.popover_border),
+                    ),
+                )
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        this.open_item_menu(index, event.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.open_item(index, window, cx)))
             .into_any_element()
     }
 
@@ -2198,8 +2437,11 @@ impl LibraryWindow {
         let item = &self.scan.items[index as usize];
         let today = today();
         let leading = self.lead(item);
+        let has_menu = matches!(item.key, ItemKey::Path(_));
+        let menu_open = self.menu_item == Some(index);
         div()
             .id(SharedString::from(format!("row-{index}")))
+            .group(ITEM_GROUP)
             .w_full()
             .h(px(style::LIST_ROW_HEIGHT))
             .px(px(10.))
@@ -2208,6 +2450,7 @@ impl LibraryWindow {
             .gap(px(14.))
             .rounded(px(10.))
             .cursor_pointer()
+            .when(menu_open, |el| el.bg(p.hover))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(item.title.clone()))
             .hover(move |s| s.bg(p.hover))
@@ -2267,7 +2510,17 @@ impl LibraryWindow {
                         })),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.open_item(index, cx)))
+            .when(has_menu, |el| {
+                el.child(self.more_button(index, cx).ml(px(-6.)))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.open_item_menu(index, event.position, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.open_item(index, window, cx)))
             .into_any_element()
     }
 
@@ -2492,7 +2745,7 @@ impl LibraryWindow {
                                     .unwrap_or_else(|| self.kind_mark(item.kind, 13.)),
                             )
                             .child(self.text(item.title.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_item(i, cx)))
+                            .on_click(cx.listener(move |this, _, w, cx| this.open_item(i, w, cx)))
                     })),
             );
         }
@@ -3012,7 +3265,15 @@ impl LibraryWindow {
             })
             .collect();
         let matching = editor.matching;
+        let title = if editor.editing.is_some() {
+            tr::library::edit_smart_folder()
+        } else {
+            tr::library::new_smart_folder()
+        };
         let sheet = div()
+            .id("smart-editor")
+            .role(gpui::Role::Dialog)
+            .aria_label(title)
             .w(px(600.))
             .max_w_full()
             .flex()
@@ -3028,11 +3289,7 @@ impl LibraryWindow {
                 div()
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(if editor.editing.is_some() {
-                        tr::library::edit_smart_folder()
-                    } else {
-                        tr::library::new_smart_folder()
-                    }),
+                    .child(title),
             )
             .child(
                 TextInput::search(&self.theme, "smart-name", &editor.name)
@@ -3252,6 +3509,7 @@ impl Render for LibraryWindow {
                 .into_any_element(),
         };
         let editor = self.render_editor(cx);
+        let menu = self.render_menu(cx);
         // Pictures this frame asked for start decoding now; pictures that
         // left the cache leave the GPU atlas too.
         self.load_thumbs(cx);
@@ -3288,6 +3546,20 @@ impl Render for LibraryWindow {
             })
             .child(main)
             .children(editor)
+            .children(menu)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                if this.menu.is_some() {
+                    this.close_menu(cx);
+                    cx.stop_propagation();
+                } else if this.editor.as_ref().is_some_and(|editor| !editor.saving) {
+                    this.editor = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
     }
 }
 

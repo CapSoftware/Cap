@@ -450,6 +450,16 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
     })
 }
 
+/// One recording, read the way [`list_recordings`] reads each of its rows.
+pub fn recording_at(path: &Path) -> Option<RecordingItem> {
+    let meta = RecordingMeta::load_for_project(path).ok()?;
+    Some(recording_item(
+        path.to_path_buf(),
+        meta,
+        media_sort_time_millis(path),
+    ))
+}
+
 /// `list_recordings` against the real library.
 pub fn list_recordings() -> Vec<RecordingItem> {
     list_recordings_in(&known_recordings_dirs())
@@ -1270,6 +1280,21 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
                 bundle,
             })
         })
+}
+
+/// One screenshot bundle, read the way [`list_screenshots_in`] reads each of
+/// its rows.
+pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
+    let (png, sort_time_millis) = screenshot_png(bundle)?;
+    let meta = RecordingMeta::load_for_project(bundle).ok()?;
+    Some(ScreenshotItem {
+        path: png.clone(),
+        pretty_name: meta.pretty_name,
+        sort_time_millis,
+        thumbnail_version: source_version(&png),
+        thumbnail: Some(png),
+        bundle: bundle.to_path_buf(),
+    })
 }
 
 /// Whether a `.cap` directory is a screenshot rather than a recording. The
