@@ -1,4 +1,4 @@
-use crate::screenshot::{Redaction, mask_filter, redact_filter};
+use crate::screenshot::{Redaction, redact_region};
 use std::{collections::HashSet, hash::Hash};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,24 +23,15 @@ pub struct MaskRequest {
 
 impl MaskRequest {
     pub fn filter(&self, rgba: &[u8]) -> Option<image::RgbaImage> {
-        if self.redaction != Redaction::Legacy {
-            return redact_filter(
-                rgba,
-                self.frame.size.0,
-                self.frame.size.1,
-                self.region,
-                self.redaction,
-                f64::from_bits(self.level),
-                self.seed,
-            );
-        }
-        mask_filter(
+        redact_region(
             rgba,
             self.frame.size.0,
             self.frame.size.1,
             self.region,
+            self.redaction,
             self.pixelate,
             f64::from_bits(self.level),
+            self.seed,
         )
     }
 }
@@ -519,13 +510,15 @@ mod tests {
         });
         assert_eq!(calls, 1);
         for entry in next {
-            let expected = mask_filter(
+            let expected = crate::screenshot::redact_region(
                 &rgba,
                 64,
                 48,
                 entry.request.region,
+                entry.request.redaction,
                 entry.request.pixelate,
                 16.,
+                entry.request.seed,
             )
             .unwrap();
             assert_eq!(entry.value.unwrap().as_ref(), &expected);

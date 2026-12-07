@@ -86,10 +86,9 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (tr::menu::update::restart(), "Restart to update…".into()),
         (tr::tray::import_media(), "Import Media…".into()),
-        (tr::tray::no_recent_items(), "No Recent Recordings".into()),
+        (tr::tray::library(), "Library…".into()),
         (tr::tray::recording_mode(), "Recording Mode".into()),
         (tr::tray::open_main_window(), "Open Main Window".into()),
-        (tr::tray::previous(), "Recent Recordings".into()),
         (tr::tray::quit(), "Quit Cap".into()),
         (tr::tray::record_area(), "Record Area".into()),
         (tr::tray::record_display(), "Record Display".into()),
@@ -106,14 +105,6 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::take_screenshot(), "Take a Screenshot".into()),
         (tr::tray::tooltip_recording(), "Cap - Stop Recording".into()),
         (tr::tray::upload_logs(), "Upload Logs".into()),
-        (
-            tr::tray::view_all_recordings(),
-            "View All Recordings".into(),
-        ),
-        (
-            tr::tray::view_all_screenshots(),
-            "View All Screenshots".into(),
-        ),
         (tr::tray::mode::instant(), "Instant".into()),
         (tr::tray::mode::screenshot(), "Screenshot".into()),
         (tr::tray::mode::studio(), "Studio".into()),
@@ -347,7 +338,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::mode::fullscreen(), "Display".into()),
         (tr::all_in_one::mode::record(), "Record".into()),
         (tr::all_in_one::mode::scrolling(), "Scrolling".into()),
-        (tr::all_in_one::mode::text_capture(), "Text".into()),
+        (tr::all_in_one::mode::text_capture(), "Copy Text".into()),
         (tr::all_in_one::mode::timer(), "Timer".into()),
         (tr::all_in_one::mode::window(), "Window".into()),
         (tr::all_in_one::hint::area(), "Area".into()),
@@ -356,7 +347,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::all_in_one::hint::not_available(), "Not available yet".into()),
         (tr::all_in_one::hint::record(), "Record".into()),
         (tr::all_in_one::hint::scrolling(), "Scrolling screenshot".into()),
-        (tr::all_in_one::hint::text_capture(), "Copy text".into()),
+        (tr::all_in_one::hint::text_capture(), "Copy text from screen".into()),
         (tr::all_in_one::hint::timer(), "Timer".into()),
         (tr::all_in_one::hint::window(), "Window".into()),
         (tr::all_in_one::ratio::freeform(), "Freeform".into()),
@@ -620,6 +611,7 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("shot_entry.")
                 && !key.starts_with("tray.row.")
                 && !key.starts_with("tray.section.")
+                && !key.starts_with("tray.recent.")
                 && !key.starts_with("screenshot_output.")
                 && !key.starts_with("capture_overlay.")
                 && !key.starts_with("screenshot_card.")

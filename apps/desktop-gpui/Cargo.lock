@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "cap-desktop-gpui"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "anyhow",
  "ashpd 0.11.1",
@@ -1859,6 +1859,7 @@ dependencies = [
  "flate2",
  "image 0.25.10",
  "md-5",
+ "moxcms",
  "simd-adler32",
  "tracing",
 ]

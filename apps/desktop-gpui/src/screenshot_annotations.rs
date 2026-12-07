@@ -5345,26 +5345,16 @@ pub(crate) fn masked_region_image(
     let region = mask_region(mask, rect, (frame_width, frame_height))?;
     let level = mask.mask_level.unwrap_or(MASK_FALLBACK_LEVEL).max(1.);
     let redaction = crate::screenshot_tools::kernel_redaction(mask)?;
-    let processed = if redaction == cap_gpui_kernels::screenshot::Redaction::Legacy {
-        cap_gpui_kernels::screenshot::mask_filter(
-            rgba,
-            frame_width,
-            frame_height,
-            region,
-            mask.mask_type == Some(MaskType::Pixelate),
-            level,
-        )?
-    } else {
-        cap_gpui_kernels::screenshot::redact_filter(
-            rgba,
-            frame_width,
-            frame_height,
-            region,
-            redaction,
-            level,
-            crate::screenshot_tools::redact_seed(&mask.id),
-        )?
-    };
+    let processed = cap_gpui_kernels::screenshot::redact_region(
+        rgba,
+        frame_width,
+        frame_height,
+        region,
+        redaction,
+        mask.mask_type == Some(MaskType::Pixelate),
+        level,
+        crate::screenshot_tools::redact_seed(&mask.id),
+    )?;
 
     Some((region.0, region.1, processed))
 }

@@ -71,9 +71,8 @@ discord = "Discord-Community beitreten"
 
 [tray]
 import_media = "Medien importieren…"
-no_recent_items = "Keine letzten Videoaufnahmen"
+library = "Bibliothek…"
 open_main_window = "Hauptfenster öffnen"
-previous = "Letzte Videoaufnahmen"
 recording_mode = "Aufnahmemodus"
 quit = "Cap beenden"
 record_area = "Bereich aufnehmen"
@@ -90,8 +89,6 @@ take_screenshot = "Bildschirmfoto aufnehmen"
 tooltip_recording = "Cap - Aufnahme beenden"
 upload_logs = "Protokolle hochladen"
 version = "Cap v{version}"
-view_all_recordings = "Alle Aufnahmen anzeigen"
-view_all_screenshots = "Alle Bildschirmfotos anzeigen"
 
 [streaming_mode]
 meeting = "Besprechung"
@@ -106,6 +103,11 @@ instant = "Instant"
 screenshot = "Bildschirmfoto"
 studio = "Studio"
 
+[tray.recent]
+recording = "Aufnahme"
+row = "{kind} · {when}"
+screenshot = "Bildschirmfoto"
+
 [tray.row]
 area = "Bereich"
 display = "Bildschirm"
@@ -114,6 +116,7 @@ window = "Fenster"
 
 [tray.section]
 more = "Mehr"
+pins = "Angeheftet"
 recent = "Zuletzt"
 record = "Aufnehmen"
 screenshot = "Bildschirmfoto"
@@ -346,7 +349,7 @@ empty_matching = "Keine passenden Bildschirmfotos"
 import = "Bild importieren"
 load_more = "Mehr laden"
 open_folder = "Ordner öffnen"
-save_as = "Speichern unter"
+save_as = "Exportieren…"
 title = "Bildschirmfotos"
 
 [settings.quality]
@@ -1224,7 +1227,7 @@ no_matching_displays = "Keine passenden Bildschirme"
 no_matching_windows = "Keine passenden Fenster"
 no_windows = "Keine Fenster gefunden"
 notes = "Notizen"
-read_text = "Text"
+read_text = "Text kopieren"
 scrolling = "Scrollen"
 timer = "Timer"
 window = "Fenster"
@@ -4794,6 +4797,7 @@ set_up = "Einrichten"
 title = "Cap für Bildschirmfotos verwenden?"
 
 [url_api.notice]
+first_images = "Cap hat die ersten {number} Bilder geöffnet"
 image = "Eine andere App hat ein Bild in Cap geöffnet"
 open_failed = "Bild konnte nicht geöffnet werden: {error}"
 opening = "Eine andere App möchte, dass Cap „{name}“ öffnet"
@@ -4915,7 +4919,7 @@ keys = "Leertaste nimmt jetzt auf · Esc bricht ab"
 display_disconnected = "Bildschirm getrennt. Bildschirmfoto abgebrochen."
 
 [capture_overlay.settings]
-capture_title = "Auswahl"
+capture_title = "Beim Auswählen"
 crosshair_title = "Fadenkreuz"
 timer_label = "Timer-Dauer"
 timer_value = "{seconds} Sekunden"
@@ -4957,7 +4961,7 @@ hide = "Vorerst ausblenden"
 open_editor = "Bearbeiten"
 pin = "Anheften"
 quick_look = "Übersicht"
-save_as = "Sichern unter …"
+save_as = "Exportieren…"
 show_in_explorer = "Im Explorer anzeigen"
 show_in_finder = "Im Finder anzeigen"
 show_in_folder = "Im Ordner anzeigen"
@@ -5058,6 +5062,8 @@ first_title = "Ihr erstes Bildschirmfoto"
 first_body = "Ziehen Sie ihn in eine beliebige App oder zeigen Sie darauf, um mehr zu sehen."
 got_it = "Verstanden"
 keys_preview = "Vorschau"
+keys_copy = "kopieren"
+keys_save = "sichern"
 keys_swipe = "nach unten wischen zum Ausblenden"
 
 [capture_output]
@@ -5084,7 +5090,7 @@ window_title = "Fenster-Bildschirmfotos"
 with_wallpaper = "Mit Hintergrundbild"
 
 [text_capture]
-overlay_pill = "Text"
+overlay_pill = "Text kopieren"
 
 [text_capture.link]
 copy = "Kopieren"
@@ -5101,7 +5107,7 @@ detect_links_description = "Ist der Text ein einzelner Link, wird er als Link ko
 keep_line_breaks = "Zeilenumbrüche beibehalten"
 keep_line_breaks_description = "Jede Zeile so kopieren, wie sie erscheint. Ausgeschaltet werden die Zeilen zu Absätzen verbunden."
 language = "Sprache"
-title = "Text vom Bildschirm"
+title = "Text vom Bildschirm kopieren"
 
 [text_capture.shortcuts]
 with_line_breaks = "Text kopieren, Zeilen behalten"
@@ -5136,7 +5142,7 @@ copy = "Kopieren"
 extract_text = "Text kopieren"
 lock = "Durchklicken"
 open_annotation_tool = "Bearbeiten"
-save = "Sichern unter…"
+save = "Exportieren…"
 border = "Rahmen"
 opacity = "Deckkraft"
 rounded_corners = "Abgerundete Ecken"
@@ -5166,7 +5172,7 @@ close_all = "Alle Angehefteten schließen"
 hide_pins = "Angeheftete ausblenden"
 pin_last = "Letztes Bildschirmfoto anheften"
 show_pins = "Angeheftete einblenden"
-unlock_pins = "Angeheftete entsperren"
+unlock_pins = "Durchklicken ausschalten"
 
 [capture_history]
 all = "Alle"
@@ -5181,7 +5187,7 @@ dont_ask = "Nicht mehr fragen"
 get_link = "Link holen"
 hours_ago = { one = "vor {count} Stunde", other = "vor {count} Stunden" }
 just_now = "Gerade eben"
-keep_history = "Behalten für"
+keep_history = "Aufnahmen behalten für"
 minutes_ago = { one = "vor {count} Minute", other = "vor {count} Minuten" }
 nothing_to_restore = "Noch nichts. Neue Aufnahmen erscheinen hier."
 open_editor = "Bearbeiten"
@@ -5253,7 +5259,7 @@ with_key = "{action} ({key})"
 not_available = "Noch nicht verfügbar"
 record = "Aufnahme"
 scrolling = "Scrollendes Bildschirmfoto"
-text_capture = "Text kopieren"
+text_capture = "Text vom Bildschirm kopieren"
 timer = "Timer"
 window = "Fenster"
 

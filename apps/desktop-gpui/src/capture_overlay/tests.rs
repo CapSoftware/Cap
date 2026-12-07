@@ -901,7 +901,7 @@ fn the_text_picker_says_it_copies_text_and_drops_screenshot_keys() {
         assert!(!keys.contains('⌃') && !keys.contains("Ctrl"));
         assert!(!keys.contains("background"));
     }
-    assert_eq!(text.badge(), Some(("icons/scan-text.svg", "Copy text")));
+    assert_eq!(text.badge(), Some(("icons/scan-text.svg", "Copy Text")));
 }
 
 #[test]

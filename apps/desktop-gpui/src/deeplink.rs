@@ -313,6 +313,9 @@ enum QueuedAction {
     /// `open -a`): the user's own choice, never a command from another app.
     FileOpen(DeepLinkAction),
     ImageOpen(PathBuf),
+    /// The Services menu: the person's own choice, like a file open.
+    #[cfg(target_os = "macos")]
+    Service(ServiceItem, crate::image_open::Then),
     Screenshot(ScreenshotUrlAction),
     Command(crate::url_commands::Command),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -325,6 +328,8 @@ impl QueuedAction {
     fn gated_command(&self) -> Option<String> {
         match self {
             Self::FileOpen(_) | Self::ImageOpen(_) => None,
+            #[cfg(target_os = "macos")]
+            Self::Service(..) => None,
             Self::DeepLink(link) => Some(format!(
                 "cap-desktop://action?value={}",
                 serde_json::to_string(link).unwrap_or_default()
@@ -337,6 +342,10 @@ impl QueuedAction {
     }
 
     fn needs_screenshot_entries(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Service(..)) {
+            return true;
+        }
         matches!(
             self,
             Self::Screenshot(_) | Self::Command(_) | Self::ImageOpen(_)
@@ -352,6 +361,16 @@ impl QueuedAction {
             }
             Self::Command(command) => {
                 command.execute(cx);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::Service(ServiceItem::File(path), then) => {
+                crate::image_open::open(path, then, false, cx);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::Service(ServiceItem::Skipped(opened), _) => {
+                crate::text_capture::show_services_limit(opened, cx);
                 Ok(())
             }
             Self::ImageOpen(path) => {
@@ -465,6 +484,22 @@ fn file_open(url: &Url) -> Option<QueuedAction> {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+pub(crate) enum ServiceItem {
+    File(PathBuf),
+    /// More images were selected than Cap takes at once; this many opened.
+    Skipped(usize),
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn submit_service(item: ServiceItem, then: crate::image_open::Then) {
+    tracing::info!(then = then.name(), "queueing a Services menu open");
+    if channel().0.send(QueuedAction::Service(item, then)).is_err() {
+        tracing::error!("failed to queue a Services menu open");
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn submit_reopen() -> bool {
     channel().0.send(QueuedAction::Reopen).is_ok()
@@ -534,6 +569,8 @@ fn submit_action_url(raw: &str) {
 /// a clean borrow. Called once from [`crate::app_windows::init`], after the
 /// window registry the actions dispatch into exists.
 pub fn init(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    crate::mac_services::install();
     for argument in std::env::args().skip(1) {
         if argument.starts_with("cap-desktop://") || argument.starts_with("cap://") {
             submit_action_url(&argument);

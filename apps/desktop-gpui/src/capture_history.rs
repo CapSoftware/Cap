@@ -3862,7 +3862,7 @@ mod tests {
                 disabled_message(),
                 "Recent Captures is off. Turn it on in Settings.",
             ),
-            (tr::capture_history::keep_history(), "Keep For"),
+            (tr::capture_history::keep_history(), "Keep Captures For"),
             (tr::capture_history::clear_history(), "Clear Recent…"),
             (tr::capture_history::clear_title(), "Clear recent captures?"),
             (

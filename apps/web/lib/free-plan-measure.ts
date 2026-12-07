@@ -86,6 +86,7 @@ async function desktopLimitApplies(videoId: Video.VideoId): Promise<boolean> {
 			ownerId: videos.ownerId,
 			source: videos.source,
 			createdAt: videos.createdAt,
+			metadata: videos.metadata,
 		})
 		.from(videos)
 		.where(eq(videos.id, videoId))

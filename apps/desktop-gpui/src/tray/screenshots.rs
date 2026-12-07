@@ -1,11 +1,13 @@
 //! The capture block of the menu bar menu: Quick Capture, a Screenshot
 //! section (rarer actions under More), a Record section with the same three
-//! targets, and Recent with the newest captures as thumbnails. It replaces
-//! the mode-dependent capture rows and "Take a Screenshot".
+//! targets, Pins, and Recent with the newest captures as thumbnails. It
+//! replaces the mode-dependent capture rows and "Take a Screenshot".
 
 use std::path::Path;
+use std::time::Duration;
 
-use gpui::{App, Global};
+use chrono::{DateTime, Local, Utc};
+use gpui::{App, Global, Task};
 
 use super::{Entry, TrayItem, menu_icon};
 use crate::capture_history::{self, HistoryItem, Kind};
@@ -43,7 +45,8 @@ impl ShotMenu {
 /// The raster Windows draws for a row; macOS draws [`symbol`].
 fn icon(action: ShotAction) -> Option<&'static str> {
     match action {
-        ShotAction::Area | ShotAction::AllInOne => Some("area"),
+        ShotAction::AllInOne => Some("quick-capture"),
+        ShotAction::Area => Some("area"),
         ShotAction::PreviousArea => Some("previous-area"),
         ShotAction::Fullscreen => Some("display"),
         ShotAction::Window => Some("window"),
@@ -57,7 +60,7 @@ fn icon(action: ShotAction) -> Option<&'static str> {
 #[cfg(target_os = "macos")]
 pub fn symbol(action: ShotAction, desktop_icons_hidden: bool) -> Option<&'static str> {
     Some(match action {
-        ShotAction::AllInOne => "1.circle",
+        ShotAction::AllInOne => return None,
         ShotAction::Area
         | ShotAction::AreaCopy
         | ShotAction::AreaSave
@@ -133,8 +136,34 @@ pub fn scan_recent() -> Vec<RecentCapture> {
         .collect()
 }
 
+struct NewDay {
+    _task: Task<()>,
+}
+
+impl Global for NewDay {}
+
 pub fn set_recent(recent: Vec<RecentCapture>, cx: &mut App) {
     cx.set_global(Recent(recent));
+    // Row labels count days from when the menu was built, so it is built
+    // again just after each local midnight.
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(until_next_day(Local::now()))
+                .await;
+            cx.update(super::refresh_menu);
+        }
+    });
+    cx.set_global(NewDay { _task: task });
+}
+
+fn until_next_day(now: DateTime<Local>) -> Duration {
+    now.date_naive()
+        .succ_opt()
+        .and_then(|day| day.and_hms_opt(0, 0, 1))
+        .and_then(|start| start.and_local_timezone(Local).earliest())
+        .and_then(|start| (start - now).to_std().ok())
+        .unwrap_or(Duration::from_secs(60 * 60))
 }
 
 pub fn recent(cx: &App) -> Vec<RecentCapture> {
@@ -161,16 +190,33 @@ pub fn open_recent(bundle: &Path, cx: &mut App) {
     }
 }
 
-fn recent_title(item: &HistoryItem) -> String {
+/// A Recent row names no window or display: the kind, then when, in steps
+/// that stay true while the menu sits built (a clock time today, then days).
+fn recent_title(item: &HistoryItem, now: DateTime<Local>) -> String {
     let kind = if item.kind == Kind::Screenshot {
-        crate::streaming_mode::TitleKind::Screenshot
+        tr::tray::recent::screenshot()
     } else {
-        crate::streaming_mode::TitleKind::Recording
+        tr::tray::recent::recording()
     };
-    super::truncate_title(&crate::streaming_mode::title(kind, &item.name))
+    let when = match DateTime::<Utc>::from_timestamp_millis(item.created_millis as i64) {
+        Some(created) => {
+            let days = (now.date_naive() - created.with_timezone(&Local).date_naive()).num_days();
+            match days {
+                ..=0 => crate::meetings_ui::live::model::clock(created),
+                1 => tr::capture_history::yesterday().to_string(),
+                days => tr::capture_history::days_ago(days as usize),
+            }
+        }
+        None => String::new(),
+    };
+    if when.is_empty() {
+        return kind.to_string();
+    }
+    tr::tray::recent::row(kind, &when)
 }
 
 pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
+    let now = Local::now();
     let mut entries: Vec<Entry> = shown(ShotAction::AllInOne, menu).into_iter().collect();
 
     entries.push(Entry::SectionHeader {
@@ -213,13 +259,20 @@ pub fn entries(menu: &ShotMenu, recent: &[RecentCapture]) -> Vec<Entry> {
         Entry::icon_item(tr::tray::row::display(), TrayItem::RecordDisplay, "display"),
     ]);
 
+    if let Some(pin_image) = shown(ShotAction::PinImage, menu) {
+        entries.push(Entry::SectionHeader {
+            title: tr::tray::section::pins().into(),
+        });
+        entries.push(pin_image);
+    }
+
     entries.push(Entry::Separator);
     entries.push(Entry::SectionHeader {
         title: tr::tray::section::recent().into(),
     });
     entries.extend(recent.iter().map(|recent| {
         Entry::Item {
-            title: recent_title(&recent.item),
+            title: recent_title(&recent.item, now),
             item: Some(TrayItem::Recent(recent.item.bundle.clone())),
             enabled: true,
             icon: recent
@@ -259,14 +312,19 @@ pub fn insert(entries: &mut Vec<Entry>, block: Vec<Entry>) {
     if block.is_empty() {
         return;
     }
-    let previous = crate::i18n::tr::tray::previous();
     let at = entries
         .iter()
         .position(is_mode_row)
         .or_else(|| {
-            entries.iter().position(
-                |entry| matches!(entry, Entry::Submenu { title, .. } if title == previous),
-            )
+            entries.iter().position(|entry| {
+                matches!(
+                    entry,
+                    Entry::Item {
+                        item: Some(TrayItem::ViewAllRecordings | TrayItem::ViewAllScreenshots),
+                        ..
+                    }
+                )
+            })
         })
         .unwrap_or(entries.len());
     let had_mode_rows = entries.iter().any(is_mode_row);
@@ -327,11 +385,7 @@ mod tests {
     }
 
     fn more() -> String {
-        let mut rows = vec![
-            "Screenshot with Timer",
-            "Pin an Image\u{2026}",
-            "Edit an Image\u{2026}",
-        ];
+        let mut rows = vec!["Screenshot with Timer", "Edit an Image\u{2026}"];
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             rows.extend(["-", "Hide Desktop Icons"]);
         }
@@ -370,13 +424,58 @@ mod tests {
                 "Area".into(),
                 "Window".into(),
                 "Display".into(),
+                "[Pins]".into(),
+                "Pin an Image\u{2026}".into(),
                 "-".into(),
                 "[Recent]".into(),
-                "one".into(),
-                "two".into(),
+                recent_title(&recent[0].item, Local::now()),
+                recent_title(&recent[1].item, Local::now()),
                 "Recent Captures\u{2026}".into(),
             ]
         );
+    }
+
+    #[test]
+    fn the_menu_is_rebuilt_just_after_midnight() {
+        use chrono::TimeZone;
+        let late = Local
+            .with_ymd_and_hms(2026, 12, 6, 23, 59, 0)
+            .single()
+            .unwrap();
+        assert_eq!(until_next_day(late), Duration::from_secs(61));
+        let morning = Local
+            .with_ymd_and_hms(2026, 12, 6, 9, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            until_next_day(morning),
+            Duration::from_secs(15 * 60 * 60 + 1)
+        );
+    }
+
+    #[test]
+    fn recent_rows_say_the_kind_and_when_without_names() {
+        let now = Local::now();
+        let at = |days: i64| {
+            let mut item = recent_item("Built-in Display (Area) 2026-12-06 06.48.12").item;
+            item.created_millis = (now - chrono::Duration::days(days)).timestamp_millis() as f64;
+            item
+        };
+        let today = at(0);
+        let created = DateTime::<Utc>::from_timestamp_millis(today.created_millis as i64).unwrap();
+        assert_eq!(
+            recent_title(&today, now),
+            format!(
+                "Screenshot \u{b7} {}",
+                crate::meetings_ui::live::model::clock(created)
+            )
+        );
+        assert_eq!(recent_title(&at(1), now), "Screenshot \u{b7} Yesterday");
+        assert_eq!(recent_title(&at(3), now), "Screenshot \u{b7} 3 days ago");
+        let mut recording = at(3);
+        recording.kind = Kind::Studio;
+        assert_eq!(recent_title(&recording, now), "Recording \u{b7} 3 days ago");
+        assert!(!recent_title(&today, now).contains("Display"));
     }
 
     #[test]
@@ -466,7 +565,7 @@ mod tests {
     #[test]
     fn the_block_takes_the_place_of_the_mode_rows() {
         for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
-            let mut menu = super::super::build_menu(mode, &[], "0.1.0");
+            let mut menu = super::super::build_menu(mode, "0.1.0");
             insert(&mut menu, entries(&ShotMenu::everything(), &[]));
             let titles = titles(&menu);
             assert_eq!(
@@ -485,12 +584,12 @@ mod tests {
                 .position(|title| title == "Quick Capture")
                 .unwrap();
             assert_eq!(titles[quick - 1], "-");
-            let previous = titles
+            let library = titles
                 .iter()
-                .position(|title| title.starts_with("Recent Recordings"))
+                .position(|title| title == "Library\u{2026}")
                 .unwrap();
-            assert_eq!(titles[previous - 1], "-");
-            assert_eq!(titles[previous - 2], "Recent Captures\u{2026}");
+            assert_eq!(titles[library - 1], "Recent Captures\u{2026}");
+            assert_eq!(titles[library + 1], "-");
             assert!(titles.iter().any(|title| title == "Settings\u{2026}"));
         }
     }

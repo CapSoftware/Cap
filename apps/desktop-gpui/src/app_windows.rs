@@ -2413,7 +2413,8 @@ pub fn open_target_overlays(request: OverlayRequest, cx: &mut App) {
             (
                 hide_main_for_picker(cx)
                     | prepared.cleared
-                    | crate::pinned_screenshots::hide_chrome_for_picker(cx),
+                    | crate::pinned_screenshots::hide_chrome_for_picker(cx)
+                    | crate::controls_window::hide_for_picker(cx),
                 prepared.icons_painted,
             )
         },
@@ -2518,6 +2519,7 @@ fn exclude_captures_from_grab(cx: &mut App) {
 /// its own, so the hold [`prepare_screen_for_picker`] took is let go.
 fn picker_screen_ready(cx: &mut App) {
     crate::pinned_screenshots::release_picker_hold(cx);
+    crate::controls_window::release_picker_hold(cx);
     crate::overlay_backdrop::exclude_from_grabs(Vec::new());
     if cx.try_global::<PickerIconsHeld>().is_some_and(|held| held.0) {
         cx.global_mut::<PickerIconsHeld>().0 = false;
@@ -8799,6 +8801,11 @@ fn open_controls(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
+            // A desktop that decorates windows itself (KWin) would frame the
+            // bar with a title bar, and keep drawing it while the bar is off
+            // screen for a screenshot.
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(gpui::WindowDecorations::Client),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             // No titlebar at all: with one, the panel still draws standard

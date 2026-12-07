@@ -360,8 +360,10 @@ fn recognise(
     if !is_warm() {
         toast::show(toast::Kind::Initializing, anchor, cx);
     }
+    let bar_hold = crate::controls_window::hide_for_capture(cx);
     let settle = (!picker_held && app_windows::prepare_for_screenshot_capture(cx))
-        | crate::pinned_screenshots::hide_chrome_for_capture(cx);
+        | crate::pinned_screenshots::hide_chrome_for_capture(cx)
+        | bar_hold.was_up;
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
@@ -400,6 +402,7 @@ fn recognise(
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| {
+            crate::controls_window::show_after_capture(bar_hold, cx);
             let written = if picker_held {
                 let written = write_while_focused(&result, cx);
                 app_windows::prepare_for_screenshot_capture(cx);
@@ -849,4 +852,9 @@ pub fn show_image_open_failed(reason: String, cx: &mut App) {
 
 pub fn show_link_opening(name: String, cx: &mut App) {
     toast::show(toast::Kind::LinkOpening(name), None, cx);
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn show_services_limit(opened: usize, cx: &mut App) {
+    toast::show(toast::Kind::ServicesLimit(opened), None, cx);
 }

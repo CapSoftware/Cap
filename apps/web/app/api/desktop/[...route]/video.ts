@@ -31,6 +31,7 @@ import { runPromise } from "@/lib/server";
 import { trackServerEvent } from "@/lib/server-analytics";
 import {
 	desktopClientInfo,
+	desktopStopsAtFreeLimit,
 	GOOGLE_DRIVE_UPLOAD_FEATURE,
 	hasDesktopFeature,
 	isFromDesktopSemver,
@@ -270,11 +271,13 @@ app.get(
 				videoOrgId = userOrganizations[0].id;
 			}
 
+			let recordingLimitUnknown = false;
 			const recordingLimitSecs = isScreenshot
 				? null
 				: await getFreePlanRecordingLimit(user.id, videoOrgId).catch(
 						(error) => {
 							console.error("Error reading the recording limit:", error);
+							recordingLimitUnknown = true;
 							return null;
 						},
 					);
@@ -294,7 +297,13 @@ app.get(
 			const videoName =
 				name ??
 				`Cap ${isScreenshot ? "Screenshot" : "Recording"} - ${formattedDate}`;
-			const desktopClient = desktopClientInfo(c.req);
+			const client = desktopClientInfo(c.req);
+			// A client that was given no limit could not stop at it, so its
+			// recording is never stamped as stopped.
+			const desktopClient =
+				client && desktopStopsAtFreeLimit(client) && !recordingLimitUnknown
+					? { ...client, stopsAtFreeLimit: true as const }
+					: client;
 			const metadata: VideoMetadata | undefined =
 				name || desktopClient
 					? {

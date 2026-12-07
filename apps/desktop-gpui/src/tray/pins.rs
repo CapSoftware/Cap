@@ -3,7 +3,7 @@
 use gpui::App;
 
 use super::{Entry, TrayItem};
-use crate::{i18n::tr, pinned_screenshots};
+use crate::{i18n::tr, pinned_screenshots, screenshot_entry::ShotAction};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PinMenu {
@@ -22,8 +22,9 @@ pub fn state(cx: &App) -> PinMenu {
     }
 }
 
-/// "Pin Last Screenshot" always ("Pin an Image…" is in the screenshot block);
-/// the rows that act on open pins only while there are some.
+/// "Pin Last Screenshot" always (the screenshot block's Pins section opens
+/// with "Pin an Image…"); the rows that act on open pins only while there
+/// are some.
 pub fn entries(menu: &PinMenu) -> Vec<Entry> {
     if !menu.supported {
         return Vec::new();
@@ -55,7 +56,7 @@ pub fn entries(menu: &PinMenu) -> Vec<Entry> {
     entries
 }
 
-/// Right after "View all screenshots", in the library group.
+/// Right after "Pin an Image…", so every pin row sits in one section.
 pub fn insert(entries: &mut Vec<Entry>, pins: Vec<Entry>) {
     if pins.is_empty() {
         return;
@@ -66,7 +67,7 @@ pub fn insert(entries: &mut Vec<Entry>, pins: Vec<Entry>) {
             matches!(
                 entry,
                 Entry::Item {
-                    item: Some(TrayItem::ViewAllScreenshots),
+                    item: Some(TrayItem::Shot(ShotAction::PinImage)),
                     ..
                 }
             )
@@ -136,22 +137,36 @@ mod tests {
     }
 
     #[test]
-    fn rows_go_after_view_all_screenshots() {
-        let mut menu = super::super::build_menu(
-            crate::main_window::Mode::Studio,
-            &[],
-            "0.0.0",
+    fn rows_join_pin_an_image() {
+        let mut menu = super::super::build_menu(crate::main_window::Mode::Studio, "0.0.0");
+        super::super::screenshots::insert(
+            &mut menu,
+            super::super::screenshots::entries(
+                &super::super::screenshots::ShotMenu::everything(),
+                &[],
+            ),
         );
         let pins = entries(&PinMenu {
             supported: true,
-            ..PinMenu::default()
+            has_pins: true,
+            hidden: false,
+            locked: true,
         });
         insert(&mut menu, pins);
         let all = items(&menu);
-        let screenshots = all
+        let first = all
             .iter()
-            .position(|item| *item == TrayItem::ViewAllScreenshots)
+            .position(|item| *item == TrayItem::Shot(ShotAction::PinImage))
             .unwrap();
-        assert_eq!(all[screenshots + 1], TrayItem::PinLastScreenshot);
+        assert_eq!(
+            all[first..first + 5],
+            [
+                TrayItem::Shot(ShotAction::PinImage),
+                TrayItem::PinLastScreenshot,
+                TrayItem::TogglePins,
+                TrayItem::UnlockPins,
+                TrayItem::CloseAllPins,
+            ]
+        );
     }
 }
