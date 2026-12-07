@@ -2608,17 +2608,21 @@ impl ScreenshotEditorWindow {
 
     /// `AnnotationTools.tsx:20-75`: the layers toggle, a divider, then the
     /// seven tool buttons.
-    fn render_annotation_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_annotation_tools(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.))
-            .child(self.render_tool_group(cx))
+            .child(self.render_tool_group(window, cx))
     }
 
     /// `Header.tsx:109-216`.
-    fn render_header(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let crop_enabled = self.image_size.is_some();
         let exporting = self.exporting;
@@ -2645,7 +2649,7 @@ impl ScreenshotEditorWindow {
                     })),
             )
             .children(self.render_canvas_header_buttons(cx))
-            .child(self.render_annotation_tools(cx));
+            .child(self.render_annotation_tools(window, cx));
         let tools = div()
             .id("screenshot-header-tools")
             .flex()
@@ -2709,8 +2713,8 @@ impl ScreenshotEditorWindow {
         #[cfg(target_os = "windows")]
         let header = header.child(ui::windows_caption_controls(
             theme,
-            _window.is_window_active(),
-            _window.is_maximized(),
+            window.is_window_active(),
+            window.is_maximized(),
             true,
             true,
         ));

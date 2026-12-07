@@ -5286,9 +5286,7 @@ fn paint_hover(
     }
     let blue = op_color(([TOOL_SELECTION.0, TOOL_SELECTION.1, TOOL_SELECTION.2], 1.));
     let extent = measured
-        .filter(|measured| {
-            measured.text == annotation.text && measured.height == annotation.height
-        })
+        .filter(|measured| measured.text == annotation.text && measured.height == annotation.height)
         .map(|measured| measured.extent);
     let frame_rect = if annotation.annotation_type == AnnotationType::Text {
         text_hit_rect(annotation, handle_size, extent)

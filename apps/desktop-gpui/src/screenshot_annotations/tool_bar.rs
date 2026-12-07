@@ -721,7 +721,11 @@ impl ScreenshotEditorWindow {
         self.tool_popover_open() || self.header_menu_open()
     }
 
-    pub(crate) fn render_tool_group(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_tool_group(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let quiet = self.tooltips_quiet();
         let mut group = div()
@@ -735,7 +739,7 @@ impl ScreenshotEditorWindow {
             if index > 0 {
                 group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0());
             }
-            group = group.child(self.render_tool_slot(index, slot, quiet, cx));
+            group = group.child(self.render_tool_slot(index, slot, quiet, window, cx));
         }
         let cell = self.annotation_state.tool_group.clone();
         div()
@@ -755,9 +759,15 @@ impl ScreenshotEditorWindow {
         index: usize,
         slot: tools::ToolSlot,
         quiet: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let (fade, hover_level) = crate::ui::hover_fade(
+            window,
+            cx,
+            SharedString::from(format!("screenshot-tool-slot-hover-{index}")),
+        );
         let (tool, group) = match slot {
             tools::ToolSlot::Single(tool) => (tool, None),
             tools::ToolSlot::Group(group) => {
@@ -829,6 +839,7 @@ impl ScreenshotEditorWindow {
             }));
         let cell = self.annotation_state.slot_anchors[index].clone();
         div()
+            .id(SharedString::from(format!("screenshot-tool-slot-{index}")))
             .relative()
             .flex_shrink_0()
             .flex()
@@ -841,8 +852,14 @@ impl ScreenshotEditorWindow {
                     .shadow(selected_tool_shadow(&theme))
             })
             .when(!active && menu_open, |this| this.bg(Hsla::from(theme.editor.ctl_active)))
-            .when(!active && !menu_open, |this| {
-                this.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+            .when(!active && !menu_open && hover_level > 0., |this| {
+                this.bg(Hsla::from(theme.editor.ctl_hover).opacity(hover_level))
+            })
+            .on_hover(move |hovered, _, cx| {
+                fade.update(cx, |fade, cx| {
+                    fade.set_hovered(*hovered);
+                    cx.notify();
+                });
             })
             .child(
                 canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
