@@ -21,15 +21,21 @@ main baselines, running only the rows the change can affect.
      workflows yet, or any two commits): run
      `python3 scripts/proof/fetch_binaries.py --build-if-missing <sha>` for the
      head and the merge base, then dispatch `Proof kit` with `pr=1234`, or push
-     these tools to `proof-kit/h<head sha>-b<base sha>-auto`.
-4. **Read one table.** The `Report` job's summary merges every row: base,
-   head, change and envelope per metric, and one verdict. A change that is meant
-   to alter frames passes `expect_change` (for example
-   `export.reference.encoder_input_sha`) and says so in the table.
-5. **Rows the kit cannot drive** (UI screenshots, Notes devices, lid, Windows
-   GPU, no-GPU) are listed under "Needs a machine" in the plan. Run only those
-   by hand, or with `python3 scripts/proof/fanout.py --pr 1234` across free
-   worker minis.
+     these tools to `proof-kit/h<head sha>-b<base sha>-auto` (full 40-character
+     shas). Main's baselines are only stored by runs on main; any other run's
+     measurements are kept under a `-pr` name and never reused.
+4. **Read one table.** The `Report` job's summary merges every row the hosted
+   Macs ran: base, head, change and envelope per metric, and one verdict. A
+   change that is meant to alter frames dispatches `Proof kit` with
+   `expect_change` (for example `export.reference.encoder_input_sha`), and the
+   table says so.
+5. **A hosted PASS covers the hosted rows only.** The plan (the `Plan` job's
+   summary) also lists:
+   - mini rows (`playback.gpu-mini`, `recording.mini`: GPU busy on a real
+     Apple GPU, the VideoToolbox encoder). Run them with
+     `python3 scripts/proof/fanout.py --pr 1234` across free worker minis.
+   - "Needs a machine" rows (UI screenshots, Notes devices, lid, Windows GPU,
+     no-GPU). The kits do not drive these; run them by hand.
 
 On a worker mini: `python3 scripts/proof/kit.py auto --pr 1234 --machine mini-m4`.
 
