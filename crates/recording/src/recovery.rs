@@ -699,28 +699,46 @@ impl RecoveryManager {
         ))
     }
 
-    /// Where the segment's sound ends on its display track's clock.
+    /// Where the segment's sound ends on its display track's clock. The start
+    /// times come from where [`Self::build_recovered_meta`] takes them, so the
+    /// stand-in ends where the recovered sound does.
     fn sound_end_on_display_clock(
+        meta: &RecordingMeta,
         segment_dir: &Path,
         segment: &RecoverableSegment,
     ) -> Option<Duration> {
-        let times = persisted_start_times(segment_dir);
+        let original = match meta.studio_meta() {
+            Some(StudioRecordingMeta::MultipleSegments { inner }) => {
+                inner.segments.get(segment.index as usize)
+            }
+            _ => None,
+        };
+        let persisted = persisted_start_times(segment_dir);
+        let display_start = original
+            .and_then(|original| original.display.start_time)
+            .or(persisted.map(|times| times.display));
         [
             (
                 segment.mic_fragments.as_deref(),
-                times.and_then(|times| times.mic),
+                original
+                    .and_then(|original| original.mic.as_ref())
+                    .and_then(|mic| mic.start_time)
+                    .or(persisted.and_then(|times| times.mic)),
             ),
             (
                 segment.system_audio_fragments.as_deref(),
-                times.and_then(|times| times.system_audio),
+                original
+                    .and_then(|original| original.system_audio.as_ref())
+                    .and_then(|audio| audio.start_time)
+                    .or(persisted.and_then(|times| times.system_audio)),
             ),
         ]
         .into_iter()
         .filter_map(|(fragments, start)| {
             let duration = Self::estimate_fragments_duration(fragments?)?;
-            let lead = times
+            let lead = display_start
                 .zip(start)
-                .map_or(0.0, |(times, start)| start - times.display);
+                .map_or(0.0, |(display, start)| start - display);
             let end = lead + duration.as_secs_f64();
             (end.is_finite() && end > 0.0).then(|| Duration::from_secs_f64(end))
         })
@@ -733,10 +751,11 @@ impl RecoveryManager {
     /// instead of being replaced by it.
     fn stand_in_for_missing_picture(
         project: &Path,
+        meta: &RecordingMeta,
         segment: &mut RecoverableSegment,
     ) -> Result<(), RecoveryError> {
         let segment_dir = project.join(format!("content/segments/segment-{}", segment.index));
-        let span = Self::sound_end_on_display_clock(&segment_dir, segment)
+        let span = Self::sound_end_on_display_clock(meta, &segment_dir, segment)
             .ok_or(RecoveryError::NoRecoverableSegments)?;
         for (left, kept) in [
             ("display.mp4", INTERRUPTED_DISPLAY_FILE),
@@ -1710,7 +1729,7 @@ impl RecoveryManager {
             if !purpose.keeps_failed_tracks_out() {
                 for segment in &mut staged_recording.recoverable_segments {
                     if segment.has_sound_without_picture() {
-                        Self::stand_in_for_missing_picture(&staged, segment)?;
+                        Self::stand_in_for_missing_picture(&staged, &staged_meta, segment)?;
                     }
                 }
             }
@@ -8117,6 +8136,75 @@ mod sound_without_picture_tests {
                 "cut at {cut}: {picture:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_stand_in_follows_start_times_kept_in_the_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path();
+        let segment = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        std::fs::write(segment.join("display.mp4"), unindexed_mp4(5)).unwrap();
+        finished_ogg(&segment.join("audio-input.ogg"), 3.0);
+        RecordingMeta {
+            platform: None,
+            project_path: project.to_path_buf(),
+            pretty_name: "Interrupted recording".into(),
+            sharing: None,
+            upload: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::MultipleSegments {
+                inner: MultipleSegments {
+                    segments: vec![MultipleSegment {
+                        display: VideoMeta {
+                            path: RelativePathBuf::from("content/segments/segment-0/display.mp4"),
+                            fps: 30,
+                            start_time: Some(0.5),
+                            device_id: None,
+                        },
+                        camera: None,
+                        mic: Some(AudioMeta {
+                            path: RelativePathBuf::from(
+                                "content/segments/segment-0/audio-input.ogg",
+                            ),
+                            start_time: Some(2.5),
+                            device_id: None,
+                            gap_summary: None,
+                            digital_silence_ms: None,
+                        }),
+                        system_audio: None,
+                        cursor: None,
+                        keyboard: None,
+                        display_notch: None,
+                        cursor_shape_version: None,
+                    }],
+                    cursors: Cursors::default(),
+                    status: Some(StudioRecordingStatus::Failed {
+                        error: "display failed".into(),
+                    }),
+                    cursor_shape_version: 0,
+                    audio_only: false,
+                },
+            })),
+        }
+        .save_for_project()
+        .unwrap();
+
+        let incomplete = RecoveryManager::inspect_recording(project).unwrap();
+        let recovered = RecoveryManager::salvage(&incomplete).unwrap();
+        let [recovered_segment] = recovered_segments(&recovered) else {
+            panic!("one segment was recorded");
+        };
+        assert_eq!(recovered_segment.display.start_time, Some(0.5));
+        assert_eq!(
+            recovered_segment.mic.as_ref().unwrap().start_time,
+            Some(2.5)
+        );
+        let sound_end = decoded_sound(&segment.join("audio-input.ogg")) + Duration::from_secs(2);
+        let picture = get_media_duration(&segment.join("display.mp4")).unwrap();
+        assert!(
+            picture.abs_diff(sound_end) <= TOLERANCE,
+            "the stand-in lasts {picture:?}, the sound ends at {sound_end:?}"
+        );
     }
 
     #[test]
