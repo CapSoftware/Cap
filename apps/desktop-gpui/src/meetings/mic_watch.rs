@@ -117,7 +117,12 @@ fn wait_after(tries: u32) -> Duration {
 /// progress, and the cancel reads as an input that did not open.
 const OPEN_WAIT: Duration = Duration::from_secs(10);
 
-/// Whether the watch waits for an open that began `opening_for` ago.
+/// An older open answering (a newer one cancelled it) leaves the newer
+/// one's wait in place: only the open the wait is for ends it.
+pub fn ends_wait(waiting_since: Option<Instant>, began: Option<Instant>) -> bool {
+    began.is_some() && waiting_since == began
+}
+
 pub fn waits_for_open(opening_for: Option<Duration>) -> bool {
     opening_for.is_some_and(|waited| waited < OPEN_WAIT)
 }
@@ -180,11 +185,26 @@ mod tests {
     fn the_watch_leaves_an_input_alone_while_its_open_is_waited_on() {
         assert!(!waits_for_open(None), "nothing is opening");
         assert!(waits_for_open(Some(Duration::from_secs(3))), "a slow open");
-        assert!(waits_for_open(Some(OPEN_WAIT - Duration::from_millis(1))));
+        assert!(waits_for_open(Some(
+            OPEN_WAIT.saturating_sub(Duration::from_millis(1))
+        )));
         assert!(
             !waits_for_open(Some(OPEN_WAIT)),
             "an open that never answers does not hold the watch for good"
         );
+    }
+
+    #[test]
+    fn only_the_open_the_wait_is_for_ends_it() {
+        let older = Instant::now();
+        let newer = older + Duration::from_secs(1);
+        assert!(ends_wait(Some(older), Some(older)));
+        assert!(
+            !ends_wait(Some(newer), Some(older)),
+            "an older open answering while a newer one is waited on"
+        );
+        assert!(!ends_wait(Some(newer), None));
+        assert!(!ends_wait(None, Some(older)));
     }
 
     #[test]

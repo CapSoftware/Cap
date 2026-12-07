@@ -1459,9 +1459,10 @@ impl Meetings {
             lid_built_in,
         });
         self.point_feed_at(&name, cx);
+        let began = self.opening_since();
         let Some(ready) = feeds.read(cx).input_readiness().microphone else {
             self.mic_pick = None;
-            self.open_answered(doc_id);
+            self.open_answered(doc_id, began);
             return;
         };
         let doc_id = doc_id.to_string();
@@ -1472,7 +1473,7 @@ impl Meetings {
                     // A later pick replaced this one.
                     return;
                 };
-                this.open_answered(&doc_id);
+                this.open_answered(&doc_id, began);
                 let Err(error) = result else {
                     return;
                 };
@@ -2746,19 +2747,20 @@ impl Meetings {
         tried: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        let began = self.opening_since();
         let Some(ready) = crate::feeds::Feeds::global(cx)
             .read(cx)
             .input_readiness()
             .microphone
         else {
-            self.open_answered(doc_id);
+            self.open_answered(doc_id, began);
             return;
         };
         let doc_id = doc_id.to_string();
         cx.spawn(async move |this, cx| {
             let failed = ready.await.is_err();
             this.update(cx, |this, cx| {
-                this.open_answered(&doc_id);
+                this.open_answered(&doc_id, began);
                 if failed {
                     this.lid_open_failed(&doc_id, &name, built_in, tried, cx);
                 }
@@ -2770,26 +2772,35 @@ impl Meetings {
 
     /// The open the note was waiting on has answered, either way: the watch
     /// over its microphone acts on its own schedule again.
-    fn open_answered(&mut self, doc_id: &str) {
-        if let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) {
+    fn open_answered(&mut self, doc_id: &str, began: Option<Instant>) {
+        if let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id)
+            && mic_watch::ends_wait(recording.opening_since, began)
+        {
             recording.opening_since = None;
         }
     }
 
-    /// The note's first input is opening, with nothing else waiting on it.
+    fn opening_since(&self) -> Option<Instant> {
+        self.recording.as_ref().and_then(|r| r.opening_since)
+    }
+
+    /// Ends the watch's wait once the note's first input has answered: no
+    /// closed-lid watch does it for an input the lid did not choose.
     fn watch_first_open(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let began = self.opening_since();
         let Some(ready) = crate::feeds::Feeds::global(cx)
             .read(cx)
             .input_readiness()
             .microphone
         else {
-            self.open_answered(doc_id);
+            self.open_answered(doc_id, began);
             return;
         };
         let doc_id = doc_id.to_string();
         cx.spawn(async move |this, cx| {
             let _ = ready.await;
-            this.update(cx, |this, _| this.open_answered(&doc_id)).ok();
+            this.update(cx, |this, _| this.open_answered(&doc_id, began))
+                .ok();
         })
         .detach();
     }
