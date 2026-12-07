@@ -8839,6 +8839,31 @@ mod tests {
         assert!((solid - contract.solid_encoding_offset - contract.max_amount).abs() < 1e-9);
     }
 
+    #[test]
+    fn a_stored_mask_keeps_its_style_and_a_new_one_is_solid() {
+        let stored = |pixelation: Option<f64>| -> MaskSegment {
+            let mut value = serde_json::json!({
+                "start": 0.0,
+                "end": 1.0,
+                "maskType": "sensitive",
+                "center": { "x": 0.5, "y": 0.5 },
+                "size": { "x": 0.25, "y": 0.25 }
+            });
+            if let Some(pixelation) = pixelation {
+                value["pixelation"] = pixelation.into();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        assert_eq!(mask_effect(&stored(None)), MaskEffect::Pixelate);
+        assert_eq!(mask_effect(&stored(Some(16.))), MaskEffect::Pixelate);
+        assert_eq!(mask_effect(&stored(Some(1016.))), MaskEffect::Blur);
+        assert_eq!(mask_effect(&stored(Some(2016.))), MaskEffect::Solid);
+        assert_eq!(
+            mask_effect(&crate::editor_edits::default_mask_segment(0., 1., 0)),
+            MaskEffect::Solid
+        );
+    }
+
     fn mask(pixelation: f64) -> MaskSegment {
         MaskSegment {
             start: 0.,

@@ -106,7 +106,6 @@ impl Region {
         }
     }
 
-    /// The mask's box without the feather drawn around it.
     fn inner(mask: &PreparedMask) -> Self {
         let center = [mask.center.x, mask.center.y];
         let half =
@@ -431,7 +430,6 @@ impl MaskLayer {
             .iter()
             .map(|level| (level.size, level.copy.clone()))
             .collect::<Vec<_>>();
-        // Each copy is read a little beyond what the next one draws.
         let mut regions = vec![region; level];
         for index in (0..level - 1).rev() {
             regions[index] = regions[index + 1].expanded_texels(READ_MARGIN, copies[index + 1].0);
@@ -828,6 +826,14 @@ mod tests {
         }
     }
 
+    fn feathered(mask: &PreparedMask, feather: f32) -> PreparedMask {
+        PreparedMask {
+            size: XY::new(mask.size.x + 2.0 * feather, mask.size.y + 2.0 * feather),
+            feather,
+            ..mask.clone()
+        }
+    }
+
     fn image(pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
         (0..SIZE[1])
             .flat_map(|y| (0..SIZE[0]).map(move |x| (x, y)))
@@ -857,7 +863,6 @@ mod tests {
         })
     }
 
-    /// Draws `masks` in order over `pixels` and reads the frame back.
     fn draw(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1012,6 +1017,55 @@ mod tests {
                     "{mode:?} {effect} at {center:?} changed {changed} of {} pixels in its box",
                     inside.len()
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_soft_edge_leaves_the_box_at_full_strength() {
+        let Some((device, queue)) = device() else {
+            eprintln!("no usable wgpu adapter available, skipping");
+            return;
+        };
+        let source = noise(1);
+        for (mode, effect) in MODES {
+            for (center, size) in [
+                ([0.4, 0.5], [0.3, 0.4]),
+                ([0.3333, 0.6667], [0.1234, 0.2345]),
+                ([0.02, 0.97], [0.13, 0.12]),
+            ] {
+                let hard = mask(mode, center, size, effect);
+                let hard_drawn = draw(
+                    &device,
+                    &queue,
+                    &mut MaskLayer::new(&device),
+                    &source,
+                    &[hard.clone()],
+                );
+                for feather in [0.015, 0.06] {
+                    let soft = feathered(&hard, feather);
+                    let soft_drawn = draw(
+                        &device,
+                        &queue,
+                        &mut MaskLayer::new(&device),
+                        &source,
+                        &[soft.clone()],
+                    );
+                    for (x, y) in pixels_by_box(&hard, 1.0) {
+                        assert_eq!(
+                            pixel(&soft_drawn, x, y),
+                            pixel(&hard_drawn, x, y),
+                            "{mode:?} {effect} at {center:?} feather {feather} is weaker at ({x}, {y}) in its box"
+                        );
+                    }
+                    for (x, y) in pixels_by_box(&soft, -1.0) {
+                        assert_eq!(
+                            pixel(&soft_drawn, x, y),
+                            pixel(&source, x, y),
+                            "{mode:?} {effect} at {center:?} feather {feather} changed ({x}, {y}) beyond its edge"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1215,7 +1269,10 @@ mod tests {
             ] {
                 let masks = [
                     mask(mode, center, size, effect),
-                    mask(mode, [0.6, 0.45], [0.3, 0.3], effect * 0.5 + 1.0),
+                    feathered(
+                        &mask(mode, [0.6, 0.45], [0.3, 0.3], effect * 0.5 + 1.0),
+                        0.04,
+                    ),
                 ];
                 let fresh = draw(
                     &device,

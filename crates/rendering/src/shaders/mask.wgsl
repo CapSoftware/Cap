@@ -54,11 +54,19 @@ fn rect_mask(uv: vec2<f32>) -> f32 {
     return clamp(smoothstep(0.0, edge, -sdf), 0.0, 1.0);
 }
 
+// A sensitive mask covers its box fully and fades out over the feather
+// around it, measured in output pixels so the edge is as wide on every side.
+fn sensitive_mask(uv: vec2<f32>) -> f32 {
+    let delta = (abs(uv - uniforms.rect_center) - box_half_size()) * uniforms.output_size;
+    let distance = length(max(delta, vec2<f32>(0.0))) + min(max(delta.x, delta.y), 0.0);
+    let edge = max(uniforms.feather * min(uniforms.output_size.x, uniforms.output_size.y), 1e-3);
+    return 1.0 - smoothstep(0.0, edge, distance);
+}
+
 fn source_texel() -> vec2<f32> {
     return 1.0 / vec2<f32>(textureDimensions(source_texture));
 }
 
-// Half the mask's box, without the feather drawn around it.
 fn box_half_size() -> vec2<f32> {
     return max(uniforms.rect_size * 0.5 - vec2<f32>(uniforms.feather), vec2<f32>(1e-6));
 }
@@ -144,14 +152,14 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         return blur_sample(uv, vec2<f32>(0.0, 1.0));
     }
 
-    let mask = rect_mask(uv);
-
     if uniforms.mode == MODE_HIGHLIGHT {
         let base = textureSample(source_texture, source_sampler, uv);
         let darkness = clamp(uniforms.darkness * uniforms.opacity, 0.0, 1.0);
         let outside = vec4<f32>(base.rgb * (1.0 - darkness), base.a);
-        return mix(outside, base, mask);
+        return mix(outside, base, rect_mask(uv));
     }
+
+    let mask = sensitive_mask(uv);
 
     if mask <= 0.0 {
         discard;

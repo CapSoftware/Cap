@@ -10,7 +10,7 @@ const MASK_EFFECT_BASE_HEIGHT: f32 = 1080.0;
 /// A sensitive mask's effect is sized from its box's shorter side as well as
 /// from the chosen amount.
 const BLUR_SIGMA_PER_SHORT_SIDE: f32 = 0.38;
-const PIXEL_CELL_PER_SHORT_SIDE: f32 = 0.32;
+const PIXEL_CELL_PER_SHORT_SIDE: f32 = 0.5;
 /// The blur shader's reach in standard deviations.
 pub(crate) const BLUR_REACH_SIGMAS: f32 = 3.0;
 
@@ -130,7 +130,11 @@ pub fn interpolate_masks(
         let clamped_size = XY::new(size.x.clamp(0.01, 2.0), size.y.clamp(0.01, 2.0));
 
         let min_axis = clamped_size.x.min(clamped_size.y).abs();
-        let segment_feather = if sensitive { segment.feather } else { 0.0 };
+        let segment_feather = if sensitive {
+            segment.feather.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let feather = (min_axis * 0.5 * segment_feather.max(0.0)).max(0.0001) as f32;
         // A sensitive mask fades out beyond its box, so the whole box is at
         // full strength.
