@@ -29,7 +29,7 @@ Every app has a test key next to its live secret key. It starts with `csk_test_`
 
 Test videos are free and never touch the credit balance. Each account can create 10 test videos in any 24 hours across all of its apps, each up to two minutes long. They play at up to 720p, show a small Test mark in the hosted player, and are deleted with their files 24 hours after they are created.
 
-A video made with a test key has `"test": true` in the API and in its webhook events. A test key sees only test videos and its own transcripts, and a live key never sees test videos. A test key can upload files and transcribe test videos, but cannot import a video from a URL or transcribe a file or URL. A test video longer than two minutes is refused when the upload completes or, if the length the client sent was wrong, once Cap has measured the file.
+A video made with a test key has `"test": true` in the API and in its webhook events. A test key sees only test videos and its own transcripts, and a live key never sees test videos. A test key can upload files and transcribe each test video twice, but cannot import a video from a URL or transcribe a file or URL. A test video longer than two minutes is refused when the upload completes or, if the length the client sent was wrong, once Cap has measured the file.
 
 ## Credits
 

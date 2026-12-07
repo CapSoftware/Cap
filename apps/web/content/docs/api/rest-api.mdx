@@ -736,6 +736,7 @@ A transcript request can be refused. The response carries a `code` and a `messag
 | `402` | `insufficient_credits` | The available balance is under $0.01. The message says how much to add |
 | `403` | `infra_not_available` | Cap Infra is not enabled for this account |
 | `403` | `test_key_not_allowed` | A test key sent a URL or a file. Test keys only transcribe test videos |
+| `429` | `test_transcript_limit` | This test video was already transcribed twice |
 | `404` | `transcript_not_found` | No transcript with this ID belongs to the app |
 | `404` | `video_not_found` | No video with this ID belongs to the app, or it was deleted |
 | `409` | `video_not_ready` | The video is not ready yet, or it failed to process and has no file to transcribe. The message says which |

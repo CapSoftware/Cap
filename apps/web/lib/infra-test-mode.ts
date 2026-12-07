@@ -8,6 +8,7 @@ export const INFRA_TEST_VIDEO_MAX_DURATION_SECONDS = 2 * 60;
 export const INFRA_TEST_VIDEO_DURATION_TOLERANCE_SECONDS = 0.5;
 export const INFRA_TEST_VIDEO_LADDER_TIER = "720p" as const;
 export const INFRA_TEST_VIDEO_LIFETIME_MS = 24 * 60 * 60 * 1000;
+export const INFRA_TEST_TRANSCRIPTS_PER_VIDEO = 2;
 
 export const developerVideoLadderCeiling = (video: { test: boolean }) =>
 	video.test ? INFRA_TEST_VIDEO_LADDER_TIER : undefined;
@@ -44,6 +45,8 @@ export const TEST_VIDEO_LIMIT_MESSAGE = `Test keys can create ${INFRA_TEST_VIDEO
 
 export const TEST_TRANSCRIPT_SOURCE_MESSAGE =
 	"Test keys can only transcribe test videos. Send the videoId of a video created with a test key, or use a live key to transcribe files and URLs.";
+
+export const TEST_TRANSCRIPT_LIMIT_MESSAGE = `A test video can be transcribed ${INFRA_TEST_TRANSCRIPTS_PER_VIDEO} times. Fetch an earlier transcript of it instead, or use a live key with credit.`;
 
 export const TEST_VIDEO_NOTE = `Test videos are free, at most ${INFRA_TEST_VIDEO_MAX_DURATION_SECONDS / 60} minutes long, play at up to 720p and are deleted 24 hours after they are created.`;
 

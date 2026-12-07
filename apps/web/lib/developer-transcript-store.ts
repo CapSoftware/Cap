@@ -19,6 +19,7 @@ import {
 	isNotNull,
 	isNull,
 	lt,
+	ne,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -62,6 +63,10 @@ import { scheduleAutoTopUp } from "@/lib/infra-auto-top-up";
 import { infraAddCreditsHint } from "@/lib/infra-routes";
 import type { InfraDbExecutor } from "@/lib/infra-standing";
 import {
+	INFRA_TEST_TRANSCRIPTS_PER_VIDEO,
+	TEST_TRANSCRIPT_LIMIT_MESSAGE,
+} from "@/lib/infra-test-mode";
+import {
 	assertPublicMediaUrl,
 	PublicMediaFetchError,
 } from "@/lib/public-media-fetch";
@@ -83,6 +88,13 @@ const fail = (
 	message: string,
 	hint: string,
 ): TranscriptFailure => ({ ok: false, status, code, message, hint });
+
+const TEST_TRANSCRIPT_LIMIT = fail(
+	429,
+	"test_transcript_limit",
+	TEST_TRANSCRIPT_LIMIT_MESSAGE,
+	"List the transcripts of this video and fetch the one you need.",
+);
 
 export const TRANSCRIPT_NOT_FOUND = fail(
 	404,
@@ -689,8 +701,26 @@ export async function createTranscriptFromVideo(
 		appId,
 		id,
 		(row) => row !== null,
-		(executor) =>
-			executor
+		async (executor) => {
+			// Runs under the app's lock, so parallel requests cannot pass the
+			// free limit. Deleted transcripts still count.
+			if (test) {
+				const [used] = await executor
+					.select({ count: count() })
+					.from(developerTranscripts)
+					.where(
+						and(
+							eq(developerTranscripts.appId, appId),
+							eq(developerTranscripts.videoId, videoId),
+							eq(developerTranscripts.test, true),
+							ne(developerTranscripts.id, id),
+						),
+					);
+				if (Number(used?.count ?? 0) >= INFRA_TEST_TRANSCRIPTS_PER_VIDEO) {
+					return "test_limit" as const;
+				}
+			}
+			await executor
 				.insert(developerTranscripts)
 				.values({
 					id,
@@ -707,9 +737,12 @@ export async function createTranscriptFromVideo(
 					requestedLanguage: options.requestedLanguage,
 					metadata: options.metadata,
 				})
-				.onDuplicateKeyUpdate({ set: { id } }),
+				.onDuplicateKeyUpdate({ set: { id } });
+			return "queued" as const;
+		},
 	);
 	if (!slot.admitted) return TOO_MANY_TRANSCRIPTS;
+	if (slot.value === "test_limit") return TEST_TRANSCRIPT_LIMIT;
 
 	const stored = await findTranscriptAnyState(appId, id);
 	if (!stored) return NOT_FOUND;

@@ -53,7 +53,7 @@ const failureBody = (failure: TranscriptFailure) =>
 	apiErrorBody(failure.code, failure.message, failure.hint);
 
 const refuse = (c: Context, failure: TranscriptFailure) => {
-	if (failure.status === 429) {
+	if (failure.status === 429 && failure.code !== "test_transcript_limit") {
 		c.header("Retry-After", String(TRANSCRIPT_BUSY_RETRY_SECONDS));
 	}
 	return c.json(failureBody(failure), failure.status);
