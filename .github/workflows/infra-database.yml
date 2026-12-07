@@ -5,78 +5,24 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - "apps/web/lib/infra-**"
-      - "apps/web/lib/developer-**"
-      - "apps/web/__tests__/integration/**"
-      - "apps/web/actions/developers/**"
-      - "apps/web/app/(infra)/**"
-      - "apps/web/app/api/developer/**"
-      - "apps/web/app/api/cron/developer-storage/**"
-      - "apps/web/lib/user-preferences-sql.ts"
-      - "apps/web/lib/meetings/trial.ts"
-      - "apps/web/lib/meetings/audio-usage.ts"
-      - "apps/web/lib/media-input-policy-strikes.ts"
-      - "apps/web/lib/organization-member-removal.ts"
-      - "packages/database/organization-pointer.ts"
-      - "packages/web-backend/src/Extension/Extensions.ts"
-      - "packages/web-backend/src/Videos/index.ts"
-      - "packages/web-backend/src/Spaces/**"
-      - "packages/web-backend/src/Folders/FoldersPolicy.ts"
-      - "packages/web-backend/src/Folders/index.ts"
-      - "apps/web/app/(org)/dashboard/dashboard-data.ts"
-      - "apps/web/actions/notifications/**"
-      - "apps/web/actions/analytics/**"
-      - "apps/web/actions/caps/**"
-      - "apps/web/actions/spaces/video-order.ts"
-      - "apps/web/actions/videos/archive.ts"
-      - "apps/web/actions/loom-import-overview.ts"
-      - "apps/web/lib/space-video-order*"
-      - "apps/web/lib/messenger/data.ts"
-      - "apps/web/actions/messenger.ts"
-      - "apps/web/app/api/messenger/**"
-      - "packages/database/schema.ts"
-      - "packages/database/migrations/**"
-      - "packages/database/auth/**"
-      - "apps/web/actions/auth/**"
-      - "apps/web/lib/passkey-prompt.ts"
+      - "apps/web/**"
+      - "packages/database/**"
+      - "packages/web-*/**"
+      - "packages/env/**"
+      - "packages/utils/**"
+      - "bun.lock"
+      - ".github/actions/setup-js/**"
       - ".github/workflows/infra-database.yml"
   push:
     branches: [main]
     paths:
-      - "apps/web/lib/infra-**"
-      - "apps/web/lib/developer-**"
-      - "apps/web/__tests__/integration/**"
-      - "apps/web/actions/developers/**"
-      - "apps/web/app/(infra)/**"
-      - "apps/web/app/api/developer/**"
-      - "apps/web/app/api/cron/developer-storage/**"
-      - "apps/web/lib/user-preferences-sql.ts"
-      - "apps/web/lib/meetings/trial.ts"
-      - "apps/web/lib/meetings/audio-usage.ts"
-      - "apps/web/lib/media-input-policy-strikes.ts"
-      - "apps/web/lib/organization-member-removal.ts"
-      - "packages/database/organization-pointer.ts"
-      - "packages/web-backend/src/Extension/Extensions.ts"
-      - "packages/web-backend/src/Videos/index.ts"
-      - "packages/web-backend/src/Spaces/**"
-      - "packages/web-backend/src/Folders/FoldersPolicy.ts"
-      - "packages/web-backend/src/Folders/index.ts"
-      - "apps/web/app/(org)/dashboard/dashboard-data.ts"
-      - "apps/web/actions/notifications/**"
-      - "apps/web/actions/analytics/**"
-      - "apps/web/actions/caps/**"
-      - "apps/web/actions/spaces/video-order.ts"
-      - "apps/web/actions/videos/archive.ts"
-      - "apps/web/actions/loom-import-overview.ts"
-      - "apps/web/lib/space-video-order*"
-      - "apps/web/lib/messenger/data.ts"
-      - "apps/web/actions/messenger.ts"
-      - "apps/web/app/api/messenger/**"
-      - "packages/database/schema.ts"
-      - "packages/database/migrations/**"
-      - "packages/database/auth/**"
-      - "apps/web/actions/auth/**"
-      - "apps/web/lib/passkey-prompt.ts"
+      - "apps/web/**"
+      - "packages/database/**"
+      - "packages/web-*/**"
+      - "packages/env/**"
+      - "packages/utils/**"
+      - "bun.lock"
+      - ".github/actions/setup-js/**"
       - ".github/workflows/infra-database.yml"
 
 permissions:
@@ -115,8 +61,8 @@ jobs:
   infra-database:
     needs: scope
     if: ${{ !cancelled() && needs.scope.outputs.run != 'false' }}
-    name: Infra billing and uploads against MySQL
-    runs-on: ubuntu-24.04
+    name: Web suites against MySQL and MinIO
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
     services:
       mysql:
@@ -129,13 +75,18 @@ jobs:
           - 3306:3306
         options: >-
           --health-cmd="mysqladmin ping --host=127.0.0.1 --user=root"
-          --health-interval=5s
+          --health-interval=2s
           --health-timeout=3s
-          --health-retries=30
+          --health-retries=60
     env:
       DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
     steps:
       - uses: actions/checkout@v4
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=cap-ci -e MINIO_ROOT_PASSWORD=cap-ci-secret \
+            "pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372" server /data
       - uses: ./.github/actions/setup-js
       - name: Apply migrations
         working-directory: packages/database
@@ -143,16 +94,49 @@ jobs:
       # The suites insert billing rows without their parent apps and owners,
       # so they run on the migrated schema without foreign keys, the same as
       # the local scratch database they were written against. This job does
-      # not test foreign key behaviour.
-      - name: Drop foreign keys
+      # not test foreign key behaviour. Suites that guard their database name
+      # get a copy of the same schema.
+      - name: Drop foreign keys and copy the schema
         run: |
           mysql --protocol=TCP -h 127.0.0.1 -u root -N -e \
             "SELECT CONCAT('ALTER TABLE \`', TABLE_NAME, '\` DROP FOREIGN KEY \`', CONSTRAINT_NAME, '\`;') FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = 'cap_infra_tests'" \
             | mysql --protocol=TCP -h 127.0.0.1 -u root cap_infra_tests
-      - name: Run Infra database suites
+          for db in cap_speech_tests cap_sso_tests cap_infra_loom_tests; do
+            mysql --protocol=TCP -h 127.0.0.1 -u root -e "CREATE DATABASE $db"
+            mysqldump --protocol=TCP -h 127.0.0.1 -u root --no-data --skip-add-drop-table cap_infra_tests \
+              | mysql --protocol=TCP -h 127.0.0.1 -u root "$db"
+          done
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:9000/minio/health/live && break
+            sleep 1
+          done
+          docker run --rm --network host --entrypoint /bin/sh \
+            "pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd" \
+            -c "mc alias set ci http://127.0.0.1:9000 cap-ci cap-ci-secret && mc mb ci/cap-loom-tests"
+      # Every database suite skips itself when its database variable is
+      # missing, so the run fails if any file ran no tests.
+      - name: Run database suites
         working-directory: apps/web
         env:
           CAP_INFRA_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
           CAP_INFRA_ROUND_TRIPS_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
           CAP_PASSKEYS_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
-        run: bun run vitest run __tests__/integration/infra-*-database.test.ts __tests__/integration/user-preferences-database.test.ts __tests__/integration/space-creator-membership-database.test.ts __tests__/integration/organization-pointer-database.test.ts __tests__/integration/dashboard-library-database.test.ts __tests__/integration/messenger-poll-database.test.ts __tests__/integration/passkeys-database.test.ts __tests__/integration/email-change-database.test.ts __tests__/integration/meetings-trial-database.test.ts __tests__/integration/meetings-audio-usage-database.test.ts
+          CAP_INFRA_SPEECH_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_speech_tests
+          CAP_SSO_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_sso_tests
+          CAP_LOOM_CONCIERGE_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_loom_tests
+          CAP_COMMENT_MEDIA_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          CAP_COMMENT_MEDIA_TEST_S3_KEY: cap-ci
+          CAP_COMMENT_MEDIA_TEST_S3_SECRET: cap-ci-secret
+          CAP_LOOM_CONCIERGE_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          CAP_LOOM_CONCIERGE_TEST_S3_BUCKET: cap-loom-tests
+          CAP_LOOM_CONCIERGE_TEST_S3_KEY: cap-ci
+          CAP_LOOM_CONCIERGE_TEST_S3_SECRET: cap-ci-secret
+        run: |
+          set -euo pipefail
+          bun run vitest run __tests__/integration/*-database.test.ts \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/db-tests.json"
+          empty=$(jq -r '.testResults[] | select([.assertionResults[] | select(.status == "passed")] | length == 0) | .name' "$RUNNER_TEMP/db-tests.json")
+          if [ -n "$empty" ]; then
+            echo "::error title=Database suites skipped::These files ran no tests: $empty"
+            exit 1
+          fi

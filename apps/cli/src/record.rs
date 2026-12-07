@@ -1648,11 +1648,29 @@ fn persist_instant_recording_meta(
         .map_err(|e| format!("Failed to save instant project config: {e}"))
 }
 
+fn screen_stopped_updating_warning(at: Duration) -> String {
+    let seconds = at.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let time = if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    };
+    format!(
+        "warning: the graphics driver stopped or restarted during this recording; the picture stops changing at {time}, sound is complete"
+    )
+}
+
 fn emit_stopped(
     format: OutputFormat,
     completed: &CompletedRecording,
     reason: Option<StopReason>,
 ) -> Result<(), String> {
+    if let CompletedRecording::Studio(recording) = completed
+        && let Some(at) = recording.screen_stopped_updating_at
+    {
+        eprintln!("{}", screen_stopped_updating_warning(at));
+    }
     let recording_meta_exists = completed
         .project_path()
         .join("recording-meta.json")
@@ -1862,6 +1880,17 @@ fn emit_record_event(format: OutputFormat, event: &RecordEvent<'_>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_stop_warning_names_the_time_on_the_recording() {
+        assert_eq!(
+            screen_stopped_updating_warning(Duration::from_millis(20_900)),
+            "warning: the graphics driver stopped or restarted during this recording; the picture stops changing at 0:20, sound is complete"
+        );
+        assert!(
+            screen_stopped_updating_warning(Duration::from_secs(3_725)).contains(" at 1:02:05,")
+        );
+    }
 
     #[test]
     fn detached_worker_receives_the_video_encoder_choice() {

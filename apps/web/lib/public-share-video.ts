@@ -44,7 +44,6 @@ export type PublicShareVideo = Omit<
 	| "hasInheritedPassword"
 	| "allowedEmailDomain"
 	| "linkOpenToAnyone"
-	| "isScreenshot"
 	| "hasActiveUpload"
 	| "jobStatus"
 	| "skipProcessing"
@@ -58,8 +57,9 @@ export const isPublicShareVideoCandidateEligible = (
 	!video.hasInheritedPassword &&
 	((video.allowedEmailDomain?.trim().length ?? 0) === 0 ||
 		video.linkOpenToAnyone) &&
-	!video.isScreenshot &&
-	!video.hasActiveUpload &&
+	// Web screenshot uploads never move their upload row past "uploading", and
+	// the share page already ignores that row for screenshots.
+	(!video.hasActiveUpload || video.isScreenshot) &&
 	(video.sourceType !== "MediaConvert" ||
 		video.jobStatus === "COMPLETE" ||
 		video.skipProcessing === true);
@@ -140,6 +140,7 @@ export async function getPublicShareVideo(
 		name: candidate.name,
 		ownerId: candidate.ownerId,
 		ownerName: candidate.ownerName,
+		isScreenshot: candidate.isScreenshot,
 		sourceType: candidate.sourceType,
 		width: candidate.width,
 		height: candidate.height,

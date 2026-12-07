@@ -10,9 +10,11 @@ import {
 } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import {
+	capPauseStartsAt,
 	isProSubscription,
 	isSsoSubscription,
 	isStandaloneScimSubscription,
+	proEntitlementStatus,
 	stripe,
 } from "@cap/utils";
 import { Organisation, User } from "@cap/web-domain";
@@ -36,6 +38,7 @@ import {
 	syncCustomerUsEin,
 	US_EIN_METADATA_KEY,
 } from "@/lib/checkout/customer-us-ein";
+import { parseCheckoutSource } from "@/lib/checkout/plans";
 import { addCreditsToAccount } from "@/lib/developer-credits";
 import {
 	saveCardFromCheckout,
@@ -47,6 +50,7 @@ import {
 	reverseDisputedPayment,
 	reverseRefundedCharge,
 } from "@/lib/infra-credit-reversal";
+import { recordPauseFromStripe } from "@/lib/paused-plan";
 import { trackServerEvent } from "@/lib/server-analytics";
 import {
 	attachSsoCheckout,
@@ -57,6 +61,7 @@ import {
 const relevantEvents = new Set([
 	"checkout.session.completed",
 	"checkout.session.async_payment_succeeded",
+	"checkout.session.expired",
 	"customer.subscription.created",
 	"customer.subscription.updated",
 	"customer.subscription.deleted",
@@ -410,6 +415,23 @@ async function createGuestUser(
 	return newUser;
 }
 
+async function findInvoiceUser(customerId: string) {
+	const customer = await stripe().customers.retrieve(customerId);
+
+	let foundUserId: User.UserId | undefined;
+	let customerEmail: string | null | undefined;
+	if ("metadata" in customer) {
+		foundUserId = customer.metadata.userId
+			? User.UserId.make(customer.metadata.userId)
+			: undefined;
+	}
+	if ("email" in customer) {
+		customerEmail = customer.email;
+	}
+
+	return findUserWithRetry(customerEmail as string, foundUserId);
+}
+
 async function findUserWithRetry(
 	email: string,
 	userId?: User.UserId,
@@ -500,6 +522,19 @@ export const POST = async (req: Request) => {
 
 	if (relevantEvents.has(event.type)) {
 		try {
+			if (event.type === "checkout.session.expired") {
+				const session = event.data.object as Stripe.Checkout.Session;
+				const { recoverExpiredCheckout } = await import(
+					"@/lib/checkout/recovery"
+				);
+				const outcome = await recoverExpiredCheckout(session);
+				console.log("Checkout recovery:", {
+					sessionId: session.id,
+					sent: outcome.sent,
+					reason: outcome.sent ? undefined : outcome.reason,
+				});
+				return NextResponse.json({ received: true });
+			}
 			if (
 				event.type === "payment_intent.succeeded" ||
 				event.type === "payment_intent.payment_failed"
@@ -604,6 +639,12 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 				if (event.type === "invoice.paid") {
+					if (serverEnv().CAP_PAYMENT_RECOVERY) {
+						const { markInvoiceRecovered } = await import(
+							"@/lib/billing/payment-recovery"
+						);
+						await markInvoiceRecovered(invoice.id, new Date());
+					}
 					if (subscriptionId) await syncSsoSubscription(subscriptionId);
 					return NextResponse.json({ received: true });
 				}
@@ -814,6 +855,9 @@ export const POST = async (req: Request) => {
 
 				const isFirstPurchase = !dbUser.stripeSubscriptionId;
 				const isGuestCheckout = session.metadata?.guestCheckout === "true";
+				const checkoutSource = parseCheckoutSource(
+					session.metadata?.checkoutSource,
+				);
 				trackServerEvent(dbUser.id, "purchase_completed", {
 					subscription_id: subscription.id,
 					subscription_status: subscription.status,
@@ -829,6 +873,7 @@ export const POST = async (req: Request) => {
 							: "unknown",
 					is_first_purchase: isFirstPurchase,
 					is_guest_checkout: isGuestCheckout,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 					// Joins guest funnels: guest_checkout_started fires on a throwaway
 					// guest-<session id> profile, so this is the only shared key.
 					session_id: session.id,
@@ -955,15 +1000,30 @@ export const POST = async (req: Request) => {
 					inviteQuota,
 				});
 
+				// A pause event can arrive after the owner resumed or paused
+				// again, so a paused entitlement and its dates come from the
+				// subscription as Stripe has it now rather than from the event.
+				// Plans that are not paused keep using the event, as before.
+				const pauseInvolved =
+					Boolean(subscription.pause_collection) ||
+					dbUser.stripeSubscriptionStatus === "paused";
+				const entitlementSource = pauseInvolved
+					? (subscriptions.data.find((sub) => sub.id === subscription.id) ??
+						(await stripe().subscriptions.retrieve(subscription.id)))
+					: subscription;
+
 				await db()
 					.update(users)
 					.set({
 						stripeSubscriptionId: subscription.id,
-						stripeSubscriptionStatus: subscription.status,
+						stripeSubscriptionStatus: proEntitlementStatus(entitlementSource),
 						stripeCustomerId: customer.id,
 						inviteQuota: inviteQuota,
 					})
 					.where(eq(users.id, dbUser.id));
+				if (capPauseStartsAt(entitlementSource) !== null) {
+					await recordPauseFromStripe(dbUser.id, entitlementSource);
+				}
 				await enqueueLoopsSync(db(), dbUser.id);
 
 				console.log(
@@ -991,12 +1051,56 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 
+				// A plan change made with pending_if_incomplete leaves the
+				// subscription unchanged when its charge fails, and the decline is
+				// shown where the change was made, so nothing is overdue.
+				if (invoice.billing_reason === "subscription_update") {
+					const changedSubscriptionId =
+						typeof invoice.subscription === "string"
+							? invoice.subscription
+							: invoice.subscription?.id;
+					if (changedSubscriptionId) {
+						const changedSubscription = await stripe().subscriptions.retrieve(
+							changedSubscriptionId,
+						);
+						if (changedSubscription.pending_update) {
+							return NextResponse.json({ received: true });
+						}
+					}
+				}
+
 				// Signed BAA renewals must not trigger the Cap Pro dunning email;
 				// its status is tracked via customer.subscription.updated instead.
 				if (
 					invoice.subscription_details?.metadata?.type === "signed_baa" ||
 					invoice.lines?.data.some((line) => isSignedBaaPrice(line.price?.id))
 				) {
+					return NextResponse.json({ received: true });
+				}
+
+				if (serverEnv().CAP_PAYMENT_RECOVERY) {
+					const recoveryUser = await findInvoiceUser(
+						invoice.customer as string,
+					);
+					if (!recoveryUser) {
+						console.log(
+							"No user found for failed invoice; skipping payment recovery",
+						);
+						return NextResponse.json({ received: true });
+					}
+					const { recordFailedPayment } = await import(
+						"@/lib/billing/payment-recovery"
+					);
+					const outcome = await recordFailedPayment(
+						invoice,
+						recoveryUser.id,
+						new Date(),
+					);
+					console.log("Payment recovery", {
+						invoiceId: invoice.id,
+						attemptCount: invoice.attempt_count,
+						...outcome,
+					});
 					return NextResponse.json({ received: true });
 				}
 
@@ -1007,25 +1111,7 @@ export const POST = async (req: Request) => {
 					return NextResponse.json({ received: true });
 				}
 
-				const customer = await stripe().customers.retrieve(
-					invoice.customer as string,
-				);
-
-				let foundUserId: User.UserId | undefined;
-				let customerEmail: string | null | undefined;
-				if ("metadata" in customer) {
-					foundUserId = customer.metadata.userId
-						? User.UserId.make(customer.metadata.userId)
-						: undefined;
-				}
-				if ("email" in customer) {
-					customerEmail = customer.email;
-				}
-
-				const dbUser = await findUserWithRetry(
-					customerEmail as string,
-					foundUserId,
-				);
+				const dbUser = await findInvoiceUser(invoice.customer as string);
 
 				if (!dbUser?.email) {
 					console.log(
@@ -1154,7 +1240,7 @@ export const POST = async (req: Request) => {
 				const userUpdate = nextSubscription
 					? {
 							stripeSubscriptionId: nextSubscription.id,
-							stripeSubscriptionStatus: nextSubscription.status,
+							stripeSubscriptionStatus: proEntitlementStatus(nextSubscription),
 							inviteQuota: seatCount(remainingProSubscriptions),
 						}
 					: {
