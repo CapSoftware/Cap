@@ -1048,6 +1048,9 @@ impl CardView {
             .flex()
             .flex_row()
             .items_center()
+            // The card's clip is square, so the strip rounds its own corners.
+            .rounded_b(px(RADIUS))
+            .overflow_hidden()
             .bg(theme.gray_1)
             .border_t_1()
             .border_color(theme.gray_5)
