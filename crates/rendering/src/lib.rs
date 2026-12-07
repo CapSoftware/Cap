@@ -7795,6 +7795,129 @@ mod next_index_tests {
     }
 }
 
+/// The waits an export request goes through. A decoder that answers late is
+/// waited for, and one that answers without a frame is asked again.
+#[cfg(test)]
+mod export_wait_tests {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicU32, Ordering},
+        time::Duration,
+    };
+
+    const FPS: u32 = 30;
+
+    /// Answers a request for grid index `n` with a frame whose first byte is
+    /// `n`: index 0 after `first_frame_delay`, the others after
+    /// `frame_delay`. The first `unanswered` requests get no frame at all,
+    /// as from a decoder with nothing to show an export. Counts the requests.
+    fn decoder(
+        first_frame_delay: Duration,
+        frame_delay: Duration,
+        unanswered: u32,
+    ) -> (RecordingSegmentDecoders, Arc<AtomicU32>) {
+        let (sender, receiver) = std::sync::mpsc::channel::<decoder::VideoDecoderMessage>();
+        let requests = Arc::new(AtomicU32::new(0));
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            loop {
+                match receiver.try_recv() {
+                    Ok(decoder::VideoDecoderMessage::GetFrame(time, _, reply)) => {
+                        if seen.fetch_add(1, Ordering::Relaxed) < unanswered {
+                            continue;
+                        }
+                        let index = decoder::request_frame(time, FPS);
+                        let delay = if index == 0 {
+                            first_frame_delay
+                        } else {
+                            frame_delay
+                        };
+                        tokio::time::sleep(delay).await;
+                        let _ =
+                            reply.send(DecodedFrame::new(vec![index as u8; 16 * 16 * 4], 16, 16));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                }
+            }
+        });
+        let decoders = RecordingSegmentDecoders {
+            screen: AsyncVideoDecoderHandle::for_test(sender, 16, 16),
+            camera: None,
+            source_video: None,
+            segment_offset: 0.0,
+            transition_readers: None,
+        };
+        (decoders, requests)
+    }
+
+    /// The first byte of the screen frame an export gets for `frame`.
+    async fn decode(decoders: &RecordingSegmentDecoders, frame: u32) -> Option<u8> {
+        decode_segment_frames_with_retry(
+            decoders,
+            f64::from(frame) / f64::from(FPS),
+            false,
+            true,
+            Default::default(),
+            frame,
+            frame == 0,
+            FPS,
+        )
+        .await
+        .expect("a frame that is late or missing is not a decode error")
+        .map(|frames| frames.screen_frame.expect("screen frame").data()[0])
+    }
+
+    /// The first frame arrives after 40 s and each later one after 5 s, past
+    /// the 10 s and 2 s deadlines of their requests. Every frame is the one
+    /// asked for, and none is asked for twice.
+    #[tokio::test(start_paused = true)]
+    async fn a_decoder_that_answers_late_still_delivers_every_frame() {
+        let (decoders, requests) = decoder(Duration::from_secs(40), Duration::from_secs(5), 0);
+        let started = tokio::time::Instant::now();
+        for frame in 0..10 {
+            assert_eq!(decode(&decoders, frame).await, Some(frame as u8));
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 10);
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(85) && waited < Duration::from_secs(86),
+            "{waited:?}"
+        );
+    }
+
+    /// The first export frame is asked for again after 1 s, 1.5 s and 2 s,
+    /// and the fourth answer is the frame.
+    #[tokio::test(start_paused = true)]
+    async fn a_decoder_with_no_frame_at_first_is_asked_again() {
+        let (decoders, requests) = decoder(Duration::ZERO, Duration::ZERO, 3);
+        let started = tokio::time::Instant::now();
+        assert_eq!(decode(&decoders, 0).await, Some(0));
+        assert_eq!(requests.load(Ordering::Relaxed), 4);
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_millis(4500) && waited < Duration::from_secs(5),
+            "{waited:?}"
+        );
+    }
+
+    /// The first export frame gives up after five requests and a later one
+    /// after two. The export loop counts the frames that end this way.
+    #[tokio::test(start_paused = true)]
+    async fn a_decoder_that_never_has_a_frame_leaves_the_frame_missing() {
+        let (decoders, requests) = decoder(Duration::ZERO, Duration::ZERO, u32::MAX);
+        assert_eq!(decode(&decoders, 0).await, None);
+        assert_eq!(requests.load(Ordering::Relaxed), DECODE_MAX_RETRIES_INITIAL);
+        assert_eq!(decode(&decoders, 5).await, None);
+        assert_eq!(
+            requests.load(Ordering::Relaxed),
+            DECODE_MAX_RETRIES_INITIAL + DECODE_MAX_RETRIES_STEADY
+        );
+    }
+}
+
 /// Offline export under load: a decode or GPU readback that misses its
 /// playback deadline must not change which frames are written or their order.
 #[cfg(test)]
@@ -8027,6 +8150,96 @@ mod export_order_tests {
             started.elapsed()
         );
         result
+    }
+
+    /// Exports a recording whose only sample never decodes, read by the real
+    /// FFmpeg decoder on a 1 fps grid so that every export frame asks for
+    /// that sample.
+    fn run_export_with_no_decodable_frame(
+        rgba: bool,
+    ) -> Option<(Result<(), RenderingError>, Vec<u32>)> {
+        let _one_export_at_a_time = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(async move {
+                        let Some(constants) = constants(false).await else {
+                            eprintln!("No graphics adapter available for export order test");
+                            return None;
+                        };
+                        let registration = cap_video_decode::scripted::register(
+                            cap_video_decode::scripted::Script {
+                                time_base: (1, 30),
+                                frames: vec![cap_video_decode::scripted::ScriptFrame {
+                                    pts: 0,
+                                    keyframe: true,
+                                }],
+                                last_duration: 1,
+                            },
+                        );
+                        registration.fail_ffmpeg_decode_from(0);
+                        let screen = decoder::spawn_decoder(
+                            "display",
+                            registration.path().to_path_buf(),
+                            1,
+                            0.0,
+                            true,
+                        )
+                        .await
+                        .expect("decoder");
+                        Some(export(&constants, screen, rgba).await)
+                    })
+            })
+            .expect("export thread")
+            .join()
+            .expect("export thread panicked")
+    }
+
+    /// With nothing decoded the export stops with an error and writes no
+    /// frame, instead of encoding blank ones.
+    #[test]
+    fn no_decodable_frame_stops_the_export_before_a_frame_is_written() {
+        for rgba in [false, true] {
+            let Some((result, order)) = run_export_with_no_decodable_frame(rgba) else {
+                return;
+            };
+            assert!(
+                matches!(
+                    result,
+                    Err(RenderingError::FrameDecodeFailed {
+                        consecutive_failures: MAX_INITIAL_CONSECUTIVE_FAILURES,
+                        ..
+                    })
+                ),
+                "rgba: {rgba}: {result:?}"
+            );
+            assert_eq!(order, Vec::<u32>::new(), "rgba: {rgba}");
+        }
+    }
+
+    /// The first frame's decode outlasts the 10 s deadline of an export's
+    /// first request. It is waited for, not counted as a failed decode.
+    #[test]
+    fn a_late_first_frame_still_exports_every_frame() {
+        for rgba in [false, true] {
+            let Some((result, order)) = run_export_with_allocation_failure(
+                false,
+                Some((0, Duration::from_millis(10_500))),
+                None,
+                None,
+                rgba,
+            ) else {
+                return;
+            };
+            result.expect("a late first frame is waited for");
+            assert_eq!(order, (0..FRAMES).collect::<Vec<_>>(), "rgba: {rgba}");
+        }
     }
 
     #[test]
