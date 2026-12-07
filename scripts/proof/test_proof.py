@@ -191,6 +191,13 @@ class HostedResourceTest(unittest.TestCase):
         within = [{"cpu_s": 9.8}, {"cpu_s": 10.1}]
         self.assertEqual(proof.judge(row, summary, head, within, within, set(), machine="blacksmith-macos-15")[1], [])
 
+    def test_main_now_is_the_reference_when_the_runner_drifted(self):
+        row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower"}, None)
+        summary = {"rss_mb_median": {"kind": "lower", "median": 400.0, "envelope_pct": 8.0}}
+        control = [{"rss_mb_median": 500.0}, {"rss_mb_median": 500.0}]
+        head = [{"rss_mb_median": 650.0}] * 3
+        self.assertEqual(proof.judge(row, summary, head, control, control, set(), machine="blacksmith-macos-15")[1], [])
+
 
 class DisagreeTest(unittest.TestCase):
     def test_regression_main_now_does_not_confirm_is_measured_again(self):
