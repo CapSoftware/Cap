@@ -187,6 +187,56 @@ pub fn lid_closed_move(
     }
 }
 
+/// A note left, with the lid line, on an input that showed no real signal
+/// because a closed lid had nowhere else to move it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LidStayStep {
+    /// Still so, or the lid can't be read: it is read again at the next look.
+    Keep,
+    /// Picked, moved or heard since: nothing more to watch.
+    Forget,
+    /// The lid is open, so the built-in microphone hears again.
+    BackToBuiltIn,
+}
+
+/// What that note does at a look. `on_it`: the feed is still on that input
+/// and the setting is still Automatic. `lined`: the lid line still shows (it
+/// goes once the input carries a real signal). The lid is only read while
+/// both hold.
+pub fn lid_stay_step(on_it: bool, lined: bool, lid: impl FnOnce() -> Option<bool>) -> LidStayStep {
+    if !on_it || !lined {
+        LidStayStep::Forget
+    } else if lid() == Some(false) {
+        LidStayStep::BackToBuiltIn
+    } else {
+        LidStayStep::Keep
+    }
+}
+
+/// Where a note goes when the input a closed lid moved it to shows no real
+/// signal: the first of `candidates` not tried yet. Never the built-in
+/// microphone, which the closed lid has cut off.
+pub fn next_lid_candidate(
+    candidates: Vec<String>,
+    tried: &[String],
+    built_in: &str,
+) -> Option<String> {
+    candidates
+        .into_iter()
+        .find(|name| !tried.contains(name) && name != built_in)
+}
+
+/// What a closed-lid answer does once it arrives, which can be seconds after
+/// it was asked for: nothing unless the lid is still known to be closed. With
+/// the lid open the built-in microphone hears, and the note stays on it.
+pub fn late_lid_move(step: LidClosedMove, lid: Option<bool>) -> LidClosedMove {
+    if lid == Some(true) {
+        step
+    } else {
+        LidClosedMove::Stay
+    }
+}
+
 /// Automatic picked while a note records with the lid closed: what Start
 /// would record from `current` (the feed's input, else the system default),
 /// and whether that is the built-in microphone with nothing else to hear.
@@ -225,22 +275,31 @@ pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
 }
 
 /// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
-/// False on a Mac without a lid, when it can't be read, and off macOS.
-/// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead.
-pub fn lid_closed() -> bool {
+/// `None` on a Mac without a lid, when it can't be read, and off macOS.
+/// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead, or
+/// `@<path>` for a file holding one of them, so a note can see it change.
+pub fn lid() -> Option<bool> {
     if cfg!(debug_assertions)
         && let Ok(lid) = std::env::var("CAP_GPUI_MEETING_LID")
     {
-        return lid.trim() == "closed";
+        let lid = match lid.strip_prefix('@') {
+            Some(path) => std::fs::read_to_string(path).unwrap_or_default(),
+            None => lid,
+        };
+        return Some(lid.trim() == "closed");
     }
     #[cfg(target_os = "macos")]
     {
-        macos::lid_closed()
+        macos::lid()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        false
+        None
     }
+}
+
+pub fn lid_closed() -> bool {
+    lid() == Some(true)
 }
 
 /// Debug builds: `CAP_GPUI_MEETING_INPUT_KIND=<name>=builtin|wired|bluetooth|other;...`
@@ -290,7 +349,7 @@ mod macos {
         fn IOObjectRelease(object: u32) -> i32;
     }
 
-    pub fn lid_closed() -> bool {
+    pub fn lid() -> Option<bool> {
         // SAFETY: IOServiceGetMatchingService takes the matching dictionary
         // (a null one finds nothing); the service and the property are
         // released here.
@@ -298,7 +357,7 @@ mod macos {
             let service =
                 IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()));
             if service == 0 {
-                return false;
+                return None;
             }
             let key = CFString::from_static_string("AppleClamshellState");
             let value = IORegistryEntryCreateCFProperty(
@@ -309,11 +368,11 @@ mod macos {
             );
             IOObjectRelease(service);
             if value.is_null() {
-                return false;
+                return None;
             }
             CFType::wrap_under_create_rule(value)
                 .downcast::<CFBoolean>()
-                .is_some_and(bool::from)
+                .map(bool::from)
         }
     }
 
@@ -412,7 +471,7 @@ mod macos {
         #[test]
         fn the_lid_reads_without_failing() {
             // A Mac without a lid (the CI runners) has no clamshell state.
-            let _ = lid_closed();
+            let _ = lid();
         }
     }
 }
@@ -727,6 +786,83 @@ mod tests {
         click[3].peak_db = -50.0;
         assert!(real_signal(&click), "a loud peak");
         assert!(!real_signal(&[]));
+    }
+
+    #[test]
+    fn a_note_left_on_a_silent_input_goes_back_only_once_the_lid_opens() {
+        assert_eq!(lid_stay_step(true, true, || Some(true)), LidStayStep::Keep);
+        assert_eq!(
+            lid_stay_step(true, true, || Some(false)),
+            LidStayStep::BackToBuiltIn
+        );
+        assert_eq!(
+            lid_stay_step(true, true, || None),
+            LidStayStep::Keep,
+            "a lid that can't be read is not an open one"
+        );
+        // Picked or moved since, or the input has been heard: the lid is not
+        // read at all.
+        let unread = || -> Option<bool> { panic!("the lid was read") };
+        assert_eq!(lid_stay_step(false, true, unread), LidStayStep::Forget);
+        assert_eq!(lid_stay_step(true, false, unread), LidStayStep::Forget);
+        assert_eq!(lid_stay_step(false, false, unread), LidStayStep::Forget);
+    }
+
+    #[test]
+    fn a_silent_input_is_left_only_for_one_not_tried_and_never_for_the_built_in() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let all = names(&["Headset", "MacBook Pro Microphone", "Webcam"]);
+        let built_in = "MacBook Pro Microphone";
+        assert_eq!(
+            next_lid_candidate(all.clone(), &names(&["Headset"]), built_in).as_deref(),
+            Some("Webcam")
+        );
+        assert_eq!(
+            next_lid_candidate(all.clone(), &names(&["Headset", "Webcam"]), built_in),
+            None,
+            "nothing left: the note stays where it is"
+        );
+        assert_eq!(next_lid_candidate(names(&[built_in]), &[], built_in), None);
+    }
+
+    #[test]
+    fn an_input_that_did_not_open_is_passed_over_for_the_next_one() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let built_in = "MacBook Pro Microphone";
+        let all = names(&["USB Audio", "AirPods"]);
+        assert_eq!(
+            next_lid_candidate(all.clone(), &names(&["USB Audio"]), built_in).as_deref(),
+            Some("AirPods"),
+            "the wired input did not open: the Bluetooth one is next"
+        );
+        // With none left, a silent input that opened keeps the note, and one
+        // that did not open sends it back to the built-in microphone with the
+        // lid line: also when an earlier input had opened silent.
+        assert_eq!(
+            next_lid_candidate(all, &names(&["USB Audio", "AirPods"]), built_in),
+            None
+        );
+    }
+
+    #[test]
+    fn a_late_closed_lid_answer_moves_nothing_once_the_lid_is_open() {
+        let to = || LidClosedMove::MoveTo("Webcam".into());
+        assert_eq!(late_lid_move(to(), Some(true)), to());
+        assert_eq!(late_lid_move(to(), Some(false)), LidClosedMove::Stay);
+        assert_eq!(
+            late_lid_move(to(), None),
+            LidClosedMove::Stay,
+            "a lid that can't be read is not a closed one"
+        );
+        assert_eq!(
+            late_lid_move(LidClosedMove::OnlyBuiltIn, Some(false)),
+            LidClosedMove::Stay,
+            "no lid line with the lid open"
+        );
+        assert_eq!(
+            late_lid_move(LidClosedMove::OnlyBuiltIn, Some(true)),
+            LidClosedMove::OnlyBuiltIn
+        );
     }
 
     #[test]
