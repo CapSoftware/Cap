@@ -1439,6 +1439,11 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    fn close_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        cx.notify();
+    }
+
     fn show_notice(&mut self, message: impl Into<gpui::SharedString>, cx: &mut Context<Self>) {
         self.notice = Some(message.into());
         cx.notify();
@@ -1446,7 +1451,7 @@ impl ScreenshotEditorWindow {
 
     /// Over the top of the preview, clear of the toolbar and the bottom bar's
     /// buttons, for as long as the editor is open.
-    fn render_notice(&self) -> Option<AnyElement> {
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let message = self.notice.clone()?;
         let theme = self.theme;
         Some(
@@ -1487,7 +1492,29 @@ impl ScreenshotEditorWindow {
                                 .flex_shrink_0()
                                 .text_color(theme.gray_11),
                         )
-                        .child(div().flex_1().min_w(px(0.)).child(message)),
+                        .child(div().flex_1().min_w(px(0.)).child(message))
+                        .child(
+                            div()
+                                .id("screenshot-editor-notice-close")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .p(px(2.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.gray_3))
+                                .child(
+                                    svg()
+                                        .path("icons/x.svg")
+                                        .size(px(14.))
+                                        .text_color(theme.gray_11),
+                                )
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_notice(cx);
+                                })),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -4387,7 +4414,7 @@ impl Render for ScreenshotEditorWindow {
                     } else {
                         self.render_preview(cx).into_any_element()
                     })
-                    .children(self.render_notice()),
+                    .children(self.render_notice(cx)),
             )
             .children((!crop_mode).then(|| self.render_annotation_config_bar(cx)).flatten())
             .child(self.render_bottom_bar(window, cx))
