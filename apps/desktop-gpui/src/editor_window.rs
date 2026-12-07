@@ -18733,6 +18733,22 @@ mod tests {
         }
 
         #[gpui::test]
+        fn marking_in_and_out_hands_delete_to_the_range(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_selection(Some(Selection::single(TrackKind::Clip, 0)), cx);
+                editor.range.group = vec![Selection::single(TrackKind::Zoom, 0)];
+                editor.playhead = 1.;
+                editor.mark_in(window, cx);
+                editor.playhead = 3.;
+                editor.mark_out(window, cx);
+                assert!(editor.selection.is_none());
+                assert!(editor.range.group.is_empty());
+                assert_eq!(editor.timeline_range(), Some((1., 3.)));
+            });
+        }
+
+        #[gpui::test]
         fn a_mouse_wheel_pans_through_time_when_the_tracks_fit(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = split_clip(cx);
             editor.update(cx, |editor, _| {

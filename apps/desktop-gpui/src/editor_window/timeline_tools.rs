@@ -163,7 +163,18 @@ impl EditorWindow {
         window.refresh();
     }
 
+    /// A mark makes the range what Delete acts on, so it drops any picked
+    /// segments and marquee group.
+    fn release_picks_for_marks(&mut self, cx: &mut Context<Self>) {
+        self.set_selection(None, cx);
+        if !self.range.group.is_empty() {
+            self.range.group.clear();
+            self.timeline_view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(super) fn mark_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_picks_for_marks(cx);
         let time = self.playhead.clamp(0., self.total_duration());
         self.range.mark_in = Some(time);
         if self.range.mark_out.is_some_and(|out| out <= time) {
@@ -174,6 +185,7 @@ impl EditorWindow {
     }
 
     pub(super) fn mark_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_picks_for_marks(cx);
         let time = self.playhead.clamp(0., self.total_duration());
         self.range.mark_out = Some(time);
         if self.range.mark_in.is_some_and(|start| start >= time) {
