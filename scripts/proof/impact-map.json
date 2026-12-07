@@ -411,13 +411,25 @@
 		},
 		{
 			"paths": ["crates/scap-cpal/**"],
-			"rows": ["ci.tests", "recording.studio", "recording.instant", "notes.scripted"],
+			"rows": [
+				"ci.tests",
+				"recording.studio",
+				"recording.instant",
+				"notes.scripted"
+			],
 			"evidence": "Windows system audio capture for recordings and Notes (buffer sizing, silence keepalive)",
 			"timing": true
 		},
 		{
 			"paths": ["crates/media-info/**"],
-			"rows": ["ci.tests", "export.reference", "playback.reference", "recording.studio", "golden.frames", "golden.project"],
+			"rows": [
+				"ci.tests",
+				"export.reference",
+				"playback.reference",
+				"recording.studio",
+				"golden.frames",
+				"golden.project"
+			],
 			"evidence": "stream and format info that editor, export, rendering, recording, decode and the encoders all read",
 			"timing": true
 		},
@@ -429,7 +441,12 @@
 		},
 		{
 			"paths": ["crates/camera-effects/**"],
-			"rows": ["ci.tests", "export.reference", "playback.reference", "golden.frames"],
+			"rows": [
+				"ci.tests",
+				"export.reference",
+				"playback.reference",
+				"golden.frames"
+			],
 			"evidence": "cap-rendering runs its blur on camera frames in editor playback and exports, not only in capture",
 			"timing": true
 		},
