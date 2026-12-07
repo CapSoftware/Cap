@@ -1724,8 +1724,6 @@ fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
     }
 }
 
-/// At rest, over the bottom of the card: its saved link shows an earlier
-/// version. It fades as the controls come in.
 fn earlier_link_chip(opacity: f32) -> impl IntoElement {
     div()
         .absolute()

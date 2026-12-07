@@ -55,12 +55,21 @@ fn lost_project(bundle: &Path) -> bool {
     })
 }
 
-/// The capture's edit when it is a current one (marked) over a redaction, or
-/// over a project that was lost.
-pub fn redacted_current_edit(bundle: &Path) -> Option<PathBuf> {
-    let edited = super::output::edited_path(bundle);
-    (marked(&edited) && (lost_project(bundle) || has_redaction(bundle) != Some(false)))
-        .then_some(edited)
+/// The capture's edit, when it can be handed out and covers a redaction of
+/// any style (Black Out too) or a project that was lost.
+pub fn redacted_edit(bundle: &Path) -> Option<PathBuf> {
+    let edited = super::output::edited_image(bundle)?;
+    if is_stale(bundle) {
+        return None;
+    }
+    let masked = lost_project(bundle)
+        || ProjectConfiguration::load(bundle).map_or(true, |config| {
+            config
+                .annotations
+                .iter()
+                .any(|annotation| annotation.annotation_type == AnnotationType::Mask)
+        });
+    masked.then_some(edited)
 }
 
 /// The edit's and the project's modification times.

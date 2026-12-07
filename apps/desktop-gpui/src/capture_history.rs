@@ -721,6 +721,18 @@ struct HistoryWindows {
 
 impl Global for HistoryWindows {}
 
+/// `bundle`'s saved link shows its current edit now: an open Recent drops its
+/// mark.
+pub(crate) fn link_caught_up(bundle: &Path, cx: &mut App) {
+    if let Some(band) = band_window(cx) {
+        let _ = band.update(cx, |view, _, cx| {
+            if view.earlier_links.remove(bundle) {
+                cx.notify();
+            }
+        });
+    }
+}
+
 fn band_window(cx: &App) -> Option<WindowHandle<HistoryView>> {
     cx.try_global::<HistoryWindows>()
         .and_then(|windows| windows.band)
@@ -1425,7 +1437,6 @@ pub struct HistoryView {
     /// Before removed items are hidden, so the hidden list can be pruned.
     in_window: Vec<HistoryItem>,
     items: Vec<HistoryItem>,
-    /// Screenshots whose saved link shows an earlier version.
     earlier_links: std::collections::HashSet<PathBuf>,
     loaded: bool,
     filter: Filter,
@@ -2724,7 +2735,6 @@ impl HistoryView {
                             .child(body)
                             .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
                             .when(self.earlier_links.contains(&item.bundle), |card| {
-                                // Its saved link shows an earlier version.
                                 card.child(
                                     div()
                                         .absolute()

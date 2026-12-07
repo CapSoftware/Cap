@@ -133,6 +133,9 @@ pub(crate) struct Card {
     /// The capture's saved link shows an earlier version (see
     /// [`link_shows_earlier`]), until Get link updates it.
     pub link_earlier: bool,
+    /// Counts the link updates that landed, so a check that started before
+    /// one cannot mark the card again.
+    link_epoch: u64,
     /// Width over height of the capture, once its thumbnail is made.
     aspect: Option<f32>,
     /// The latest thumbnail request: an older one that finishes later is
@@ -623,7 +626,7 @@ pub(crate) fn link_shows_earlier(bundle: &Path) -> bool {
     else {
         return false;
     };
-    crate::screenshot_canvas::stale_edit::redacted_current_edit(bundle)
+    crate::screenshot_canvas::stale_edit::redacted_edit(bundle)
         .is_some_and(|edited| sharing.content_hash != edit_fingerprint(&edited))
 }
 
@@ -2999,6 +3002,7 @@ impl Stack {
                 sharp: None,
                 blurred: None,
                 link_earlier: false,
+                link_epoch: 0,
                 aspect: None,
                 thumbs_asked: 0,
                 drag_file: None,
@@ -3050,6 +3054,7 @@ impl Stack {
             edits => card.thumbnail_dir().join(format!("edit-{edits}")),
         };
         let bundle = card.bundle.clone();
+        let link_epoch = card.link_epoch;
         // Sized to the card as it is now; a bigger card size makes new ones.
         let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
         cx.spawn(async move |this, cx| {
@@ -3075,8 +3080,11 @@ impl Stack {
                 .await;
             this.update(cx, |stack, cx| {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
+                let updating = stack.updating_link.contains(&id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
-                    card.link_earlier = link_earlier;
+                    if !updating && card.link_epoch == link_epoch {
+                        card.link_earlier = link_earlier;
+                    }
                     match made {
                         Ok(made) => {
                             // The card draws the thumbnails from now on:
@@ -3472,10 +3480,23 @@ impl Stack {
                 tr::screenshot_card::link_update_failed().to_string(),
             )
         } else {
+            self.link_caught_up(id, cx);
             CardState::Idle
         };
         self.set_state(id, state, Then::Stay, cx);
         failed && visible
+    }
+
+    /// The card's saved link shows its current edit now: the card and an
+    /// open Recent drop the mark.
+    fn link_caught_up(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(card) = self.card_mut(id) else {
+            return;
+        };
+        card.link_earlier = false;
+        card.link_epoch += 1;
+        let bundle = card.bundle.clone();
+        cx.defer(move |cx| crate::capture_history::link_caught_up(&bundle, cx));
     }
 
     fn begin(&mut self, id: u64, job: Job, cx: &mut Context<Self>) -> bool {
@@ -3556,10 +3577,8 @@ impl Stack {
                 } else {
                     crate::app_sounds::play_notification();
                 }
-                if job == Job::Upload
-                    && let Some(card) = self.card_mut(id)
-                {
-                    card.link_earlier = false;
+                if job == Job::Upload {
+                    self.link_caught_up(id, cx);
                 }
                 CardState::Done(job)
             }
@@ -5118,9 +5137,9 @@ mod editor_done_tests {
         assert_ne!(source.content_hash.as_deref(), Some(first.as_str()));
     }
 
-    fn redacted_project(bundle: &Path, redacted: bool) {
+    fn redacted_project(bundle: &Path, redaction: Option<cap_project::RedactStyle>) {
         let mut config = crate::screenshot_output::capture_config();
-        if redacted {
+        if let Some(redaction) = redaction {
             config.annotations.push(cap_project::Annotation {
                 id: "mask".into(),
                 annotation_type: cap_project::AnnotationType::Mask,
@@ -5138,12 +5157,22 @@ mod editor_done_tests {
                 mask_level: Some(4.),
                 points: None,
                 style: Some(cap_project::AnnotationStyle {
-                    redact_style: Some(cap_project::RedactStyle::Pixelate),
+                    redact_style: Some(redaction),
                     ..Default::default()
                 }),
             });
         }
         config.write(bundle).unwrap();
+        // A time of its own, so a rewrite is never mistaken for the last one.
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let at = std::time::UNIX_EPOCH
+            + Duration::from_secs(WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        std::fs::File::options()
+            .write(true)
+            .open(bundle.join("project-config.json"))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
     }
 
     /// A capture with a redaction whose saved link was made before its
@@ -5156,7 +5185,7 @@ mod editor_done_tests {
         image::RgbaImage::new(4, 4)
             .save(bundle.join("original.png"))
             .unwrap();
-        redacted_project(bundle, true);
+        redacted_project(bundle, Some(cap_project::RedactStyle::Pixelate));
         let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]));
         let edited = crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
         assert!(!link_shows_earlier(bundle), "no link");
@@ -5169,11 +5198,16 @@ mod editor_done_tests {
         assert!(!link_shows_earlier(bundle), "a link of the current edit");
 
         save_link(bundle, None);
-        redacted_project(bundle, false);
+        redacted_project(bundle, None);
         assert!(!link_shows_earlier(bundle), "no redaction");
 
-        redacted_project(bundle, true);
+        // An edit from before the marker: over Black Out it is handed out as
+        // it is, so it is marked; over Pixelate it is held back until it is
+        // drawn again.
         image.save(&edited).unwrap();
+        redacted_project(bundle, Some(cap_project::RedactStyle::BlackOut));
+        assert!(link_shows_earlier(bundle), "Black Out");
+        redacted_project(bundle, Some(cap_project::RedactStyle::Pixelate));
         assert!(
             !link_shows_earlier(bundle),
             "an edit not yet drawn again is held back, not marked"
