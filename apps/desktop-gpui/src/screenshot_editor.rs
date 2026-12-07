@@ -865,7 +865,6 @@ enum ToastKind {
     Loading,
     Success,
     Error,
-    Notice,
 }
 
 struct Toast {
@@ -984,6 +983,7 @@ pub struct ScreenshotEditorWindow {
 
     toasts: Vec<Toast>,
     next_toast: u64,
+    notice: Option<gpui::SharedString>,
     toast_tasks: HashMap<u64, gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
     pub(crate) canvas: crate::screenshot_canvas::CanvasUi,
@@ -1078,6 +1078,7 @@ impl ScreenshotEditorWindow {
 
             toasts: Vec::new(),
             next_toast: 0,
+            notice: None,
             toast_tasks: HashMap::new(),
             focus: cx.focus_handle(),
             canvas: crate::screenshot_canvas::CanvasUi::new(),
@@ -1438,15 +1439,58 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    fn notice(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        let id = self.next_toast;
-        self.next_toast += 1;
-        self.toasts.push(Toast {
-            id,
-            kind: ToastKind::Notice,
-            message: message.into(),
-        });
+    fn show_notice(&mut self, message: impl Into<gpui::SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(message.into());
         cx.notify();
+    }
+
+    /// Over the top of the preview, clear of the toolbar and the bottom bar's
+    /// buttons, for as long as the editor is open.
+    fn render_notice(&self) -> Option<AnyElement> {
+        let message = self.notice.clone()?;
+        let theme = self.theme;
+        Some(
+            div()
+                .absolute()
+                .top(px(12.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(360.))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(8.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_color(theme.gray_200_legacy)
+                        .bg(theme.gray_1)
+                        .shadow(vec![gpui::BoxShadow {
+                            color: Theme::with_alpha(gpui::rgb(0x000000), 0.12),
+                            offset: gpui::point(px(0.), px(4.)),
+                            blur_radius: px(14.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                        .text_size(px(14.))
+                        .text_color(theme.gray_12)
+                        .child(
+                            svg()
+                                .path("icons/info.svg")
+                                .size(px(16.))
+                                .mt(px(1.))
+                                .flex_shrink_0()
+                                .text_color(theme.gray_11),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).child(message)),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn toast_success(
@@ -4076,7 +4120,6 @@ impl ScreenshotEditorWindow {
                 .gap(px(8.))
                 .children(self.toasts.iter().map(|toast| {
                     div()
-                        .when(toast.kind == ToastKind::Notice, |this| this.max_w(px(380.)))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -4111,12 +4154,6 @@ impl ScreenshotEditorWindow {
                                 .size(px(16.))
                                 .flex_shrink_0()
                                 .text_color(theme.red_11)
-                                .into_any_element(),
-                            ToastKind::Notice => svg()
-                                .path("icons/info.svg")
-                                .size(px(16.))
-                                .flex_shrink_0()
-                                .text_color(theme.gray_11)
                                 .into_any_element(),
                             ToastKind::Loading => div()
                                 .size(px(10.))
@@ -4329,6 +4366,7 @@ impl Render for ScreenshotEditorWindow {
         .children((!crop_mode).then(|| self.render_properties_row(cx)).flatten())
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_row()
                     .flex_1()
@@ -4348,7 +4386,8 @@ impl Render for ScreenshotEditorWindow {
                         self.render_crop_canvas(cx)
                     } else {
                         self.render_preview(cx).into_any_element()
-                    }),
+                    })
+                    .children(self.render_notice()),
             )
             .children((!crop_mode).then(|| self.render_annotation_config_bar(cx)).flatten())
             .child(self.render_bottom_bar(window, cx))
@@ -4731,7 +4770,7 @@ pub(crate) async fn run_renderer(
             } else {
                 view.set_loaded(loaded, window, cx);
                 if project_lost {
-                    view.notice(tr::screenshot_editor::project_lost(), cx);
+                    view.show_notice(tr::screenshot_editor::project_lost(), cx);
                 }
             }
         })
