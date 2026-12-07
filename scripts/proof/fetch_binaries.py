@@ -120,7 +120,13 @@ def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
     # Newest first, through enough pages that uploads by others cannot bury
     # a trusted one.
     for page in range(1, pages + 1):
-        data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=100&page={}".format(GH_REPO, name, page))
+        try:
+            data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=100&page={}".format(GH_REPO, name, page))
+        except subprocess.CalledProcessError:
+            # Unreachable (offline, rate limited) reads as not built: callers
+            # wait, measure again or report it, never trust a guess.
+            log("could not list artifacts named {}".format(name))
+            return None
         found = (data or {}).get("artifacts", [])
         live = sorted((a for a in found if not a.get("expired")), key=lambda a: a.get("created_at", ""), reverse=True)
         for artifact in live:
