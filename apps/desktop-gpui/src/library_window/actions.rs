@@ -86,10 +86,7 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
                 ));
             }
             if item.audio_only {
-                entries.push(Entry::new(
-                    tr::settings::recordings::save_audio(),
-                    Action::SaveAudio,
-                ));
+                entries.push(Entry::new(tr::library::save_audio(), Action::SaveAudio));
             }
             entries.push(Entry::new(
                 tr::settings::screenshots::open_folder(),
@@ -105,10 +102,7 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
         Target::Screenshot(_) => {
             entries.push(Entry::new(tr::settings::recordings::edit(), Action::Edit));
             entries.push(Entry::new(tr::settings::screenshots::copy(), Action::Copy));
-            entries.push(Entry::new(
-                tr::settings::screenshots::save_as(),
-                Action::SaveAs,
-            ));
+            entries.push(Entry::new(tr::library::save_as(), Action::SaveAs));
             entries.push(Entry::new(
                 tr::settings::screenshots::open_folder(),
                 Action::OpenFolder,

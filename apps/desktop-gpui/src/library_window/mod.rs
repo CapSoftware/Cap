@@ -155,6 +155,13 @@ impl Layout {
     }
 }
 
+/// Which trigger an open menu belongs to.
+#[derive(Clone, Debug, PartialEq)]
+enum MenuOwner {
+    New,
+    Item(ItemKey),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
     Item(actions::Action),
@@ -241,15 +248,17 @@ pub struct LibraryWindow {
     editor: Option<RuleEditor>,
     menu: Option<menu::OpenMenu<Pick>>,
     menu_target: Option<actions::Target>,
-    menu_item: Option<u32>,
+    menu_item: Option<ItemKey>,
     /// Bumped by every menu open or close, so a read that finishes after a
     /// newer one started is dropped.
     menu_request: u64,
     /// The item under the pointer: only it draws a More button, so scrolling
     /// thousands of items lays out none.
     hovered: Option<u32>,
-    /// A screen reader is on: every item keeps its More button.
-    a11y: bool,
+    /// The menu a press outside it just closed. A press on that menu's own
+    /// trigger closes it first, so the trigger's click must not reopen it.
+    dismissed: Option<(MenuOwner, Instant)>,
+    swallow_click: bool,
     up_next: Option<UpNext>,
     opened_at: Instant,
     first_paint: bool,
@@ -524,7 +533,8 @@ impl LibraryWindow {
             menu_item: None,
             menu_request: 0,
             hovered: None,
-            a11y: false,
+            dismissed: None,
+            swallow_click: false,
             up_next: None,
             opened_at,
             first_paint: false,
@@ -1102,6 +1112,7 @@ impl LibraryWindow {
             return;
         };
         let path = path.clone();
+        let key = item.key.clone();
         let screenshot = item.kind == ItemKind::Screenshot;
         self.menu_request += 1;
         let request = self.menu_request;
@@ -1134,7 +1145,7 @@ impl LibraryWindow {
                     entries,
                 });
                 this.menu_target = Some(target);
-                this.menu_item = Some(index);
+                this.menu_item = Some(key);
                 cx.notify();
             })
             .ok();
@@ -1192,8 +1203,54 @@ impl LibraryWindow {
         }
     }
 
-    fn shows_more(&self, index: u32) -> bool {
-        self.a11y || self.hovered == Some(index) || self.menu_item == Some(index)
+    /// A recording's upload state rides on its details line, as on the old
+    /// library cards, except once it has uploaded.
+    fn meta(&self, item: &Item) -> String {
+        let meta = meta_line(item);
+        if self.scan.uploads.is_empty() || item.kind != ItemKind::Recording {
+            return meta;
+        }
+        match &item.key {
+            ItemKey::Path(path) => match self.scan.uploads.get(path) {
+                Some(note) => format!("{meta}  ·  {note}"),
+                None => meta,
+            },
+            ItemKey::Doc(_) => meta,
+        }
+    }
+
+    fn shows_more(&self, index: u32, key: &ItemKey) -> bool {
+        self.hovered == Some(index) || self.menu_item.as_ref() == Some(key)
+    }
+
+    fn menu_owner(&self) -> Option<MenuOwner> {
+        match &self.menu {
+            Some(menu) if menu.id == "library-new-menu" => Some(MenuOwner::New),
+            Some(_) => self.menu_item.clone().map(MenuOwner::Item),
+            None => None,
+        }
+    }
+
+    /// True when the press that just closed `owner`'s menu is this press.
+    fn take_dismissed(&mut self, owner: &MenuOwner) -> bool {
+        self.dismissed
+            .take()
+            .is_some_and(|(closed, at)| &closed == owner && at.elapsed().as_millis() < 400)
+    }
+
+    /// A screen reader's "show menu" on an item: the menu opens where the
+    /// pointer is, since there is no click position.
+    fn a11y_menu(
+        &self,
+        index: u32,
+        cx: &mut Context<Self>,
+    ) -> impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static {
+        let this = cx.entity().downgrade();
+        move |_, window, cx| {
+            let at = window.mouse_position();
+            this.update(cx, |this, cx| this.open_item_menu(index, at, window, cx))
+                .ok();
+        }
     }
 
     fn track_hover(
@@ -1212,9 +1269,15 @@ impl LibraryWindow {
         })
     }
 
-    fn more_button(&self, index: u32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn more_button(
+        &self,
+        index: u32,
+        key: &ItemKey,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let p = self.palette;
-        let open = self.menu_item == Some(index);
+        let open = self.menu_item.as_ref() == Some(key);
+        let owner = MenuOwner::Item(key.clone());
         div()
             .id(SharedString::from(format!("more-{index}")))
             .role(gpui::Role::Button)
@@ -1235,11 +1298,16 @@ impl LibraryWindow {
                     .size(px(15.))
                     .text_color(p.muted),
             )
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.swallow_click = this.take_dismissed(&owner);
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    // A second click closes it: the press outside already did.
-                    if open {
+                    if std::mem::take(&mut this.swallow_click) {
                         return;
                     }
                     let at = event.position();
@@ -1268,7 +1336,12 @@ impl LibraryWindow {
                     let pick = pick.clone();
                     entity.update(cx, |this, cx| this.pick(pick, window, cx));
                 }),
-                Rc::new(move |_, cx| dismiss.update(cx, |this, cx| this.close_menu(cx))),
+                Rc::new(move |_, cx| {
+                    dismiss.update(cx, |this, cx| {
+                        this.dismissed = this.menu_owner().map(|owner| (owner, Instant::now()));
+                        this.close_menu(cx);
+                    })
+                }),
             ),
         ))
     }
@@ -2007,11 +2080,15 @@ impl LibraryWindow {
                             .text_color(p.text),
                     )
                     .child(self.text(tr::library::new()))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.swallow_click = this.take_dismissed(&MenuOwner::New);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if new_open {
-                            this.close_menu(cx);
-                        } else {
+                        if !std::mem::take(&mut this.swallow_click) {
                             this.open_new_menu(new_menu_at, cx);
                         }
                     })),
@@ -2454,7 +2531,7 @@ impl LibraryWindow {
             title
         };
         let has_menu = matches!(item.key, ItemKey::Path(_));
-        let menu_open = self.menu_item == Some(index);
+        let menu_open = self.menu_item.as_ref() == Some(&item.key);
         div()
             .id(SharedString::from(format!("card-{index}")))
             .relative()
@@ -2481,14 +2558,14 @@ impl LibraryWindow {
                     .child(self.text(format!(
                         "{}  ·  {}",
                         when_line(item, today),
-                        meta_line(item)
+                        self.meta(item)
                     ))),
             )
             .when(has_menu, |el| {
-                el.when(self.shows_more(index), |el| {
+                el.when(self.shows_more(index, &item.key), |el| {
                     el.child(
                         div().absolute().top(px(12.)).right(px(12.)).child(
-                            self.more_button(index, cx)
+                            self.more_button(index, &item.key, cx)
                                 .bg(p.popover)
                                 .border_1()
                                 .border_color(p.popover_border),
@@ -2496,6 +2573,10 @@ impl LibraryWindow {
                     )
                 })
                 .on_hover(self.track_hover(index, cx))
+                .on_a11y_action(
+                    gpui::AccessibleAction::ShowContextMenu,
+                    self.a11y_menu(index, cx),
+                )
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -2514,7 +2595,7 @@ impl LibraryWindow {
         let today = today();
         let leading = self.lead(item);
         let has_menu = matches!(item.key, ItemKey::Path(_));
-        let menu_open = self.menu_item == Some(index);
+        let menu_open = self.menu_item.as_ref() == Some(&item.key);
         div()
             .id(SharedString::from(format!("row-{index}")))
             .relative()
@@ -2560,9 +2641,9 @@ impl LibraryWindow {
                                     } else {
                                         format::short_date(local.date(), today)
                                     };
-                                    format!("{day}  ·  {}", meta_line(item))
+                                    format!("{day}  ·  {}", self.meta(item))
                                 }
-                                When::Full | When::Time => meta_line(item),
+                                When::Full | When::Time => self.meta(item),
                             })),
                     ),
             )
@@ -2588,16 +2669,20 @@ impl LibraryWindow {
                 )
             })
             .when(has_menu, |el| {
-                el.when(self.shows_more(index), |el| {
+                el.when(self.shows_more(index, &item.key), |el| {
                     el.child(
                         div()
                             .absolute()
                             .right(px(6.))
                             .top(px((style::LIST_ROW_HEIGHT - 28.) / 2.))
-                            .child(self.more_button(index, cx)),
+                            .child(self.more_button(index, &item.key, cx)),
                     )
                 })
                 .on_hover(self.track_hover(index, cx))
+                .on_a11y_action(
+                    gpui::AccessibleAction::ShowContextMenu,
+                    self.a11y_menu(index, cx),
+                )
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -3542,7 +3627,6 @@ impl LibraryWindow {
 impl Render for LibraryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme(window, cx);
-        self.a11y = window.is_a11y_active();
         self.texts.borrow_mut().next_frame();
         if !self.first_paint {
             self.first_paint = true;

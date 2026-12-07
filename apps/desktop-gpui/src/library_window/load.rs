@@ -21,6 +21,8 @@ pub struct Scan {
     /// Part of the fingerprint: a picture rewritten in place changes nothing
     /// else in the scan.
     pub thumb_versions: Vec<(PathBuf, u128)>,
+    /// Recordings whose upload is not done, with what to say about it.
+    pub uploads: std::collections::BTreeMap<PathBuf, String>,
 }
 
 /// Everything a scan found, as one number: two scans of a library that did
@@ -39,8 +41,13 @@ pub fn fingerprint(scan: &Scan) -> u64 {
     let _ = std::fmt::Write::write_fmt(
         &mut hasher,
         format_args!(
-            "{:?}{:?}{}{:?}{:?}",
-            scan.items, scan.folders, scan.folders_loaded, scan.visual_jobs, scan.thumb_versions
+            "{:?}{:?}{}{:?}{:?}{:?}",
+            scan.items,
+            scan.folders,
+            scan.folders_loaded,
+            scan.visual_jobs,
+            scan.thumb_versions,
+            scan.uploads
         ),
     );
     hasher.0.finish()
@@ -224,7 +231,17 @@ pub fn scan(library: Option<Library>) -> Scan {
     let mut items = Vec::new();
     let mut visual_jobs = Vec::new();
     let mut thumb_versions = Vec::new();
+    let mut uploads = std::collections::BTreeMap::new();
     for rec in crate::library::list_recordings() {
+        if let Some(upload) = &rec.upload
+            && upload.label() != crate::i18n::tr::upload::status::uploaded()
+        {
+            let note = upload.last_error.as_deref().map_or_else(
+                || upload.label().to_string(),
+                crate::i18n::messages::localize,
+            );
+            uploads.insert(rec.path.clone(), note);
+        }
         let at = millis_to_utc(rec.sort_time_millis);
         // The listing's own version is the mtime alone; a preview rewritten
         // with its mtime kept still changes length.
@@ -306,6 +323,7 @@ pub fn scan(library: Option<Library>) -> Scan {
         visual_jobs,
         seed_visuals,
         thumb_versions,
+        uploads,
     }
 }
 
@@ -557,6 +575,7 @@ pub fn seed(count: usize, images: &[PathBuf], now: DateTime<Utc>) -> Scan {
         visual_jobs: Vec::new(),
         seed_visuals,
         thumb_versions: Vec::new(),
+        uploads: Default::default(),
     }
 }
 
