@@ -281,12 +281,6 @@ fn persisted_start_times(segment_dir: &Path) -> Option<crate::studio_recording::
 
 const EXPORT_SEEK_PROBE_SAMPLE_COUNT: usize = 8;
 
-/// Where a recovery that puts a stand-in picture in a segment keeps what the
-/// recording left of its own display track: the file it never indexed, and the
-/// fragment directory that closed no fragment.
-pub const INTERRUPTED_DISPLAY_FILE: &str = "display.interrupted.mp4";
-pub const INTERRUPTED_DISPLAY_DIR: &str = "display.interrupted";
-
 const STAND_IN_SCRATCH_DIR: &str = "display.stand-in";
 
 /// Less sound than this is not worth a recording of its own.
@@ -787,6 +781,7 @@ impl RecoveryManager {
     fn stand_in_for_missing_pictures(
         recording: &mut IncompleteRecording,
         video_validation: VideoValidation,
+        restore: &mut dyn FnMut(u32) -> Result<(), RecoveryError>,
     ) -> Result<Vec<u32>, RecoveryError> {
         let picture_recorded = recording.has_recorded_picture();
         let mut stand_ins = Vec::new();
@@ -800,11 +795,7 @@ impl RecoveryManager {
                 ) {
                     Ok(()) => stand_ins.push(segment.index),
                     Err(error) if picture_recorded => {
-                        warn!(
-                            segment = segment.index,
-                            %error,
-                            "Leaving out a segment that kept only sound: it could not be given a stand-in picture"
-                        );
+                        Self::leave_out_stand_in(segment.index, &error, restore)?;
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -815,12 +806,25 @@ impl RecoveryManager {
         Ok(stand_ins)
     }
 
+    /// A segment that is left out is published as the recording left it, so
+    /// whatever a stand-in changed in its staged copy is taken back first.
+    fn leave_out_stand_in(
+        index: u32,
+        error: &RecoveryError,
+        restore: &mut dyn FnMut(u32) -> Result<(), RecoveryError>,
+    ) -> Result<(), RecoveryError> {
+        warn!(
+            segment = index,
+            %error,
+            "Leaving out a segment that kept only sound: it could not be recovered over a stand-in picture"
+        );
+        restore(index)
+    }
+
     /// Gives a staged segment that kept sound but no picture a black display
-    /// track spanning that sound. The segment is not touched until the
-    /// stand-in and the tracks it joins are known to be good, so one this
-    /// fails for is left as it was. What the recording left of its own display
-    /// track is all there is of the picture, so it is kept beside the stand-in
-    /// instead of being replaced by it.
+    /// track spanning that sound. The stand-in takes the place of whatever the
+    /// recording left of its own display track: that is published once, in
+    /// the recovery backup, which nothing removes after a salvage.
     fn stand_in_for_missing_picture(
         project: &Path,
         meta: &RecordingMeta,
@@ -846,10 +850,9 @@ impl RecoveryManager {
             segment.display_fragments = vec![stand_in.clone()];
             Self::validate_staged_segment(project, segment, video_validation)?;
             let display = segment_dir.join("display.mp4");
-            Self::keep_interrupted_display(&segment_dir)?;
-            rename_recovery_path(&stand_in, &display)?;
+            replace_file(&stand_in, &display)?;
             segment.display_fragments = vec![display];
-            Ok(())
+            Self::start_display_with_sound(meta, &segment_dir, segment)
         })();
         if made.is_err() {
             segment.display_fragments.clear();
@@ -860,30 +863,34 @@ impl RecoveryManager {
         made
     }
 
-    fn keep_interrupted_display(segment_dir: &Path) -> Result<(), RecoveryError> {
-        let mut moves = Vec::new();
-        for (left, kept) in [
-            ("display.mp4", INTERRUPTED_DISPLAY_FILE),
-            ("display", INTERRUPTED_DISPLAY_DIR),
-        ] {
-            let left = segment_dir.join(left);
-            match left.symlink_metadata() {
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            }
-            let kept = segment_dir.join(kept);
-            if kept.symlink_metadata().is_ok() {
-                return Err(RecoveryError::Validation(format!(
-                    "{} already exists",
-                    kept.display()
-                )));
-            }
-            moves.push((left, kept));
+    /// The start times the recorder left beside a segment say when its lost
+    /// picture started. A stand-in starts with the sound instead, so the
+    /// staged copy is made to say what the recovered metadata will.
+    fn start_display_with_sound(
+        meta: &RecordingMeta,
+        segment_dir: &Path,
+        segment: &RecoverableSegment,
+    ) -> Result<(), RecoveryError> {
+        let Some(mut times) = persisted_start_times(segment_dir) else {
+            return Ok(());
+        };
+        let Some(start) = Self::earliest_sound_start(
+            Self::recorded_sound_starts(meta, segment_dir, segment.index),
+            [
+                segment.mic_fragments.is_some(),
+                segment.system_audio_fragments.is_some(),
+            ],
+        ) else {
+            return Ok(());
+        };
+        if times.display.to_bits() == start.to_bits() {
+            return Ok(());
         }
-        for (left, kept) in moves {
-            rename_recovery_path(&left, &kept)?;
-        }
+        times.display = start;
+        std::fs::write(
+            segment_dir.join(SEGMENT_START_TIMES_FILE),
+            serde_json::to_vec(&times)?,
+        )?;
         Ok(())
     }
 
@@ -1839,8 +1846,21 @@ impl RecoveryManager {
             let analyzing = Instant::now();
             let mut staged_recording = Self::analyze_incomplete(&staged, &staged_meta)
                 .ok_or(RecoveryError::NoRecoverableSegments)?;
-            let stand_ins = if purpose.stands_in_for_missing_picture() {
-                Self::stand_in_for_missing_pictures(&mut staged_recording, video_validation)?
+            let mut restore_segment = |index: u32| -> Result<(), RecoveryError> {
+                let segment = format!("content/segments/segment-{index}");
+                std::fs::remove_dir_all(staged.join(&segment))?;
+                copy_input(
+                    &project.join(&segment),
+                    &staged.join(&segment),
+                    staging_durability,
+                )
+            };
+            let mut stand_ins = if purpose.stands_in_for_missing_picture() {
+                Self::stand_in_for_missing_pictures(
+                    &mut staged_recording,
+                    video_validation,
+                    &mut restore_segment,
+                )?
             } else {
                 staged_recording
                     .recoverable_segments
@@ -1871,8 +1891,13 @@ impl RecoveryManager {
                 "Studio finalization staged inputs validated"
             );
             let remuxing = Instant::now();
-            let recovered =
-                Self::finalize_staged(&staged_recording, purpose, video_validation, &stand_ins)?;
+            let recovered = Self::finalize_staged(
+                &mut staged_recording,
+                purpose,
+                video_validation,
+                &mut stand_ins,
+                &mut restore_segment,
+            )?;
             debug!(
                 elapsed_ms = remuxing.elapsed().as_secs_f64() * 1000.0,
                 "Studio finalization media ready"
@@ -2404,11 +2429,106 @@ impl RecoveryManager {
         })
     }
 
-    fn finalize_staged(
+    fn finalize_segment(
         recording: &IncompleteRecording,
+        segment: &RecoverableSegment,
+        video_validation: VideoValidation,
+    ) -> Result<[Option<Result<(), RecoveryError>>; 2], RecoveryError> {
+        let segment_dir = recording
+            .project_path
+            .join("content/segments")
+            .join(format!("segment-{}", segment.index));
+
+        let (video, audio) = std::thread::scope(|scope| {
+            let audio = std::thread::Builder::new()
+                .name("studio-audio-finalize".into())
+                .stack_size(AUDIO_FINALIZE_STACK_SIZE)
+                .spawn_scoped(scope, || {
+                    Self::finalize_segment_audio(segment, &segment_dir).map(|()| {
+                        Self::validate_segment_audio(segment, &segment_dir, video_validation)
+                    })
+                })
+                .ok();
+            let video =
+                Self::finalize_segment_video(recording, segment, &segment_dir, video_validation);
+            (video, audio.map(|handle| handle.join()))
+        });
+        video?;
+        Ok(match audio {
+            Some(Ok(audio)) => audio?,
+            Some(Err(_)) => {
+                return Err(RecoveryError::Validation(
+                    "Studio audio finalization panicked".into(),
+                ));
+            }
+            None => {
+                Self::finalize_segment_audio(segment, &segment_dir)?;
+                Default::default()
+            }
+        })
+    }
+
+    fn validate_segment_outputs(
+        project: &Path,
+        segment: &RecoverableSegment,
+        video_validation: VideoValidation,
+        [mic_validation, system_validation]: [Option<Result<(), RecoveryError>>; 2],
+    ) -> Result<(), RecoveryError> {
+        let dir = project.join(format!("content/segments/segment-{}", segment.index));
+        if video_validation == VideoValidation::Full {
+            validate_recovery_track(
+                &dir.join("display.mp4"),
+                ffmpeg::media::Type::Video,
+                video_validation,
+            )?;
+        }
+        for (fragments, audio_stem, kind, validated) in [
+            (
+                segment.camera_fragments.as_deref(),
+                None,
+                ffmpeg::media::Type::Video,
+                None,
+            ),
+            (
+                segment.mic_fragments.as_deref(),
+                Some("audio-input"),
+                ffmpeg::media::Type::Audio,
+                mic_validation,
+            ),
+            (
+                segment.system_audio_fragments.as_deref(),
+                Some("system_audio"),
+                ffmpeg::media::Type::Audio,
+                system_validation,
+            ),
+        ] {
+            if let Some(fragments) = fragments
+                && (kind != ffmpeg::media::Type::Video || video_validation == VideoValidation::Full)
+            {
+                match validated {
+                    Some(result) => result?,
+                    None => {
+                        let name = audio_stem.map_or_else(
+                            || "camera.mp4".to_string(),
+                            |stem| finalized_audio_name(&dir, stem, fragments),
+                        );
+                        validate_recovery_track(&dir.join(name), kind, video_validation)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A stand-in segment that fails here is left out like one that could not
+    /// be given its stand-in (see `stand_in_for_missing_pictures`), as long as
+    /// another segment kept picture.
+    fn finalize_staged(
+        recording: &mut IncompleteRecording,
         purpose: RecoveryPurpose,
         video_validation: VideoValidation,
-        stand_ins: &[u32],
+        stand_ins: &mut Vec<u32>,
+        restore: &mut dyn FnMut(u32) -> Result<(), RecoveryError>,
     ) -> Result<RecoveredRecording, RecoveryError> {
         if purpose.keeps_failed_tracks_out() {
             Self::require_no_track_failure(&recording.project_path)?;
@@ -2417,101 +2537,54 @@ impl RecoveryManager {
             return Err(RecoveryError::NoRecoverableSegments);
         }
 
+        let picture_recorded = recording
+            .recoverable_segments
+            .iter()
+            .any(|segment| !stand_ins.contains(&segment.index));
+        let can_be_left_out = |index: u32| picture_recorded && stand_ins.contains(&index);
+        let mut left_out = Vec::new();
+
         let mut audio_validations = Vec::with_capacity(recording.recoverable_segments.len());
         for segment in &recording.recoverable_segments {
-            let segment_dir = recording
-                .project_path
-                .join("content/segments")
-                .join(format!("segment-{}", segment.index));
-
-            let (video, audio) = std::thread::scope(|scope| {
-                let audio = std::thread::Builder::new()
-                    .name("studio-audio-finalize".into())
-                    .stack_size(AUDIO_FINALIZE_STACK_SIZE)
-                    .spawn_scoped(scope, || {
-                        Self::finalize_segment_audio(segment, &segment_dir).map(|()| {
-                            Self::validate_segment_audio(segment, &segment_dir, video_validation)
-                        })
-                    })
-                    .ok();
-                let video = Self::finalize_segment_video(
-                    recording,
-                    segment,
-                    &segment_dir,
-                    video_validation,
-                );
-                (video, audio.map(|handle| handle.join()))
-            });
-            video?;
-            audio_validations.push(match audio {
-                Some(Ok(audio)) => audio?,
-                Some(Err(_)) => {
-                    return Err(RecoveryError::Validation(
-                        "Studio audio finalization panicked".into(),
-                    ));
+            match Self::finalize_segment(recording, segment, video_validation) {
+                Ok(validations) => audio_validations.push(Some(validations)),
+                Err(error) if can_be_left_out(segment.index) => {
+                    Self::leave_out_stand_in(segment.index, &error, restore)?;
+                    left_out.push(segment.index);
+                    audio_validations.push(None);
                 }
-                None => {
-                    Self::finalize_segment_audio(segment, &segment_dir)?;
-                    Default::default()
-                }
-            });
+                Err(error) => return Err(error),
+            }
         }
 
         let validating = Instant::now();
-        for (segment, [mic_validation, system_validation]) in
-            recording.recoverable_segments.iter().zip(audio_validations)
-        {
-            let dir = recording
-                .project_path
-                .join(format!("content/segments/segment-{}", segment.index));
-            if video_validation == VideoValidation::Full {
-                validate_recovery_track(
-                    &dir.join("display.mp4"),
-                    ffmpeg::media::Type::Video,
-                    video_validation,
-                )?;
-            }
-            for (fragments, audio_stem, kind, validated) in [
-                (
-                    segment.camera_fragments.as_deref(),
-                    None,
-                    ffmpeg::media::Type::Video,
-                    None,
-                ),
-                (
-                    segment.mic_fragments.as_deref(),
-                    Some("audio-input"),
-                    ffmpeg::media::Type::Audio,
-                    mic_validation,
-                ),
-                (
-                    segment.system_audio_fragments.as_deref(),
-                    Some("system_audio"),
-                    ffmpeg::media::Type::Audio,
-                    system_validation,
-                ),
-            ] {
-                if let Some(fragments) = fragments
-                    && (kind != ffmpeg::media::Type::Video
-                        || video_validation == VideoValidation::Full)
-                {
-                    match validated {
-                        Some(result) => result?,
-                        None => {
-                            let name = audio_stem.map_or_else(
-                                || "camera.mp4".to_string(),
-                                |stem| finalized_audio_name(&dir, stem, fragments),
-                            );
-                            validate_recovery_track(&dir.join(name), kind, video_validation)?;
-                        }
-                    }
+        for (segment, validations) in recording.recoverable_segments.iter().zip(audio_validations) {
+            let Some(validations) = validations else {
+                continue;
+            };
+            match Self::validate_segment_outputs(
+                &recording.project_path,
+                segment,
+                video_validation,
+                validations,
+            ) {
+                Ok(()) => {}
+                Err(error) if can_be_left_out(segment.index) => {
+                    Self::leave_out_stand_in(segment.index, &error, restore)?;
+                    left_out.push(segment.index);
                 }
+                Err(error) => return Err(error),
             }
         }
         debug!(
             elapsed_ms = validating.elapsed().as_secs_f64() * 1000.0,
             "Studio finalization output tracks validated"
         );
+        recording
+            .recoverable_segments
+            .retain(|segment| !left_out.contains(&segment.index));
+        stand_ins.retain(|index| !left_out.contains(index));
+        let recording = &*recording;
         let meta = Self::build_recovered_meta(recording, stand_ins)?;
 
         let mut recording_meta = recording.meta.clone();
@@ -7932,11 +8005,10 @@ mod sound_without_picture_tests {
         })
     }
 
-    fn park_until_killed() -> ! {
+    fn wait_to_be_killed() -> ! {
         println!("{KILLED_WRITER_READY}");
-        loop {
-            std::thread::park();
-        }
+        std::thread::sleep(KILLED_WRITER_LIMIT * 2);
+        std::process::exit(0)
     }
 
     fn write_sound_until_killed(path: PathBuf) -> ! {
@@ -7946,13 +8018,13 @@ mod sound_without_picture_tests {
             for (frame, at) in tone(SOUND_SECS as f64) {
                 file.queue_frame(frame, at).unwrap();
             }
-            park_until_killed()
+            wait_to_be_killed()
         } else {
             let mut file = FragmentedAudioFile::init(path, mono()).unwrap();
             for (frame, at) in tone(SOUND_SECS as f64) {
                 file.queue_frame(frame, at).unwrap();
             }
-            park_until_killed()
+            wait_to_be_killed()
         }
     }
 
@@ -8192,7 +8264,18 @@ mod sound_without_picture_tests {
 
         let now = files(&segment);
         let left = |name: &str| left_behind[&Path::new("segment-0").join(name)].clone();
-        assert!(now[Path::new(INTERRUPTED_DISPLAY_FILE)] == left("display.mp4"));
+        assert!(
+            now.keys().map(PathBuf::as_path).eq([
+                "audio-input.ogg",
+                "camera.mp4",
+                "display.mp4",
+                "start-times.json",
+                "system_audio.ogg"
+            ]
+            .map(Path::new)),
+            "the picture that was lost is kept once, in the backup: {:?}",
+            now.keys()
+        );
         for untouched in ["camera.mp4", "audio-input.ogg", "system_audio.ogg"] {
             assert!(now[Path::new(untouched)] == left(untouched), "{untouched}");
         }
@@ -8245,8 +8328,8 @@ mod sound_without_picture_tests {
             "the stand-in lasts {picture:?}, the sound {sound:?}"
         );
         assert!(
-            files(&segment.join(INTERRUPTED_DISPLAY_DIR))
-                == files(&recovery_backup(project).join("segment-0/display"))
+            !segment.join("display").exists(),
+            "the fragment folder that closed no fragment is kept once, in the backup"
         );
         assert!(files(&recovery_backup(project)) == left_behind);
     }
@@ -8421,6 +8504,21 @@ mod sound_without_picture_tests {
         };
         assert_eq!(recovered_segment.display.start_time, Some(0.2));
         assert_eq!(recovered_segment.latest_start_time(), Some(0.2));
+        let start_times = |path: PathBuf| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        assert_eq!(
+            start_times(segment.join(SEGMENT_START_TIMES_FILE))["display"],
+            0.2
+        );
+        assert_eq!(
+            start_times(
+                recovery_backup(project)
+                    .join("segment-0")
+                    .join(SEGMENT_START_TIMES_FILE)
+            )["display"],
+            4.0
+        );
         let offsets = recovered_segment.calculate_audio_offsets();
         assert_eq!(reachable(sound, offsets.mic), sound);
         let picture = get_media_duration(&segment.join("display.mp4")).unwrap();
@@ -8578,6 +8676,47 @@ mod sound_without_picture_tests {
         let incomplete = RecoveryManager::inspect_recording(project).unwrap();
         assert!(RecoveryManager::salvage(&incomplete).is_err());
         assert!(files(&project.join("content/segments")) == left_behind);
+    }
+
+    /// A segment whose sound passes every check and then cannot be moved to
+    /// its finished name, which a folder holds.
+    fn segment_whose_sound_cannot_be_finished(project: &Path, index: u32) -> PathBuf {
+        let segment = sound_only_segment(project, index, None);
+        std::fs::create_dir_all(segment.join("audio-input")).unwrap();
+        finished_ogg(&segment.join("audio-input/part.ogg"), 3.0);
+        std::fs::create_dir_all(segment.join("audio-input.ogg")).unwrap();
+        std::fs::write(segment.join("audio-input.ogg/held"), b"held").unwrap();
+        segment
+    }
+
+    #[test]
+    fn a_stand_in_segment_that_fails_while_it_is_finished_is_left_out_beside_recorded_picture() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("mixed");
+        write_fragmented_track(&project.join("content/segments/segment-0"), "display");
+        let broken = segment_whose_sound_cannot_be_finished(&project, 1);
+        write_recording_meta(&project, 1);
+        let left_behind = files(&broken);
+
+        let incomplete = RecoveryManager::inspect_recording(&project).unwrap();
+        assert_eq!(incomplete.recoverable_segments.len(), 2);
+        let recovered = RecoveryManager::salvage(&incomplete)
+            .expect("the segment with picture must not be lost to the one without");
+        let segments = recovered_segments(&recovered);
+        assert_eq!(segments.len(), 1);
+        assert!(probe_video_can_decode(&segments[0].display.path.to_path(&project)).unwrap());
+        assert!(
+            files(&broken) == left_behind,
+            "a segment that is left out is left as it was"
+        );
+
+        let alone = directory.path().join("alone");
+        segment_whose_sound_cannot_be_finished(&alone, 0);
+        write_in_progress_meta(&alone);
+        let left_behind = files(&alone.join("content/segments"));
+        let incomplete = RecoveryManager::inspect_recording(&alone).unwrap();
+        assert!(RecoveryManager::salvage(&incomplete).is_err());
+        assert!(files(&alone.join("content/segments")) == left_behind);
     }
 
     #[test]
