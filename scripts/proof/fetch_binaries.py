@@ -382,7 +382,9 @@ def main(argv=None):
             # Only wait for a build that exists: one requested now or one already
             # running for this commit (after a key change nothing else would come).
             requested = request_build(Path(args.repo), sha, target) if args.build_if_missing else None
-            if requested or build_running(sha):
+            # By key, too: a labeled pull request builds its merge base, and a
+            # prebuilt/auto request builds a commit, under another run's sha.
+            if requested or build_running(sha) or build_in_flight([key], target):
                 artifact = wait_for(name, args.wait_min)
             else:
                 log("no build of {} is running for {}".format(name, sha[:10]))

@@ -151,6 +151,11 @@ def stage(repo, target, out):
         shutil.copytree(framework, dest, symlinks=True)
         relink_absolute(dest, framework)
         os.symlink("../Frameworks", bin_dir / "Frameworks")
+    # The app finds its bundled music, wallpapers and fonts beside itself
+    # (bin/assets) when it is not inside an installed app.
+    assets = repo / "apps/desktop-gpui/assets"
+    if assets.is_dir():
+        shutil.copytree(assets, bin_dir / "assets", symlinks=True)
     return stage_dir
 
 
