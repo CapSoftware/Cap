@@ -146,6 +146,19 @@ class CompareTest(unittest.TestCase):
         self.assertIn("psnr_vs_main_db", failed)
 
 
+class HostedResourceTest(unittest.TestCase):
+    def test_resource_use_is_reported_not_gated_on_hosted_runners(self):
+        row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower", "fps": "higher"}, None)
+        summary = {"rss_mb_median": {"kind": "lower", "median": 430.0, "envelope_pct": 8.0},
+                   "fps": {"kind": "higher", "median": 60.0, "envelope_pct": 1.0}}
+        head = [{"rss_mb_median": 535.0, "fps": 50.0}] * 3
+        lines, failed, _ = proof.judge(row, summary, head, [], [], set(), machine="blacksmith-macos-15-nodisplay")
+        self.assertEqual(failed, ["fps"])
+        self.assertTrue(any(l[0] == "rss_mb_median" and l[4] == "WATCH" for l in lines))
+        self.assertEqual(sorted(proof.judge(row, summary, head, [], [], set(), machine="mini-m4-1920x1080-120hz")[1]),
+                         ["fps", "rss_mb_median"])
+
+
 class DisagreeTest(unittest.TestCase):
     def test_regression_main_now_does_not_confirm_is_measured_again(self):
         row = type("Row", (), {"metrics": {"wall_s": "lower"}})()

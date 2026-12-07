@@ -88,6 +88,7 @@ class Context:
         self.sequential = False
         self.max_reps = 8
         self.keep_outputs = False
+        self.machine = ""
         self.current_rep = 0
         self.gpu_counter = measure.gpu_busy_pct() is not None
 
@@ -167,6 +168,7 @@ def prepare(args):
     work.mkdir(parents=True, exist_ok=True)
     ctx = Context(fixtures.prepare(args.fixtures, work), work, keep=args.keep)
     ctx.sequential = getattr(args, "sequential", False)
+    ctx.machine = getattr(args, "machine", "")
     ctx.max_reps = max(getattr(args, "max_reps", 8), args.reps)
     caps = available(ctx, [c for c in (args.have or "").split(",") if c])
     names = [n for n in (args.rows or "").split(",") if n] or list(rowlib.ROWS)
@@ -309,7 +311,7 @@ def fresh_summary(row, base_reps, aa_reps, head_vals, stored):
     return base_summary
 
 
-def judge(row, base_summary, head_vals, control_reps, base_runs, expect):
+def judge(row, base_summary, head_vals, control_reps, base_runs, expect, machine=""):
     """Verdict lines for one row from measured data. Anything main measured that
     the head did not, or a main that produced nothing, fails the row."""
     lines, failed = [], []
@@ -351,6 +353,9 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect):
         if verdict in ("REGRESSION", "IMPROVED") and base["envelope_pct"] > stats.NOISY_PCT:
             verdict = "WATCH"
             note += "; too noisy on this machine to gate"
+        elif verdict in ("REGRESSION", "IMPROVED") and stats.report_only(name, machine):
+            verdict = "WATCH"
+            note += "; resource use is reported, not gated, on hosted runners"
         if verdict == "REGRESSION":
             failed.append(name)
         lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)),
@@ -411,7 +416,8 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
     else:
         base_summary = stored["metrics"]
     control_reps = base_now if mode == "stored" else []
-    lines, failed, errors = judge(row, base_summary, head_vals, control_reps, base_now + base_reps + aa_reps, expect)
+    lines, failed, errors = judge(row, base_summary, head_vals, control_reps, base_now + base_reps + aa_reps, expect,
+                                  ctx.machine)
     if ctx.keep_outputs:
         head_out = next((r["_output"] for r in head_vals if r.get("_output")), None)
         base_out = next((r["_output"] for r in (base_now or base_reps) if r.get("_output")), None)
