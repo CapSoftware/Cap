@@ -4947,7 +4947,7 @@ moved_to_recycle_bin = "Placé dans la Corbeille"
 trash_failed = "Impossible de le placer dans la corbeille"
 no_recycle_bin = "Ce lecteur n'a pas de Corbeille, rien n'a donc été supprimé."
 undo = "Annuler"
-link_earlier = "Le lien montre une version antérieure"
+link_earlier = "Version antérieure sur le lien"
 update_link = "Mettre à jour le lien"
 
 [screenshot_card.menu]
