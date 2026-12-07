@@ -130,6 +130,9 @@ pub(crate) struct Card {
     pub visible: bool,
     pub sharp: Option<PathBuf>,
     pub blurred: Option<PathBuf>,
+    /// The capture's saved link shows an earlier version (see
+    /// [`link_shows_earlier`]), until Get link updates it.
+    pub link_earlier: bool,
     /// Width over height of the capture, once its thumbnail is made.
     aspect: Option<f32>,
     /// The latest thumbnail request: an older one that finishes later is
@@ -608,6 +611,20 @@ fn edit_fingerprint(edited: &Path) -> Option<String> {
     let digest = sha2::Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     Some(format!("{EDIT_FINGERPRINT_PREFIX}{hex}"))
+}
+
+/// The capture has a saved link, a redaction, and an edit drawn since that
+/// link was made: the link shows an earlier version of the capture. Blocking:
+/// hashes the edit.
+pub(crate) fn link_shows_earlier(bundle: &Path) -> bool {
+    let Some(sharing) = RecordingMeta::load_for_project(bundle)
+        .ok()
+        .and_then(|meta| meta.sharing)
+    else {
+        return false;
+    };
+    crate::screenshot_canvas::stale_edit::redacted_current_edit(bundle)
+        .is_some_and(|edited| sharing.content_hash != edit_fingerprint(&edited))
 }
 
 /// What Get link hands out for a capture: the image it shows (the last
@@ -2981,6 +2998,7 @@ impl Stack {
                 visible,
                 sharp: None,
                 blurred: None,
+                link_earlier: false,
                 aspect: None,
                 thumbs_asked: 0,
                 drag_file: None,
@@ -3045,16 +3063,20 @@ impl Stack {
             }
             let refreshed = png.clone();
             let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
-            let made = cx
+            let (made, link_earlier) = cx
                 .background_executor()
                 .spawn(async move {
                     let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
-                    write_thumbnails(&png, &dir, &drag_name, width)
+                    (
+                        write_thumbnails(&png, &dir, &drag_name, width),
+                        link_shows_earlier(&bundle),
+                    )
                 })
                 .await;
             this.update(cx, |stack, cx| {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
+                    card.link_earlier = link_earlier;
                     match made {
                         Ok(made) => {
                             // The card draws the thumbnails from now on:
@@ -3533,6 +3555,11 @@ impl Stack {
                     );
                 } else {
                     crate::app_sounds::play_notification();
+                }
+                if job == Job::Upload
+                    && let Some(card) = self.card_mut(id)
+                {
+                    card.link_earlier = false;
                 }
                 CardState::Done(job)
             }
@@ -5089,6 +5116,68 @@ mod editor_done_tests {
         assert_eq!(source.link, None);
         assert_eq!(source.video_id.as_deref(), Some("shot1"));
         assert_ne!(source.content_hash.as_deref(), Some(first.as_str()));
+    }
+
+    fn redacted_project(bundle: &Path, redacted: bool) {
+        let mut config = crate::screenshot_output::capture_config();
+        if redacted {
+            config.annotations.push(cap_project::Annotation {
+                id: "mask".into(),
+                annotation_type: cap_project::AnnotationType::Mask,
+                x: 0.,
+                y: 0.,
+                width: 4.,
+                height: 4.,
+                stroke_color: "#000000".into(),
+                stroke_width: 0.,
+                fill_color: "transparent".into(),
+                opacity: 1.,
+                rotation: 0.,
+                text: None,
+                mask_type: Some(cap_project::MaskType::Pixelate),
+                mask_level: Some(4.),
+                points: None,
+                style: Some(cap_project::AnnotationStyle {
+                    redact_style: Some(cap_project::RedactStyle::Pixelate),
+                    ..Default::default()
+                }),
+            });
+        }
+        config.write(bundle).unwrap();
+    }
+
+    /// A capture with a redaction whose saved link was made before its
+    /// current edit (or by an older version that saved no fingerprint of the
+    /// image) shows that its link shows an earlier version.
+    #[test]
+    fn a_link_made_before_the_current_redacted_edit_shows_an_earlier_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        image::RgbaImage::new(4, 4)
+            .save(bundle.join("original.png"))
+            .unwrap();
+        redacted_project(bundle, true);
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]));
+        let edited = crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
+        assert!(!link_shows_earlier(bundle), "no link");
+
+        save_link(bundle, None);
+        assert!(link_shows_earlier(bundle), "a link with no fingerprint");
+        save_link(bundle, Some("sha256:an-earlier-edit".into()));
+        assert!(link_shows_earlier(bundle), "a link from an earlier edit");
+        save_link(bundle, edit_fingerprint(&edited));
+        assert!(!link_shows_earlier(bundle), "a link of the current edit");
+
+        save_link(bundle, None);
+        redacted_project(bundle, false);
+        assert!(!link_shows_earlier(bundle), "no redaction");
+
+        redacted_project(bundle, true);
+        image.save(&edited).unwrap();
+        assert!(
+            !link_shows_earlier(bundle),
+            "an edit not yet drawn again is held back, not marked"
+        );
     }
 }
 

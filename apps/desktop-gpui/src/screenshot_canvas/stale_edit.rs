@@ -55,6 +55,14 @@ fn lost_project(bundle: &Path) -> bool {
     })
 }
 
+/// The capture's edit when it is a current one (marked) over a redaction, or
+/// over a project that was lost.
+pub fn redacted_current_edit(bundle: &Path) -> Option<PathBuf> {
+    let edited = super::output::edited_path(bundle);
+    (marked(&edited) && (lost_project(bundle) || has_redaction(bundle) != Some(false)))
+        .then_some(edited)
+}
+
 /// The edit's and the project's modification times.
 type Seen = (SystemTime, Option<SystemTime>);
 

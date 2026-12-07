@@ -984,11 +984,16 @@ impl CardView {
                     // copied link. Free: Save, and Get link sits in a corner.
                     .map(|this| {
                         if pro {
+                            let label = if card.link_earlier {
+                                tr::screenshot_card::update_link()
+                            } else {
+                                tr::screenshot_card::upload_tooltip()
+                            };
                             this.child(self.pill(
                                 ("screenshot-card-get-link", id),
-                                tr::screenshot_card::upload_tooltip(),
+                                label,
                                 false,
-                                tr::screenshot_card::upload_tooltip(),
+                                label,
                                 Key::Upload,
                                 true,
                                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1207,6 +1212,9 @@ impl CardView {
             .shadow_lg()
             .opacity(appear * opacity)
             .children(image)
+            .when(card.link_earlier && idle, |this| {
+                this.child(earlier_link_chip(1. - hover))
+            })
             .child(controls)
             .when_some(status, |this, status| this.child(status))
             // The edge is drawn over the image, never over the card's own
@@ -1716,6 +1724,46 @@ fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
     }
 }
 
+/// At rest, over the bottom of the card: its saved link shows an earlier
+/// version. It fades as the controls come in.
+fn earlier_link_chip(opacity: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(6.))
+        .right(px(6.))
+        .bottom(px(6.))
+        .flex()
+        .opacity(opacity)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .min_w(px(0.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(gpui::black().opacity(0.72))
+                .text_color(gpui::white())
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(
+                    svg()
+                        .path("icons/link.svg")
+                        .size(px(11.))
+                        .flex_shrink_0()
+                        .text_color(gpui::white()),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(tr::screenshot_card::link_earlier()),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod ring_tests {
     use super::*;
@@ -1747,6 +1795,7 @@ struct CardSnapshot {
     shown: Option<std::path::PathBuf>,
     sharp: Option<std::path::PathBuf>,
     blurred: Option<std::path::PathBuf>,
+    link_earlier: bool,
     state: CardState,
     link_copied: bool,
     /// Its capture is saved as a file, which the card can move to the Trash.
@@ -1769,6 +1818,7 @@ impl From<&Card> for CardSnapshot {
             shown: card.ready_content().map(std::path::Path::to_path_buf),
             sharp: card.sharp.clone(),
             blurred: card.blurred.clone(),
+            link_earlier: card.link_earlier,
             state: card.state.clone(),
             link_copied: card.link_copied,
             saved: card.has_saved_file(),

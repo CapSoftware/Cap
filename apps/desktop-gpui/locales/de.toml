@@ -4954,6 +4954,8 @@ moved_to_recycle_bin = "In den Papierkorb verschoben"
 trash_failed = "Konnte nicht in den Papierkorb gelegt werden"
 no_recycle_bin = "Dieses Laufwerk hat keinen Papierkorb, daher wurde nichts gelöscht."
 undo = "Widerrufen"
+link_earlier = "Dieser Link zeigt eine frühere Version"
+update_link = "Link aktualisieren"
 
 [screenshot_card.menu]
 close = "Schließen"

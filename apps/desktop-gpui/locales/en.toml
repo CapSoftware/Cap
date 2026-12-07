@@ -4956,6 +4956,8 @@ moved_to_recycle_bin = "Moved to the Recycle Bin"
 trash_failed = "Couldn't move it to the Trash"
 no_recycle_bin = "This drive has no Recycle Bin, so nothing was deleted."
 undo = "Undo"
+link_earlier = "This link shows an earlier version"
+update_link = "Update link"
 
 [screenshot_card.menu]
 close = "Close"

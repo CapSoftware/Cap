@@ -1425,6 +1425,8 @@ pub struct HistoryView {
     /// Before removed items are hidden, so the hidden list can be pruned.
     in_window: Vec<HistoryItem>,
     items: Vec<HistoryItem>,
+    /// Screenshots whose saved link shows an earlier version.
+    earlier_links: std::collections::HashSet<PathBuf>,
     loaded: bool,
     filter: Filter,
     selected: usize,
@@ -1498,6 +1500,7 @@ impl HistoryView {
             display,
             prefs: Prefs::load(),
             in_window: Vec::new(),
+            earlier_links: Default::default(),
             items: Vec::new(),
             loaded: false,
             filter: Filter::All,
@@ -1539,13 +1542,22 @@ impl HistoryView {
         let prefs = self.prefs.clone();
         cx.spawn(async move |this, cx| {
             let now = now_millis();
-            let items = cx
+            let (items, earlier_links) = cx
                 .background_executor()
                 .spawn(async move {
                     // Hidden items are dropped after the scan, so they must
                     // not use up the band's slots.
                     let limit = MAX_ITEMS + prefs.hidden.len();
-                    scan(&prefs, now, limit)
+                    let items = scan(&prefs, now, limit);
+                    let earlier = items
+                        .iter()
+                        .filter(|item| {
+                            item.kind == Kind::Screenshot
+                                && crate::screenshot_card::link_shows_earlier(&item.bundle)
+                        })
+                        .map(|item| item.bundle.clone())
+                        .collect();
+                    (items, earlier)
                 })
                 .await;
             this.update(cx, |view, cx| {
@@ -1555,6 +1567,7 @@ impl HistoryView {
                 view.loaded = true;
                 view.now = now;
                 view.in_window = items;
+                view.earlier_links = earlier_links;
                 view.apply_prefs(cx);
                 view.prepare_drag(cx);
             })
@@ -2710,6 +2723,27 @@ impl HistoryView {
                             }])
                             .child(body)
                             .children(crate::streaming_mode::veil(CARD_RADIUS, surface))
+                            .when(self.earlier_links.contains(&item.bundle), |card| {
+                                // Its saved link shows an earlier version.
+                                card.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(6.))
+                                        .top(px(6.))
+                                        .size(px(22.))
+                                        .rounded_full()
+                                        .bg(rgba(0x000000a6))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .path("icons/link.svg")
+                                                .size(px(12.))
+                                                .text_color(rgba(0xffffffff)),
+                                        ),
+                                )
+                            })
                             .when(item.kind != Kind::Screenshot, |card| {
                                 // A recording shows its length once read.
                                 card.child(

@@ -4954,6 +4954,8 @@ moved_to_recycle_bin = "已移到回收站"
 trash_failed = "无法移到废纸篓"
 no_recycle_bin = "此驱动器没有回收站，因此没有删除任何内容。"
 undo = "撤销"
+link_earlier = "此链接显示的是较早的版本"
+update_link = "更新链接"
 
 [screenshot_card.menu]
 close = "关闭"
