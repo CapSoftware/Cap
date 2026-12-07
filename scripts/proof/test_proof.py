@@ -132,6 +132,16 @@ class CompareTest(unittest.TestCase):
         self.assertIn("frames", failed)
 
 
+class DisagreeTest(unittest.TestCase):
+    def test_regression_main_now_does_not_confirm_is_measured_again(self):
+        row = type("Row", (), {"metrics": {"wall_s": "lower"}})()
+        stored = {"metrics": {"wall_s": {"kind": "lower", "median": 10.0, "envelope_pct": 5.0}}}
+        head = [{"wall_s": v} for v in (10.8, 10.8, 10.9)]
+        self.assertEqual(proof.disagree(row, stored, [{"wall_s": 10.35}, {"wall_s": 10.35}], head), ["wall_s"])
+        self.assertEqual(proof.disagree(row, stored, [{"wall_s": 10.0}, {"wall_s": 10.0}], head), [])
+        self.assertEqual(proof.disagree(row, stored, [{"wall_s": 10.35}], [{"wall_s": 10.1}] * 3), [])
+
+
 class SequentialTest(unittest.TestCase):
     """At this week's noise (per-rep CV about 2%, envelopes 3-6% on hosted
     Macs), early stopping must keep false alarms rare and catch clear

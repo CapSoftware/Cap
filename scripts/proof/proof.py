@@ -92,7 +92,8 @@ class Context:
         self.gpu_counter = measure.gpu_busy_pct() is not None
 
     def env(self, rep_dir, extra=None):
-        env = dict(os.environ)
+        # The binaries under test never see the CI token.
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
         env.update(extra or {})
         return env
 
@@ -272,6 +273,25 @@ def drift_moved(row, stored, base_now):
     return moved
 
 
+def disagree(row, stored, base_now, head_vals):
+    """Metrics the head moves against stored main but not against main's
+    control reps now: main is measured again beside the head to decide."""
+    out = []
+    for n, kind in row.metrics.items():
+        m = stored["metrics"].get(n)
+        if kind == "equal" or m is None or not stats.precise(m):
+            continue
+        head = [r[n] for r in head_vals if r.get(n) is not None]
+        now = [r[n] for r in base_now if r.get(n) is not None]
+        if not head or not now:
+            continue
+        verdict = stats.verdict_perf(kind, m["median"], head, m["envelope_pct"])[0]
+        if verdict in ("REGRESSION", "IMPROVED") and \
+                stats.verdict_perf(kind, statistics.median(now), head, m["envelope_pct"])[0] != verdict:
+            out.append(n)
+    return out
+
+
 def fresh_summary(row, base_reps, aa_reps, head_vals, stored):
     """Main measured beside the head. Without an A/A run on this machine, the
     noise is at least the base's own range and the head's spread."""
@@ -379,6 +399,7 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
             rest = interleave(ctx, row, {"head": head_bins}, max(0, reps - control), seed + "-rest", first=control)["head"]
             head_vals = head_vals + rest
         moved = drift_moved(row, stored, base_now)
+        moved += [n for n in disagree(row, stored, base_now, head_vals) if n not in moved]
         if moved:
             mode = "drifted ({})".format(", ".join(moved))
     if mode != "stored":
