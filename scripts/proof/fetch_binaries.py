@@ -4,6 +4,7 @@
     fetch_binaries.py REV [--target TRIPLE] [--dest DIR] [--repo DIR]
                           [--build-if-missing | --wait] [--wait-min N] [--no-smoke]
     fetch_binaries.py --await-keys KEY [KEY ...] [--target TRIPLE] [--wait-min N]
+    fetch_binaries.py --find ARTIFACT
 
 REV is any commit, tag or branch of the Cap repository. The binaries come from
 the Prebuilt binaries workflow (.github/workflows/prebuilt-binaries.yml), which
@@ -79,11 +80,39 @@ def gh_json(*args):
     return json.loads(out) if out.strip() else None
 
 
-def find_artifact(name):
+BUILD_WORKFLOWS = (".github/workflows/" + WORKFLOW,)
+_runs = {}
+
+
+def run_info(run_id):
+    if run_id not in _runs:
+        try:
+            _runs[run_id] = gh_json("api", "repos/{}/actions/runs/{}".format(GH_REPO, run_id)) or {}
+        except subprocess.CalledProcessError:
+            _runs[run_id] = {}
+    return _runs[run_id]
+
+
+def trusted(artifact, workflows, allow_pr=True):
+    """An artifact counts only when this repository's own branch ran one of
+    workflows; a fork's run, or any other workflow, can upload the same name."""
+    origin = artifact.get("workflow_run") or {}
+    if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
+        return False
+    run = run_info(origin["id"])
+    if run.get("path", "").split("@")[0] not in workflows:
+        return False
+    return allow_pr or run.get("event") != "pull_request"
+
+
+def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True):
     data = gh_json("api", "repos/{}/actions/artifacts?name={}&per_page=20".format(GH_REPO, name))
     live = [a for a in (data or {}).get("artifacts", []) if not a.get("expired")]
     live.sort(key=lambda a: a.get("created_at", ""), reverse=True)
-    return live[0] if live else None
+    for artifact in live:
+        if trusted(artifact, workflows, allow_pr):
+            return artifact
+    return None
 
 
 def ensure_commit(repo, rev):
@@ -281,6 +310,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("rev", nargs="?")
     parser.add_argument("--await-keys", nargs="+", metavar="KEY", help="wait for builds of these inputs keys; download nothing")
+    parser.add_argument("--find", metavar="ARTIFACT", help="print the run that built ARTIFACT, or nothing")
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
@@ -291,6 +321,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     target = TARGET_ALIASES.get(args.target, args.target) if args.target else host_target()
+    if args.find:
+        artifact = find_artifact(args.find)
+        print(artifact["workflow_run"]["id"] if artifact else "")
+        return 0
     if args.await_keys:
         return await_keys(args.await_keys, target, args.wait_min)
     if not args.rev:
@@ -385,6 +419,27 @@ def unsafe_member(member):
     return None
 
 
+def unsafe_members(members):
+    """unsafe_member for each entry, plus paths that run through a link the
+    archive itself made (a chain of links can climb out one hop at a time)."""
+    links = {os.path.normpath(m.name) for m in members if m.issym()}
+    for member in members:
+        problem = unsafe_member(member)
+        if problem:
+            return problem
+        parts = Path(os.path.normpath(member.name)).parts
+        if any(str(Path(*parts[:i])) in links for i in range(1, len(parts))):
+            return "path through a link " + member.name
+        if member.issym():
+            # Descending through a link stays inside (every link is checked);
+            # ".." after one climbs from wherever that link points.
+            joined = Path(member.name).parent.parts + Path(member.linkname).parts
+            for i in range(1, len(joined)):
+                if str(Path(*joined[:i])) in links and ".." in joined[i:]:
+                    return "link climbs through a link {} -> {}".format(member.name, member.linkname)
+    return None
+
+
 def install(artifact, out, key, target, args):
     work = Path(tempfile.mkdtemp(prefix=".fetch-", dir=args.dest))
     try:
@@ -398,12 +453,11 @@ def install(artifact, out, key, target, args):
         tree = work / "tree"
         with tarfile.open(work / "zip" / "cap-bin.tar.gz") as tar:
             members = tar.getmembers()
-            for member in members:
-                problem = unsafe_member(member)
-                if problem:
-                    log("refusing archive: " + problem)
-                    return 2
-            if sys.version_info >= (3, 12):
+            problem = unsafe_members(members)
+            if problem:
+                log("refusing archive: " + problem)
+                return 2
+            if hasattr(tarfile, "data_filter"):
                 tar.extractall(tree, members=members, filter="data")
             else:
                 tar.extractall(tree, members=members)

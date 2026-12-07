@@ -152,6 +152,40 @@ class StageAndVerifyTest(unittest.TestCase):
         self.assertIsNotNone(fetch_binaries.unsafe_member(tarfile.TarInfo("../outside")))
         self.assertIsNotNone(fetch_binaries.unsafe_member(link("bin/x", "../../y", hard=True)))
 
+    def test_link_chains_cannot_leave_the_folder(self):
+        def link(name, target):
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.SYMTYPE
+            member.linkname = target
+            return member
+
+        chain = [link("sub/up", ".."), link("esc", "sub/up/.."), tarfile.TarInfo("esc/OUTSIDE")]
+        self.assertIsNotNone(fetch_binaries.unsafe_members(chain))
+        self.assertIsNotNone(fetch_binaries.unsafe_members([link("d", "."), tarfile.TarInfo("d/x")]))
+        framework = [tarfile.TarInfo("Frameworks/X.framework/Versions/A/X"),
+                     link("Frameworks/X.framework/Versions/Current", "A"),
+                     link("Frameworks/X.framework/X", "Versions/Current/X"),
+                     link("bin/Frameworks", "../Frameworks")]
+        self.assertIsNone(fetch_binaries.unsafe_members(framework))
+
+    def test_only_this_repositorys_build_runs_count(self):
+        saved = fetch_binaries.run_info
+        runs = {1: {"path": ".github/workflows/prebuilt-binaries.yml", "event": "push"},
+                2: {"path": ".github/workflows/other.yml", "event": "push"},
+                3: {"path": ".github/workflows/prebuilt-binaries.yml", "event": "pull_request"}}
+        fetch_binaries.run_info = lambda run_id: runs.get(run_id, {})
+        try:
+            def art(run_id, head=7):
+                return {"workflow_run": {"id": run_id, "repository_id": 7, "head_repository_id": head}}
+            build = fetch_binaries.BUILD_WORKFLOWS
+            self.assertTrue(fetch_binaries.trusted(art(1), build))
+            self.assertFalse(fetch_binaries.trusted(art(1, head=8), build))
+            self.assertFalse(fetch_binaries.trusted(art(2), build))
+            self.assertTrue(fetch_binaries.trusted(art(3), build))
+            self.assertFalse(fetch_binaries.trusted(art(3), build, allow_pr=False))
+        finally:
+            fetch_binaries.run_info = saved
+
     def test_missing_binary_fails_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SystemExit):
