@@ -55,6 +55,15 @@ fn lost_project(bundle: &Path) -> bool {
     })
 }
 
+/// The project did not read, or was read again after it was lost while the
+/// edit from before is still held back: what it held is not on screen.
+pub fn project_lost(bundle: &Path, loaded: &std::io::Result<ProjectConfiguration>) -> bool {
+    loaded
+        .as_ref()
+        .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+        || (lost_project(bundle) && is_stale(bundle))
+}
+
 /// The edit's and the project's modification times.
 type Seen = (SystemTime, Option<SystemTime>);
 
@@ -483,5 +492,32 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
         super::super::output::write_edit(&image, dir.path()).unwrap();
         assert!(!is_stale(dir.path()));
+    }
+
+    #[test]
+    fn a_lost_project_is_reported_until_a_new_edit_is_written() {
+        let load = |dir: &Path| ProjectConfiguration::load(dir);
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), false);
+        assert!(!project_lost(dir.path(), &load(dir.path())));
+
+        std::fs::write(dir.path().join("project-config.json"), b"{ not json").unwrap();
+        assert!(project_lost(dir.path(), &load(dir.path())));
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        assert!(
+            project_lost(dir.path(), &load(dir.path())),
+            "read again, but what it held is gone"
+        );
+
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        super::super::output::write_edit(&image, dir.path()).unwrap();
+        assert!(!project_lost(dir.path(), &load(dir.path())));
+
+        let missing = tempfile::tempdir().unwrap();
+        assert!(!project_lost(missing.path(), &load(missing.path())));
     }
 }

@@ -1859,6 +1859,7 @@ system_settings = "Esperando a Ajustes del Sistema"
 loading_preview = "Cargando vista previa..."
 zoom_in = "Acercar"
 zoom_out = "Alejar"
+project_lost = "Cap no pudo leer las ediciones de esta captura. Sus censuras no se muestran, así que añádelas de nuevo antes de compartirla."
 
 [screenshot_editor.annotation]
 done = "Listo"

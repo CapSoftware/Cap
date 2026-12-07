@@ -1859,6 +1859,7 @@ system_settings = "正在等待系统设置"
 loading_preview = "正在加载预览..."
 zoom_in = "放大"
 zoom_out = "缩小"
+project_lost = "Cap 无法读取这张截图的编辑内容。遮盖不会显示，请在分享前重新添加。"
 
 [screenshot_editor.annotation]
 done = "完成"

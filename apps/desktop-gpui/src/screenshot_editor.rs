@@ -115,6 +115,7 @@ pub struct LoadedSource {
     pub config: ProjectConfiguration,
     pub meta: RecordingMeta,
     pub studio_meta: StudioRecordingMeta,
+    pub project_lost: bool,
 }
 
 /// The bundle's source PNG: `original.png`, or the first PNG the directory
@@ -166,7 +167,9 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
             return Err(tr::screenshot_editor::error::not_screenshot().to_string());
         }
     };
-    let mut config = ProjectConfiguration::load(bundle).unwrap_or_default();
+    let loaded = ProjectConfiguration::load(bundle);
+    let project_lost = crate::screenshot_canvas::stale_edit::project_lost(bundle, &loaded);
+    let mut config = loaded.unwrap_or_default();
     crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
     crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
@@ -183,6 +186,7 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
         config,
         meta,
         studio_meta,
+        project_lost,
     })
 }
 
@@ -861,6 +865,8 @@ enum ToastKind {
     Loading,
     Success,
     Error,
+    /// Stays while the editor is open.
+    Notice,
 }
 
 struct Toast {
@@ -1430,6 +1436,17 @@ impl ScreenshotEditorWindow {
         if kind != ToastKind::Loading {
             self.dismiss_after(id, window, cx);
         }
+        cx.notify();
+    }
+
+    fn notice(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let id = self.next_toast;
+        self.next_toast += 1;
+        self.toasts.push(Toast {
+            id,
+            kind: ToastKind::Notice,
+            message: message.into(),
+        });
         cx.notify();
     }
 
@@ -4060,6 +4077,7 @@ impl ScreenshotEditorWindow {
                 .gap(px(8.))
                 .children(self.toasts.iter().map(|toast| {
                     div()
+                        .when(toast.kind == ToastKind::Notice, |this| this.max_w(px(380.)))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -4094,6 +4112,12 @@ impl ScreenshotEditorWindow {
                                 .size(px(16.))
                                 .flex_shrink_0()
                                 .text_color(theme.red_11)
+                                .into_any_element(),
+                            ToastKind::Notice => svg()
+                                .path("icons/info.svg")
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .text_color(theme.gray_11)
                                 .into_any_element(),
                             ToastKind::Loading => div()
                                 .size(px(10.))
@@ -4694,6 +4718,7 @@ pub(crate) async fn run_renderer(
     let (setup_tx, setup_rx) = flume::bounded(1);
 
     let image_size = (source.width, source.height);
+    let project_lost = source.project_lost;
     if handle
         .update(cx, |view, window, cx| {
             let loaded = LoadedScreenshot {
@@ -4706,6 +4731,9 @@ pub(crate) async fn run_renderer(
                 view.renderer_restarted(loaded, window, cx);
             } else {
                 view.set_loaded(loaded, window, cx);
+                if project_lost {
+                    view.notice(tr::screenshot_editor::project_lost(), cx);
+                }
             }
         })
         .is_err()
@@ -5296,6 +5324,7 @@ mod tests {
             config,
             meta,
             studio_meta,
+            project_lost: false,
         }
     }
 

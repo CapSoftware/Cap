@@ -1859,6 +1859,7 @@ system_settings = "Warten auf die Systemeinstellungen"
 loading_preview = "Vorschau wird geladen..."
 zoom_in = "Vergrößern"
 zoom_out = "Verkleinern"
+project_lost = "Cap konnte die Bearbeitungen dieses Bildschirmfotos nicht lesen. Die Schwärzungen werden nicht angezeigt, fügen Sie sie vor dem Teilen erneut hinzu."
 
 [screenshot_editor.annotation]
 done = "Fertig"
