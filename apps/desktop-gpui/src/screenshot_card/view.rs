@@ -35,6 +35,32 @@ fn corner_glyph(icon: &str) -> f32 {
     }
 }
 const CORNER_INSET: f32 = 5.;
+
+fn control_lift() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.10),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.14),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.10),
+            offset: gpui::point(px(0.), px(4.)),
+            blur_radius: px(10.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+    ]
+}
 /// The upload ring: its size, line, the arc that goes round while the
 /// upload runs, and how long one turn takes.
 const RING: f32 = 30.;
@@ -689,7 +715,6 @@ impl CardView {
         let theme = self.theme;
         let id: gpui::ElementId = id.into();
         let group: SharedString = format!("{id:?}").into();
-        // The disc stays put; only the glyph lightens under the pointer.
         div()
             .id(id)
             .group(group.clone())
@@ -698,12 +723,10 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            // Translucent like the reference, so the thumbnail tints it; a
-            // press darkens it about twenty-five levels, like the pills, and
-            // holds while the pointer is dragged off; releasing outside does
-            // nothing.
-            .bg(gpui::white().opacity(0.70))
-            .active(|style| style.bg(gpui::white().opacity(0.49)))
+            .bg(gpui::white().opacity(0.78))
+            .shadow(control_lift())
+            .hover(|style| style.bg(gpui::white().opacity(0.93)))
+            .active(|style| style.bg(gpui::white().opacity(0.56)))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
@@ -730,9 +753,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Copy, Save and Get link: no hover state, a darker fill while
-    /// pressed, and ✓ in place of the label once done. `primary` draws it in
-    /// the accent (Get link, for Pro).
     #[allow(clippy::too_many_arguments)]
     fn pill(
         &self,
@@ -759,15 +779,18 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            // Translucent: (209,218,222) over the dimmed thumbnail, and about
-            // twenty levels darker while pressed. The accent one is solid.
+            .shadow(control_lift())
             .when(primary, |this| {
                 this.bg(theme.blue_9)
-                    .active(move |style| style.bg(theme.blue_10))
+                    .hover(move |style| style.bg(theme.blue_10))
+                    .active(move |style| {
+                        style.bg(crate::theme::mix(theme.blue_10, gpui::rgb(0x000000), 0.14))
+                    })
             })
             .when(!primary, |this| {
-                this.bg(gpui::white().opacity(0.66))
-                    .active(|style| style.bg(gpui::white().opacity(0.48)))
+                this.bg(gpui::white().opacity(0.78))
+                    .hover(|style| style.bg(gpui::white().opacity(0.93)))
+                    .active(|style| style.bg(gpui::white().opacity(0.56)))
             })
             .text_color(ink)
             .text_size(px(13.))

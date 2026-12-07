@@ -84,9 +84,10 @@ screenshot_display = "डिस्प्ले का स्क्रीनश�
 screenshot_window = "विंडो का स्क्रीनशॉट लें"
 select_mode = "मोड चुनें"
 settings = "सेटिंग्स…"
+status_paused = "रुका हुआ"
+status_recording = "रिकॉर्डिंग जारी है"
 streaming_mode = "स्ट्रीमिंग मोड"
 take_screenshot = "स्क्रीनशॉट लें"
-tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
 upload_logs = "लॉग अपलोड करें"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "ऐप"
 [settings.general.app.dock_icon]
 description = "कोई विंडो खुली न होने पर भी Cap को Dock में रखें।"
 label = "Dock आइकन हमेशा दिखाएँ"
+
+[settings.general.app.menu_bar_icon]
+description = "मेन्यू बार को साफ़ रखने के लिए इसे छिपाएँ। मुख्य विंडो वापस लाने के लिए Cap को फिर से खोलें।"
+description_windows = "टास्कबार को साफ़ रखने के लिए इसे छिपाएँ। मुख्य विंडो वापस लाने के लिए Cap को फिर से खोलें।"
+label = "मेन्यू बार आइकन दिखाएँ"
+label_windows = "टास्कबार में आइकन दिखाएँ"
 
 [settings.general.app.notifications]
 description = "क्लिपबोर्ड पर कॉपी करने, फ़ाइलें सहेजने और अन्य कामों के लिए सूचनाएँ दिखाएँ। आपको अपने सिस्टम की सूचना सेटिंग्स में Cap को अनुमति देनी पड़ सकती है।"

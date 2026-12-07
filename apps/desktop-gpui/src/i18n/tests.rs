@@ -102,8 +102,9 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::screenshot_window(), "Screenshot Window".into()),
         (tr::tray::select_mode(), "Select Mode".into()),
         (tr::tray::settings(), "Settings…".into()),
+        (tr::tray::status_paused(), "Paused".into()),
+        (tr::tray::status_recording(), "Recording".into()),
         (tr::tray::take_screenshot(), "Take a Screenshot".into()),
-        (tr::tray::tooltip_recording(), "Cap - Stop Recording".into()),
         (tr::tray::upload_logs(), "Upload Logs".into()),
         (tr::tray::mode::instant(), "Instant".into()),
         (tr::tray::mode::screenshot(), "Screenshot".into()),
@@ -145,6 +146,24 @@ fn english_matches_the_literals_it_replaced() {
         (
             tr::settings::general::app::dock_icon::label(),
             "Always show dock icon".into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::description(),
+            "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::description_windows(),
+            "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label(),
+            "Show menu bar icon".into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label_windows(),
+            "Show icon in the taskbar".into(),
         ),
         (
             tr::settings::general::app::notifications::description(),
