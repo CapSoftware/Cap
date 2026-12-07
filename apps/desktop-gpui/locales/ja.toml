@@ -4947,6 +4947,8 @@ moved_to_recycle_bin = "ごみ箱に移動しました"
 trash_failed = "ゴミ箱に入れられませんでした"
 no_recycle_bin = "このドライブにはごみ箱がないため、何も削除していません。"
 undo = "取り消す"
+link_earlier = "リンクは以前のバージョンです"
+update_link = "リンクを更新"
 
 [screenshot_card.menu]
 close = "閉じる"
