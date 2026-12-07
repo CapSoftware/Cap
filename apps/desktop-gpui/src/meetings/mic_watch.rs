@@ -135,6 +135,32 @@ pub fn first_open_mark(follows: bool, now: Instant) -> Option<Instant> {
     follows.then_some(now)
 }
 
+/// What the answer of the open a pick waited on means for the pick.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PickOpen {
+    /// The picked input is open: nothing to undo.
+    Stands,
+    /// A newer open of the same input replaced the one waited on (its format
+    /// was changed) and has not answered: that one decides.
+    Wait,
+    /// The newest open of it failed: the note goes back to what it was on.
+    Failed,
+}
+
+/// `opened`: the answer of the open waited on. `newest`: the feed's open of
+/// the input now, `Some(None)` while it has not answered. An open that a
+/// newer one replaced answers with an error although the input may open.
+pub fn pick_open(opened: bool, newest: Option<Option<bool>>) -> PickOpen {
+    if opened {
+        return PickOpen::Stands;
+    }
+    match newest {
+        Some(None) => PickOpen::Wait,
+        Some(Some(true)) => PickOpen::Stands,
+        Some(Some(false)) | None => PickOpen::Failed,
+    }
+}
+
 /// While the meeting is on another microphone, how often to look for its own.
 const AWAY_EVERY: Duration = Duration::from_secs(5);
 
@@ -212,6 +238,23 @@ mod tests {
             "the watch acts three seconds in, as it did before"
         );
         assert_eq!(first_open_mark(false, now), None);
+    }
+
+    #[test]
+    fn a_pick_is_undone_only_when_the_newest_open_of_it_failed() {
+        assert_eq!(pick_open(true, Some(Some(true))), PickOpen::Stands);
+        assert_eq!(
+            pick_open(false, Some(None)),
+            PickOpen::Wait,
+            "a newer open of the input replaced the one waited on"
+        );
+        assert_eq!(
+            pick_open(false, Some(Some(true))),
+            PickOpen::Stands,
+            "the newer open opened it"
+        );
+        assert_eq!(pick_open(false, Some(Some(false))), PickOpen::Failed);
+        assert_eq!(pick_open(false, None), PickOpen::Failed);
     }
 
     #[test]

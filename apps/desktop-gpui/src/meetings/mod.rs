@@ -1460,7 +1460,25 @@ impl Meetings {
         });
         self.point_feed_at(&name, cx);
         let began = self.opening_since();
-        let Some(ready) = feeds.read(cx).input_readiness().microphone else {
+        self.watch_pick_open(doc_id, name, seq, began, cx);
+    }
+
+    /// `name`, picked for the note, is opening: if it does not open, the
+    /// note goes back to what it was on.
+    fn watch_pick_open(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        seq: u64,
+        began: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) {
+        use futures_util::FutureExt as _;
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
             self.mic_pick = None;
             self.open_answered(doc_id, began);
             return;
@@ -1469,20 +1487,34 @@ impl Meetings {
         cx.spawn(async move |this, cx| {
             let result = ready.await;
             this.update(cx, |this, cx| {
-                let Some(pick) = this.mic_pick.take_if(|pick| pick.seq == seq) else {
+                if this.mic_pick.as_ref().is_none_or(|pick| pick.seq != seq) {
                     // A later pick replaced this one.
+                    return;
+                }
+                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                let on_it = this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                    && feed.as_deref() == Some(name.as_str());
+                let newest = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .input_readiness()
+                    .microphone
+                    .map(|ready| ready.now_or_never().map(|newest| newest.is_ok()));
+                let step = mic_watch::pick_open(result.is_ok(), newest);
+                if on_it && step == mic_watch::PickOpen::Wait {
+                    this.watch_pick_open(&doc_id, name, seq, began, cx);
+                    return;
+                }
+                let Some(pick) = this.mic_pick.take() else {
                     return;
                 };
                 this.open_answered(&doc_id, began);
                 let Err(error) = result else {
                     return;
                 };
-                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
-                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
-                    || feed.as_deref() != Some(name.as_str())
-                {
-                    // The note ended, or the feed was moved elsewhere since
-                    // (the main window's picker): that choice stands.
+                if !on_it || step == mic_watch::PickOpen::Stands {
+                    // The note ended, the feed was moved elsewhere since (the
+                    // main window's picker), or a newer open of this input
+                    // opened it: that stands.
                     return;
                 }
                 let automatic = this.settings.recording.microphone == Microphone::Auto;
