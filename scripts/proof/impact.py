@@ -58,8 +58,6 @@ class ImpactMap:
         return cls(json.loads(Path(path).read_text()))
 
     def rows_for(self, files):
-        """{row id: sorted files that need it}, files no rule named, and the
-        areas whose timing the change can affect."""
         needed, unmapped, timing = {}, [], set()
         for path in files:
             matched = False
