@@ -79,8 +79,12 @@ export async function loadDeveloperVideoPlayer(
 	if (!found) return null;
 	if (developerVideoIsTakenDown(found)) return TAKEN_DOWN;
 
-	const standing = await getInfraAppStanding(found.appId);
-	if (standing.state === "paused") return { ...frameOf(found), kind: "paused" };
+	if (
+		!found.test &&
+		(await getInfraAppStanding(found.appId)).state === "paused"
+	) {
+		return { ...frameOf(found), kind: "paused" };
+	}
 
 	const video = await redriveStalled(found, playbackId);
 	if (!video) return null;
