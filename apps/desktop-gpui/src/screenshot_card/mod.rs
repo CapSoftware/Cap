@@ -4956,6 +4956,9 @@ mod editor_done_tests {
     #[gpui::test]
     fn done_in_the_editor_keeps_the_card_open_on_the_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
         let original = dir.path().join("original.png");
         let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
         image::RgbaImage::new(4, 4).save(&original).unwrap();
@@ -4991,6 +4994,9 @@ mod editor_done_tests {
     #[gpui::test]
     fn a_card_brought_back_after_an_edit_stands_for_the_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
         let original = dir.path().join("original.png");
         let edited_png = crate::screenshot_canvas::output::edited_path(dir.path());
         image::RgbaImage::new(4, 4).save(&original).unwrap();
@@ -5222,6 +5228,9 @@ mod share_turn_tests {
     fn capture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().to_path_buf();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
         let original = bundle.join("original.png");
         image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
             .save(&original)
