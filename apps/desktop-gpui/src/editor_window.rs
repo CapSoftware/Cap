@@ -146,8 +146,6 @@ pub fn default_preview_resolution() -> XY<u32> {
     preview_resolution(crate::store::EditorPreviewQuality::Half)
 }
 
-/// The last frame a paused request renders; later requests are clamped to it
-/// (`EditorInstance::spawn_preview_renderer`).
 /// A mouse wheel turn rather than a touchpad swipe. Touchpads report pixels
 /// everywhere but X11, which reports both in lines: whole lines for a wheel
 /// notch and fractions for a touchpad.
@@ -160,6 +158,8 @@ fn mouse_wheel_lines(delta: &gpui::ScrollDelta) -> bool {
     }
 }
 
+/// The last frame a paused request renders; later requests are clamped to it
+/// (`EditorInstance::spawn_preview_renderer`).
 fn last_preview_frame(duration: f64) -> Option<u32> {
     if duration <= 0.0 {
         return None;
