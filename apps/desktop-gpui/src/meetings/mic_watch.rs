@@ -111,6 +111,17 @@ fn wait_after(tries: u32) -> Duration {
     })
 }
 
+/// How long the watch leaves the feed alone while an open the meeting asked
+/// for (a pick, a closed-lid move, its first input) is still being waited
+/// on. A look then would open the input again, which cancels the open in
+/// progress, and the cancel reads as an input that did not open.
+const OPEN_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether the watch waits for an open that began `opening_for` ago.
+pub fn waits_for_open(opening_for: Option<Duration>) -> bool {
+    opening_for.is_some_and(|waited| waited < OPEN_WAIT)
+}
+
 /// While the meeting is on another microphone, how often to look for its own.
 const AWAY_EVERY: Duration = Duration::from_secs(5);
 
@@ -164,6 +175,17 @@ mod tests {
     }
 
     const BUILT_IN: &str = "MacBook Pro Microphone";
+
+    #[test]
+    fn the_watch_leaves_an_input_alone_while_its_open_is_waited_on() {
+        assert!(!waits_for_open(None), "nothing is opening");
+        assert!(waits_for_open(Some(Duration::from_secs(3))), "a slow open");
+        assert!(waits_for_open(Some(OPEN_WAIT - Duration::from_millis(1))));
+        assert!(
+            !waits_for_open(Some(OPEN_WAIT)),
+            "an open that never answers does not hold the watch for good"
+        );
+    }
 
     #[test]
     fn unplugged_headphones_move_the_meeting_to_the_default_input() {

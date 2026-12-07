@@ -242,18 +242,32 @@ pub fn late_lid_move(step: LidClosedMove, lid: Option<bool>) -> LidClosedMove {
     }
 }
 
-/// The input a note attaches once its first look at the inputs answers, and
-/// the built-in microphone a closed lid moved it off. A microphone picked by
-/// name since Start wins over what the look chose, and is no closed-lid move.
-pub fn start_input(
-    picked: Option<String>,
-    chosen: Option<String>,
-    built_in: Option<String>,
-) -> (Option<String>, Option<String>) {
-    match picked {
-        Some(picked) => (Some(picked), None),
-        None => (chosen, built_in),
+/// What a note does about a closed-lid move that a screen recording blocked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LidRetry {
+    /// The screen recording still holds the feed.
+    Wait,
+    /// A microphone was picked by name since: that choice stands.
+    Forget,
+    /// The feed is free: the closed lid's choice is made again.
+    Retry,
+}
+
+pub fn lid_retry_step(screen_idle: bool, automatic: bool) -> LidRetry {
+    if !automatic {
+        LidRetry::Forget
+    } else if screen_idle {
+        LidRetry::Retry
+    } else {
+        LidRetry::Wait
     }
+}
+
+/// Whether the closed lid's choice is made again after a pick that did not
+/// open put the note back where it was: when Automatic was picked while that
+/// one was still opening, so nothing has chosen for the closed lid yet.
+pub fn rechoose_after_failed_pick(automatic: bool, lid: Option<bool>) -> bool {
+    automatic && lid == Some(true)
 }
 
 /// The built-in microphone to move on from when a pick did not open: only a
@@ -872,27 +886,29 @@ mod tests {
     }
 
     #[test]
-    fn a_microphone_picked_while_a_note_looks_for_its_first_input_is_the_one_attached() {
-        let name = |n: &str| Some(n.to_string());
+    fn a_blocked_closed_lid_move_is_made_again_once_the_feed_is_free() {
+        assert_eq!(lid_retry_step(false, true), LidRetry::Wait);
+        assert_eq!(lid_retry_step(true, true), LidRetry::Retry);
         assert_eq!(
-            start_input(
-                name("Webcam"),
-                name("Headset"),
-                name("MacBook Pro Microphone")
-            ),
-            (name("Webcam"), None),
-            "the pick, and no closed-lid trial for it"
+            lid_retry_step(true, false),
+            LidRetry::Forget,
+            "picked by name since"
         );
-        assert_eq!(
-            start_input(name("Webcam"), None, None),
-            (name("Webcam"), None)
+        assert_eq!(lid_retry_step(false, false), LidRetry::Forget);
+    }
+
+    #[test]
+    fn a_failed_pick_under_automatic_with_the_lid_closed_gets_the_lid_choice() {
+        assert!(rechoose_after_failed_pick(true, Some(true)));
+        assert!(!rechoose_after_failed_pick(true, Some(false)), "lid open");
+        assert!(
+            !rechoose_after_failed_pick(true, None),
+            "a lid that can't be read is not a closed one"
         );
-        assert_eq!(
-            start_input(None, name("Headset"), name("MacBook Pro Microphone")),
-            (name("Headset"), name("MacBook Pro Microphone")),
-            "Automatic: what the look chose"
+        assert!(
+            !rechoose_after_failed_pick(false, Some(true)),
+            "a named microphone is set"
         );
-        assert_eq!(start_input(None, None, None), (None, None));
     }
 
     #[test]
