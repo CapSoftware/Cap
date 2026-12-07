@@ -87,6 +87,14 @@ async fn studio_records_a_connected_device_across_a_pause() {
 
     cap_recording::recovery::RecoveryManager::remux_if_needed(&recording_dir)
         .expect("the take finalizes like the app finalizes it");
+    let finalized =
+        cap_project::RecordingMeta::load_for_project(&recording_dir).expect("finalized meta");
+    let Some(cap_project::StudioRecordingMeta::MultipleSegments { inner }) =
+        finalized.studio_meta().cloned()
+    else {
+        panic!("expected multiple segments after finalizing");
+    };
+    assert_eq!(inner.segments.len(), 2, "both segments survive finalizing");
 
     let device = cap_project::RecordedDevice::load(&recording_dir).expect("recorded device saved");
     eprintln!(
