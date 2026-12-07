@@ -311,8 +311,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # A failed job may hold a fixture recorded during a machine stall;
+      # caching it would fail every later run with the same key.
       - name: Save fixtures
-        if: always() && inputs.save-cache && steps.setup.outputs.fixtures-hit != 'true' && matrix.shard == 1
+        if: success() && inputs.save-cache && steps.setup.outputs.fixtures-hit != 'true' && matrix.shard == 1
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/verify-fixtures

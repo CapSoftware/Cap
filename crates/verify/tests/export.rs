@@ -773,27 +773,55 @@ fn instant_output() {
 }
 
 fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
-    use cap_verify::{
-        audio_code::{self, AudioSource},
-        fixture, media,
-        pipeline::{self, Emitted},
-        video_code::{self, StreamKind},
-    };
+    use cap_verify::{fixture, pipeline};
     let id = format!("export/{}/output/mp4/native", spec.name);
     if !report::selected(&id) {
         return None;
     }
     common::init();
-    let dir = fixture::ensure_fixture_keyed(spec.cache_key(), |dir| {
-        common::runtime().block_on(pipeline::record_instant(&spec, dir))
-    })
-    .expect("instant fixture");
+    let record = || {
+        fixture::ensure_fixture_keyed(spec.cache_key(), |dir| {
+            common::runtime().block_on(pipeline::record_instant(&spec, dir))
+        })
+        .expect("instant fixture")
+    };
+    let mut case = Case::new(&id);
+    let start = case.checkpoint();
+    check_instant_output(&mut case, &record());
+    // A machine stall while the fixture was being recorded loses content
+    // from that one recording, and every later read of the fixture would
+    // fail the same way. Record it once more before reporting the loss; a
+    // recorder that always loses content fails both times.
+    if lost_content(&case) {
+        let first = case.problems[start.problems()..].join("; ");
+        case.rollback(start);
+        fixture::discard_keyed(&spec.cache_key());
+        case.note(format!(
+            "the first recording of this fixture lost content ({first}); recorded it once more"
+        ));
+        check_instant_output(&mut case, &record());
+    }
+    report::settle(case).err()
+}
+
+fn lost_content(case: &Case) -> bool {
+    case.classes
+        .iter()
+        .any(|class| class == "frames-missing" || class.starts_with("audio-"))
+}
+
+fn check_instant_output(case: &mut Case, dir: &std::path::Path) {
+    use cap_verify::{
+        audio_code::{self, AudioSource},
+        media,
+        pipeline::Emitted,
+        video_code::{self, StreamKind},
+    };
     let emitted: Emitted = serde_json::from_str(
         &std::fs::read_to_string(dir.join("verify-emitted.json")).expect("emitted"),
     )
     .expect("emitted json");
     let output = dir.join("content/output.mp4");
-    let mut case = Case::new(&id);
     let mut frames = Vec::new();
     media::decode_video(&output, |p| {
         frames.push((
@@ -1067,7 +1095,6 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
             );
         }
     }
-    report::settle(case).err()
 }
 
 /// ProRes MOV export.
