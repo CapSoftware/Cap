@@ -5576,5 +5576,6 @@ label = "Leave out the notch strip"
 description = "Display screenshots of an app in full screen skip the black strip beside the camera notch."
 
 [recording_options]
+settings = { text = "Recording settings", context = "Tooltip and accessible name of the gear button beside the system audio switch; opens a small list of recording settings." }
 system_audio = "System audio"
 more = { text = "More settings", context = "Last row of the recording settings popover beside the system audio switch; opens Settings at the Recording section." }

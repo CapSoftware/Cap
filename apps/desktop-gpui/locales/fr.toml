@@ -5574,5 +5574,6 @@ label = "Retirer la bande de l'encoche"
 description = "Les captures de l'écran laissent de côté la bande noire autour de l'encoche de la caméra quand une app est en plein écran."
 
 [recording_options]
+settings = "Réglages d'enregistrement"
 system_audio = "Audio système"
 more = "Plus de réglages"

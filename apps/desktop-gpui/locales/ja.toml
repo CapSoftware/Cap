@@ -5574,5 +5574,6 @@ label = "ノッチ横の帯を除く"
 description = "フルスクリーン表示のアプリをディスプレイごと撮るとき、カメラのノッチ横の黒い帯を除きます。"
 
 [recording_options]
+settings = "録画の設定"
 system_audio = "システム音声"
 more = "その他の設定"

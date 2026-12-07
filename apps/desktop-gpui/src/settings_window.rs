@@ -1219,13 +1219,6 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Picks up a change made outside this window, such as from the
-    /// recording settings popover.
-    pub fn reload_general_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings = GeneralSettings::load();
-        cx.notify();
-    }
-
     pub fn show_quality_settings(
         &mut self,
         mode: Mode,

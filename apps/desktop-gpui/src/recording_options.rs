@@ -20,7 +20,6 @@ use crate::{i18n::tr, store, theme::Theme, ui};
 /// Where a cog was last painted, so the popover opens against it.
 pub type CogBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-const POPOVER_WIDTH: f32 = 312.;
 /// Room the popover needs above its cog before it opens upward.
 const POPOVER_ROOM: f32 = 264.;
 const ROW_HEIGHT: f32 = 36.;
@@ -91,11 +90,7 @@ impl Options {
         }
         self.set(change);
         // An open Settings window shows the same rows.
-        if let Some(settings) = cx.global::<crate::app_windows::AppWindows>().settings {
-            settings
-                .update(cx, |view, _, cx| view.reload_general_settings(cx))
-                .ok();
-        }
+        crate::app_windows::reload_open_settings(cx);
     }
 
     fn set(&mut self, change: Change) {
@@ -112,87 +107,92 @@ pub fn system_audio_label() -> &'static str {
     tr::recording_options::system_audio()
 }
 
-/// The trailing pair on a system audio row: the switch, then the cog that
-/// opens the popover. The switch's click does not reach the row under it.
-#[allow(clippy::too_many_arguments)]
-pub fn switch_and_cog(
+/// The switch at the end of a system audio row. Its click does not reach the
+/// row under it.
+pub fn switch(
     theme: &Theme,
     id: &'static str,
     checked: bool,
     disabled: bool,
-    open: bool,
-    cog: CogBounds,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_cog: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let measured = cog.clone();
     div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.))
+        .id(SharedString::from(format!("{id}-switch")))
         .flex_shrink_0()
+        .px(px(4.))
+        .py(px(4.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
-            div()
-                .id(SharedString::from(format!("{id}-switch")))
-                .px(px(4.))
-                .py(px(4.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    ui::Toggle::glass(
-                        theme,
-                        ElementId::from(SharedString::from(format!("{id}-toggle"))),
-                        checked,
-                    )
-                    .label(system_audio_label())
-                    .disabled(theme, disabled)
-                    .on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-                        on_toggle(event, window, cx);
-                    }),
-                ),
-        )
-        .child(
-            div()
-                .relative()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    ui::IconButton::glass(
-                        theme,
-                        SharedString::from(format!("{id}-cog")),
-                        "icons/gear.svg",
-                    )
-                    .size(px(26.))
-                    .icon_size(px(15.))
-                    .color(theme.gray(11))
-                    .active(open)
-                    .on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-                        on_cog(event, window, cx);
-                    }),
-                )
-                .child(
-                    gpui::canvas(
-                        move |bounds, _, _| measured.set(Some(bounds)),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                ),
+            ui::Toggle::glass(
+                theme,
+                ElementId::from(SharedString::from(format!("{id}-toggle"))),
+                checked,
+            )
+            .label(system_audio_label())
+            .disabled(theme, disabled)
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_toggle(event, window, cx);
+            }),
         )
 }
 
-/// The popover, placed against `cog`: below it when `below` asks for that,
-/// otherwise above it when there is room.
+/// The recording settings button beside the system audio row: a control of
+/// its own, so it never reads as a setting of system audio. `surface` gives it
+/// the fill, edge, radius and size of the controls around it.
+pub fn cog_button(
+    theme: &Theme,
+    id: &'static str,
+    open: bool,
+    cog: CogBounds,
+    surface: impl FnOnce(gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let theme = *theme;
+    let label = tr::recording_options::settings();
+    surface(div().id(SharedString::from(format!("{id}-cog"))))
+        .map(ui::keyboard_nav::stop)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .tooltip(move |_, cx| ui::Tooltip::new(&theme, label).view(cx))
+        .child(
+            svg()
+                .path("icons/gear.svg")
+                .size(px(16.))
+                .text_color(if open { theme.gray(12) } else { theme.gray(11) }),
+        )
+        .child(
+            gpui::canvas(move |bounds, _, _| cog.set(Some(bounds)), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_click(event, window, cx);
+        })
+}
+
+/// The popover, right-aligned to `cog` and `width` wide, so it lines up with
+/// the row and button it belongs to. With `room_below` (the window height) it
+/// opens below the cog when it fits there; otherwise above it when there is
+/// room, else below.
 #[allow(clippy::too_many_arguments)]
 pub fn popover(
     theme: &Theme,
     id: &'static str,
     options: Options,
     cog: &CogBounds,
-    below: bool,
+    width: f32,
+    room_below: Option<f32>,
     on_change: impl Fn(&Change, &mut Window, &mut App) + 'static,
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
@@ -200,7 +200,9 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let upward = !below && f32::from(anchor.top()) >= POPOVER_ROOM;
+    let fits_below =
+        room_below.is_some_and(|height| f32::from(anchor.bottom()) + POPOVER_ROOM <= height);
+    let upward = !fits_below && f32::from(anchor.top()) >= POPOVER_ROOM;
     let (corner, at) = if upward {
         (
             Anchor::BottomRight,
@@ -334,7 +336,7 @@ pub fn popover(
                         .relative()
                         .id(id)
                         .occlude()
-                        .w(px(POPOVER_WIDTH))
+                        .w(px(width))
                         .p(px(4.))
                         .gap(px(2.))
                         .child(countdown)

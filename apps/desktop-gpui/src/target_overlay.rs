@@ -4253,8 +4253,9 @@ impl OverlayWindow {
             }))
     }
 
-    /// System audio: the switch and its settings cog, shared with the main
-    /// window's row. A click anywhere else on the row flips the switch too.
+    /// System audio: the switch, with the recording settings button standing
+    /// beside the row, both shared with the main window. A click anywhere
+    /// else on the row flips the switch too.
     fn render_system_audio_control(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let main = cx.global::<app_windows::AppWindows>().main;
         let Ok(view) = main.read(cx) else {
@@ -4273,7 +4274,8 @@ impl OverlayWindow {
                 app_windows::refresh_target_overlays(cx);
             });
         };
-        div()
+        let open = self.recording_options.is_some();
+        let row = div()
             .id("overlay-system-audio")
             .relative()
             .flex()
@@ -4282,7 +4284,7 @@ impl OverlayWindow {
             .pl(px(8.))
             .pr(px(4.))
             .h(px(42.))
-            .w_full()
+            .flex_1()
             .min_w_0()
             .rounded(px(8.))
             .border_1()
@@ -4305,21 +4307,42 @@ impl OverlayWindow {
                     .text_size(px(14.))
                     .child(crate::recording_options::system_audio_label()),
             )
-            .child(crate::recording_options::switch_and_cog(
+            .child(crate::recording_options::switch(
                 &theme,
                 "overlay-system-audio",
                 enabled,
                 false,
-                self.recording_options.is_some(),
-                self.recording_options_cog.clone(),
                 move |_, _, cx| flip(cx),
-                cx.listener(|this, _, _, cx| this.toggle_recording_options(cx)),
             ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 flip(cx);
-            })
+            });
+        let cog = crate::recording_options::cog_button(
+            &theme,
+            "overlay-system-audio",
+            open,
+            self.recording_options_cog.clone(),
+            move |button| {
+                button
+                    .size(px(42.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.gray_5)
+                    .bg(if open { theme.gray_5 } else { theme.gray_3 })
+                    .hover(move |style| style.bg(theme.gray_4))
+                    .active(move |style| style.bg(theme.gray_5))
+            },
+            cx.listener(|this, _, _, cx| this.toggle_recording_options(cx)),
+        );
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .w_full()
+            .child(row)
+            .child(cog)
             .into_any_element()
     }
 
@@ -4346,8 +4369,10 @@ impl OverlayWindow {
             "overlay-recording-options",
             options,
             &self.recording_options_cog,
-            // The cluster sits above the cog, so it opens over the desktop.
-            true,
+            // As wide as the panel's rows, and over the desktop below the
+            // cluster when it fits there.
+            CLUSTER_WIDTH - 24.,
+            Some(self.display_size.1),
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);
@@ -7131,7 +7156,7 @@ mod tests {
     #[test]
     fn area_controls_stay_above_the_dock_on_a_small_display() {
         let available = rect(0., 25., 1024., 684.);
-        let height = CLUSTER_HEIGHT + 78.;
+        let height = CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT;
         let (x, y) = area_controls_position(rect(202., 216., 641., 361.), available, height);
         assert!(x >= available.x && x + CLUSTER_WIDTH <= available.right());
         assert!(y >= available.y && y + height <= available.bottom());
@@ -7142,9 +7167,16 @@ mod tests {
     fn area_controls_respect_side_taskbars_and_bottom_edge_crops() {
         let available = rect(64., 24., 736., 416.);
         for crop in [rect(0., 0., 800., 480.), rect(600., 350., 180., 120.)] {
-            let (x, y) = area_controls_position(crop, available, CLUSTER_HEIGHT + 78.);
+            let (x, y) = area_controls_position(
+                crop,
+                available,
+                CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT,
+            );
             assert!(x >= available.x && x + CLUSTER_WIDTH <= available.right());
-            assert!(y >= available.y && y + CLUSTER_HEIGHT + 78. <= available.bottom());
+            assert!(
+                y >= available.y
+                    && y + CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT <= available.bottom()
+            );
         }
     }
 
