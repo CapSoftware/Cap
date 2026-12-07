@@ -293,8 +293,13 @@ export function replyMachines(zm, list) {
 				.map((name) => name.trim())
 				.filter(Boolean),
 		);
-	const result = zm(["whoami"]);
-	const machine = result.ok ? result.output.trim().split("/")[0] : "";
+	// --json names the machine both inside a zm session and in a background
+	// job, where plain whoami prints the person (human:NAME), not a machine.
+	const result = zm(["whoami", "--json"]);
+	let machine = "";
+	try {
+		machine = result.ok ? String(JSON.parse(result.output).machine ?? "") : "";
+	} catch {}
 	if (!machine || /\s/.test(machine))
 		throw new Error("zm whoami named no machine; pass --reply-from");
 	return new Set([machine]);
