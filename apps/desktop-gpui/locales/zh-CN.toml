@@ -5227,6 +5227,9 @@ keep_one_month = "1 个月"
 other_title = "其他"
 reset_warnings = "重新显示所有“不再询问”的问题"
 reset_warnings_done = "已完成"
+reset_warnings_button = "重新显示"
+reset_warnings_description = "重新显示你选择不再看到的每个问题。"
+reset_warnings_label = "“不再询问”的问题"
 
 [scrolling_capture]
 menu = "滚动截图"

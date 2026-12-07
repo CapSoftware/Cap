@@ -604,7 +604,7 @@ description = "Install the Cap command for terminals, agents, scripts, and local
 install = "Install CLI"
 installed = "Installed"
 installing = "Installing..."
-installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in a code font. Keep the non-breaking spaces around it." }
+installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in full-strength text. Keep the non-breaking spaces around it." }
 load_failed = { text = "Couldn't load CLI status: {error}", context = "{error} is a technical error message, usually in English." }
 not_installed = "Not installed"
 path_configured = "Added cap to your PATH. Restart your terminal to use it, or run this now:"
@@ -687,7 +687,7 @@ title = "Sign in required"
 [settings.changelog]
 fetch_failed = "Failed to fetch changelog"
 loading = "Loading changelog..."
-new = "NEW"
+new = "New"
 version = { text = "Version {version} - {date}", context = "{version} is a version number such as 0.6.2; {date} is a date such as 8/17/2026." }
 
 [settings.license]
@@ -818,7 +818,7 @@ match_any = "Match any"
 name = "Name"
 new = "New automation"
 no_presets = "No presets yet. Create one in the editor first."
-only_if = { text = "ONLY RUN IF", context = "A small all-caps group label above the conditions." }
+only_if = { text = "Only run if", context = "A small group label above the conditions." }
 open_in_browser = "Open in browser"
 retry_save = "Retry save"
 run_through_shell = "Run through shell"
@@ -827,9 +827,9 @@ start_from_scratch = "Start from scratch"
 summary_empty = { text = "{trigger} → no actions yet", context = "{trigger} is a settings.automations.trigger.*.phrase." }
 templates_description = "One click to add a ready-made automation. Tweak anything afterwards."
 templates_title = "Templates"
-then = { text = "THEN DO THIS", context = "A small all-caps group label above the actions." }
+then = { text = "Then do this", context = "A small group label above the actions." }
 title = "Automations"
-when = { text = "WHEN THIS HAPPENS", context = "A small all-caps group label above the trigger select." }
+when = { text = "When this happens", context = "A small group label above the trigger select." }
 
 [settings.automations.status]
 disabled_saved = "Disabled · Saved"
@@ -5229,6 +5229,9 @@ keep_one_month = "1 month"
 other_title = "Other"
 reset_warnings = "Show every “Don't ask again” question again"
 reset_warnings_done = { text = "Done", context = "Shown with a check beside the reset button for two seconds after the questions are back." }
+reset_warnings_button = { text = "Show again", context = "Button on the row that brings back every question hidden with Don't ask again." }
+reset_warnings_description = { text = "Bring back every question you chose not to see again.", context = "Description under the row that brings back hidden questions." }
+reset_warnings_label = { text = "“Don't ask again” questions", context = "Row label. Use the same wording as the Don't ask again checkbox." }
 
 [scrolling_capture]
 menu = "Scrolling Screenshot"
