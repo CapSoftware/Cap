@@ -919,15 +919,17 @@ impl CardView {
             animating |= now.saturating_duration_since(since) < length;
         }
         let checked = |job: Job| card.check.is_some_and(|(done, _)| done == job);
-        let thumbnail = card.sharp.clone().unwrap_or_else(|| card.png.clone());
+        let thumbnail = card.sharp.clone().or_else(|| card.shown.clone());
         let blurred = card.blurred.clone();
 
-        let image = img(thumbnail)
-            .absolute()
-            .inset_0()
-            .size_full()
-            .rounded(px(RADIUS))
-            .object_fit(ObjectFit::Cover);
+        let image = thumbnail.map(|thumbnail| {
+            img(thumbnail)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(px(RADIUS))
+                .object_fit(ObjectFit::Cover)
+        });
 
         let controls = div()
             .absolute()
@@ -1204,7 +1206,7 @@ impl CardView {
             .bg(self.theme.gray_12)
             .shadow_lg()
             .opacity(appear * opacity)
-            .child(image)
+            .children(image)
             .child(controls)
             .when_some(status, |this, status| this.child(status))
             // The edge is drawn over the image, never over the card's own
@@ -1740,7 +1742,9 @@ struct CardSnapshot {
     check: Option<(Job, std::time::Instant)>,
     dim: Option<(std::time::Instant, f32, f32, Duration, bool)>,
     id: u64,
-    png: std::path::PathBuf,
+    /// What the card shows before its thumbnail is made: the capture as
+    /// last edited, or nothing while an older edit is drawn again.
+    shown: Option<std::path::PathBuf>,
     sharp: Option<std::path::PathBuf>,
     blurred: Option<std::path::PathBuf>,
     state: CardState,
@@ -1762,7 +1766,7 @@ impl From<&Card> for CardSnapshot {
             check: card.check,
             dim: card.dim,
             id: card.id,
-            png: card.png.clone(),
+            shown: card.ready_content().map(std::path::Path::to_path_buf),
             sharp: card.sharp.clone(),
             blurred: card.blurred.clone(),
             state: card.state.clone(),

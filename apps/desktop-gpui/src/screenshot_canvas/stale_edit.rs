@@ -90,6 +90,18 @@ pub async fn refresh(bundle: PathBuf) -> Result<bool, String> {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let result = redraw(&bundle).await;
+    let record = bundle.clone();
+    let failure = result.is_err();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(mut failed) = failed().lock() {
+            if failure {
+                failed.insert(record.clone(), sources(&record));
+            } else {
+                failed.remove(&record);
+            }
+        }
+    })
+    .await;
     if let Ok(mut busy) = BUSY.lock() {
         busy.retain(|other| *other != bundle);
     }
@@ -223,20 +235,42 @@ fn refusals() -> &'static OnceLock<tokio::sync::mpsc::UnboundedSender<PathBuf>> 
     &REFUSALS
 }
 
+/// Captures queued for the worker, so a list drawn every frame queues each
+/// once.
+fn pending() -> &'static Mutex<std::collections::HashSet<Job>> {
+    static PENDING: OnceLock<Mutex<std::collections::HashSet<Job>>> = OnceLock::new();
+    PENDING.get_or_init(Default::default)
+}
+
+/// Captures whose redraw failed, with what it was drawn from then: drawing
+/// them again waits for one of those to change or for a person to ask.
+fn failed() -> &'static Mutex<HashMap<PathBuf, [Option<SystemTime>; 3]>> {
+    static FAILED: OnceLock<Mutex<HashMap<PathBuf, [Option<SystemTime>; 3]>>> = OnceLock::new();
+    FAILED.get_or_init(Default::default)
+}
+
+fn send(job: Job) {
+    let Some(queue) = queue().get() else {
+        return;
+    };
+    if pending()
+        .lock()
+        .is_ok_and(|mut pending| pending.insert(job.clone()))
+    {
+        let _ = queue.send(job);
+    }
+}
+
 /// Asks the background worker to redraw `bundle`'s edit; for callers that
 /// draw from it and show nothing meanwhile.
 pub fn request(bundle: &Path) {
-    if let Some(queue) = queue().get() {
-        let _ = queue.send((bundle.to_path_buf(), false));
-    }
+    send((bundle.to_path_buf(), false));
 }
 
 /// [`request`] for a hand-out the person asked for that cannot wait (a drag):
 /// if the redraw fails, they are told why nothing went out.
 pub fn asked(bundle: &Path) {
-    if let Some(queue) = queue().get() {
-        let _ = queue.send((bundle.to_path_buf(), true));
-    }
+    send((bundle.to_path_buf(), true));
 }
 
 /// Tells the person a hand-out of `bundle` was refused because its edit
@@ -250,8 +284,8 @@ pub fn refused(bundle: &Path, error: &str) {
 
 /// Starts the worker and queues every saved capture whose edit is stale.
 pub fn init(cx: &mut App) {
-    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel::<Job>();
-    if queue().set(send.clone()).is_err() {
+    let (queued, mut receive) = tokio::sync::mpsc::unbounded_channel::<Job>();
+    if queue().set(queued).is_err() {
         return;
     }
     let (refused_send, mut refused_receive) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
@@ -276,9 +310,27 @@ pub fn init(cx: &mut App) {
             tracing::info!(count = found.len(), "older edits to draw again");
         }
         for bundle in found {
-            let _ = send.send((bundle, false));
+            send((bundle, false));
         }
         while let Some((bundle, asked)) = receive.recv().await {
+            if let Ok(mut pending) = pending().lock() {
+                pending.remove(&(bundle.clone(), asked));
+            }
+            if !asked {
+                let check = bundle.clone();
+                let same = tokio::task::spawn_blocking(move || {
+                    failed()
+                        .lock()
+                        .ok()
+                        .and_then(|failed| failed.get(&check).copied())
+                        .is_some_and(|at| at == sources(&check))
+                })
+                .await
+                .unwrap_or(false);
+                if same {
+                    continue;
+                }
+            }
             match refresh(bundle.clone()).await {
                 Ok(true) => {
                     let _ = drawn_send.send(());
