@@ -3362,19 +3362,11 @@ not_found = "找不到音频文件：{path}"
 unsupported = "不支持的音频格式：.{extension}"
 
 [editor.window.blank_start]
-body = "选择要添加的内容，或将文件拖放到这里。"
-clips = "添加片段"
+body = "将片段拖放到这里、导入片段，或录制新内容。"
 drop_failed = "无法添加该音频文件"
+drop_here = "松开即可添加"
 drop_unsupported = "拖放视频、图片或音频文件即可添加"
-image = "添加图片"
-image_detail = "标志、截图、叠加层"
-keys = "添加按键"
-keys_detail = "在屏幕上显示输入或快捷键"
-music = "添加音乐"
-music_detail = "从音乐库或文件添加"
-text_item = "添加文字"
-text_item_detail = "标题和标注"
-title = "开始制作视频"
+title = "此项目为空"
 
 [editor.window.busy]
 clip_import = "请等待片段导入完成后再关闭或删除此录制。"
