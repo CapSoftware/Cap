@@ -226,11 +226,6 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "arrow-left.svg",
     "arrow-left-to-line.svg",
     "arrow-right-to-line.svg",
-    "timeline-fit.svg",
-    "list.svg",
-    "timeline-mark-in.svg",
-    "timeline-mark-out.svg",
-    "timeline-range.svg",
     "film.svg",
     "folder-open.svg",
     "folder-down.svg",
@@ -357,7 +352,6 @@ mod tests {
         include_str!("editor_window/frame.rs"),
         include_str!("editor_window/scenes.rs"),
         include_str!("editor_window/markers.rs"),
-        include_str!("editor_window/timeline_tools.rs"),
         include_str!("editor_window/enhance.rs"),
         // The timeline's nine track glyphs and its scene-mode icons are named
         // in the strip's own module, not in the window that hosts it.
