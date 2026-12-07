@@ -730,7 +730,7 @@ impl ScreenshotEditorWindow {
             .items_center()
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
-            .bg(theme.gray_3);
+            .bg(Hsla::from(theme.editor.ctl_hover));
         for (index, slot) in tools::TOOL_SLOTS.into_iter().enumerate() {
             if index > 0 {
                 group = group.child(div().w(px(1.)).h(px(14.)).flex_shrink_0());
@@ -770,9 +770,9 @@ impl ScreenshotEditorWindow {
         };
         let menu_open = group.is_some() && self.annotation_state.group_menu == group;
         let foreground: Hsla = if active {
-            theme.blue_11.into()
+            theme.editor.accent_ink.into()
         } else {
-            theme.gray_12.into()
+            theme.editor.text_1.into()
         };
         let label = tool.label();
         let key = self.tool_key_label(tool);
@@ -786,8 +786,8 @@ impl ScreenshotEditorWindow {
             .h(px(TOOL_HEIGHT))
             .rounded(px(TOOL_HEIGHT / 2.))
             .when(!active, |this| {
-                this.hover(|style| style.bg(theme.gray_4))
-                    .active(|style| style.bg(theme.gray_5))
+                this.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                    .active(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
             })
             .child(
                 svg()
@@ -841,7 +841,7 @@ impl ScreenshotEditorWindow {
                 this.bg(selected_tool_fill(&theme))
                     .shadow(selected_tool_shadow(&theme))
             })
-            .when(!active && menu_open, |this| this.bg(theme.gray_5))
+            .when(!active && menu_open, |this| this.bg(Hsla::from(theme.editor.ctl_active)))
             .child(
                 canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
                     .absolute()
@@ -1377,12 +1377,8 @@ impl ScreenshotEditorWindow {
             .px(px(16.))
             .overflow_hidden()
             .border_b_1()
-            .border_color(theme.gray_3)
-            .bg(if theme.is_dark() {
-                theme.gray_2
-            } else {
-                theme.gray_1
-            })
+            .border_color(crate::screenshot_canvas::chrome_line(&theme))
+            .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .text_size(px(12.))
             .text_color(theme.gray_11);
         if controls.is_empty() {
