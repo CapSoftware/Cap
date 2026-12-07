@@ -103,7 +103,7 @@ fn screen_owns(screen: &AreaScreen, saved: &RememberedArea) -> bool {
 }
 
 impl OverlayWindow {
-    pub(super) fn seed_all_in_one(&mut self, cx: &mut App) {
+    pub(super) fn seed_all_in_one(&mut self, cx: &App) {
         if !all_in_one::active(cx) {
             return;
         }
@@ -111,8 +111,7 @@ impl OverlayWindow {
         self.area_ratio = all_in_one::stored_ratio();
         // A reopen after a display change brings back the selection it had,
         // even with Remember last selection off.
-        self.crop = all_in_one::take_carried(&self.area_screen.id, cx)
-            .or_else(all_in_one::last_selection)
+        self.crop = all_in_one::seed_selection(cx)
             .filter(|saved| screen_owns(&self.area_screen, saved))
             .map(|saved| saved.bounds.clamped(self.display_size))
             .and_then(all_in_one::usable_selection);
@@ -211,8 +210,6 @@ impl OverlayWindow {
         }
     }
 
-    /// Whether the bar belongs on another display, the one with the
-    /// selection.
     pub(super) fn hud_elsewhere(&self, cx: &App) -> Option<DisplayId> {
         all_in_one::selection_display(cx).filter(|owner| *owner != self.display_id)
     }
@@ -412,6 +409,7 @@ impl OverlayWindow {
                 });
                 self.hud.handed_off = true;
                 self.hud.edit = None;
+                all_in_one::stop_display_watch(cx);
                 cx.defer(move |cx: &mut App| hook(target, cx));
             }
             HudMode::Record => {

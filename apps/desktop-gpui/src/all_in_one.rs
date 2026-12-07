@@ -675,8 +675,10 @@ struct Session {
     help: bool,
     /// The display whose overlay holds the selection, and with it the bar.
     owner: Option<DisplayId>,
-    /// The selection a reopen after a display change carries over.
-    carried: Option<RememberedArea>,
+    /// Set while a reopen after a display change seeds the overlays: the
+    /// selection it carries over, which every display seeds from instead of
+    /// the saved one.
+    carried: Option<Option<RememberedArea>>,
     /// Which open the display watch belongs to; an older watch stops.
     watch: u64,
     _observer: Option<gpui::Subscription>,
@@ -746,10 +748,10 @@ pub fn end(cx: &mut App) {
         let session = cx.global_mut::<Session>();
         session.phase = Phase::Closed;
         session.owner = None;
+        session.carried = None;
     }
 }
 
-/// The display whose overlay holds the selection and the bar, if any does.
 pub fn selection_display(cx: &App) -> Option<DisplayId> {
     cx.try_global::<Session>()
         .filter(|_| active(cx))
@@ -780,13 +782,9 @@ pub fn release_selection(display: &DisplayId, cx: &mut App) {
 /// display holds the session's selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ownership {
-    /// Nothing to change.
     Keep,
-    /// It has the only selection: it holds the bar now.
     Claim,
-    /// Another display took the selection: this one lets its own go.
     Yield,
-    /// It held the selection and has none now.
     Release,
 }
 
@@ -799,13 +797,21 @@ pub fn ownership(mine: &DisplayId, owner: Option<&DisplayId>, selected: bool) ->
     }
 }
 
-/// The selection a reopen carried over for `screen`, taken once.
-pub fn take_carried(screen_id: &str, cx: &mut App) -> Option<RememberedArea> {
-    let session = cx.try_global::<Session>()?;
-    if session.carried.as_ref()?.screen_id != screen_id {
-        return None;
+/// The selection a display's overlay opens with: the one a reopen carried
+/// over (or none, when it had none), else the saved one.
+pub fn seed_selection(cx: &App) -> Option<RememberedArea> {
+    match cx.try_global::<Session>().and_then(|s| s.carried.clone()) {
+        Some(carried) => carried,
+        None => last_selection(),
     }
-    cx.global_mut::<Session>().carried.take()
+}
+
+/// A capture handed off from the bar (Timer, Scrolling, Text) owns the
+/// screen now: a display change must not reopen the picker under it.
+pub fn stop_display_watch(cx: &mut App) {
+    if cx.has_global::<Session>() {
+        cx.global_mut::<Session>().watch += 1;
+    }
 }
 
 /// What tells one display layout from another: each display's id, place,
@@ -901,7 +907,7 @@ fn reopen(cx: &mut App) {
     });
     end(cx);
     crate::app_windows::close_target_overlays(cx);
-    cx.global_mut::<Session>().carried = carried;
+    cx.global_mut::<Session>().carried = Some(carried);
     start(false, cx);
 }
 
