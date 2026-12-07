@@ -304,7 +304,6 @@ impl MFDecoder {
     }
 }
 
-/// A request waiting for its frame.
 struct Reply {
     frame: u32,
     /// Sent by an export, which takes no blank frame in place of a missing one.
