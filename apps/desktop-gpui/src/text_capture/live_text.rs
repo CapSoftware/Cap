@@ -7,10 +7,11 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::format::{Recognized, TextLine, char_weight};
+use super::format::{Recognized, TextLine};
 
-/// Measured 0.1-0.4 s, the first read in a fresh process included.
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Measured 0.05-0.4 s, the first read in a fresh process included; once in
+/// 16 reads the service did not answer, and Vision reads instead.
+const TIMEOUT: Duration = Duration::from_secs(4);
 
 unsafe extern "C" {
     fn cap_live_text_available() -> bool;
@@ -60,26 +61,19 @@ pub fn read(path: &Path, language: Option<&str>) -> Option<Recognized> {
     text.map(|text| from_transcript(&text))
 }
 
-const EM: f32 = 10.;
-const LINE_PITCH: f32 = EM * 1.3;
-
-/// One box per line, all the same text size and evenly spaced, so the line
-/// layout joins them into paragraphs at the transcript's blank lines.
+/// Live Text gives its transcript without line boxes and with a paragraph's
+/// lines already joined, so the lines are kept as it laid them out.
 pub(super) fn from_transcript(text: &str) -> Recognized {
-    let mut lines = Vec::new();
-    let mut y = 0.;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            y += LINE_PITCH * 2.;
-            continue;
-        }
-        let weight: f32 = line.chars().map(char_weight).sum();
-        lines.push(TextLine::new(line, 0., y, weight * EM, EM * 1.2));
-        y += LINE_PITCH;
-    }
+    let lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .enumerate()
+        .map(|(row, line)| TextLine::new(line, 0., row as f32 * 20., 0., 16.))
+        .collect();
     Recognized {
         lines,
         codes: Vec::new(),
+        transcript: true,
     }
 }

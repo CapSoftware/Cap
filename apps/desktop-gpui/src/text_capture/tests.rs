@@ -242,6 +242,7 @@ fn a_lone_link_is_copied_as_a_link_only_when_detect_links_is_on() {
     let found = Recognized {
         lines: vec![line("https://cap.so", 40., 0.)],
         codes: Vec::new(),
+        transcript: false,
     };
     assert_eq!(
         clip_for(&found, true, true),
@@ -258,6 +259,7 @@ fn a_qr_code_alone_copies_its_link_and_offers_to_open_it() {
     let found = Recognized {
         lines: Vec::new(),
         codes: vec![Code::new("https://cap.so/s/abc")],
+        transcript: false,
     };
     let clip = clip_for(&found, false, true).unwrap();
     assert_eq!(clip, Clip::CodeLink("https://cap.so/s/abc".into()));
@@ -273,6 +275,7 @@ fn a_code_payload_is_copied_exactly_as_decoded() {
         let found = Recognized {
             lines: Vec::new(),
             codes: vec![Code::new(payload)],
+            transcript: false,
         };
         assert_eq!(
             clip_for(&found, false, true),
@@ -287,6 +290,7 @@ fn text_in_the_selection_wins_over_a_code() {
     let found = Recognized {
         lines: vec![line("QR code", 40., 0.)],
         codes: vec![Code::new("https://cap.so/s/abc")],
+        transcript: false,
     };
     assert_eq!(
         clip_for(&found, false, true),
@@ -300,6 +304,7 @@ fn a_code_that_is_not_a_link_copies_as_text() {
         let found = Recognized {
             lines: Vec::new(),
             codes: vec![Code::new(payload)],
+            transcript: false,
         };
         assert_eq!(
             clip_for(&found, false, true),
@@ -310,6 +315,7 @@ fn a_code_that_is_not_a_link_copies_as_text() {
     let two = Recognized {
         lines: Vec::new(),
         codes: vec![Code::new("one"), Code::new("https://two.com")],
+        transcript: false,
     };
     assert_eq!(
         clip_for(&two, false, true),
@@ -561,6 +567,7 @@ fn found(lines: Vec<TextLine>, keep_line_breaks: bool) -> super::Found {
         recognized: Recognized {
             lines,
             codes: Vec::new(),
+            transcript: false,
         },
         keep_line_breaks,
         detect_links: true,
@@ -740,38 +747,34 @@ fn english_strings_read_as_written() {
     assert_eq!(t::toast::copied_words(42), "Copied 42 words");
 }
 
+/// Live Text joins a paragraph's lines itself, so its transcript is copied
+/// line for line in both layouts: joining again would merge paragraphs.
 #[cfg(target_os = "macos")]
 #[test]
-fn live_text_lines_join_into_paragraphs_at_blank_lines() {
+fn a_live_text_transcript_is_copied_as_laid_out() {
     let found = super::live_text::from_transcript(
-        "Release notes\nFaster exports and\nsharper previews\n\n  Second part  \n",
+        "Release notes say exports are faster\n\n  Second part  \n- one\n- two\n",
     );
-    let lines: Vec<_> = found.lines.iter().map(|line| line.text.as_str()).collect();
-    assert_eq!(
-        lines,
-        [
-            "Release notes",
-            "Faster exports and",
-            "sharper previews",
-            "Second part"
-        ]
-    );
-    assert_eq!(
-        format_lines(&found.lines, true),
-        "Release notes\nFaster exports and\nsharper previews\n\nSecond part"
-    );
-    assert_eq!(
-        format_lines(&found.lines, false),
-        "Release notes Faster exports and sharper previews\n\nSecond part"
-    );
+    assert!(found.transcript);
+    let expected = "Release notes say exports are faster\nSecond part\n- one\n- two";
+    for keep_line_breaks in [true, false] {
+        assert_eq!(
+            clip_for(&found, keep_line_breaks, true),
+            Some(Clip::Text(expected.into()))
+        );
+    }
     assert!(super::live_text::from_transcript("").lines.is_empty());
+    let link = super::live_text::from_transcript("https://cap.so");
+    assert_eq!(
+        clip_for(&link, false, true),
+        Some(Clip::Link("https://cap.so".into()))
+    );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn live_text_lines_in_chinese_join_without_spaces() {
-    let found = super::live_text::from_transcript("今天的会议\n改到下午三点");
-    assert_eq!(format_lines(&found.lines, false), "今天的会议改到下午三点");
+fn a_transcript_survives_the_trip_from_the_recognition_process() {
+    let json = r#"{"lines":[],"codes":[]}"#;
+    assert!(!serde_json::from_str::<Recognized>(json).unwrap().transcript);
 }
 
 /// The bundled warm-up image has real text: a blank image warms only Vision's
@@ -797,6 +800,7 @@ fn recognised_text_survives_the_trip_from_the_recognition_process() {
     let found = Recognized {
         lines: vec![line("Sample text", 40., 0.), line("Second line", 40., 1.)],
         codes: vec![Code::new("https://cap.so/s/abc")],
+        transcript: false,
     };
     let json = serde_json::to_string(&found).unwrap();
     assert_eq!(serde_json::from_str::<Recognized>(&json).unwrap(), found);
