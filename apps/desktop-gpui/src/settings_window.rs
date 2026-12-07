@@ -2769,7 +2769,7 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::recordings::empty_library())
+                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
                     .into_any_element(),
             ]
         } else {
@@ -2812,7 +2812,7 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::screenshots::empty_library())
+                self.empty_library_message(Page::Screenshots.icon(), tr::settings::screenshots::empty_library())
                     .into_any_element(),
             ]
         } else {
@@ -3064,6 +3064,46 @@ impl SettingsWindow {
                     cx.defer(move |cx| crate::app_windows::open_screenshot_editor(png, cx));
                 }
             })
+    }
+
+    fn empty_library_message(
+        &self,
+        icon: &'static str,
+        message: impl Into<SharedString>,
+    ) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(220.))
+            .w_full()
+            .gap(px(12.))
+            .items_center()
+            .justify_center()
+            .rounded(px(12.))
+            .bg(theme.settings_card_bg())
+            .child(
+                div()
+                    .size(px(40.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.settings_fill())
+                    .child(
+                        svg()
+                            .path(icon)
+                            .size(px(18.))
+                            .text_color(theme.settings_muted()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.settings_muted())
+                    .child(message.into()),
+            )
     }
 
     /// Both empty states: `text-center text-(--text-tertiary) absolute flex
@@ -3752,6 +3792,7 @@ impl SettingsWindow {
                 ),
             );
         }
+        rows.extend(self.menu_bar_icon_row(cx));
         rows.extend(self.render_open_at_login(cx));
         rows.push(
             self.setting_row(
@@ -3810,6 +3851,43 @@ impl SettingsWindow {
                             })
                             .detach();
                         }
+                    },
+                )
+                .into_any_element(),
+            ),
+        )
+    }
+
+    fn menu_bar_icon_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !cfg!(any(target_os = "macos", target_os = "windows")) {
+            return None;
+        }
+        let (label, description) = if cfg!(target_os = "windows") {
+            (
+                tr::settings::general::app::menu_bar_icon::label_windows(),
+                tr::settings::general::app::menu_bar_icon::description_windows(),
+            )
+        } else {
+            (
+                tr::settings::general::app::menu_bar_icon::label(),
+                tr::settings::general::app::menu_bar_icon::description(),
+            )
+        };
+        Some(
+            self.setting_row(
+                label,
+                Some(description),
+                self.toggle(
+                    "show-menu-bar-icon",
+                    label,
+                    !self.settings.hide_menu_bar_icon,
+                    cx,
+                    |this, cx| {
+                        let hidden = !this.settings.hide_menu_bar_icon;
+                        this.settings.hide_menu_bar_icon = hidden;
+                        this.write_bool(store::HIDE_MENU_BAR_ICON_KEY, hidden, cx);
+                        let shown = !this.settings.hide_menu_bar_icon;
+                        cx.defer(move |cx: &mut gpui::App| crate::tray::set_visible(shown, cx));
                     },
                 )
                 .into_any_element(),
@@ -4833,7 +4911,6 @@ impl SettingsWindow {
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(8.))
-                    .bg(theme.settings_fill())
                     .border_dashed()
                     .border_1()
                     .border_color(theme.settings_border())
@@ -4843,6 +4920,7 @@ impl SettingsWindow {
                             .min_w_0()
                             .truncate()
                             .text_size(px(12.))
+                            .text_color(theme.settings_muted())
                             .child(format_project_name(&draft)),
                     ),
             )
@@ -5129,128 +5207,74 @@ impl SettingsWindow {
             .map(|(_, description)| description())
             .unwrap_or_default();
 
+        let policy = self.segmented_raw(
+            "update-download-policy",
+            vec![
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::auto(),
+                    current_policy == UpdateDownloadPolicy::Auto,
+                ),
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::manual(),
+                    current_policy == UpdateDownloadPolicy::Manual,
+                ),
+                ui::SegmentOption::new(
+                    tr::settings::general::updates::download_policy::never(),
+                    current_policy == UpdateDownloadPolicy::Never,
+                ),
+            ],
+            cx,
+            |this, index, cx| {
+                let value = match index {
+                    0 => UpdateDownloadPolicy::Auto,
+                    1 => UpdateDownloadPolicy::Manual,
+                    _ => UpdateDownloadPolicy::Never,
+                };
+                if this.settings.update_download_policy == value {
+                    return;
+                }
+                this.settings.update_download_policy = value;
+                this.write_enum("updateDownloadPolicy", value, cx);
+                crate::updates::update_download_policy_changed(value, cx);
+            },
+        );
+        let channel =
+            self.segmented::<UpdateChannel>("update-channel", current, cx, |this, value, cx| {
+                if this.settings.update_channel == value {
+                    return;
+                }
+                this.settings.update_channel = value;
+                this.write_enum("updateChannel", value, cx);
+                crate::updates::update_channel_changed(this.settings.update_channel, cx);
+            });
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(16.))
-            .py(px(16.))
+            .child(self.setting_row(
+                tr::settings::general::updates::download_policy::label(),
+                Some(tr::settings::general::updates::download_policy::description()),
+                policy.into_any_element(),
+            ))
+            .child(ui::Card::settings_divider(&theme))
+            .child(self.setting_row(
+                tr::settings::general::updates::channel::label(),
+                Some(tr::settings::general::updates::channel::description()),
+                channel.into_any_element(),
+            ))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .min_w_0()
-                            .child(
+                div().px(px(12.)).pb(px(12.)).child(
+                    self.note_box()
+                        .child(div().text_size(px(12.)).child(description))
+                        .when(current == UpdateChannel::Nightly, |this| {
+                            this.child(
                                 div()
-                                    .text_size(px(13.))
-                                    .child(tr::settings::general::updates::download_policy::label()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
                                     .text_color(theme.settings_muted())
-                                    .child(
-                                        tr::settings::general::updates::download_policy::description(),
-                                    ),
-                            ),
-                    )
-                    .child(self.segmented_raw(
-                        "update-download-policy",
-                        vec![
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::auto(),
-                                current_policy == UpdateDownloadPolicy::Auto,
-                            ),
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::manual(),
-                                current_policy == UpdateDownloadPolicy::Manual,
-                            ),
-                            ui::SegmentOption::new(
-                                tr::settings::general::updates::download_policy::never(),
-                                current_policy == UpdateDownloadPolicy::Never,
-                            ),
-                        ],
-                        cx,
-                        |this, index, cx| {
-                            let value = match index {
-                                0 => UpdateDownloadPolicy::Auto,
-                                1 => UpdateDownloadPolicy::Manual,
-                                _ => UpdateDownloadPolicy::Never,
-                            };
-                            if this.settings.update_download_policy == value {
-                                return;
-                            }
-                            this.settings.update_download_policy = value;
-                            this.write_enum("updateDownloadPolicy", value, cx);
-                            crate::updates::update_download_policy_changed(value, cx);
-                        },
-                    )),
-            )
-            .child(div().h(px(1.)).bg(theme.settings_border()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .items_start()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child(tr::settings::general::updates::channel::label()),
+                                    .child(tr::settings::general::updates::nightly_switch_back()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(theme.settings_muted())
-                                    .child(tr::settings::general::updates::channel::description()),
-                            ),
-                    )
-                    .child(self.segmented::<UpdateChannel>(
-                        "update-channel",
-                        current,
-                        cx,
-                        |this, value, cx| {
-                            if this.settings.update_channel == value {
-                                return;
-                            }
-                            this.settings.update_channel = value;
-                            this.write_enum("updateChannel", value, cx);
-                            crate::updates::update_channel_changed(
-                                this.settings.update_channel,
-                                cx,
-                            );
-                        },
-                    )),
-            )
-            .child(
-                self.note_box()
-                    .child(div().text_size(px(12.)).child(description))
-                    .when(current == UpdateChannel::Nightly, |this| {
-                        this.child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(15.))
-                                .text_color(theme.settings_muted())
-                                .child(tr::settings::general::updates::nightly_switch_back()),
-                        )
-                    }),
+                        }),
+                ),
             );
 
         self.section(
@@ -5390,59 +5414,64 @@ impl SettingsWindow {
     /// to "Don't ask for confirmation" back on.
     fn render_other(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(10.))
+            .when(self.warnings_reset.is_some(), |row| {
+                row.child(
+                    div()
+                        .id("reset-warning-dialogs-done")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme.settings_muted())
+                        .child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(12.))
+                                .text_color(theme.settings_muted()),
+                        )
+                        .child(tr::settings::capture_history::reset_warnings_done()),
+                )
+            })
+            .child(self.button(
+                "reset-warning-dialogs",
+                (ui::ButtonVariant::Gray, None),
+                tr::settings::capture_history::reset_warnings_button(),
+                false,
+                cx,
+                |this, _, cx| {
+                    if !crate::screenshot_wiring::reset_warning_dialogs() {
+                        tracing::error!("resetting warning dialogs failed");
+                        return;
+                    }
+                    this.warnings_reset = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        this.update(cx, |this, cx| {
+                            this.warnings_reset = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                    cx.notify();
+                },
+            ));
         self.section(
             tr::settings::capture_history::other_title(),
             None,
             None,
             vec![
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(10.))
-                    .when(self.warnings_reset.is_some(), |row| {
-                        row.child(
-                            div()
-                                .id("reset-warning-dialogs-done")
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(px(12.))
-                                .text_color(theme.settings_muted())
-                                .child(
-                                    svg()
-                                        .path("icons/check.svg")
-                                        .size(px(12.))
-                                        .text_color(theme.settings_muted()),
-                                )
-                                .child(tr::settings::capture_history::reset_warnings_done()),
-                        )
-                    })
-                    .child(self.button(
-                        "reset-warning-dialogs",
-                        (ui::ButtonVariant::Gray, None),
-                        tr::settings::capture_history::reset_warnings(),
-                        false,
-                        cx,
-                        |this, _, cx| {
-                            if !crate::screenshot_wiring::reset_warning_dialogs() {
-                                tracing::error!("resetting warning dialogs failed");
-                                return;
-                            }
-                            this.warnings_reset = Some(cx.spawn(async move |this, cx| {
-                                cx.background_executor().timer(Duration::from_secs(2)).await;
-                                this.update(cx, |this, cx| {
-                                    this.warnings_reset = None;
-                                    cx.notify();
-                                })
-                                .ok();
-                            }));
-                            cx.notify();
-                        },
-                    ))
-                    .into_any_element(),
+                self.rows(vec![self.setting_row(
+                    tr::settings::capture_history::reset_warnings_label(),
+                    Some(tr::settings::capture_history::reset_warnings_description()),
+                    control.into_any_element(),
+                )])
+                .into_any_element(),
             ],
         )
     }

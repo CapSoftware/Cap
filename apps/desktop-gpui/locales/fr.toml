@@ -84,9 +84,10 @@ screenshot_display = "Capturer l'écran"
 screenshot_window = "Capturer une fenêtre"
 select_mode = "Choisir le mode"
 settings = "Paramètres…"
+status_paused = "En pause"
+status_recording = "Enregistrement en cours"
 streaming_mode = "Mode streaming"
 take_screenshot = "Prendre une capture d'écran"
-tooltip_recording = "Cap - Arrêter l'enregistrement"
 upload_logs = "Envoyer les journaux"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Garder Cap dans le Dock même lorsqu'aucune fenêtre n'est ouverte."
 label = "Toujours afficher l'icône dans le Dock"
+
+[settings.general.app.menu_bar_icon]
+description = "Masquez-la pour alléger la barre des menus. Rouvrez Cap pour retrouver la fenêtre principale."
+description_windows = "Masquez-la pour alléger la barre des tâches. Rouvrez Cap pour retrouver la fenêtre principale."
+label = "Afficher l'icône dans la barre des menus"
+label_windows = "Afficher l'icône dans la barre des tâches"
 
 [settings.general.app.notifications]
 description = "Afficher des notifications pour les copies dans le presse-papiers, les fichiers enregistrés, etc. Vous devrez peut-être autoriser Cap dans les réglages de notifications de votre système."
@@ -678,7 +685,7 @@ title = "Connexion requise"
 [settings.changelog]
 fetch_failed = "Impossible de récupérer les nouveautés"
 loading = "Chargement des nouveautés..."
-new = "NOUVEAU"
+new = "Nouveau"
 version = "Version {version} - {date}"
 
 [settings.license]
@@ -809,7 +816,7 @@ match_any = "Au moins une condition"
 name = "Nom"
 new = "Nouvelle automatisation"
 no_presets = "Aucun préréglage pour l'instant : créez-en un d'abord dans l'éditeur."
-only_if = "UNIQUEMENT SI"
+only_if = "Uniquement si"
 open_in_browser = "Ouvrir dans le navigateur"
 retry_save = "Réessayer l'enregistrement"
 run_through_shell = "Exécuter via le shell"
@@ -818,9 +825,9 @@ start_from_scratch = "Partir de zéro"
 summary_empty = "{trigger} → aucune action pour l'instant"
 templates_description = "Un clic pour ajouter une automatisation toute prête. Ajustez ce que vous voulez ensuite."
 templates_title = "Modèles"
-then = "ALORS FAIRE CECI"
+then = "Alors faire ceci"
 title = "Automatisations"
-when = "QUAND CECI SE PRODUIT"
+when = "Quand ceci se produit"
 
 [settings.automations.status]
 disabled_saved = "Désactivée · Enregistrée"
@@ -3355,19 +3362,11 @@ not_found = "Fichier audio introuvable : {path}"
 unsupported = "Format audio non pris en charge : .{extension}"
 
 [editor.window.blank_start]
-body = "Choisissez quoi ajouter, ou déposez des fichiers ici."
-clips = "Ajouter des clips"
+body = "Déposez un clip ici, importez-en un ou enregistrez quelque chose de nouveau."
 drop_failed = "Impossible d'ajouter ce fichier audio"
+drop_here = "Relâchez pour l'ajouter"
 drop_unsupported = "Déposez une vidéo, une image ou un fichier audio pour l'ajouter"
-image = "Ajouter une image"
-image_detail = "Logos, captures, superpositions"
-keys = "Ajouter des frappes"
-keys_detail = "Montrer la saisie ou les raccourcis"
-music = "Ajouter de la musique"
-music_detail = "Depuis la bibliothèque ou un fichier"
-text_item = "Ajouter du texte"
-text_item_detail = "Titres et légendes"
-title = "Commencez votre vidéo"
+title = "Ce projet est vide"
 
 [editor.window.busy]
 clip_import = "Attendez la fin de l'importation du clip avant de fermer ou de supprimer cet enregistrement."
@@ -5221,6 +5220,9 @@ keep_one_month = "1 mois"
 other_title = "Autres"
 reset_warnings = "Réafficher les questions « Ne plus demander »"
 reset_warnings_done = "C’est fait"
+reset_warnings_button = "Réafficher"
+reset_warnings_description = "Réaffiche chaque question que vous avez masquée."
+reset_warnings_label = "Questions « Ne plus demander »"
 
 [scrolling_capture]
 menu = "Capture d'écran défilante"

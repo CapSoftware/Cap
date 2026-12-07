@@ -84,9 +84,10 @@ screenshot_display = "Bildschirmfoto: Bildschirm"
 screenshot_window = "Bildschirmfoto: Fenster"
 select_mode = "Modus wählen"
 settings = "Einstellungen…"
+status_paused = "Pausiert"
+status_recording = "Aufnahme läuft"
 streaming_mode = "Streaming-Modus"
 take_screenshot = "Bildschirmfoto aufnehmen"
-tooltip_recording = "Cap - Aufnahme beenden"
 upload_logs = "Protokolle hochladen"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Cap auch dann im Dock behalten, wenn keine Fenster geöffnet sind."
 label = "Dock-Symbol immer anzeigen"
+
+[settings.general.app.menu_bar_icon]
+description = "Ausblenden hält die Menüleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+description_windows = "Ausblenden hält die Taskleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+label = "Menüleistensymbol anzeigen"
+label_windows = "Symbol in der Taskleiste anzeigen"
 
 [settings.general.app.notifications]
 description = "Mitteilungen für Kopien in die Zwischenablage, gespeicherte Dateien und mehr anzeigen. Eventuell müssen Sie Cap in den Mitteilungseinstellungen Ihres Systems erlauben."
@@ -678,7 +685,7 @@ title = "Anmeldung erforderlich"
 [settings.changelog]
 fetch_failed = "Änderungsprotokoll konnte nicht abgerufen werden"
 loading = "Änderungsprotokoll wird geladen..."
-new = "NEU"
+new = "Neu"
 version = "Version {version} - {date}"
 
 [settings.license]
@@ -809,7 +816,7 @@ match_any = "Eine Bedingung"
 name = "Name"
 new = "Neue Automatisierung"
 no_presets = "Noch keine Vorlagen. Erstellen Sie zuerst eine im Editor."
-only_if = "NUR AUSFÜHREN, WENN"
+only_if = "Nur ausführen, wenn"
 open_in_browser = "Im Browser öffnen"
 retry_save = "Speichern wiederholen"
 run_through_shell = "Über die Shell ausführen"
@@ -818,9 +825,9 @@ start_from_scratch = "Neu beginnen"
 summary_empty = "{trigger} → noch keine Aktionen"
 templates_description = "Mit einem Klick eine fertige Automatisierung hinzufügen. Danach lässt sich alles anpassen."
 templates_title = "Vorlagen"
-then = "DANN DIES TUN"
+then = "Dann dies tun"
 title = "Automatisierungen"
-when = "WENN DIES PASSIERT"
+when = "Wenn dies passiert"
 
 [settings.automations.status]
 disabled_saved = "Deaktiviert · Gespeichert"
@@ -3355,19 +3362,11 @@ not_found = "Audiodatei nicht gefunden: {path}"
 unsupported = "Nicht unterstütztes Audioformat: .{extension}"
 
 [editor.window.blank_start]
-body = "Wählen Sie etwas aus, oder ziehen Sie Dateien hierher."
-clips = "Clips hinzufügen"
+body = "Ziehen Sie einen Clip hierher, importieren Sie einen oder nehmen Sie etwas Neues auf."
 drop_failed = "Diese Audiodatei konnte nicht hinzugefügt werden"
+drop_here = "Loslassen zum Hinzufügen"
 drop_unsupported = "Ziehen Sie ein Video, ein Bild oder eine Audiodatei hierher, um sie hinzuzufügen"
-image = "Bild hinzufügen"
-image_detail = "Logos, Screenshots, Overlays"
-keys = "Tastenanschläge hinzufügen"
-keys_detail = "Eingaben oder Kurzbefehle einblenden"
-music = "Musik hinzufügen"
-music_detail = "Aus der Bibliothek oder einer Datei"
-text_item = "Text hinzufügen"
-text_item_detail = "Titel und Hinweise"
-title = "Starten Sie Ihr Video"
+title = "Dieses Projekt ist leer"
 
 [editor.window.busy]
 clip_import = "Warten Sie, bis der Clip-Import abgeschlossen ist, bevor Sie diese Aufnahme schließen oder löschen."
@@ -5221,6 +5220,9 @@ keep_one_month = "1 Monat"
 other_title = "Sonstiges"
 reset_warnings = "Alle „Nicht mehr fragen“-Fragen wieder zeigen"
 reset_warnings_done = "Erledigt"
+reset_warnings_button = "Wieder zeigen"
+reset_warnings_description = "Zeigt jede Frage wieder an, die Sie ausgeblendet haben."
+reset_warnings_label = "„Nicht mehr fragen“-Fragen"
 
 [scrolling_capture]
 menu = "Scroll-Bildschirmfoto"

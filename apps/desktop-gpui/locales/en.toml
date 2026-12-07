@@ -84,9 +84,10 @@ screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
 settings = "Settings…"
+status_paused = { text = "Paused", context = "Tray icon hover text while a recording is paused, shown as Cap · Paused." }
+status_recording = { text = "Recording", context = "Tray icon hover text while a recording runs, shown as Cap · Recording." }
 streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
-tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
 
@@ -159,6 +160,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Keep Cap in the dock even when no windows are open."
 label = "Always show dock icon"
+
+[settings.general.app.menu_bar_icon]
+description = "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+description_windows = "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+label = "Show menu bar icon"
+label_windows = "Show icon in the taskbar"
 
 [settings.general.app.notifications]
 description = "Show notifications for clipboard copies, saved files, and more. You may need to allow Cap in your system's notification settings."
@@ -597,7 +604,7 @@ description = "Install the Cap command for terminals, agents, scripts, and local
 install = "Install CLI"
 installed = "Installed"
 installing = "Installing..."
-installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in a code font. Keep the non-breaking spaces around it." }
+installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in full-strength text. Keep the non-breaking spaces around it." }
 load_failed = { text = "Couldn't load CLI status: {error}", context = "{error} is a technical error message, usually in English." }
 not_installed = "Not installed"
 path_configured = "Added cap to your PATH. Restart your terminal to use it, or run this now:"
@@ -680,7 +687,7 @@ title = "Sign in required"
 [settings.changelog]
 fetch_failed = "Failed to fetch changelog"
 loading = "Loading changelog..."
-new = "NEW"
+new = "New"
 version = { text = "Version {version} - {date}", context = "{version} is a version number such as 0.6.2; {date} is a date such as 8/17/2026." }
 
 [settings.license]
@@ -811,7 +818,7 @@ match_any = "Match any"
 name = "Name"
 new = "New automation"
 no_presets = "No presets yet. Create one in the editor first."
-only_if = { text = "ONLY RUN IF", context = "A small all-caps group label above the conditions." }
+only_if = { text = "Only run if", context = "A small group label above the conditions." }
 open_in_browser = "Open in browser"
 retry_save = "Retry save"
 run_through_shell = "Run through shell"
@@ -820,9 +827,9 @@ start_from_scratch = "Start from scratch"
 summary_empty = { text = "{trigger} → no actions yet", context = "{trigger} is a settings.automations.trigger.*.phrase." }
 templates_description = "One click to add a ready-made automation. Tweak anything afterwards."
 templates_title = "Templates"
-then = { text = "THEN DO THIS", context = "A small all-caps group label above the actions." }
+then = { text = "Then do this", context = "A small group label above the actions." }
 title = "Automations"
-when = { text = "WHEN THIS HAPPENS", context = "A small all-caps group label above the trigger select." }
+when = { text = "When this happens", context = "A small group label above the trigger select." }
 
 [settings.automations.status]
 disabled_saved = "Disabled · Saved"
@@ -3357,19 +3364,11 @@ not_found = "Audio file not found: {path}"
 unsupported = { text = "Unsupported audio format: .{extension}", context = "{extension} is a file extension such as ogg." }
 
 [editor.window.blank_start]
-body = "Pick something to add, or drop files here."
-clips = "Add clips"
+body = { text = "Drop a clip here, import one, or record something new.", context = "Under the heading of a new, empty project. Import and Record are the buttons below it." }
 drop_failed = "That sound file could not be added"
+drop_here = { text = "Drop to add it", context = "Replaces the empty project heading while files are dragged over the editor window." }
 drop_unsupported = "Drop a video, image or sound file to add it"
-image = "Add an image"
-image_detail = "Logos, screenshots, overlays"
-keys = "Add keystrokes"
-keys_detail = "Show typing or shortcuts on screen"
-music = "Add music"
-music_detail = "From the library or a file"
-text_item = "Add text"
-text_item_detail = "Titles and callouts"
-title = { text = "Start your video", context = "Heading over the actions shown in a new, empty project." }
+title = { text = "This project is empty", context = "Heading of a new project with nothing in it yet." }
 
 [editor.window.busy]
 clip_import = "Wait for the clip import to finish before closing or deleting this recording."
@@ -5223,6 +5222,9 @@ keep_one_month = "1 month"
 other_title = "Other"
 reset_warnings = "Show every “Don't ask again” question again"
 reset_warnings_done = { text = "Done", context = "Shown with a check beside the reset button for two seconds after the questions are back." }
+reset_warnings_button = { text = "Show again", context = "Button on the row that brings back every question hidden with Don't ask again." }
+reset_warnings_description = { text = "Bring back every question you chose not to see again.", context = "Description under the row that brings back hidden questions." }
+reset_warnings_label = { text = "“Don't ask again” questions", context = "Row label. Use the same wording as the Don't ask again checkbox." }
 
 [scrolling_capture]
 menu = "Scrolling Screenshot"

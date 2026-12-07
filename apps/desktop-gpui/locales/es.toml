@@ -84,9 +84,10 @@ screenshot_display = "Capturar pantalla"
 screenshot_window = "Capturar ventana"
 select_mode = "Seleccionar modo"
 settings = "Ajustes…"
+status_paused = "En pausa"
+status_recording = "Grabando"
 streaming_mode = "Modo streaming"
 take_screenshot = "Hacer una captura de pantalla"
-tooltip_recording = "Cap - Detener grabación"
 upload_logs = "Subir registros"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Mantén Cap en el Dock aunque no haya ventanas abiertas."
 label = "Mostrar siempre el icono en el Dock"
+
+[settings.general.app.menu_bar_icon]
+description = "Ocúltalo para despejar la barra de menús. Abre Cap de nuevo para volver a la ventana principal."
+description_windows = "Ocúltalo para despejar la barra de tareas. Abre Cap de nuevo para volver a la ventana principal."
+label = "Mostrar icono en la barra de menús"
+label_windows = "Mostrar icono en la barra de tareas"
 
 [settings.general.app.notifications]
 description = "Muestra notificaciones al copiar al portapapeles, guardar archivos y más. Puede que tengas que permitir Cap en los ajustes de notificaciones del sistema."
@@ -678,7 +685,7 @@ title = "Es necesario iniciar sesión"
 [settings.changelog]
 fetch_failed = "No se pudo obtener el registro de cambios"
 loading = "Cargando el registro de cambios..."
-new = "NUEVO"
+new = "Nuevo"
 version = "Versión {version} - {date}"
 
 [settings.license]
@@ -809,7 +816,7 @@ match_any = "Cumplir alguna"
 name = "Nombre"
 new = "Nueva automatización"
 no_presets = "Aún no hay preajustes; crea uno primero en el editor."
-only_if = "SOLO SI"
+only_if = "Solo si"
 open_in_browser = "Abrir en el navegador"
 retry_save = "Reintentar guardar"
 run_through_shell = "Ejecutar a través del shell"
@@ -818,9 +825,9 @@ start_from_scratch = "Empezar desde cero"
 summary_empty = "{trigger} → aún no hay acciones"
 templates_description = "Un clic para añadir una automatización lista para usar. Ajusta lo que quieras después."
 templates_title = "Plantillas"
-then = "ENTONCES HACER ESTO"
+then = "Entonces hacer esto"
 title = "Automatizaciones"
-when = "CUANDO OCURRA ESTO"
+when = "Cuando ocurra esto"
 
 [settings.automations.status]
 disabled_saved = "Desactivada · Guardada"
@@ -3355,19 +3362,11 @@ not_found = "No se encontró el archivo de audio: {path}"
 unsupported = "Formato de audio no compatible: .{extension}"
 
 [editor.window.blank_start]
-body = "Elige qué añadir, o suelta archivos aquí."
-clips = "Añadir clips"
+body = "Suelta un clip aquí, importa uno o graba algo nuevo."
 drop_failed = "No se pudo añadir ese archivo de audio"
+drop_here = "Suelta para añadirlo"
 drop_unsupported = "Suelta un vídeo, una imagen o un archivo de audio para añadirlo"
-image = "Añadir una imagen"
-image_detail = "Logos, capturas, superposiciones"
-keys = "Añadir pulsaciones"
-keys_detail = "Muestra lo que escribes o tus atajos"
-music = "Añadir música"
-music_detail = "De la biblioteca o un archivo"
-text_item = "Añadir texto"
-text_item_detail = "Títulos y llamadas"
-title = "Empieza tu vídeo"
+title = "Este proyecto está vacío"
 
 [editor.window.busy]
 clip_import = "Espera a que termine la importación del clip antes de cerrar o eliminar esta grabación."
@@ -5221,6 +5220,9 @@ keep_one_month = "1 mes"
 other_title = "Otros"
 reset_warnings = "Volver a mostrar las preguntas «No volver a preguntar»"
 reset_warnings_done = "Listo"
+reset_warnings_button = "Mostrar de nuevo"
+reset_warnings_description = "Vuelve a mostrar cada pregunta que ocultaste."
+reset_warnings_label = "Preguntas «No volver a preguntar»"
 
 [scrolling_capture]
 menu = "Captura de pantalla con desplazamiento"

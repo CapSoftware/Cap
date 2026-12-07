@@ -84,9 +84,10 @@ screenshot_display = "डिस्प्ले का स्क्रीनश�
 screenshot_window = "विंडो का स्क्रीनशॉट लें"
 select_mode = "मोड चुनें"
 settings = "सेटिंग्स…"
+status_paused = "रुका हुआ"
+status_recording = "रिकॉर्डिंग जारी है"
 streaming_mode = "स्ट्रीमिंग मोड"
 take_screenshot = "स्क्रीनशॉट लें"
-tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
 upload_logs = "लॉग अपलोड करें"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "ऐप"
 [settings.general.app.dock_icon]
 description = "कोई विंडो खुली न होने पर भी Cap को Dock में रखें।"
 label = "Dock आइकन हमेशा दिखाएँ"
+
+[settings.general.app.menu_bar_icon]
+description = "मेन्यू बार को साफ़ रखने के लिए इसे छिपाएँ। मुख्य विंडो वापस लाने के लिए Cap को फिर से खोलें।"
+description_windows = "टास्कबार को साफ़ रखने के लिए इसे छिपाएँ। मुख्य विंडो वापस लाने के लिए Cap को फिर से खोलें।"
+label = "मेन्यू बार आइकन दिखाएँ"
+label_windows = "टास्कबार में आइकन दिखाएँ"
 
 [settings.general.app.notifications]
 description = "क्लिपबोर्ड पर कॉपी करने, फ़ाइलें सहेजने और अन्य कामों के लिए सूचनाएँ दिखाएँ। आपको अपने सिस्टम की सूचना सेटिंग्स में Cap को अनुमति देनी पड़ सकती है।"
@@ -3355,19 +3362,11 @@ not_found = "ऑडियो फ़ाइल नहीं मिली: {path}"
 unsupported = "असमर्थित ऑडियो फ़ॉर्मैट: .{extension}"
 
 [editor.window.blank_start]
-body = "कुछ जोड़ने के लिए चुनें, या फ़ाइलें यहाँ छोड़ें।"
-clips = "क्लिप जोड़ें"
+body = "यहाँ क्लिप छोड़ें, कोई क्लिप इम्पोर्ट करें, या कुछ नया रिकॉर्ड करें।"
 drop_failed = "वह ऑडियो फ़ाइल नहीं जोड़ी जा सकी"
+drop_here = "जोड़ने के लिए छोड़ें"
 drop_unsupported = "जोड़ने के लिए वीडियो, इमेज या ऑडियो फ़ाइल छोड़ें"
-image = "इमेज जोड़ें"
-image_detail = "लोगो, स्क्रीनशॉट, ओवरले"
-keys = "कीस्ट्रोक जोड़ें"
-keys_detail = "टाइपिंग या शॉर्टकट स्क्रीन पर दिखाएँ"
-music = "म्यूज़िक जोड़ें"
-music_detail = "लाइब्रेरी या फ़ाइल से"
-text_item = "टेक्स्ट जोड़ें"
-text_item_detail = "टाइटल और कॉलआउट"
-title = "अपना वीडियो शुरू करें"
+title = "यह प्रोजेक्ट खाली है"
 
 [editor.window.busy]
 clip_import = "इस रिकॉर्डिंग को बंद करने या हटाने से पहले क्लिप इम्पोर्ट पूरा होने दें।"
@@ -5221,6 +5220,9 @@ keep_one_month = "1 महीना"
 other_title = "अन्य"
 reset_warnings = "“दोबारा न पूछें” वाले सभी सवाल फिर से दिखाएँ"
 reset_warnings_done = "हो गया"
+reset_warnings_button = "फिर दिखाएँ"
+reset_warnings_description = "जिन सवालों को आपने छिपाया था, वे फिर से दिखेंगे।"
+reset_warnings_label = "“दोबारा न पूछें” वाले सवाल"
 
 [scrolling_capture]
 menu = "स्क्रॉलिंग स्क्रीनशॉट"

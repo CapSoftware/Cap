@@ -40,6 +40,32 @@ const STRIP_ICON: f32 = 14.;
 const MORE_WIDTH: f32 = 32.;
 const CELL_PAD: f32 = 8.;
 const DIVIDER: f32 = 1.;
+
+fn control_lift() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.10),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.14),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.10),
+            offset: gpui::point(px(0.), px(4.)),
+            blur_radius: px(10.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+    ]
+}
 /// The upload ring: its size, line, the arc that goes round while the
 /// upload runs, and how long one turn takes.
 const RING: f32 = 30.;
@@ -934,6 +960,7 @@ impl CardView {
         let owner: SharedString = format!("{id:?}").into();
         control
             .flex_shrink_0()
+            .shadow(control_lift())
             .bg(gpui::black().opacity(0.5))
             .hover(|style| style.bg(gpui::black().opacity(0.64)))
             .active(|style| style.bg(gpui::black().opacity(0.76)))

@@ -764,6 +764,10 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // status item becomes a stop button while a capture runs.
             crate::tray::set_recording(recording, cx);
         }
+        let paused = matches!(phase, Phase::Recording { paused: true });
+        if paused != matches!(last_phase, Phase::Recording { paused: true }) {
+            crate::tray::set_paused(paused, cx);
+        }
         let scopes = crate::hotkeys::RecordingScopes {
             markers: session.read(cx).markers_available(),
             drawing: crate::live_draw::availability(session.read(cx)).is_ok(),
