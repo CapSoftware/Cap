@@ -4331,7 +4331,9 @@ impl OverlayWindow {
                     .border_1()
                     .border_color(theme.gray_5)
                     .bg(if open { theme.gray_5 } else { theme.gray_3 })
-                    .hover(move |style| style.bg(theme.gray_4))
+                    .when(!open, |button| {
+                        button.hover(move |style| style.bg(theme.gray_4))
+                    })
                     .active(move |style| style.bg(theme.gray_5))
             },
             cx.listener(|this, _, _, cx| this.toggle_recording_options(cx)),
@@ -4372,7 +4374,7 @@ impl OverlayWindow {
             // As wide as the panel's rows, and over the desktop below the
             // cluster when it fits there.
             CLUSTER_WIDTH - 24.,
-            Some(self.display_size.1),
+            Some(self.controls_work_area.clamped(self.display_size).bottom()),
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);

@@ -9439,7 +9439,9 @@ impl MainWindow {
                     .rounded(px(10.))
                     // The row's resting fill plus its hover and press washes.
                     .when(open, |button| button.bg(glass_tint(theme, 0.12, 0.17)))
-                    .hover(move |style| style.bg(glass_tint(theme, 0.09, 0.13)))
+                    .when(!open, |button| {
+                        button.hover(move |style| style.bg(glass_tint(theme, 0.09, 0.13)))
+                    })
                     .active(move |style| style.bg(glass_tint(theme, 0.12, 0.17)))
             },
             cx.listener(|this, _, _, cx| {
