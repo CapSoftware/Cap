@@ -375,7 +375,6 @@ impl EditorWindow {
         }
     }
 
-    /// Plays the picture once more when the window comes back to the front.
     pub(super) fn wake_blank_start(&mut self, cx: &mut Context<Self>) {
         if !self.blank_start_shown() {
             return;
@@ -463,7 +462,6 @@ impl EditorWindow {
             .into_any_element()
     }
 
-    /// Import leads, with the same choices as the toolbar's Add clips.
     fn render_blank_start_import(
         &self,
         window: &mut Window,
@@ -518,8 +516,6 @@ impl EditorWindow {
         .into_any_element()
     }
 
-    /// Record starts a recording that lands in this project as its first
-    /// clip, the same flow as Record in the Clips panel.
     fn render_blank_start_record(
         &self,
         window: &mut Window,

@@ -162,8 +162,6 @@ impl BlankStartArt {
         }
     }
 
-    /// Takes the editor's look and whether files are over the window. Read on
-    /// the next render, which the slate's own render is about to do.
     pub(super) fn set_state(&mut self, theme: Theme, hot: bool) {
         self.theme = theme;
         self.hot = hot;
@@ -183,8 +181,6 @@ impl BlankStartArt {
         true
     }
 
-    /// The pose for this frame, asking for the next one only while a run
-    /// still has somewhere to go.
     fn advance(&mut self, now: Instant, active: bool, reduce_motion: bool) -> (Pose, bool) {
         if active {
             self.inactive_since = None;
