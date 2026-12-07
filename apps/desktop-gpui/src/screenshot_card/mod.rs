@@ -130,6 +130,12 @@ pub(crate) struct Card {
     pub visible: bool,
     pub sharp: Option<PathBuf>,
     pub blurred: Option<PathBuf>,
+    /// The capture's saved link shows an earlier version (see
+    /// [`link_shows_earlier`]), until Get link updates it.
+    pub link_earlier: bool,
+    /// Counts the link updates that landed, so a check that started before
+    /// one cannot mark the card again.
+    link_epoch: u64,
     /// Width over height of the capture, once its thumbnail is made.
     aspect: Option<f32>,
     /// The latest thumbnail request: an older one that finishes later is
@@ -610,6 +616,42 @@ fn edit_fingerprint(edited: &Path) -> Option<String> {
     Some(format!("{EDIT_FINGERPRINT_PREFIX}{hex}"))
 }
 
+/// The capture has a saved link, a redaction, and an edit drawn since that
+/// link was made: the link shows an earlier version of the capture. Blocking:
+/// hashes the edit.
+pub(crate) fn link_shows_earlier(bundle: &Path) -> bool {
+    type Key = [Option<(std::time::SystemTime, u64)>; 3];
+    type Seen = std::collections::HashMap<PathBuf, (Key, bool)>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let version = |path: PathBuf| {
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
+    };
+    let key: Key = [
+        version(bundle.join("recording-meta.json")),
+        version(crate::screenshot_canvas::output::edited_path(bundle)),
+        version(bundle.join("project-config.json")),
+    ];
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some((at, earlier)) = seen.lock().ok().and_then(|seen| seen.get(bundle).copied())
+        && at == key
+    {
+        return earlier;
+    }
+    let earlier = RecordingMeta::load_for_project(bundle)
+        .ok()
+        .and_then(|meta| meta.sharing)
+        .is_some_and(|sharing| {
+            crate::screenshot_canvas::stale_edit::redacted_edit(bundle)
+                .is_some_and(|edited| sharing.content_hash != edit_fingerprint(&edited))
+        });
+    if let Ok(mut seen) = seen.lock() {
+        seen.insert(bundle.to_path_buf(), (key, earlier));
+    }
+    earlier
+}
+
 /// What Get link hands out for a capture: the image it shows (the last
 /// Done edit, else `shown`), and the saved link only when that link was made
 /// from this same image. An edit Done after the link was made is uploaded
@@ -675,14 +717,36 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
         tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
         return;
     };
-    cx.spawn(async move |cx| match share_link(bundle, png, cx).await {
-        Ok(Some(link)) => {
-            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
-        }
-        Ok(None) => {}
-        Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
-    })
+    cx.spawn(
+        async move |cx| match share_link(bundle.clone(), png, cx).await {
+            Ok(Some(link)) => {
+                cx.update(|cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                    link_now_current(&bundle, cx);
+                });
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+        },
+    )
     .detach();
+}
+
+/// The saved link of the capture at `bundle` shows its current edit now: a
+/// card of it and an open Recent drop the earlier-link mark.
+fn link_now_current(bundle: &Path, cx: &mut App) {
+    let card = existing_model(cx).and_then(|model| {
+        let id = model
+            .read(cx)
+            .visible_cards()
+            .find(|card| card.bundle == bundle)?
+            .id;
+        Some((model, id))
+    });
+    match card {
+        Some((model, id)) => model.update(cx, |stack, cx| stack.link_caught_up(id, cx)),
+        None => crate::capture_history::link_caught_up(bundle, cx),
+    }
 }
 
 /// How often a card asks an open editor to write its edits before giving up,
@@ -1126,9 +1190,14 @@ fn link_behind_edit(bundle: &Path) -> bool {
         None => true,
         Some(hash) => hash.starts_with(EDIT_FINGERPRINT_PREFIX),
     };
-    owed && crate::screenshot_canvas::output::edited_image(bundle)
-        .and_then(|edited| edit_fingerprint(&edited))
-        .is_some_and(|current| sharing.content_hash.as_ref() != Some(&current))
+    // An edit only drawn again from its project waits for a press: the
+    // card marks it (see `link_shows_earlier`). One not drawn again yet is
+    // left too, so the upload's own redraw cannot stand in for a press.
+    owed && !crate::screenshot_canvas::stale_edit::is_stale(bundle)
+        && crate::screenshot_canvas::output::edited_image(bundle)
+            .filter(|edited| !crate::screenshot_canvas::stale_edit::drawn_again(edited))
+            .and_then(|edited| edit_fingerprint(&edited))
+            .is_some_and(|current| sharing.content_hash.as_ref() != Some(&current))
 }
 
 /// Link updates running with no card to show them, which an app restart
@@ -2981,6 +3050,8 @@ impl Stack {
                 visible,
                 sharp: None,
                 blurred: None,
+                link_earlier: false,
+                link_epoch: 0,
                 aspect: None,
                 thumbs_asked: 0,
                 drag_file: None,
@@ -3032,6 +3103,7 @@ impl Stack {
             edits => card.thumbnail_dir().join(format!("edit-{edits}")),
         };
         let bundle = card.bundle.clone();
+        let link_epoch = card.link_epoch;
         // Sized to the card as it is now; a bigger card size makes new ones.
         let width = (self.prefs.card_width() * THUMBNAIL_SCALE) as u32;
         cx.spawn(async move |this, cx| {
@@ -3045,16 +3117,23 @@ impl Stack {
             }
             let refreshed = png.clone();
             let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
-            let made = cx
+            let (made, link_earlier) = cx
                 .background_executor()
                 .spawn(async move {
                     let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
-                    write_thumbnails(&png, &dir, &drag_name, width)
+                    (
+                        write_thumbnails(&png, &dir, &drag_name, width),
+                        link_shows_earlier(&bundle),
+                    )
                 })
                 .await;
             this.update(cx, |stack, cx| {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
+                let updating = stack.updating_link.contains(&id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
+                    if !updating && card.link_epoch == link_epoch {
+                        card.link_earlier = link_earlier;
+                    }
                     match made {
                         Ok(made) => {
                             // The card draws the thumbnails from now on:
@@ -3445,15 +3524,56 @@ impl Stack {
         };
         let visible = self.card(id).is_some_and(|card| card.visible);
         let state = if failed {
+            // A check made while it ran was set aside: the link is still the
+            // earlier one, so look again.
+            self.recheck_link(id, cx);
             CardState::Failed(
                 Job::Upload,
                 tr::screenshot_card::link_update_failed().to_string(),
             )
         } else {
+            self.link_caught_up(id, cx);
             CardState::Idle
         };
         self.set_state(id, state, Then::Stay, cx);
         failed && visible
+    }
+
+    /// The card's saved link shows its current edit now: the card and an
+    /// open Recent drop the mark.
+    fn link_caught_up(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(card) = self.card_mut(id) else {
+            return;
+        };
+        card.link_earlier = false;
+        card.link_epoch += 1;
+        let bundle = card.bundle.clone();
+        cx.notify();
+        cx.defer(move |cx| crate::capture_history::link_caught_up(&bundle, cx));
+    }
+
+    fn recheck_link(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(card) = self.card(id) else {
+            return;
+        };
+        let (bundle, epoch) = (card.bundle.clone(), card.link_epoch);
+        cx.spawn(async move |this, cx| {
+            let earlier = cx
+                .background_executor()
+                .spawn(async move { link_shows_earlier(&bundle) })
+                .await;
+            this.update(cx, |stack, cx| {
+                if stack.updating_link.contains(&id) {
+                    return;
+                }
+                if let Some(card) = stack.card_mut(id).filter(|card| card.link_epoch == epoch) {
+                    card.link_earlier = earlier;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn begin(&mut self, id: u64, job: Job, cx: &mut Context<Self>) -> bool {
@@ -3533,6 +3653,9 @@ impl Stack {
                     );
                 } else {
                     crate::app_sounds::play_notification();
+                }
+                if job == Job::Upload {
+                    self.link_caught_up(id, cx);
                 }
                 CardState::Done(job)
             }
@@ -5089,6 +5212,117 @@ mod editor_done_tests {
         assert_eq!(source.link, None);
         assert_eq!(source.video_id.as_deref(), Some("shot1"));
         assert_ne!(source.content_hash.as_deref(), Some(first.as_str()));
+    }
+
+    fn redacted_project(bundle: &Path, redaction: Option<cap_project::RedactStyle>) {
+        let mut config = crate::screenshot_output::capture_config();
+        if let Some(redaction) = redaction {
+            config.annotations.push(cap_project::Annotation {
+                id: "mask".into(),
+                annotation_type: cap_project::AnnotationType::Mask,
+                x: 0.,
+                y: 0.,
+                width: 4.,
+                height: 4.,
+                stroke_color: "#000000".into(),
+                stroke_width: 0.,
+                fill_color: "transparent".into(),
+                opacity: 1.,
+                rotation: 0.,
+                text: None,
+                mask_type: Some(cap_project::MaskType::Pixelate),
+                mask_level: Some(4.),
+                points: None,
+                style: Some(cap_project::AnnotationStyle {
+                    redact_style: Some(redaction),
+                    ..Default::default()
+                }),
+            });
+        }
+        config.write(bundle).unwrap();
+        // A time of its own, so a rewrite is never mistaken for the last one.
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let at = std::time::UNIX_EPOCH
+            + Duration::from_secs(WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        std::fs::File::options()
+            .write(true)
+            .open(bundle.join("project-config.json"))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    /// A link saved before an edit that was only drawn again from its
+    /// project is not updated by itself; the card marks it instead. A
+    /// person's later edit is still updated as before.
+    #[test]
+    fn a_redraw_alone_never_updates_a_link_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        image::RgbaImage::new(4, 4)
+            .save(bundle.join("original.png"))
+            .unwrap();
+        redacted_project(bundle, Some(cap_project::RedactStyle::Pixelate));
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]));
+        crate::screenshot_canvas::output::write_redrawn_edit(&image, bundle).unwrap();
+        save_link(bundle, None);
+        assert!(!link_behind_edit(bundle), "no update after a redraw");
+        assert!(link_shows_earlier(bundle), "the card marks it");
+
+        let edited = image::RgbaImage::from_pixel(4, 4, image::Rgba([7, 7, 7, 255]));
+        crate::screenshot_canvas::output::write_edit(&edited, bundle).unwrap();
+        assert!(link_behind_edit(bundle), "a person's edit still updates");
+
+        // An edit from before the marker, not drawn again yet: left alone too.
+        // A time of its own, so it is never mistaken for the edit before it.
+        let path = crate::screenshot_canvas::output::edited_path(bundle);
+        edited.save(&path).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(86_400))
+            .unwrap();
+        assert!(!link_behind_edit(bundle), "not before its redraw either");
+    }
+
+    /// A capture with a redaction whose saved link was made before its
+    /// current edit (or by an older version that saved no fingerprint of the
+    /// image) shows that its link shows an earlier version.
+    #[test]
+    fn a_link_made_before_the_current_redacted_edit_shows_an_earlier_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        image::RgbaImage::new(4, 4)
+            .save(bundle.join("original.png"))
+            .unwrap();
+        redacted_project(bundle, Some(cap_project::RedactStyle::Pixelate));
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]));
+        let edited = crate::screenshot_canvas::output::write_edit(&image, bundle).unwrap();
+        assert!(!link_shows_earlier(bundle), "no link");
+
+        save_link(bundle, None);
+        assert!(link_shows_earlier(bundle), "a link with no fingerprint");
+        save_link(bundle, Some("sha256:an-earlier-edit".into()));
+        assert!(link_shows_earlier(bundle), "a link from an earlier edit");
+        save_link(bundle, edit_fingerprint(&edited));
+        assert!(!link_shows_earlier(bundle), "a link of the current edit");
+
+        save_link(bundle, None);
+        redacted_project(bundle, None);
+        assert!(!link_shows_earlier(bundle), "no redaction");
+
+        // An edit from before the marker: over Black Out it is handed out as
+        // it is, so it is marked; over Pixelate it is held back until it is
+        // drawn again.
+        image.save(&edited).unwrap();
+        redacted_project(bundle, Some(cap_project::RedactStyle::BlackOut));
+        assert!(link_shows_earlier(bundle), "Black Out");
+        redacted_project(bundle, Some(cap_project::RedactStyle::Pixelate));
+        assert!(
+            !link_shows_earlier(bundle),
+            "an edit not yet drawn again is held back, not marked"
+        );
     }
 }
 

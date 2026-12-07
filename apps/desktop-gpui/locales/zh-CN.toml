@@ -84,9 +84,10 @@ screenshot_display = "截取屏幕"
 screenshot_window = "截取窗口"
 select_mode = "选择模式"
 settings = "设置…"
+status_paused = "已暂停"
+status_recording = "录制中"
 streaming_mode = "直播模式"
 take_screenshot = "截图"
-tooltip_recording = "Cap - 停止录制"
 upload_logs = "上传日志"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "应用"
 [settings.general.app.dock_icon]
 description = "即使没有打开的窗口，也在程序坞中保留 Cap。"
 label = "始终显示程序坞图标"
+
+[settings.general.app.menu_bar_icon]
+description = "隐藏后菜单栏更整洁。再次打开 Cap 即可回到主窗口。"
+description_windows = "隐藏后任务栏更整洁。再次打开 Cap 即可回到主窗口。"
+label = "在菜单栏显示图标"
+label_windows = "在任务栏显示图标"
 
 [settings.general.app.notifications]
 description = "在复制到剪贴板、保存文件等操作后显示通知。你可能需要在系统的通知设置中允许 Cap。"
@@ -1042,8 +1049,6 @@ no_matching_cameras = "没有匹配的摄像头"
 no_matching_microphones = "没有匹配的麦克风"
 no_microphone = "无麦克风"
 no_microphones = "未找到麦克风"
-system_audio_off = "不录制系统音频"
-system_audio_on = "录制系统音频"
 
 [main.device.picture]
 label = "图片"
@@ -1693,7 +1698,6 @@ locked_body = "点击即可解锁，以便移动、调整大小或重新绘制�
 choose_source = "请选择麦克风或开启系统音频"
 description = "只录制麦克风和电脑的声音，不录屏幕和摄像头"
 meter_hint = "说句话来检查音量"
-system_audio = "系统音频"
 system_audio_only = "仅录制系统音频"
 
 [overlay.camera_only]
@@ -3356,19 +3360,11 @@ not_found = "找不到音频文件：{path}"
 unsupported = "不支持的音频格式：.{extension}"
 
 [editor.window.blank_start]
-body = "选择要添加的内容，或将文件拖放到这里。"
-clips = "添加片段"
+body = "将片段拖放到这里、导入片段，或录制新内容。"
 drop_failed = "无法添加该音频文件"
+drop_here = "松开即可添加"
 drop_unsupported = "拖放视频、图片或音频文件即可添加"
-image = "添加图片"
-image_detail = "标志、截图、叠加层"
-keys = "添加按键"
-keys_detail = "在屏幕上显示输入或快捷键"
-music = "添加音乐"
-music_detail = "从音乐库或文件添加"
-text_item = "添加文字"
-text_item_detail = "标题和标注"
-title = "开始制作视频"
+title = "此项目为空"
 
 [editor.window.busy]
 clip_import = "请等待片段导入完成后再关闭或删除此录制。"
@@ -4552,9 +4548,6 @@ welcome_title = "你已开通 Cap Pro"
 [meeting.row]
 recording = "正在录制 · {title} · {time}"
 untitled = "会议"
-starts_in = "{title} · {minutes} 分钟后"
-now = "{title} · 进行中"
-record = "录制"
 stop = "停止"
 
 [settings.dictionary]
@@ -4955,6 +4948,8 @@ moved_to_recycle_bin = "已移到回收站"
 trash_failed = "无法移到废纸篓"
 no_recycle_bin = "此驱动器没有回收站，因此没有删除任何内容。"
 undo = "撤销"
+link_earlier = "链接显示的是较早版本"
+update_link = "更新链接"
 
 [screenshot_card.menu]
 close = "关闭"
@@ -5125,6 +5120,7 @@ failed = "那里没有找到文字"
 initializing = "正在准备文字识别。这会在安装或 macOS 更新后进行。"
 keep_lines = "保留换行"
 paragraphs = "段落"
+reading = "正在读取文字…"
 undo = "撤销"
 unreadable = "无法读取该区域"
 
@@ -5221,6 +5217,9 @@ keep_one_month = "1 个月"
 other_title = "其他"
 reset_warnings = "重新显示所有“不再询问”的问题"
 reset_warnings_done = "已完成"
+reset_warnings_button = "重新显示"
+reset_warnings_description = "重新显示你选择不再看到的每个问题。"
+reset_warnings_label = "“不再询问”的问题"
 
 [scrolling_capture]
 menu = "滚动截图"
@@ -5572,3 +5571,8 @@ upgrade = "升级"
 [screenshot_output.notch_crop]
 label = "去掉刘海旁的黑条"
 description = "截取全屏 App 所在的显示器时，去掉摄像头刘海旁的黑色条带。"
+
+[recording_options]
+settings = "录制设置"
+system_audio = "系统音频"
+more = "更多设置"

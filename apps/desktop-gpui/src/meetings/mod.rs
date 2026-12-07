@@ -2154,7 +2154,7 @@ impl Meetings {
     }
 
     /// The call the meeting being recorded belongs to changed (joined after
-    /// Start notes, or left again): its note shows that app, and an automatic
+    /// Start note, or left again): its note shows that app, and an automatic
     /// title follows it ("Zoom at 9:30 AM").
     fn set_meeting_app(&mut self, app_id: Option<String>, cx: &mut Context<Self>) {
         let app_name = app_id.as_ref().and_then(|id| {

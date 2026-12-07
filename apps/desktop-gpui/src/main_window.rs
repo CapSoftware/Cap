@@ -47,6 +47,9 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 
 /// `h-[42px]` in deviceRowStyles.ts.
 const DEVICE_ROW_HEIGHT: f32 = 42.;
+/// Space above the logo row. Windows draws a divider under its caption row,
+/// so the logo and the mode badge get clear of it there.
+pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(target_os = "windows") { 12. } else { 4. };
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
@@ -1504,6 +1507,10 @@ pub struct MainWindow {
     device_format_pending: Option<PendingDeviceFormat>,
     device_format_notice: Option<String>,
     system_audio: bool,
+    /// The recording settings popover beside the system audio switch, with
+    /// what it shows, while open.
+    recording_options: Option<crate::recording_options::Options>,
+    recording_options_cog: crate::recording_options::CogBounds,
     /// Which display/window is selected for each split target.
     selected_display: Option<DisplayOption>,
     selected_window: Option<WindowOption>,
@@ -1908,6 +1915,8 @@ impl MainWindow {
             device_format_pending: None,
             device_format_notice: None,
             system_audio: crate::store::recording_system_audio(),
+            recording_options: None,
+            recording_options_cog: Default::default(),
             selected_display: None,
             selected_window: None,
             panel: None,
@@ -2746,6 +2755,7 @@ impl MainWindow {
     /// select window all land here, so there is one place a mode change
     /// happens.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.recording_options = None;
         self.clear_mode_hover();
         cx.notify();
         if self.is_preparing_recording()
@@ -3982,6 +3992,7 @@ impl Render for MainWindow {
             .child(self.render_body(cx))
             .children(self.render_header_tooltip())
             .children(self.render_mode_hover(cx))
+            .children(self.render_recording_options(cx))
             .when(
                 // The controls bar owns the live-recording UI; this overlay is
                 // the fallback for when the bar window failed to open.
@@ -4014,6 +4025,11 @@ impl Render for MainWindow {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.dismiss_main(cx) {
                     cx.stop_propagation();
+                    return;
+                }
+                // The open recording settings popover owns the keys: a digit
+                // must not pick a capture source behind it.
+                if this.recording_options.is_some() {
                     return;
                 }
                 let blockers = this.tile_key_blockers(window, cx);
@@ -5384,8 +5400,8 @@ impl MainWindow {
                     .pb(px(4.))
                     .gap(px(8.))
                     .overflow_y_scroll()
-                    // The meeting row only exists while notes record or a
-                    // meeting is close; it leads so it is never below the fold.
+                    // The meeting row only exists while notes record; it
+                    // leads so it is never below the fold.
                     .children(self.render_meeting_row(cx))
                     .child(self.render_targets(cx))
                     .when(screenshot_mode_hooks(cx).is_some(), |this| {
@@ -5728,7 +5744,9 @@ impl MainWindow {
     }
 
     fn dismiss_main(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.microphone_warning.is_some() {
+        if self.recording_options.take().is_some() {
+            cx.notify();
+        } else if self.microphone_warning.is_some() {
             self.dismiss_microphone_warning(cx);
         } else if self.sign_in_prompt.is_some() {
             self.dismiss_sign_in_prompt(cx);
@@ -5753,6 +5771,7 @@ impl MainWindow {
     }
 
     pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording_options = None;
         self.arm_camera_on_pick = false;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
@@ -8078,7 +8097,7 @@ impl MainWindow {
             .flex_row()
             .items_start()
             .justify_between()
-            .mt(px(4.))
+            .mt(px(LOGO_ROW_TOP))
             .flex_shrink_0()
             .child(
                 // As tall as the mode pill, so the logo centres on the row of
@@ -9323,33 +9342,7 @@ impl MainWindow {
                     })),
                 ),
             )
-            .child(
-                div().flex().flex_col().child(
-                    self.render_device_row(
-                        "system-audio-row",
-                        "icons/screen.svg",
-                        if self.system_audio {
-                            tr::main::device::system_audio_on().into()
-                        } else {
-                            tr::main::device::system_audio_off().into()
-                        },
-                        if self.system_audio {
-                            PillState::On
-                        } else {
-                            PillState::Off
-                        },
-                        None,
-                        cx,
-                    )
-                    // System audio has no device to choose, so the row is a
-                    // plain toggle rather than a picker.
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        if this.device_changes_allowed(cx) {
-                            this.set_system_audio(!this.system_audio, cx);
-                        }
-                    })),
-                ),
-            )
+            .child(div().flex().flex_col().child(self.render_system_audio_row(cx)))
     }
 
     /// `DEVICE_ROW_CLASS`: 42px tall, `rounded-lg`, `border-gray-6`, `bg-gray-2`,
@@ -9362,6 +9355,162 @@ impl MainWindow {
         pill: PillState,
         menu: Option<DeviceMenu>,
         cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        self.device_row_shell(id, icon, label, menu)
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-toggle")))
+                    .child(pill.render(theme))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let Some(menu) = menu else {
+                            return;
+                        };
+                        if this.enumerating || !this.device_changes_allowed(cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let permission = menu.permission();
+                        let selected = match menu {
+                            DeviceMenu::Camera => this.camera.is_some(),
+                            DeviceMenu::Microphone => this.microphone.is_some(),
+                        };
+                        if selected && !MediaAccess::global(cx).read(cx).allowed(permission) {
+                            cx.stop_propagation();
+                            this.ensure_media_access(permission, cx);
+                            return;
+                        }
+                        match menu {
+                            DeviceMenu::Camera
+                                if this.camera.is_some() || this.camera_picture_selected(cx) =>
+                            {
+                                cx.stop_propagation();
+                                this.set_camera_selection(None, cx);
+                            }
+                            DeviceMenu::Microphone if this.microphone.is_some() => {
+                                cx.stop_propagation();
+                                this.set_microphone_selection(None, cx);
+                            }
+                            _ => {}
+                        }
+                    })),
+            )
+            .group(id)
+    }
+
+    /// System audio: a switch rather than a picker, with the recording
+    /// settings button standing beside the row as a control of its own. A
+    /// click anywhere else on the row flips the switch too, as the whole row
+    /// did before.
+    fn render_system_audio_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let allowed = self.device_changes_allowed(cx);
+        let open = self.recording_options.is_some();
+        let row = self
+            .device_row_shell(
+                "system-audio-row",
+                "icons/screen.svg",
+                crate::recording_options::system_audio_label().into(),
+                None,
+            )
+            .w_auto()
+            .flex_1()
+            .min_w_0()
+            .child(crate::recording_options::switch(
+                &theme,
+                "system-audio",
+                self.system_audio,
+                !allowed,
+                cx.listener(|this, _, _, cx| {
+                    if this.device_changes_allowed(cx) {
+                        this.set_system_audio(!this.system_audio, cx);
+                    }
+                }),
+            ))
+            .on_click(cx.listener(|this, _, _window, cx| {
+                if this.device_changes_allowed(cx) {
+                    this.set_system_audio(!this.system_audio, cx);
+                }
+            }))
+            .group("system-audio-row");
+        let cog = crate::recording_options::cog_button(
+            &theme,
+            "system-audio",
+            open,
+            self.recording_options_cog.clone(),
+            move |button| {
+                glass_button(button, theme, false)
+                    .size(px(DEVICE_ROW_HEIGHT))
+                    .rounded(px(10.))
+                    // The row's resting fill plus its hover and press washes.
+                    .when(open, |button| button.bg(glass_tint(theme, 0.12, 0.17)))
+                    .when(!open, |button| {
+                        button.hover(move |style| style.bg(glass_tint(theme, 0.09, 0.13)))
+                    })
+                    .active(move |style| style.bg(glass_tint(theme, 0.12, 0.17)))
+            },
+            cx.listener(|this, _, _, cx| {
+                this.recording_options = match this.recording_options {
+                    Some(_) => None,
+                    None => Some(crate::recording_options::Options::load()),
+                };
+                cx.notify();
+            }),
+        );
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .w_full()
+            .child(row)
+            .child(cog)
+    }
+
+    fn render_recording_options(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let options = self.recording_options?;
+        // The row it belongs to folds away in screenshot mode, under a panel
+        // and while recording.
+        if self.effective_mode(cx) == Mode::Screenshot
+            || self.panel.is_some()
+            || self.session.read(cx).phase != Phase::Idle
+        {
+            return None;
+        }
+        crate::recording_options::popover(
+            &self.theme,
+            "main-recording-options",
+            options,
+            &self.recording_options_cog,
+            // As wide as the device rows, from the row's left edge to the cog's
+            // right edge.
+            MAIN_WINDOW_WIDTH - 26.,
+            None,
+            cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
+                if let Some(options) = this.recording_options.as_mut() {
+                    options.apply(*change, cx);
+                }
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.recording_options = None;
+                cx.notify();
+                cx.defer(app_windows::open_recording_settings);
+            }),
+            cx.listener(|this, _: &(), _, cx| {
+                this.recording_options = None;
+                cx.notify();
+            }),
+        )
+    }
+
+    /// The device row without its trailing control: icon, label, the glass
+    /// fill and its hover and press washes.
+    fn device_row_shell(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: String,
+        menu: Option<DeviceMenu>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
 
@@ -9422,44 +9571,6 @@ impl MainWindow {
                     .truncate()
                     .child(label),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-toggle")))
-                    .child(pill.render(theme))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        let Some(menu) = menu else {
-                            return;
-                        };
-                        if this.enumerating || !this.device_changes_allowed(cx) {
-                            cx.stop_propagation();
-                            return;
-                        }
-                        let permission = menu.permission();
-                        let selected = match menu {
-                            DeviceMenu::Camera => this.camera.is_some(),
-                            DeviceMenu::Microphone => this.microphone.is_some(),
-                        };
-                        if selected && !MediaAccess::global(cx).read(cx).allowed(permission) {
-                            cx.stop_propagation();
-                            this.ensure_media_access(permission, cx);
-                            return;
-                        }
-                        match menu {
-                            DeviceMenu::Camera
-                                if this.camera.is_some() || this.camera_picture_selected(cx) =>
-                            {
-                                cx.stop_propagation();
-                                this.set_camera_selection(None, cx);
-                            }
-                            DeviceMenu::Microphone if this.microphone.is_some() => {
-                                cx.stop_propagation();
-                                this.set_microphone_selection(None, cx);
-                            }
-                            _ => {}
-                        }
-                    })),
-            )
-            .group(id)
     }
 }
 

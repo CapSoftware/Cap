@@ -35,6 +35,32 @@ fn corner_glyph(icon: &str) -> f32 {
     }
 }
 const CORNER_INSET: f32 = 5.;
+
+fn control_lift() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.10),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.14),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.10),
+            offset: gpui::point(px(0.), px(4.)),
+            blur_radius: px(10.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+    ]
+}
 /// The upload ring: its size, line, the arc that goes round while the
 /// upload runs, and how long one turn takes.
 const RING: f32 = 30.;
@@ -689,7 +715,6 @@ impl CardView {
         let theme = self.theme;
         let id: gpui::ElementId = id.into();
         let group: SharedString = format!("{id:?}").into();
-        // The disc stays put; only the glyph lightens under the pointer.
         div()
             .id(id)
             .group(group.clone())
@@ -698,12 +723,10 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            // Translucent like the reference, so the thumbnail tints it; a
-            // press darkens it about twenty-five levels, like the pills, and
-            // holds while the pointer is dragged off; releasing outside does
-            // nothing.
-            .bg(gpui::white().opacity(0.70))
-            .active(|style| style.bg(gpui::white().opacity(0.49)))
+            .bg(gpui::white().opacity(0.78))
+            .shadow(control_lift())
+            .hover(|style| style.bg(gpui::white().opacity(0.93)))
+            .active(|style| style.bg(gpui::white().opacity(0.56)))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
@@ -730,9 +753,6 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Copy, Save and Get link: no hover state, a darker fill while
-    /// pressed, and ✓ in place of the label once done. `primary` draws it in
-    /// the accent (Get link, for Pro).
     #[allow(clippy::too_many_arguments)]
     fn pill(
         &self,
@@ -759,15 +779,18 @@ impl CardView {
             .items_center()
             .justify_center()
             .rounded_full()
-            // Translucent: (209,218,222) over the dimmed thumbnail, and about
-            // twenty levels darker while pressed. The accent one is solid.
+            .shadow(control_lift())
             .when(primary, |this| {
                 this.bg(theme.blue_9)
-                    .active(move |style| style.bg(theme.blue_10))
+                    .hover(move |style| style.bg(theme.blue_10))
+                    .active(move |style| {
+                        style.bg(crate::theme::mix(theme.blue_10, gpui::rgb(0x000000), 0.14))
+                    })
             })
             .when(!primary, |this| {
-                this.bg(gpui::white().opacity(0.66))
-                    .active(|style| style.bg(gpui::white().opacity(0.48)))
+                this.bg(gpui::white().opacity(0.78))
+                    .hover(|style| style.bg(gpui::white().opacity(0.93)))
+                    .active(|style| style.bg(gpui::white().opacity(0.56)))
             })
             .text_color(ink)
             .text_size(px(13.))
@@ -984,11 +1007,16 @@ impl CardView {
                     // copied link. Free: Save, and Get link sits in a corner.
                     .map(|this| {
                         if pro {
+                            let label = if card.link_earlier {
+                                tr::screenshot_card::update_link()
+                            } else {
+                                tr::screenshot_card::upload_tooltip()
+                            };
                             this.child(self.pill(
                                 ("screenshot-card-get-link", id),
-                                tr::screenshot_card::upload_tooltip(),
+                                label,
                                 false,
-                                tr::screenshot_card::upload_tooltip(),
+                                label,
                                 Key::Upload,
                                 true,
                                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1207,6 +1235,9 @@ impl CardView {
             .shadow_lg()
             .opacity(appear * opacity)
             .children(image)
+            .when(card.link_earlier && idle, |this| {
+                this.child(earlier_link_chip(1. - hover))
+            })
             .child(controls)
             .when_some(status, |this, status| this.child(status))
             // The edge is drawn over the image, never over the card's own
@@ -1716,6 +1747,46 @@ fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
     }
 }
 
+fn earlier_link_chip(opacity: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(6.))
+        .right(px(6.))
+        .bottom(px(6.))
+        .flex()
+        .opacity(opacity)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(5.))
+                .min_w(px(0.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .bg(gpui::black().opacity(0.72))
+                .text_color(gpui::white())
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(
+                    svg()
+                        .path("icons/link.svg")
+                        .size(px(11.))
+                        .mt(px(2.))
+                        .flex_shrink_0()
+                        .text_color(gpui::white()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .line_clamp(2)
+                        .child(tr::screenshot_card::link_earlier()),
+                ),
+        )
+}
+
 #[cfg(test)]
 mod ring_tests {
     use super::*;
@@ -1747,6 +1818,7 @@ struct CardSnapshot {
     shown: Option<std::path::PathBuf>,
     sharp: Option<std::path::PathBuf>,
     blurred: Option<std::path::PathBuf>,
+    link_earlier: bool,
     state: CardState,
     link_copied: bool,
     /// Its capture is saved as a file, which the card can move to the Trash.
@@ -1769,6 +1841,7 @@ impl From<&Card> for CardSnapshot {
             shown: card.ready_content().map(std::path::Path::to_path_buf),
             sharp: card.sharp.clone(),
             blurred: card.blurred.clone(),
+            link_earlier: card.link_earlier,
             state: card.state.clone(),
             link_copied: card.link_copied,
             saved: card.has_saved_file(),

@@ -478,7 +478,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::overlay::audio_only::choose_source(),
             "Choose a microphone or turn on system audio",
         ),
-        (tr::overlay::audio_only::system_audio(), "System audio"),
         (
             tr::overlay::camera_only::select_camera(),
             "Please select a camera",

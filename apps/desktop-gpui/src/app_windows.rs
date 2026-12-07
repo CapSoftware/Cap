@@ -764,6 +764,10 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             // status item becomes a stop button while a capture runs.
             crate::tray::set_recording(recording, cx);
         }
+        let paused = matches!(phase, Phase::Recording { paused: true });
+        if paused != matches!(last_phase, Phase::Recording { paused: true }) {
+            crate::tray::set_paused(paused, cx);
+        }
         let scopes = crate::hotkeys::RecordingScopes {
             markers: session.read(cx).markers_available(),
             drawing: crate::live_draw::availability(session.read(cx)).is_ok(),
@@ -1565,6 +1569,21 @@ pub fn open_screenshot_shortcuts(cx: &mut App) {
             settings
                 .update(cx, |view, window, cx| {
                     view.show_screenshot_shortcuts(window, cx)
+                })
+                .ok();
+        }
+    });
+}
+
+/// Settings > General at its Recording section: the recording settings
+/// popover's More settings.
+pub fn open_recording_settings(cx: &mut App) {
+    open_settings(Page::General, cx);
+    cx.defer(move |cx| {
+        if let Some(settings) = cx.global::<AppWindows>().settings {
+            settings
+                .update(cx, |view, window, cx| {
+                    view.show_recording_settings(window, cx)
                 })
                 .ok();
         }

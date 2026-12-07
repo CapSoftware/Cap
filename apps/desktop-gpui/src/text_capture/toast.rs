@@ -51,7 +51,10 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub enum Kind {
-    /// A capture made before Vision's model is compiled for this macOS build.
+    /// Recognition is still running a moment after the capture.
+    Reading,
+    /// A capture waiting for Vision's model to compile (macOS 12, which has
+    /// no Live Text to read in its place).
     Initializing,
     /// Recognition ran and found no text in the selection.
     NothingFound,
@@ -113,6 +116,8 @@ impl Copied {
 impl Kind {
     fn shown_for(&self) -> Duration {
         match self {
+            // Until the result replaces it.
+            Self::Reading => Duration::from_secs(60),
             Self::Initializing => Duration::from_secs(3),
             Self::NothingFound | Self::Failed | Self::ClipboardFailed => {
                 Duration::from_millis(1800)
@@ -130,6 +135,7 @@ impl Kind {
 
     fn message(&self) -> String {
         match self {
+            Self::Reading => tr::text_capture::toast::reading().to_string(),
             Self::Initializing => tr::text_capture::toast::initializing().to_string(),
             Self::NothingFound => tr::text_capture::toast::failed().to_string(),
             Self::Failed => tr::text_capture::toast::unreadable().to_string(),
@@ -150,7 +156,7 @@ impl Kind {
 
     fn icon(&self, theme: &Theme) -> (&'static str, Hsla) {
         match self {
-            Self::Initializing | Self::NothingFound => {
+            Self::Reading | Self::Initializing | Self::NothingFound => {
                 ("icons/scan-text.svg", theme.gray_11.into())
             }
             Self::Failed | Self::ClipboardFailed => ("icons/x.svg", theme.red_11.into()),
@@ -701,6 +707,7 @@ fn log_controls(kind: &Kind, bounds: Bounds<Pixels>, pill: Size<Pixels>, cx: &Ap
 /// For the log: which bubble, without the text it carries.
 fn kind_name(kind: &Kind) -> &'static str {
     match kind {
+        Kind::Reading => "reading",
         Kind::Initializing => "initializing",
         Kind::NothingFound => "nothing found",
         Kind::Failed => "failed",

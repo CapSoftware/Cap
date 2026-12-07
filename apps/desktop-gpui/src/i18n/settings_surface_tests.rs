@@ -778,7 +778,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::changelog::fetch_failed(),
             "Failed to fetch changelog",
         ),
-        (tr::settings::changelog::new(), "NEW"),
+        (tr::settings::changelog::new(), "New"),
         (tr::settings::license::title(), "Plan & license"),
         (
             tr::settings::license::description(),
@@ -1523,15 +1523,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::automations::when(),
-            "When this happens".to_uppercase(),
+            "When this happens".to_string(),
         ),
         (
             tr::settings::automations::only_if(),
-            "Only run if".to_uppercase(),
+            "Only run if".to_string(),
         ),
         (
             tr::settings::automations::then(),
-            "Then do this".to_uppercase(),
+            "Then do this".to_string(),
         ),
     ];
     for (translated, literal) in assembled {

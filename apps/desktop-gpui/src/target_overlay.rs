@@ -157,6 +157,8 @@ const AREA_HANDLE_GRAB: f32 = 18.;
 /// crop; gpui has no layout read-back, so the two numbers are constants.
 const CLUSTER_WIDTH: f32 = 416.;
 const CLUSTER_HEIGHT: f32 = 88.;
+/// The system audio row under the camera and microphone (`gap-2` + `h-10.5`).
+const SYSTEM_AUDIO_ROW_HEIGHT: f32 = 50.;
 
 fn area_controls_position(crop: AreaRect, available: AreaRect, cluster_height: f32) -> (f32, f32) {
     let left = available.x + 16.;
@@ -1649,6 +1651,11 @@ pub struct OverlayWindow {
     /// 2206-2210`). `Some` while it is open.
     mode_menu: Option<crate::ui::MenuState>,
     countdown_menu: Option<crate::ui::MenuState>,
+    /// The recording settings popover beside the system audio switch (or
+    /// the start row's cog when there is no system audio), with what it
+    /// shows, while open.
+    recording_options: Option<crate::recording_options::Options>,
+    recording_options_cog: crate::recording_options::CogBounds,
     aspect_menu: Option<crate::ui::MenuState>,
     /// The selection drawn mid-reshape: where it started and when. `crop`
     /// already holds where it is going.
@@ -1892,6 +1899,8 @@ impl OverlayWindow {
             countdown_shape: None,
             mode_menu: None,
             countdown_menu: None,
+            recording_options: None,
+            recording_options_cog: Default::default(),
             aspect_menu: None,
             reshape: None,
             window_menu: None,
@@ -1988,6 +1997,7 @@ impl OverlayWindow {
         self.snap_guides.clear();
         self.mode_menu = None;
         self.countdown_menu = None;
+        self.recording_options = None;
         self.device_menu = None;
         self.aspect_menu = None;
         self.reshape = None;
@@ -2483,11 +2493,23 @@ impl Render for OverlayWindow {
             .track_focus(&self.focus)
             .key_context("TargetSelectOverlay")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                // An open recording settings popover owns the keyboard: Escape
+                // closes it, and no key reaches the overlay's shortcuts (Enter
+                // would otherwise start a recording behind it).
+                if this.recording_options.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.recording_options = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if let Some(menu) = &mut this.countdown_menu {
                     match menu.on_key(&event.keystroke.key) {
                         crate::ui::MenuKey::Commit(index) => this.choose_countdown(index, cx),
                         crate::ui::MenuKey::Dismiss => {
                             this.countdown_menu = None;
+                            this.recording_options = None;
                             cx.notify();
                         }
                         crate::ui::MenuKey::Moved => cx.notify(),
@@ -2592,6 +2614,7 @@ impl Render for OverlayWindow {
         // A hint gives way to any open menu, which is what it would explain.
         let menu_open = self.mode_menu.is_some()
             || self.countdown_menu.is_some()
+            || self.recording_options.is_some()
             || self.aspect_menu.is_some()
             || self.window_menu.is_some()
             || self.device_menu.is_some();
@@ -2600,6 +2623,7 @@ impl Render for OverlayWindow {
             .flatten();
         root.children(self.render_mode_menu(cx))
             .children(self.render_countdown_menu(cx))
+            .children(self.render_recording_options(cx))
             .children(self.render_aspect_menu(cx))
             .children(self.render_window_menu(cx))
             .children(self.render_device_menu(cx))
@@ -2753,6 +2777,7 @@ impl OverlayWindow {
         }
         self.mode_menu = None;
         self.countdown_menu = None;
+        self.recording_options = None;
         self.aspect_menu = None;
         self.window_menu = None;
         self.device_menu = Some(OverlayDeviceMenu {
@@ -2964,6 +2989,7 @@ impl OverlayWindow {
                 }))
                 .on_dismiss(cx.listener(|this, _, _, cx| {
                     this.countdown_menu = None;
+                    this.recording_options = None;
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -2972,6 +2998,7 @@ impl OverlayWindow {
 
     fn choose_countdown(&mut self, index: usize, cx: &mut Context<Self>) {
         self.countdown_menu = None;
+        self.recording_options = None;
         if self.recording_mode(cx) == Mode::Screenshot {
             if let Some((value, _)) = COUNTDOWN_OPTIONS.get(index) {
                 crate::capture_overlay::arm_timer(Some(*value), cx);
@@ -3692,6 +3719,7 @@ impl OverlayWindow {
             .collect();
         self.mode_menu = None;
         self.countdown_menu = None;
+        self.recording_options = None;
         self.device_menu = None;
         self.aspect_menu = None;
         self.window_menu = Some(crate::ui::MenuState::new(position, &items));
@@ -4230,6 +4258,9 @@ impl OverlayWindow {
             }))
     }
 
+    /// System audio: the switch, with the recording settings button standing
+    /// beside the row, both shared with the main window. A click anywhere
+    /// else on the row flips the switch too.
     fn render_system_audio_control(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let main = cx.global::<app_windows::AppWindows>().main;
         let Ok(view) = main.read(cx) else {
@@ -4237,13 +4268,26 @@ impl OverlayWindow {
         };
         let enabled = view.system_audio();
         let theme = self.theme;
-        div()
+        let flip = move |cx: &mut App| {
+            cx.defer(move |cx| {
+                if let Err(error) = main.update(cx, |view, _, cx| {
+                    let enabled = view.system_audio();
+                    view.set_system_audio(!enabled, cx);
+                }) {
+                    tracing::warn!(%error, "could not change the system audio setting");
+                }
+                app_windows::refresh_target_overlays(cx);
+            });
+        };
+        let open = self.recording_options.is_some();
+        let row = div()
             .id("overlay-system-audio")
             .relative()
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(4.))
             .h(px(42.))
             .flex_1()
             .min_w_0()
@@ -4266,49 +4310,97 @@ impl OverlayWindow {
                     .min_w_0()
                     .truncate()
                     .text_size(px(14.))
-                    .child(tr::overlay::audio_only::system_audio()),
+                    .child(crate::recording_options::system_audio_label()),
             )
-            .child(
-                div()
-                    .id("overlay-system-audio-toggle")
-                    .px(px(10.))
-                    .h(px(24.))
-                    .min_w(px(40.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .text_size(px(11.))
-                    .bg(if enabled {
-                        Hsla::from(theme.blue_9)
-                    } else {
-                        Hsla::from(theme.gray_5)
-                    })
-                    .text_color(if enabled {
-                        gpui::white()
-                    } else {
-                        Hsla::from(theme.gray_11)
-                    })
-                    .child(if enabled {
-                        tr::main::device::pill::on()
-                    } else {
-                        tr::main::device::pill::off()
-                    }),
-            )
+            .child(crate::recording_options::switch(
+                &theme,
+                "overlay-system-audio",
+                enabled,
+                false,
+                move |_, _, cx| flip(cx),
+            ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                cx.defer(move |cx| {
-                    if let Err(error) = main.update(cx, |view, _, cx| {
-                        let enabled = view.system_audio();
-                        view.set_system_audio(!enabled, cx);
-                    }) {
-                        tracing::warn!(%error, "could not change the system audio setting");
-                    }
-                    app_windows::refresh_target_overlays(cx);
-                });
-            }))
+                flip(cx);
+            });
+        let cog = crate::recording_options::cog_button(
+            &theme,
+            "overlay-system-audio",
+            open,
+            self.recording_options_cog.clone(),
+            move |button| {
+                button
+                    .size(px(42.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.gray_5)
+                    .bg(if open { theme.gray_5 } else { theme.gray_3 })
+                    .when(!open, |button| {
+                        button.hover(move |style| style.bg(theme.gray_4))
+                    })
+                    .active(move |style| style.bg(theme.gray_5))
+            },
+            cx.listener(|this, _, _, cx| this.toggle_recording_options(cx)),
+        );
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .w_full()
+            .child(row)
+            .child(cog)
             .into_any_element()
+    }
+
+    fn toggle_recording_options(&mut self, cx: &mut Context<Self>) {
+        self.mode_menu = None;
+        self.countdown_menu = None;
+        self.device_menu = None;
+        self.aspect_menu = None;
+        self.window_menu = None;
+        self.recording_options = match self.recording_options {
+            Some(_) => None,
+            None => Some(crate::recording_options::Options::load()),
+        };
+        cx.notify();
+    }
+
+    fn render_recording_options(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let options = self.recording_options?;
+        if self.recording_mode(cx) == Mode::Screenshot {
+            return None;
+        }
+        crate::recording_options::popover(
+            &self.theme,
+            "overlay-recording-options",
+            options,
+            &self.recording_options_cog,
+            // As wide as the panel's rows, and over the desktop below the
+            // cluster when it fits there.
+            CLUSTER_WIDTH - 24.,
+            Some(self.controls_work_area.clamped(self.display_size).bottom()),
+            cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
+                if let Some(options) = this.recording_options.as_mut() {
+                    options.apply(*change, cx);
+                }
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.recording_options = None;
+                cx.notify();
+                // The overlays sit above every window, so they step aside
+                // the way Escape does before Settings opens.
+                cx.defer(|cx| {
+                    app_windows::dismiss_target_overlays(cx);
+                    app_windows::open_recording_settings(cx);
+                });
+            }),
+            cx.listener(|this, _: &(), _, cx| {
+                this.recording_options = None;
+                cx.notify();
+            }),
+        )
     }
 
     /// The crop overlay: `bg-black/45` outside the selection, a `border-white/50`
@@ -4322,9 +4414,13 @@ impl OverlayWindow {
         // Taken so the hint restarts whenever a render leaves it out, as a
         // gpui animation's element state would.
         let hint_started = self.selection_hint_started.take();
+        self.sync_all_in_one_owner(cx);
         let interacting = self.drag.is_some();
-        // `shouldShowOverlay = isInteracting() || isActiveDisplay()`.
-        let visible = self.recording_area || interacting || self.is_active_display(window, cx);
+        // `shouldShowOverlay = isInteracting() || isActiveDisplay()`. Quick
+        // Capture's selection and bar also stay up while the pointer is on
+        // another display.
+        let pointer_here = interacting || self.is_active_display(window, cx);
+        let visible = self.recording_area || pointer_here || self.hud_holds_selection(cx);
         let crop = self.crop;
         let shown = self.displayed_crop(window);
         if self.reshape.is_some() {
@@ -4431,6 +4527,9 @@ impl OverlayWindow {
                             this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
                         }),
                     )
+            })
+            .when(interactive && self.drag.is_some(), |root| {
+                root.child(self.drag_beyond_display(cx))
             });
 
         if !visible {
@@ -4546,7 +4645,11 @@ impl OverlayWindow {
         }
         let scrolling = crate::scrolling_capture::picker_armed();
         if self.screenshot_aids(cx) && !scrolling {
-            self.show_picker_cursor(cx);
+            // A display kept up for its selection leaves the cursor to the
+            // display the pointer is on.
+            if pointer_here {
+                self.show_picker_cursor(cx);
+            }
             // All-In-One draws no crosshair, magnifier or readout over its
             // selection, whatever the crosshair setting.
             if !self.all_in_one_shown(cx) {
@@ -4583,8 +4686,7 @@ impl OverlayWindow {
         if self.all_in_one_shown(cx) {
             return root
                 .children(self.render_all_in_one_window(cx))
-                .children(self.render_all_in_one_size_label(shown))
-                .children(self.render_all_in_one(shown, cx))
+                .children(self.render_all_in_one(shown, window.scale_factor(), cx))
                 .children(self.render_all_in_one_help(cx));
         }
         root = root.child(self.render_area_toolbar(crop, valid, cx));
@@ -4593,6 +4695,57 @@ impl OverlayWindow {
         } else {
             root
         }
+    }
+
+    /// A drag that leaves this overlay for another display keeps going: the
+    /// selection holds at this display's edge, and the release still ends
+    /// it. gpui's element listeners only hear the pointer over the window,
+    /// so these listen to the whole window and take what lands outside it.
+    fn drag_beyond_display(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let outside = |window: &Window, position: Point<Pixels>| {
+                    let size = window.viewport_size();
+                    position.x < px(0.)
+                        || position.y < px(0.)
+                        || position.x >= size.width
+                        || position.y >= size.height
+                };
+                let moved = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || event.pressed_button != Some(MouseButton::Left)
+                        || !outside(window, event.position)
+                    {
+                        return;
+                    }
+                    moved
+                        .update(cx, |this, cx| {
+                            this.area_mouse_move(event.position, snap_off(&event.modifiers), cx)
+                        })
+                        .ok();
+                });
+                let released = this.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                        || !outside(window, event.position)
+                    {
+                        return;
+                    }
+                    released
+                        .update(cx, |this, cx| {
+                            this.pointer_modifiers = event.modifiers;
+                            this.area_mouse_up(event.position, snap_off(&event.modifiers), cx);
+                        })
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     /// The zones carry only a cursor: the drag itself is dispatched from the
@@ -5435,6 +5588,7 @@ impl OverlayWindow {
         let items = self.aspect_menu_items();
         self.mode_menu = None;
         self.countdown_menu = None;
+        self.recording_options = None;
         self.device_menu = None;
         self.window_menu = None;
         self.aspect_menu = Some(crate::ui::MenuState::new(position, &items));
@@ -5582,7 +5736,7 @@ impl OverlayWindow {
             + if self.select.read(cx).recording_mode == Mode::Screenshot {
                 0.
             } else {
-                78.
+                78. + SYSTEM_AUDIO_ROW_HEIGHT
             };
         let (x, y) = area_controls_position(crop, available, cluster_height);
 
@@ -5673,6 +5827,16 @@ impl OverlayWindow {
             .is_some_and(ScreenCaptureTarget::is_audio_only);
         let disabled = disabled || target.is_none();
 
+        let system_audio = self.shows_system_audio(cx);
+        // The start row's cog: the screenshot timer, or the recording
+        // settings when there is no system audio row to carry its own cog.
+        let cog = if mode == Mode::Screenshot {
+            crate::capture_overlay::self_timer_supported()
+        } else {
+            !system_audio
+        };
+        let measured = self.recording_options_cog.clone();
+
         // `flex flex-col gap-2.5 items-stretch my-2.5 w-104`.
         div()
             .flex()
@@ -5692,67 +5856,100 @@ impl OverlayWindow {
                         .gap(px(10.))
                         .items_center()
                         .child(self.render_close_button(cx))
-                        .child(self.render_start_button(target, disabled, mode, cx))
-                        .when(
-                            mode != Mode::Screenshot
-                                || crate::capture_overlay::self_timer_supported(),
-                            |row| row.child(
-                            self.hinted(
-                                self.glass_button(36.).id("overlay-countdown"),
-                                "overlay-countdown",
-                                if mode == Mode::Screenshot {
-                                    Hint::new(tr::capture_overlay::timer::hint_title())
-                                        .body(tr::capture_overlay::timer::hint_body())
-                                } else {
-                                    Hint::new(tr::overlay::countdown_title())
-                                        .body(tr::overlay::countdown_body())
-                                },
-                                cx,
-                            )
-                            .child(
-                                svg()
-                                    .path(if mode == Mode::Screenshot {
-                                        "icons/timer.svg"
+                        .child(self.render_start_button(target, disabled, mode, cog, cx))
+                        .when(cog, |row| {
+                            row.child(
+                                self.hinted(
+                                    self.glass_button(36.).id("overlay-countdown"),
+                                    "overlay-countdown",
+                                    if mode == Mode::Screenshot {
+                                        Hint::new(tr::capture_overlay::timer::hint_title())
+                                            .body(tr::capture_overlay::timer::hint_body())
                                     } else {
-                                        "icons/gear.svg"
-                                    })
-                                    .size(px(20.))
-                                    .text_color(theme.gray_12),
-                            )
-                            .hover(|style| style.opacity(0.8))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(
-                                |this, event: &gpui::ClickEvent, _, cx| {
+                                        Hint::new(tr::overlay::countdown_title())
+                                            .body(tr::overlay::countdown_body())
+                                    },
+                                    cx,
+                                )
+                                .relative()
+                                .child(
+                                    svg()
+                                        .path(if mode == Mode::Screenshot {
+                                            "icons/timer.svg"
+                                        } else {
+                                            "icons/gear.svg"
+                                        })
+                                        .size(px(20.))
+                                        .text_color(theme.gray_12),
+                                )
+                                .when(mode != Mode::Screenshot, |button| {
+                                    button.child(
+                                        gpui::canvas(
+                                            move |bounds, _, _| measured.set(Some(bounds)),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
+                                })
+                                .hover(|style| style.opacity(0.8))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
-                                    let items = this.countdown_menu_items(cx);
-                                    this.mode_menu = None;
-                                    this.device_menu = None;
-                                    this.aspect_menu = None;
-                                    this.window_menu = None;
-                                    this.countdown_menu =
-                                        Some(crate::ui::MenuState::new(event.position(), &items));
-                                    cx.notify();
-                                },
-                            )),
+                                })
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if mode != Mode::Screenshot {
+                                            this.toggle_recording_options(cx);
+                                            return;
+                                        }
+                                        let items = this.countdown_menu_items(cx);
+                                        this.mode_menu = None;
+                                        this.device_menu = None;
+                                        this.aspect_menu = None;
+                                        this.window_menu = None;
+                                        this.countdown_menu = Some(crate::ui::MenuState::new(
+                                            event.position(),
+                                            &items,
+                                        ));
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            ),
+                        }),
                 ),
             )
             .when(mode != Mode::Screenshot, |cluster| {
-                cluster.child(self.glass_surface().p(px(12.)).child(
-                    div().flex().gap(px(8.)).w_full().map(|row| {
-                        if audio_only {
-                            row.child(self.render_device_control(false, cx))
-                                .child(self.render_system_audio_control(cx))
-                        } else {
-                            row.child(self.render_device_control(true, cx))
-                                .child(self.render_device_control(false, cx))
-                        }
-                    }),
-                ))
+                cluster.child(
+                    self.glass_surface().p(px(12.)).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .w_full()
+                            .child(div().flex().gap(px(8.)).w_full().map(|row| {
+                                if audio_only {
+                                    row.child(self.render_device_control(false, cx))
+                                } else {
+                                    row.child(self.render_device_control(true, cx))
+                                        .child(self.render_device_control(false, cx))
+                                }
+                            }))
+                            .when(system_audio, |column| {
+                                column.child(self.render_system_audio_control(cx))
+                            }),
+                    ),
+                )
             })
+    }
+
+    /// The record modes show the system audio row for every target but
+    /// Camera Only, which never records system audio.
+    fn shows_system_audio(&self, cx: &App) -> bool {
+        self.recording_mode(cx) != Mode::Screenshot
+            && self.select.read(cx).mode != Some(TargetType::CameraOnly)
     }
 
     /// `size-9 rounded-full bg-gray-12` with the inverted X glyph.
@@ -5810,14 +6007,10 @@ impl OverlayWindow {
         target: Option<ScreenCaptureTarget>,
         disabled: bool,
         mode: Mode,
+        beside_cog: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
-        let (from, to) = if theme.is_dark() {
-            (theme.blue_9, theme.blue_10)
-        } else {
-            (theme.blue_10, theme.blue_11)
-        };
         let needs_sign_in = self.needs_sign_in(mode, cx);
         let fixed_mode = target
             .as_ref()
@@ -5846,20 +6039,14 @@ impl OverlayWindow {
             .flex()
             .flex_1()
             .min_w_0()
-            .max_w(px(288.))
+            // Without the cog beside it the pill takes the row.
+            .when(beside_cog, |this| this.max_w(px(288.)))
             .overflow_hidden()
             .flex_row()
             .h(px(44.))
             .rounded_full()
             .text_color(gpui::white())
-            // `bg-linear-to-r from-blue-10 via-blue-10 to-blue-11`: the via
-            // stop sits at 50% with the from colour, so the ramp only starts
-            // halfway.
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(Hsla::from(from), 0.5),
-                linear_color_stop(Hsla::from(to), 1.0),
-            ))
+            .bg(crate::ui::start_pill::fill(&theme))
             .child(
                 div()
                     .id("overlay-start-action")
@@ -5879,7 +6066,7 @@ impl OverlayWindow {
                     // `opacity-60 cursor-not-allowed hover:bg-transparent`.
                     .when(disabled, |this| this.opacity(0.6))
                     .when(!disabled, |this| {
-                        this.hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.1)))
+                        this.hover(|style| style.bg(crate::ui::start_pill::hover()))
                     })
                     .child(
                         svg()
@@ -5952,6 +6139,7 @@ impl OverlayWindow {
                             let current = this.select.read(cx).recording_mode;
                             this.device_menu = None;
                             this.countdown_menu = None;
+                            this.recording_options = None;
                             this.aspect_menu = None;
                             this.window_menu = None;
                             this.mode_menu = Some(crate::ui::MenuState::new(
@@ -5971,13 +6159,13 @@ impl OverlayWindow {
                     // otherwise pokes square corners past `rounded-full`.
                     .rounded_r(px(22.))
                     .border_l_1()
-                    .border_color(gpui::hsla(0., 0., 1., 0.2))
-                    .bg(gpui::hsla(0., 0., 1., 0.05))
+                    .border_color(crate::ui::start_pill::divider())
+                    .bg(crate::ui::start_pill::caret_fill())
                     .child(
                         svg()
-                            .path("icons/caret-down.svg")
-                            .w(px(10.))
-                            .h(px(6.))
+                            .path(crate::ui::start_pill::CARET_ICON)
+                            .w(px(crate::ui::start_pill::CARET_WIDTH))
+                            .h(px(crate::ui::start_pill::CARET_HEIGHT))
                             .text_color(gpui::white()),
                     ),
                 )
@@ -6123,9 +6311,10 @@ impl OverlayWindow {
     /// window server says the button is up and the drag is still going, it
     /// ends where the pointer last was.
     ///
-    /// A pointer carried onto another display sends this window no events,
-    /// so the drag follows it from the window server, held to this display
-    /// one axis at a time.
+    /// A pointer carried onto another display may send this window no
+    /// events, so the drag also follows it from the window server, held to
+    /// this display one axis at a time; [`Self::drag_beyond_display`] takes
+    /// the events that do arrive.
     fn watch_for_release(&mut self, generation: u64, cx: &mut Context<Self>) {
         // Only a drag the button is really holding: the picker probe drags
         // with the button up.
@@ -6230,10 +6419,11 @@ impl OverlayWindow {
         if self.recording_area {
             return;
         }
-        if matches!(self.drag, Some(AreaDrag::Draw { .. }))
-            && self.hud_holds_click((f32::from(position.x), f32::from(position.y)))
-        {
-            return;
+        if matches!(self.drag, Some(AreaDrag::Draw { .. })) {
+            if self.hud_holds_click((f32::from(position.x), f32::from(position.y))) {
+                return;
+            }
+            self.hud_claim(cx);
         }
         let x = f32::from(position.x).clamp(0., self.display_size.0);
         let y = f32::from(position.y).clamp(0., self.display_size.1);
@@ -7036,7 +7226,7 @@ mod tests {
     #[test]
     fn area_controls_stay_above_the_dock_on_a_small_display() {
         let available = rect(0., 25., 1024., 684.);
-        let height = CLUSTER_HEIGHT + 78.;
+        let height = CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT;
         let (x, y) = area_controls_position(rect(202., 216., 641., 361.), available, height);
         assert!(x >= available.x && x + CLUSTER_WIDTH <= available.right());
         assert!(y >= available.y && y + height <= available.bottom());
@@ -7047,9 +7237,16 @@ mod tests {
     fn area_controls_respect_side_taskbars_and_bottom_edge_crops() {
         let available = rect(64., 24., 736., 416.);
         for crop in [rect(0., 0., 800., 480.), rect(600., 350., 180., 120.)] {
-            let (x, y) = area_controls_position(crop, available, CLUSTER_HEIGHT + 78.);
+            let (x, y) = area_controls_position(
+                crop,
+                available,
+                CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT,
+            );
             assert!(x >= available.x && x + CLUSTER_WIDTH <= available.right());
-            assert!(y >= available.y && y + CLUSTER_HEIGHT + 78. <= available.bottom());
+            assert!(
+                y >= available.y
+                    && y + CLUSTER_HEIGHT + 78. + SYSTEM_AUDIO_ROW_HEIGHT <= available.bottom()
+            );
         }
     }
 

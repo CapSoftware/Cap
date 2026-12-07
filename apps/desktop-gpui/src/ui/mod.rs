@@ -64,6 +64,7 @@ mod segmented;
 mod select;
 mod selection_header;
 mod slider;
+pub mod start_pill;
 mod surface;
 mod tab_rail;
 // `pub` where its siblings are private: the app menu's Edit items are built
