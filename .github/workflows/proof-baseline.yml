@@ -73,7 +73,7 @@ jobs:
       - name: Checkout the proof tools
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: tools
           sparse-checkout: |
@@ -100,9 +100,11 @@ jobs:
           MEASURE: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'proof-kit') }}
         run: |
           set -euo pipefail
+          # A baseline counts only from this repository's baseline or kit runs,
+          # never from a pull request's.
           exists() {
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1&per_page=5" \
-              --jq '[.artifacts[] | select(.expired | not)] | length'
+            [[ -n "$(python3 tools/scripts/proof/fetch_binaries.py --find "$1" --no-pr \
+              --from-workflows .github/workflows/proof-baseline.yml,.github/workflows/proof-kit.yml)" ]] && echo 1 || echo 0
           }
           for machine in "$MACHINE_MACOS-$CAP_PROOF_DISPLAY_TAG:macos" "meetings-reliability:notes"; do
             name="${machine%%:*}"; out="${machine##*:}"
@@ -134,7 +136,7 @@ jobs:
       - name: Checkout the proof tools
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           path: .proof-tools
           sparse-checkout: scripts/proof
@@ -211,7 +213,7 @@ jobs:
       - name: Checkout the proof tools
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/proof
 
