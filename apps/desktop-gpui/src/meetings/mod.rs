@@ -619,6 +619,9 @@ struct MicPick {
     fallback: Option<String>,
     own: Option<String>,
     moved: Option<String>,
+    /// The built-in microphone the closed lid moved Automatic off with this
+    /// pick: one that does not open is moved on from, not gone back from.
+    lid_built_in: Option<String>,
 }
 
 struct Recording {
@@ -1353,7 +1356,7 @@ impl Meetings {
                 if this.settings.recording.microphone != wanted {
                     return;
                 }
-                this.switch_mic_to(&doc_id, name.clone(), cx);
+                this.switch_mic_to(&doc_id, name.clone(), pick.moved_off.clone(), cx);
                 if matches!(wanted, Microphone::Named(_)) {
                     this.hide_lid_line(cx);
                 }
@@ -1377,7 +1380,13 @@ impl Meetings {
         .detach();
     }
 
-    fn switch_mic_to(&mut self, doc_id: &str, name: String, cx: &mut Context<Self>) {
+    fn switch_mic_to(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        lid_built_in: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let feeds = crate::feeds::Feeds::global(cx);
         let current = feeds.read(cx).microphone.clone();
         let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
@@ -1420,6 +1429,7 @@ impl Meetings {
             fallback,
             own,
             moved,
+            lid_built_in,
         });
         self.point_feed_at(&name, cx);
         let Some(ready) = feeds.read(cx).input_readiness().microphone else {
@@ -1443,6 +1453,11 @@ impl Meetings {
                 {
                     // The note ended, or the feed was moved elsewhere since
                     // (the main window's picker): that choice stands.
+                    return;
+                }
+                let automatic = this.settings.recording.microphone == Microphone::Auto;
+                if let Some(built_in) = input_kind::failed_lid_pick(pick.lid_built_in, automatic) {
+                    this.lid_open_failed(&doc_id, &name, built_in, Vec::new(), cx);
                     return;
                 }
                 tracing::warn!(%error, to = %name, "the picked microphone did not open; the note keeps its own");

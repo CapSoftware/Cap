@@ -242,6 +242,14 @@ pub fn late_lid_move(step: LidClosedMove, lid: Option<bool>) -> LidClosedMove {
     }
 }
 
+/// The built-in microphone to move on from when a pick did not open: only a
+/// pick the closed lid made for Automatic (`lid_built_in`: the built-in it
+/// moved off) and only while the setting is still Automatic. Any other pick
+/// that does not open leaves the note on its own microphone and says so.
+pub fn failed_lid_pick(lid_built_in: Option<String>, automatic: bool) -> Option<String> {
+    lid_built_in.filter(|_| automatic)
+}
+
 /// Automatic picked while a note records with the lid closed: what Start
 /// would record from `current` (the feed's input, else the system default),
 /// and whether that is the built-in microphone with nothing else to hear.
@@ -847,6 +855,19 @@ mod tests {
             next_lid_candidate(all, &names(&["USB Audio", "AirPods"]), built_in),
             None
         );
+    }
+
+    #[test]
+    fn a_failed_pick_moves_on_only_when_the_closed_lid_made_it_for_automatic() {
+        let built_in = || Some("MacBook Pro Microphone".to_string());
+        assert_eq!(failed_lid_pick(built_in(), true), built_in());
+        assert_eq!(
+            failed_lid_pick(built_in(), false),
+            None,
+            "a microphone was picked by name since"
+        );
+        assert_eq!(failed_lid_pick(None, true), None, "not a closed-lid move");
+        assert_eq!(failed_lid_pick(None, false), None);
     }
 
     #[test]
