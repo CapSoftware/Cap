@@ -28,6 +28,7 @@ export type FreePlanImpactVideo = {
 	isScreenshot: boolean;
 	imported: boolean;
 	source: { type: string; outputKey?: string };
+	metadata?: { desktopClient?: { stopsAtFreeLimit?: true } } | null;
 	seconds: number | null;
 	organizationOwnerIsPro: boolean;
 };
@@ -77,6 +78,9 @@ export async function countVideosLockedOnFreePlan(
 			measured: sql<
 				number | string | null
 			>`JSON_EXTRACT(${videos.metadata}, '$.freePlanMeasure.seconds')`,
+			stoppedAtFreeLimit: sql<
+				string | null
+			>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.desktopClient.stopsAtFreeLimit'))`,
 			imported: sql<number>`EXISTS (SELECT 1 FROM ${importedVideos} WHERE ${importedVideos.id} = ${videos.id})`,
 			organizationOwnerId: organizations.ownerId,
 			organizationOwnerStatus: organizationOwner.stripeSubscriptionStatus,
@@ -110,6 +114,10 @@ export async function countVideosLockedOnFreePlan(
 				isScreenshot: row.isScreenshot,
 				imported: Number(row.imported) > 0,
 				source: row.source,
+				metadata:
+					row.stoppedAtFreeLimit === "true"
+						? { desktopClient: { stopsAtFreeLimit: true } }
+						: null,
 				seconds:
 					row.measured !== null && Number.isFinite(measured)
 						? measured

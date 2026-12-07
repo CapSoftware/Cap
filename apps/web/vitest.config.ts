@@ -31,7 +31,7 @@ export default defineConfig({
 						"@virtual-grid/react",
 					],
 				},
-				web: {
+				client: {
 					enabled: true,
 					include: [
 						"next/link",
