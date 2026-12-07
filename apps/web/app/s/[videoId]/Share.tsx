@@ -1325,9 +1325,6 @@ export const Share = ({
 								)}
 							>
 								<Sidebar
-									// Remounts on a view switch so the open tab is one the
-									// view actually offers.
-									key={view}
 									sidebarId={sidebarId}
 									data={sidebarData}
 									videoSettings={railVideoSettings}
