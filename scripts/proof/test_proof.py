@@ -158,6 +158,15 @@ class HostedResourceTest(unittest.TestCase):
         self.assertEqual(sorted(proof.judge(row, summary, head, [], [], set(), machine="mini-m4-1920x1080-120hz")[1]),
                          ["fps", "rss_mb_median"])
 
+    def test_a_leak_past_the_hosted_drift_still_fails(self):
+        row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower"}, None)
+        summary = {"rss_mb_median": {"kind": "lower", "median": 430.0, "envelope_pct": 8.0}}
+        head = [{"rss_mb_median": 860.0}] * 3
+        self.assertEqual(proof.judge(row, summary, head, [], [], set(), machine="blacksmith-macos-15")[1],
+                         ["rss_mb_median"])
+        self.assertFalse(stats.report_only("drain_ms", "meetings-reliability", 120.0))
+        self.assertTrue(stats.report_only("drain_ms", "meetings-reliability", 48.0))
+
 
 class DisagreeTest(unittest.TestCase):
     def test_regression_main_now_does_not_confirm_is_measured_again(self):
