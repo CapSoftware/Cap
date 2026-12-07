@@ -343,6 +343,26 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect, machine
         verdict, change = stats.verdict_perf(kind, base["median"], head_values, base["envelope_pct"])
         note = ""
         control = [r[name] for r in control_reps if r.get(name) is not None]
+        if stats.report_only(name, machine):
+            # Hosted resource use: reported within the measured drift, against
+            # stored main and main measured now alike; past it, a regression
+            # whatever the noise.
+            now_change = None
+            if control:
+                now_change = stats.verdict_perf(kind, statistics.median(control), head_values, base["envelope_pct"])[1]
+                note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
+            if stats.past_bound(name, kind, [change, now_change]):
+                verdict = "REGRESSION"
+                note += "; past the hosted bound of {:.0f}%".format(stats.REPORT_ONLY_HOSTED[name])
+            elif verdict in ("REGRESSION", "IMPROVED"):
+                verdict = "WATCH"
+                note += "; resource use is reported, not gated, on hosted runners"
+            if verdict == "REGRESSION":
+                failed.append(name)
+            lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)),
+                          "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "",
+                          verdict))
+            continue
         if verdict in ("REGRESSION", "IMPROVED") and control:
             # The stored main can sit at one edge of this machine's noise today;
             # main measured beside the head must agree before a change is called.
@@ -354,9 +374,6 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect, machine
         if verdict in ("REGRESSION", "IMPROVED") and base["envelope_pct"] > stats.NOISY_PCT:
             verdict = "WATCH"
             note += "; too noisy on this machine to gate"
-        elif verdict in ("REGRESSION", "IMPROVED") and stats.report_only(name, machine, change):
-            verdict = "WATCH"
-            note += "; resource use is reported, not gated, on hosted runners"
         if verdict == "REGRESSION":
             failed.append(name)
         lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)),

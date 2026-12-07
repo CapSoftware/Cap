@@ -124,8 +124,11 @@ def cmd_compare(args):
                 lines.append("| {} | {} | n/a | {} | | NEW |".format(row_id, name, values[name]))
             else:
                 verdict, change = stats.verdict_perf(kind, base["median"], [values[name]], base["envelope_pct"])
-                if verdict in ("REGRESSION", "IMPROVED") and stats.report_only(name, "meetings-reliability", change):
-                    verdict = "WATCH (reported, not gated, on hosted runners)"
+                if stats.report_only(name, "meetings-reliability"):
+                    if stats.past_bound(name, kind, [change]):
+                        verdict = "REGRESSION"
+                    elif verdict in ("REGRESSION", "IMPROVED"):
+                        verdict = "WATCH (reported, not gated, on hosted runners)"
                 failed |= verdict == "REGRESSION"
                 lines.append("| {} | {} | {:.4g} | {:.4g} | {:+.1f}% (env {}%) | {} |".format(
                     row_id, name, base["median"], values[name], change, base["envelope_pct"], verdict))
