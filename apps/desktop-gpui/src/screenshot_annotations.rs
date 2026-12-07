@@ -999,6 +999,17 @@ pub fn text_hit_rect(
     }
 }
 
+/// Whether `point` can fall inside [`text_hit_rect`] at all, whatever the
+/// glyph run measures: glyphs start at the box's left edge and stay within
+/// about a line above and below it.
+fn text_may_hit(annotation: &Annotation, point: (f64, f64), handle_size: f64) -> bool {
+    let rect = normalized_rect(annotation);
+    let slack = handle_size * 2.;
+    point.0 >= rect.x - slack
+        && point.1 >= rect.y - rect.height - slack
+        && point.1 <= rect.y + rect.height * 2. + slack
+}
+
 /// A stroke's samples in frame space -- `RenderAnnotation`'s draw branch
 /// (`:915-921`), including its `|| 1` guard against a zero-width box.
 pub fn draw_points(annotation: &Annotation) -> Vec<[f64; 2]> {
@@ -1620,6 +1631,11 @@ impl ScreenshotEditorWindow {
         window: &Window,
     ) -> bool {
         if annotation.annotation_type == AnnotationType::Text {
+            // Shaping the glyph run on every pointer move is the hover's main
+            // cost, so text clearly away from the point is ruled out first.
+            if !text_may_hit(annotation, point, handle_size) {
+                return false;
+            }
             let rect = text_hit_rect(
                 annotation,
                 handle_size,
@@ -5907,6 +5923,31 @@ mod tests {
         assert_eq!(hit_handle(&rectangle, (112., 58.), 10.), None);
         // The nearest grip wins where two overlap.
         assert_eq!(hit_handle(&rectangle, (96., 2.), 10.), Some(Handle::Ne));
+    }
+
+    #[test]
+    fn text_is_ruled_out_cheaply_only_away_from_its_line() {
+        let mut text = shape(AnnotationType::Text, 100., 100., 80., 30.);
+        text.text = Some("a long label that runs past its box".into());
+        let rect = text_hit_rect(
+            &text,
+            10.,
+            Some(TextExtent {
+                width: 400.,
+                ascent: 28.,
+                descent: 8.,
+            }),
+        );
+        for point in [
+            (rect.x, rect.y),
+            (rect.x + rect.width, rect.y + rect.height),
+            (450., 115.),
+        ] {
+            assert!(text_may_hit(&text, point, 10.), "{point:?}");
+        }
+        assert!(!text_may_hit(&text, (300., 200.), 10.));
+        assert!(!text_may_hit(&text, (300., 30.), 10.));
+        assert!(!text_may_hit(&text, (60., 115.), 10.));
     }
 
     #[test]
