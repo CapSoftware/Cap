@@ -1728,7 +1728,7 @@ impl TimelineModel {
                     },
                     typed: (show_typing || cap_project::is_manual_keyboard_segment(segment))
                         && is_typed_text(segment),
-                    keys: keycaps::keycaps_for(&segment.display_text, key_style)
+                    keys: chip_keycaps(segment, key_style)
                         .into_iter()
                         .map(|cap| {
                             // Apple's named keys carry only their word; the
@@ -4188,10 +4188,12 @@ fn is_key_symbol(c: char) -> bool {
 }
 
 /// A shortcut, as the overlay tells one from typing: it holds ⌃, ⌥ or ⌘,
-/// or one key struck again and again, unless each strike typed one more of
-/// the same character.
+/// or Shift when made by hand, or one key struck again and again, unless
+/// each strike typed one more of the same character.
 fn is_shortcut(segment: &cap_project::KeyboardTrackSegment) -> bool {
-    if segment.display_text.contains(['⌃', '⌥', '⌘']) {
+    if segment.display_text.contains(['⌃', '⌥', '⌘'])
+        || cap_project::is_manual_shortcut_segment(segment)
+    {
         return true;
     }
     let repeated = segment.keys.len() > 1
@@ -4207,6 +4209,19 @@ fn is_shortcut(segment: &cap_project::KeyboardTrackSegment) -> bool {
     let typed = segment.display_text.chars().count() == segment.keys.len()
         && chars.all(|c| Some(c) == first);
     !typed
+}
+
+/// The keys a segment's label shows, as the overlay draws them: a shortcut
+/// made by hand keeps Shift as a key.
+fn chip_keycaps(
+    segment: &cap_project::KeyboardTrackSegment,
+    style: KeycapStyle,
+) -> Vec<keycaps::Keycap> {
+    if cap_project::is_manual_shortcut_segment(segment) {
+        keycaps::shortcut_keycaps(&segment.display_text, style)
+    } else {
+        keycaps::keycaps_for(&segment.display_text, style)
+    }
 }
 
 /// How far a keyboard segment's label stays in from each edge: clear of the
@@ -5363,6 +5378,57 @@ mod tests {
         assert!(!is_typed_text(&segment("⇧", &["Shift"])));
         assert!(!is_typed_text(&segment("⏎", &["Enter"])));
         assert!(!is_typed_text(&segment("⎋", &["Escape", "Escape"])));
+    }
+
+    /// A shortcut made by hand with Shift alone held is keys, Shift among
+    /// them; recorded, Shift before a letter stays a capital typed.
+    #[test]
+    fn a_shift_shortcut_made_by_hand_reads_as_keys() {
+        let segment = |id: String, text: &str, keys| cap_project::KeyboardTrackSegment {
+            display_text: text.to_string(),
+            keys,
+            id,
+            start: 0.,
+            end: 1.,
+            fade_duration_override: None,
+            position_override: None,
+            color_override: None,
+            background_color_override: None,
+            font_size_override: None,
+            uppercase_override: None,
+        };
+        let labels = |segment: &cap_project::KeyboardTrackSegment| -> Vec<String> {
+            chip_keycaps(segment, KeycapStyle::MacOs)
+                .into_iter()
+                .map(|cap| cap.label)
+                .collect()
+        };
+        for (text, keys) in [
+            ("⇧F5", ["⇧", "F5"]),
+            ("⇧⇥", ["⇧", "⇥"]),
+            ("⇧A", ["⇧", "A"]),
+            ("⌘B", ["⌘", "B"]),
+        ] {
+            let made = segment(
+                format!("{}1", cap_project::MANUAL_KEYBOARD_PREFIX),
+                text,
+                cap_project::manual_key_presses(text),
+            );
+            assert!(!is_typed_text(&made), "{text}");
+            assert_eq!(labels(&made), keys);
+        }
+        for (text, key, keys) in [("⇧F5", "F5", "F5"), ("⇧A", "a", "A")] {
+            let recorded = segment(
+                "kb-1".to_string(),
+                text,
+                vec![cap_project::KeyPressDisplay {
+                    key: key.to_string(),
+                    time_offset: 300.,
+                }],
+            );
+            assert!(is_typed_text(&recorded), "{text}");
+            assert_eq!(labels(&recorded), [keys]);
+        }
     }
 
     /// `useSegmentVisibleBox`: a segment wider than the viewport has its true

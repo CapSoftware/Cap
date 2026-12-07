@@ -239,6 +239,12 @@ fn is_manual_shortcut_text(text: &str) -> bool {
     text.contains(['⌘', '⌥', '⌃', '⇧'])
 }
 
+/// Whether `segment` is a shortcut made by hand. Recorded text is never read
+/// this way: there Shift before a letter is a capital typed.
+pub fn is_manual_shortcut_segment(segment: &KeyboardTrackSegment) -> bool {
+    is_manual_keyboard_segment(segment) && is_manual_shortcut_text(&segment.display_text)
+}
+
 /// `text` as the characters a reader sees, so an accent, a skin tone, a flag
 /// or a joined emoji never becomes a key of its own.
 pub fn typed_characters(text: &str) -> Vec<String> {
@@ -464,8 +470,7 @@ impl KeyboardTrackSegment {
         // A shortcut added by hand is one combination, not typed text: a cut
         // through some of its presses keeps its label, and it goes only when
         // no key besides its modifiers is left.
-        let manual_shortcut =
-            is_manual_keyboard_segment(self) && is_manual_shortcut_text(&self.display_text);
+        let manual_shortcut = is_manual_shortcut_segment(self);
         if removes_keys && manual_shortcut {
             let key_left = self
                 .keys

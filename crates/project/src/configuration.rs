@@ -2474,7 +2474,7 @@ pub struct CaptionTrackSegment {
 
 /// How far a hold's start may sit from the clips' end, after float rounding,
 /// and still count as a closing title.
-const CLOSING_HOLD_TOLERANCE: f64 = 1e-9;
+pub(crate) const CLOSING_HOLD_TOLERANCE: f64 = 1e-9;
 
 impl TimelineConfiguration {
     pub fn effective_transition(&self, segment_index: usize) -> Option<ClipTransition> {
@@ -2825,7 +2825,7 @@ impl TimelineConfiguration {
     }
 }
 
-fn active_hold_window(windows: &[(f64, f64)], time: f64) -> Option<(f64, f64)> {
+pub(crate) fn active_hold_window(windows: &[(f64, f64)], time: f64) -> Option<(f64, f64)> {
     windows
         .iter()
         .find(|(start, end)| time >= *start && time < *end)
