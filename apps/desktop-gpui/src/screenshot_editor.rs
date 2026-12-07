@@ -983,7 +983,7 @@ pub struct ScreenshotEditorWindow {
 
     toasts: Vec<Toast>,
     next_toast: u64,
-    notice: Option<gpui::SharedString>,
+    pub(crate) notice: Option<gpui::SharedString>,
     toast_tasks: HashMap<u64, gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
     pub(crate) canvas: crate::screenshot_canvas::CanvasUi,

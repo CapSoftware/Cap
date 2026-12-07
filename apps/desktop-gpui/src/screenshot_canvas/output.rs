@@ -663,6 +663,11 @@ impl ScreenshotEditorWindow {
                     match written {
                         Ok(path) => {
                             this.written_edit = edit;
+                            // A new edit is saved: what the notice warned
+                            // about is in the capture again.
+                            if this.notice.take().is_some() {
+                                cx.notify();
+                            }
                             if let (Some(hook), Some(original)) = (
                                 card_hook(cx),
                                 crate::screenshot_editor::bundle_image_path(&bundle),
