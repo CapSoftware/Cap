@@ -1173,10 +1173,13 @@ mod mac {
     use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
     use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSEvent, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSImage, NSMenu, NSMenuDelegate,
-        NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
+        NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags,
+        NSEventTrackingRunLoopMode, NSFont, NSFontWeightSemibold, NSImage, NSMenu, NSMenuDelegate,
+        NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSTextField, NSView,
     };
-    use objc2_foundation::{MainThreadMarker, NSData, NSRunLoop, NSString, NSTimer};
+    use objc2_foundation::{
+        MainThreadMarker, NSData, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSTimer,
+    };
 
     use super::mac_mode_picker::{
         append_mode_picker, clear_hover, clear_hover_unless, fit_to_menu_width, hover_from_pointer,
@@ -1606,7 +1609,15 @@ mod mac {
             )
         });
 
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
+            // A header with rows under it; one that ends the menu (the
+            // version below Quit) keeps the system's quiet header.
+            if let Entry::SectionHeader { title } = entry
+                && index + 1 < entries.len()
+            {
+                menu.addItem(&section_heading(title, mtm));
+                continue;
+            }
             if let Entry::ModePicker { mode } = entry {
                 if objc2::available!(macos = 14.0) {
                     append_mode_picker(menu, *mode, actions, mtm);
@@ -1654,6 +1665,41 @@ mod mac {
             let menu_item = build_ns_item(entry, target, actions, mtm);
             menu.addItem(&menu_item);
         }
+    }
+
+    /// The system's section header text is too faint to read as a heading, and
+    /// AppKit draws a header's or disabled row's title in its own colour, so
+    /// the heading is a label view: the header's size, inset and row height,
+    /// in the label colour at 70%, which stays below the rows.
+    fn section_heading(title: &str, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+        const INSET: f64 = 14.0;
+        const HEIGHT: f64 = 22.0;
+        let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+        label.setFont(Some(&NSFont::systemFontOfSize_weight(
+            NSFont::smallSystemFontSize(),
+            unsafe { NSFontWeightSemibold },
+        )));
+        label.setTextColor(Some(&NSColor::labelColor().colorWithAlphaComponent(0.7)));
+        label.sizeToFit();
+        let size = label.frame().size;
+        let view = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(size.width + INSET * 2.0, HEIGHT),
+            ),
+        );
+        label.setFrameOrigin(NSPoint::new(
+            INSET,
+            ((HEIGHT - size.height) / 2.0 - 1.0).round(),
+        ));
+        view.addSubview(&label);
+        view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(title));
+        item.setEnabled(false);
+        item.setView(Some(&view));
+        item
     }
 
     fn capture_pair(item: &TrayItem) -> Option<(TargetType, TrayItem, TrayItem)> {
