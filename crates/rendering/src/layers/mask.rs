@@ -106,6 +106,25 @@ impl Region {
         }
     }
 
+    /// The mask's box without the feather drawn around it.
+    fn inner(mask: &PreparedMask) -> Self {
+        let center = [mask.center.x, mask.center.y];
+        let half =
+            [mask.size.x * 0.5, mask.size.y * 0.5].map(|half| (half - mask.feather).max(0.0));
+        Self {
+            min: [center[0] - half[0], center[1] - half[1]],
+            max: [center[0] + half[0], center[1] + half[1]],
+        }
+    }
+
+    /// How many cells of at least `cell` output pixels tile it on each axis.
+    fn cells(self, cell: f32, output: [u32; 2]) -> [f32; 2] {
+        [0, 1].map(|axis| {
+            let side = (self.max[axis] - self.min[axis]) * output[axis] as f32;
+            (side / cell + 1e-3).floor().max(1.0)
+        })
+    }
+
     fn expanded(self, by: [f32; 2]) -> Self {
         Self {
             min: [self.min[0] - by[0], self.min[1] - by[1]],
@@ -115,14 +134,6 @@ impl Region {
 
     fn expanded_texels(self, texels: f32, size: [u32; 2]) -> Self {
         self.expanded([texels / size[0] as f32, texels / size[1] as f32])
-    }
-
-    /// Grown to whole cells of a grid that starts at the texture's origin.
-    fn snapped_out(self, cell: [f32; 2]) -> Self {
-        Self {
-            min: [0, 1].map(|axis| (self.min[axis] / cell[axis]).floor() * cell[axis]),
-            max: [0, 1].map(|axis| (self.max[axis] / cell[axis]).ceil() * cell[axis]),
-        }
     }
 
     /// Left, top, width and height of the texels it touches in a texture of
@@ -310,26 +321,28 @@ impl MaskLayer {
                 false
             }
             MaskRenderMode::Pixelate => {
-                let cell = mask.effect_size.max(1.0);
-                let level = pixel_level(cell, self.reduced(device, output).levels.len());
+                let inner = Region::inner(mask);
+                let cells = inner.cells(mask.effect_size.max(1.0), output);
+                let largest = [0, 1]
+                    .map(|axis| {
+                        (inner.max[axis] - inner.min[axis]) * output[axis] as f32 / cells[axis]
+                    })
+                    .into_iter()
+                    .fold(mask.effect_size, f32::max);
+                let level = pixel_level(largest, self.reduced(device, output).levels.len());
                 let (size, copy) = self.reduced_level(level);
-                let cells = Region::of(mask)
-                    .expanded_texels(1.0, output)
-                    .snapped_out([cell / output[0] as f32, cell / output[1] as f32]);
                 self.reduce(
                     device,
                     queue,
                     encoder,
                     frame,
+                    mask,
                     level,
-                    cells.expanded_texels(READ_MARGIN, size),
+                    inner.expanded_texels(READ_MARGIN, size),
                 );
-                self.render_pass(
-                    device,
-                    queue,
-                    encoder,
-                    composite(&copy, true, PIXELATE_MODE),
-                );
+                let mut pass = composite(&copy, true, PIXELATE_MODE);
+                pass.uniforms.cells = cells;
+                self.render_pass(device, queue, encoder, pass);
                 false
             }
             MaskRenderMode::Blur => {
@@ -344,21 +357,15 @@ impl MaskLayer {
                     * (sigma * sigma - REDUCED_COPY_VARIANCE)
                         .max(REDUCED_COPY_VARIANCE)
                         .sqrt();
+                // Both passes read inside the box only, and the second writes
+                // everywhere the frame is drawn from.
+                let read = Region::inner(mask).expanded_texels(READ_MARGIN, size);
                 let drawn = Region::of(mask).expanded_texels(READ_MARGIN, size);
-                let blurred_across = drawn.expanded([0.0, (reach + READ_MARGIN) / size[1] as f32]);
-                self.reduce(
-                    device,
-                    queue,
-                    encoder,
-                    frame,
-                    level,
-                    drawn.expanded_texels(reach + 2.0 * READ_MARGIN, size),
-                );
+                let blurred_across = read;
+                self.reduce(device, queue, encoder, frame, mask, level, read);
                 let uniforms = |mode| MaskUniforms {
                     effect_size: reach,
-                    mode,
-                    output_size: [output[0] as f32, output[1] as f32],
-                    ..Default::default()
+                    ..MaskUniforms::from_mask(mask, mode)
                 };
                 self.render_pass(
                     device,
@@ -415,6 +422,7 @@ impl MaskLayer {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::TextureView,
+        mask: &PreparedMask,
         level: usize,
         region: Region,
     ) {
@@ -422,7 +430,6 @@ impl MaskLayer {
             .iter()
             .map(|level| (level.size, level.copy.clone()))
             .collect::<Vec<_>>();
-        let output = self.reduced.as_ref().expect("reduced copies exist").output;
         // Each copy is read a little beyond what the next one draws.
         let mut regions = vec![region; level];
         for index in (0..level - 1).rev() {
@@ -444,11 +451,7 @@ impl MaskLayer {
                         copy,
                         *size,
                         regions[index],
-                        MaskUniforms {
-                            mode: REDUCE_MODE,
-                            output_size: [output[0] as f32, output[1] as f32],
-                            ..Default::default()
-                        },
+                        MaskUniforms::from_mask(mask, REDUCE_MODE),
                     )
                 },
             );
@@ -540,7 +543,7 @@ struct MaskUniforms {
     mode: u32,
     padding0: u32,
     output_size: [f32; 2],
-    padding1: [f32; 2],
+    cells: [f32; 2],
 }
 
 impl Default for MaskUniforms {
@@ -561,7 +564,7 @@ impl MaskUniforms {
             mode,
             padding0: 0,
             output_size: [mask.output_size.x as f32, mask.output_size.y as f32],
-            padding1: [0.0; 2],
+            cells: [1.0; 2],
         }
     }
 }
@@ -742,12 +745,30 @@ mod tests {
             region([f32::NAN, 0.25], [0.5, f32::INFINITY]).scissor([100, 40]),
             [0, 0, 100, 40]
         );
+    }
+
+    #[test]
+    fn cells_tile_the_box_and_are_never_smaller_than_asked() {
+        let wide = region([0.125, 0.25], [0.875, 0.75]);
+        assert_eq!(wide.cells(16.0, [256, 128]), [12.0, 4.0]);
+        assert_eq!(wide.cells(17.0, [256, 128]), [11.0, 3.0]);
+        assert_eq!(wide.cells(64.0, [256, 128]), [3.0, 1.0]);
+        assert_eq!(wide.cells(65.0, [256, 128]), [2.0, 1.0]);
+        assert_eq!(wide.cells(1.0e6, [256, 128]), [1.0, 1.0]);
+        assert_eq!(wide.cells(f32::NAN, [256, 128]), [1.0, 1.0]);
         assert_eq!(
-            region([0.26, 0.26], [0.49, 0.74])
-                .snapped_out([0.25, 0.5])
-                .scissor([100, 40]),
-            [25, 0, 25, 40]
+            region([0.5, 0.5], [0.5, 0.5]).cells(8.0, [256, 128]),
+            [1.0, 1.0]
         );
+
+        let mut feathered = mask(MaskRenderMode::Pixelate, [0.5, 0.5], [0.8, 0.6], 8.0);
+        feathered.feather = 0.05;
+        assert_eq!(
+            Region::inner(&feathered),
+            region([0.15, 0.25], [0.85, 0.75])
+        );
+        feathered.feather = 0.5;
+        assert_eq!(Region::inner(&feathered), region([0.5, 0.5], [0.5, 0.5]));
     }
 
     #[test]
@@ -797,7 +818,7 @@ mod tests {
             track: 0,
             center: XY::new(center[0], center[1]),
             size: XY::new(size[0], size[1]),
-            feather: 0.0001,
+            feather: 0.0,
             opacity: 1.0,
             effect_size: effect,
             darkness: 0.5,
@@ -1015,24 +1036,23 @@ mod tests {
         }
     }
 
-    /// Every whole cell of `cell` pixels inside the mask's box: its lowest and
-    /// highest drawn value.
-    fn whole_cells(drawn: &[u8], mask: &PreparedMask, cell: u32) -> Vec<([u32; 2], i32, i32)> {
-        let inside = pixels_by_box(mask, 1.0);
-        (0..SIZE[1] / cell)
-            .flat_map(|y| (0..SIZE[0] / cell).map(move |x| [x * cell, y * cell]))
-            .filter_map(|[left, top]| {
-                let whole = (left..left + cell)
-                    .flat_map(|x| (top..top + cell).map(move |y| (x, y)))
-                    .collect::<Vec<_>>();
-                whole.iter().all(|at| inside.contains(at)).then(|| {
-                    let values = whole.iter().map(|&(x, y)| i32::from(pixel(drawn, x, y)[0]));
-                    (
-                        [left, top],
-                        values.clone().min().unwrap(),
-                        values.max().unwrap(),
-                    )
-                })
+    /// Every cell of `cell` pixels in the mask's box, which they tile from its
+    /// top left corner: where it starts, and its lowest and highest drawn value.
+    fn cells_of(drawn: &[u8], mask: &PreparedMask, cell: u32) -> Vec<([u32; 2], i32, i32)> {
+        let side = |center: f32, size: f32, pixels: u32| {
+            let start = ((center - size * 0.5) * pixels as f32).round() as u32;
+            (0..(size * pixels as f32).round() as u32 / cell).map(move |index| start + index * cell)
+        };
+        side(mask.center.y, mask.size.y, SIZE[1])
+            .flat_map(|top| side(mask.center.x, mask.size.x, SIZE[0]).map(move |left| [left, top]))
+            .map(|[left, top]| {
+                let values = (left..left + cell)
+                    .flat_map(|x| (top..top + cell).map(move |y| i32::from(pixel(drawn, x, y)[0])));
+                (
+                    [left, top],
+                    values.clone().min().unwrap(),
+                    values.max().unwrap(),
+                )
             })
             .collect()
     }
@@ -1057,8 +1077,12 @@ mod tests {
                 source,
                 &[mask.clone()],
             );
-            let cells = whole_cells(&drawn, &mask, cell);
-            assert!(cells.len() >= 4, "cell {cell}: {} whole cells", cells.len());
+            let cells = cells_of(&drawn, &mask, cell);
+            assert_eq!(
+                cells.len() as u32,
+                (192 / cell) * (96 / cell),
+                "cell {cell}"
+            );
             cells
         };
 
@@ -1091,8 +1115,12 @@ mod tests {
                 [value, value, value, 255]
             });
             for ([left, top], low, high) in pixelate(cell, &quarter) {
+                // Pixels at the box's edge count for a little more in the
+                // cells that touch it.
+                let at_edge = left == 32 || left + cell == 224 || top == 16 || top + cell == 112;
+                let allowed = if at_edge { 16 } else { 6 };
                 assert!(
-                    (low - 80).abs() <= 6 && (high - 80).abs() <= 6,
+                    (low - 80).abs() <= allowed && (high - 80).abs() <= allowed,
                     "cell {cell} at ({left}, {top}) is {low}..{high}, its pixels average 80"
                 );
             }

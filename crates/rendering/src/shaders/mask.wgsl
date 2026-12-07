@@ -8,7 +8,7 @@ struct Uniforms {
     mode: u32,
     padding0: u32,
     output_size: vec2<f32>,
-    padding1: vec2<f32>,
+    cells: vec2<f32>,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -58,11 +58,35 @@ fn source_texel() -> vec2<f32> {
     return 1.0 / vec2<f32>(textureDimensions(source_texture));
 }
 
-// Four taps a fraction of a source texel out on the diagonals. At 0.75 they
-// weigh the 4x4 texels around a half-size texel 1-3-3-1 per axis; at 0.5 they
-// enlarge a reduced copy without the creases of a single bilinear tap.
-fn diagonal_average(uv: vec2<f32>, texels: f32) -> vec4<f32> {
-    let offset = texels * source_texel();
+// Half the mask's box, without the feather drawn around it.
+fn box_half_size() -> vec2<f32> {
+    return max(uniforms.rect_size * 0.5 - vec2<f32>(uniforms.feather), vec2<f32>(1e-6));
+}
+
+// The source read at `uv` moved into the mask's box, so a blur or a
+// pixelation is made of the box's own pixels only.
+fn sample_inside(uv: vec2<f32>) -> vec4<f32> {
+    let half = max(box_half_size() - 0.5 * source_texel(), vec2<f32>(0.0));
+    let inside = clamp(uv, uniforms.rect_center - half, uniforms.rect_center + half);
+    return textureSampleLevel(source_texture, source_sampler, inside, 0.0);
+}
+
+// Four taps 0.75 of a source texel out on the diagonals weigh the 4x4 texels
+// around a half-size texel 1-3-3-1 per axis.
+fn reduce_sample(uv: vec2<f32>) -> vec4<f32> {
+    let offset = 0.75 * source_texel();
+    return 0.25 * (
+        sample_inside(uv + vec2<f32>(-offset.x, -offset.y))
+            + sample_inside(uv + vec2<f32>(offset.x, -offset.y))
+            + sample_inside(uv + vec2<f32>(-offset.x, offset.y))
+            + sample_inside(uv + offset)
+    );
+}
+
+// Four taps half a source texel out enlarge a reduced copy without the
+// creases of a single bilinear tap.
+fn enlarge_sample(uv: vec2<f32>) -> vec4<f32> {
+    let offset = 0.5 * source_texel();
     return 0.25 * (
         textureSampleLevel(source_texture, source_sampler, uv + vec2<f32>(-offset.x, -offset.y), 0.0)
             + textureSampleLevel(source_texture, source_sampler, uv + vec2<f32>(offset.x, -offset.y), 0.0)
@@ -71,16 +95,18 @@ fn diagonal_average(uv: vec2<f32>, texels: f32) -> vec4<f32> {
     );
 }
 
-// The mean of the output-pixel cell `uv` falls in, read from a reduced copy
-// whose texels are at most a quarter of the cell.
+// The mean of the cell `uv` falls in. `cells` of them tile the mask's box on
+// each axis, and the reduced copy's texels are at most a quarter of a cell.
 fn cell_average(uv: vec2<f32>) -> vec4<f32> {
-    let cell = max(uniforms.effect_size, 1.0) / uniforms.output_size;
-    let origin = floor(uv / cell) * cell;
+    let half = box_half_size();
+    let low = uniforms.rect_center - half;
+    let cell = 2.0 * half / uniforms.cells;
+    let origin = low + clamp(floor((uv - low) / cell), vec2<f32>(0.0), uniforms.cells - 1.0) * cell;
     var color = vec4<f32>(0.0);
     for (var y = 0; y < 4; y++) {
         for (var x = 0; x < 4; x++) {
             let at = (vec2<f32>(f32(x), f32(y)) + 0.5) * 0.25;
-            color += textureSampleLevel(source_texture, source_sampler, origin + at * cell, 0.0);
+            color += sample_inside(origin + at * cell);
         }
     }
     return color / 16.0;
@@ -97,12 +123,7 @@ fn blur_sample(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     for (var index = -12; index <= 12; index++) {
         let distance = f32(index) / 4.0;
         let weight = exp(-0.5 * distance * distance);
-        color += textureSampleLevel(
-            source_texture,
-            source_sampler,
-            uv + f32(index) * sample_step,
-            0.0,
-        ) * weight;
+        color += sample_inside(uv + f32(index) * sample_step) * weight;
         weight_sum += weight;
     }
 
@@ -112,7 +133,7 @@ fn blur_sample(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     if uniforms.mode == MODE_REDUCE {
-        return diagonal_average(uv, 0.75);
+        return reduce_sample(uv);
     }
 
     if uniforms.mode == MODE_BLUR_HORIZONTAL {
@@ -141,7 +162,7 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
 
     if uniforms.mode == MODE_BLUR_COMPOSITE {
-        return vec4<f32>(diagonal_average(uv, 0.5).rgb, mask);
+        return vec4<f32>(enlarge_sample(uv).rgb, mask);
     }
 
     return vec4<f32>(0.0, 0.0, 0.0, mask);
