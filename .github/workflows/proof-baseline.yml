@@ -88,8 +88,10 @@ jobs:
         id: key
         run: |
           set -euo pipefail
-          echo "key=$(python3 tools/scripts/proof/build_key.py key --repo src HEAD)" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          key="$(python3 tools/scripts/proof/build_key.py key --repo src HEAD)"
+          sha="$(git -C src rev-parse HEAD)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Baselines to measure
         id: need
@@ -193,7 +195,10 @@ jobs:
 
       - name: Display mode
         id: display
-        run: echo "tag=$(cd .proof-tools/scripts/proof && python3 -c 'import measure; print(measure.display_tag())')" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          tag="$(cd .proof-tools/scripts/proof && python3 -c 'import measure; print(measure.display_tag())')"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Measure
         env:
