@@ -276,6 +276,7 @@ pub enum UrlAction {
     Action(DeepLinkAction),
     Screenshot(ScreenshotUrlAction),
     Command(crate::url_commands::Command),
+    OpenImage(PathBuf),
 }
 
 impl From<DeepLinkAction> for UrlAction {
@@ -432,7 +433,35 @@ pub(crate) fn submit_url_action(action: UrlAction) {
                 tracing::error!("failed to queue a Cap URL command");
             }
         }
+        UrlAction::OpenImage(path) => {
+            tracing::info!("queueing a file open");
+            if channel().0.send(QueuedAction::ImageOpen(path)).is_err() {
+                tracing::error!("failed to queue a file open");
+            }
+        }
     }
+}
+
+/// Windows "Open with" and Linux desktop entries pass a path where macOS sends
+/// an open-file event; the path becomes the same `file://` open.
+pub fn launch_argument(argument: String) -> String {
+    let path = std::path::Path::new(&argument);
+    if crate::image_open::check_path(path).is_ok()
+        && let Ok(url) = Url::from_file_path(path)
+    {
+        return url.to_string();
+    }
+    argument
+}
+
+pub fn image_file_url(raw: &str) -> Option<PathBuf> {
+    let url = Url::parse(raw).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    crate::image_open::check_path(&path).ok()?;
+    Some(path)
 }
 
 /// A `file://` URL is a file to open, routed apart from `cap-desktop://`
@@ -545,6 +574,11 @@ pub fn init(cx: &mut App) {
     for argument in std::env::args().skip(1) {
         if argument.starts_with("cap-desktop://") || argument.starts_with("cap://") {
             submit_action_url(&argument);
+        } else if cfg!(not(target_os = "macos")) {
+            let argument = launch_argument(argument);
+            if image_file_url(&argument).is_some() {
+                submit_action_url(&argument);
+            }
         }
     }
 
@@ -1198,6 +1232,29 @@ mod tests {
             assert_eq!(open.gated_command(), None);
             assert!(open.needs_screenshot_entries());
         }
+    }
+
+    #[test]
+    fn launch_arguments_turn_image_paths_into_file_opens() {
+        let path = if cfg!(windows) {
+            r"C:\Shots\My Shot.png"
+        } else {
+            "/Shots/My Shot.png"
+        };
+        let url = launch_argument(path.to_string());
+        assert!(url.starts_with("file:///"), "{url}");
+        assert_eq!(image_file_url(&url), Some(PathBuf::from(path)));
+        for other in [
+            "cap-desktop://screenshot/area",
+            "--foreground",
+            "relative.png",
+            "/Shots/notes.txt",
+            "/Shots/../shot.png",
+        ] {
+            assert_eq!(launch_argument(other.to_string()), other);
+        }
+        assert_eq!(image_file_url("cap-desktop://screenshot/area"), None);
+        assert_eq!(image_file_url("file:///Shots/notes.txt"), None);
     }
 
     #[test]
