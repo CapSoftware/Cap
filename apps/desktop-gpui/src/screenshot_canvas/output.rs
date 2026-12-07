@@ -274,9 +274,23 @@ pub fn file_meta(bundle: &Path) -> ImageMeta {
 /// redactions followed the text under them. Whole or not at all: a reader
 /// never sees half a file.
 pub fn write_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
+    write_edit_marked(image, bundle, super::stale_edit::mark)
+}
+
+/// [`write_edit`] for an edit drawn again from its project rather than made
+/// by a person (see `stale_edit::drawn_again`).
+pub fn write_redrawn_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
+    write_edit_marked(image, bundle, super::stale_edit::mark_redrawn)
+}
+
+fn write_edit_marked(
+    image: &RgbaImage,
+    bundle: &Path,
+    mark: fn(Vec<u8>) -> Vec<u8>,
+) -> Result<PathBuf, String> {
     let (width, height) = image.dimensions();
     let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
-    let png = super::stale_edit::mark(image_meta::tag_png(png, &file_meta(bundle)));
+    let png = mark(image_meta::tag_png(png, &file_meta(bundle)));
     let path = edited_path(bundle);
     // Each writer its own part file, so two writes never share one.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
