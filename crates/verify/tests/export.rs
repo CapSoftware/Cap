@@ -885,7 +885,7 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
 }
 
 /// Checks an Instant fixture's output and returns the missing screen slot a
-/// stalled test emitter explains, if any.
+/// stalled test emitter explains, if any, when lost content is all it found.
 fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
     use cap_verify::{
         audio_code::{self, AudioSource},
@@ -893,6 +893,11 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
         pipeline::Emitted,
         video_code::{self, StreamKind},
     };
+    // Problems that are content lost and nothing else (missing frames,
+    // audio markers missing with none unexpected); only those may be put
+    // down to a stalled emitter.
+    let first_problem = case.problems.len();
+    let mut lost_only = 0;
     let emitted: Emitted = serde_json::from_str(
         &std::fs::read_to_string(dir.join("verify-emitted.json")).expect("emitted"),
     )
@@ -945,6 +950,7 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
                 &missing[..missing.len().min(8)]
             ),
         );
+        lost_only += 1;
     }
     if !repeated.is_empty() {
         case.count("stale", "frames", repeated.len() as f64);
@@ -986,6 +992,7 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
             "frames-missing",
             "no emitted screen frame identified in the output",
         );
+        lost_only += 1;
         case.unobserved("timestamps", "no emitted screen frame identified");
         case.unobserved("sync-mic", "no emitted screen frame identified");
         case.unobserved("sync-system", "no emitted screen frame identified");
@@ -1053,6 +1060,9 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
             let undecoded = found.iter().filter(|f| f.index.is_none()).count();
             case.count(&audio_class, "missing", absent.len() as f64);
             case.count(&audio_class, "unexpected", extra as f64);
+            if extra == 0 {
+                lost_only += 1;
+            }
             case.problem(
                 &audio_class,
                 format!(
@@ -1170,6 +1180,9 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
                 format!("{} is {:+.1} ms off the screen", source.name(), av * 1e3),
             );
         }
+    }
+    if case.problems.len() - first_problem != lost_only {
+        return None;
     }
     stalled_slot(&emitted, &missing)
 }
