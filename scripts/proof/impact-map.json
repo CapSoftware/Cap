@@ -199,7 +199,8 @@
 				"apps/desktop-gpui/src/meetings/*backup*",
 				"apps/desktop-gpui/src/meetings/**/backup*",
 				"apps/desktop-gpui/src/meetings/persist.rs",
-				"apps/desktop-gpui/src/meetings/mod.rs"
+				"apps/desktop-gpui/src/meetings/mod.rs",
+				"apps/desktop-gpui/src/meetings/mic_watch.rs"
 			],
 			"rows": ["box.notes-devices"],
 			"evidence": "#4664 #4680 #4692 #4699 #4717 (the Windows backup-mic row found 9 of 11 words lost) #4720",

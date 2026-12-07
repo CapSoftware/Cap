@@ -77,7 +77,10 @@ def cmd_baseline(args):
     for run in runs:
         for platform_dir in sorted(p for p in run.iterdir() if p.is_dir()):
             for row_id, values in read_run(platform_dir, platform_dir.name).items():
-                collected.setdefault(row_id, []).append(values)
+                # A case that failed its checks (often an app that never wrote
+                # its summary, so zeros) is not a sample of main working.
+                if values.get("checks_failed", 0) == 0:
+                    collected.setdefault(row_id, []).append(values)
     out = {"schema": 1, "key": args.key, "sha": args.sha, "machine": "meetings-reliability",
            "runs": [r.name for r in runs], "rows": {}}
     if not collected:

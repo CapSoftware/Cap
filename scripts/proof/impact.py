@@ -98,8 +98,10 @@ def changed_files(args):
              "--jq", ".[] | .filename, (.previous_filename // empty)"],
             check=True, stdout=subprocess.PIPE, text=True).stdout
     elif args.base and args.head:
-        out = subprocess.run(["git", "-C", args.repo, "diff", "--name-only", "--no-renames", "{}...{}".format(args.base, args.head)],
-                             check=True, stdout=subprocess.PIPE, text=True).stdout
+        # NUL-separated: git quotes non-ASCII paths otherwise, and a quoted path
+        # matches no rule. Two commits, compared directly, as the kit does.
+        out = subprocess.run(["git", "-C", args.repo, "diff", "-z", "--name-only", "--no-renames", args.base, args.head],
+                             check=True, stdout=subprocess.PIPE, text=True).stdout.replace("\0", "\n")
     elif args.files:
         out = sys.stdin.read() if args.files == "-" else Path(args.files).read_text()
     else:

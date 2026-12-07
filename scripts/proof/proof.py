@@ -351,7 +351,9 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect, machine
             if control:
                 now_change = stats.verdict_perf(kind, statistics.median(control), head_values, base["envelope_pct"])[1]
                 note = "; vs main now {:+.1f}%".format(now_change) if now_change is not None else ""
-            if stats.past_bound(name, kind, [change, now_change]):
+            # Main measured on this runner now is the truer reference when
+            # there is one; stored main otherwise.
+            if stats.past_bound(name, kind, [now_change if now_change is not None else change]):
                 verdict = "REGRESSION"
                 note += "; past the hosted bound of {:.0f}%".format(stats.REPORT_ONLY_HOSTED[name])
             elif verdict in ("REGRESSION", "IMPROVED"):
