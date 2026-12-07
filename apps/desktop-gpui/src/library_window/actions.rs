@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 
 use super::LibraryWindow;
 use crate::{
@@ -132,28 +132,11 @@ impl LibraryWindow {
         cx: &mut Context<Self>,
     ) {
         match (action, target) {
-            (Action::Edit, Target::Recording { item, .. }) => {
-                cx.defer(move |cx| app_windows::open_editor(item.path, cx));
-            }
-            (Action::Edit, Target::Screenshot(shot)) => {
-                cx.defer(move |cx| app_windows::open_screenshot_editor(shot.path, cx));
-            }
-            (Action::OpenLink, Target::Recording { item, .. }) => {
-                if let Some(url) = item.sharing {
-                    cx.open_url(&url);
-                }
-            }
             (Action::RetryUpload, Target::Recording { item, .. }) => {
                 retry_upload(item.path, window, cx)
             }
             (Action::SaveAudio, Target::Recording { item, .. }) => {
                 crate::audio_project::save_audio_as(item.path, window, cx);
-            }
-            (Action::OpenFolder, Target::Recording { item, .. }) => {
-                library::open_recording_folder(&item.path, item.mode, cx);
-            }
-            (Action::OpenFolder, Target::Screenshot(shot)) => {
-                library::reveal_path(&shot.bundle, cx);
             }
             (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.path, cx),
             (Action::SaveAs, Target::Screenshot(shot)) => {
@@ -167,8 +150,32 @@ impl LibraryWindow {
             (Action::Delete, Target::Screenshot(shot)) => {
                 delete_screenshot(shot.bundle, window, cx)
             }
-            _ => {}
+            (action, target) => run_plain(action, target, cx),
         }
+    }
+}
+
+/// The actions that need no window: what a click does.
+pub fn run_plain(action: Action, target: Target, cx: &mut App) {
+    match (action, target) {
+        (Action::Edit, Target::Recording { item, .. }) => {
+            cx.defer(move |cx| app_windows::open_editor(item.path, cx));
+        }
+        (Action::Edit, Target::Screenshot(shot)) => {
+            cx.defer(move |cx| app_windows::open_screenshot_editor(shot.path, cx));
+        }
+        (Action::OpenLink, Target::Recording { item, .. }) => {
+            if let Some(url) = item.sharing {
+                cx.open_url(&url);
+            }
+        }
+        (Action::OpenFolder, Target::Recording { item, .. }) => {
+            library::open_recording_folder(&item.path, item.mode, cx);
+        }
+        (Action::OpenFolder, Target::Screenshot(shot)) => {
+            library::reveal_path(&shot.bundle, cx);
+        }
+        _ => {}
     }
 }
 

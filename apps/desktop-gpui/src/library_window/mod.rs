@@ -1048,7 +1048,7 @@ impl LibraryWindow {
         }
     }
 
-    fn open_item(&self, index: u32, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_item(&self, index: u32, cx: &mut Context<Self>) {
         let Some(item) = self.scan.items.get(index as usize) else {
             return;
         };
@@ -1064,7 +1064,7 @@ impl LibraryWindow {
             items::ItemKey::Path(path) => {
                 let path = path.clone();
                 let screenshot = item.kind == ItemKind::Screenshot;
-                cx.spawn_in(window, async move |this, cx| {
+                cx.spawn(async move |_, cx| {
                     let target = cx
                         .background_executor()
                         .spawn(async move { actions::Target::read(&path, screenshot) })
@@ -1072,13 +1072,12 @@ impl LibraryWindow {
                     let Some(target) = target else {
                         return;
                     };
-                    this.update_in(cx, |this, window, cx| {
+                    cx.update(|cx| {
                         let active = crate::session::RecordingSession::active_project_dir_in(cx);
                         if let Some(action) = actions::primary(&target, active.as_deref()) {
-                            this.run_action(action, target, window, cx);
+                            actions::run_plain(action, target, cx);
                         }
-                    })
-                    .ok();
+                    });
                 })
                 .detach();
             }
@@ -2443,7 +2442,7 @@ impl LibraryWindow {
                     }),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open_item(index, window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_item(index, cx)))
             .into_any_element()
     }
 
@@ -2535,7 +2534,7 @@ impl LibraryWindow {
                         }),
                     )
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open_item(index, window, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_item(index, cx)))
             .into_any_element()
     }
 
@@ -2760,7 +2759,7 @@ impl LibraryWindow {
                                     .unwrap_or_else(|| self.kind_mark(item.kind, 13.)),
                             )
                             .child(self.text(item.title.clone()))
-                            .on_click(cx.listener(move |this, _, w, cx| this.open_item(i, w, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_item(i, cx)))
                     })),
             );
         }
