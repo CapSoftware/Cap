@@ -17,7 +17,6 @@ WEEK = json.loads((HERE / "testdata" / "week-prs.json").read_text())
 
 
 def pull_request_paths(workflow_text):
-    """The `paths:` list under `pull_request:` of a workflow file."""
     lines = workflow_text.splitlines()
     out, inside, in_paths = [], False, False
     for line in lines:
