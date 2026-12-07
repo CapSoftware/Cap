@@ -121,9 +121,31 @@ jobs:
             fi
           done
 
+  # A Mac is taken only once the release build exists; until then this waits
+  # on a small Linux runner, and fails fast when nothing is building it.
+  wait:
+    name: Wait for the build
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 80
+    steps:
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/proof
+
+      - name: Wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.plan.outputs.key }}
+        run: python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --target macos --wait-min 75
+
   macos:
     name: Rows (macOS)
-    needs: plan
+    needs: [plan, wait]
     if: needs.plan.outputs.macos == 'true'
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 120
