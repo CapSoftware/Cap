@@ -1,4 +1,7 @@
-import { DEVELOPER_VIDEO_RESOLUTION_TIERS } from "@cap/database/types";
+import {
+	DEVELOPER_VIDEO_RESOLUTION_TIERS,
+	type DeveloperKeyMode,
+} from "@cap/database/types";
 import { serverEnv } from "@cap/env";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -23,6 +26,7 @@ export const app = new Hono<{
 		developerAppId: string;
 		developerKeyId: string;
 		developerKeyType: "secret";
+		developerKeyMode: DeveloperKeyMode;
 	};
 }>().use(withDeveloperSecretAuth);
 
@@ -106,8 +110,15 @@ app.post(
 			appId,
 			...video,
 			idempotencyKey: idempotency.key,
+			test: c.get("developerKeyMode") === "test",
 		});
-		if (created.status !== 200) return c.json(created.body, created.status);
+		if (created.status !== 200) {
+			return c.json(
+				created.body,
+				created.status,
+				"headers" in created ? created.headers : undefined,
+			);
+		}
 		const { videoId, playbackId, shareUrl, embedUrl } = created.body;
 
 		return c.json({
@@ -132,7 +143,7 @@ app.post(
 		const appId = c.get("developerAppId");
 		const videoId = c.req.param("id");
 
-		const upload = await openUpload(appId, videoId);
+		const upload = await openUpload(appId, videoId, c.get("developerKeyMode"));
 		if (upload.status !== 200) return c.json(upload.body, upload.status);
 
 		return c.json({

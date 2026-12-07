@@ -2,6 +2,7 @@ import { db } from "@cap/database";
 import { developerVideos } from "@cap/database/schema";
 import {
 	and,
+	eq,
 	gt,
 	gte,
 	inArray,
@@ -103,6 +104,7 @@ export function storedVideoGroupsQuery(
 			and(
 				inArray(developerVideos.appId, [...appIds]),
 				isNull(developerVideos.deletedAt),
+				eq(developerVideos.test, false),
 				excludeVideoId ? ne(developerVideos.id, excludeVideoId) : undefined,
 				createdBefore
 					? lt(developerVideos.createdAt, createdBefore)
