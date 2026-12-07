@@ -832,9 +832,12 @@ impl ExactFrame {
 
 /// What a decoder answers when it has no frame at all for a request.
 /// Playback and previews get a blank frame to show in its place. An export
-/// request (it carries an [`ExactFrame`]) gets none: left unanswered, it
-/// reaches the export as a failed decode, which reads the frame again and
-/// stops when it stays missing.
+/// request (it carries an [`ExactFrame`]) gets none and is left unanswered.
+/// For the display track the export reads the frame again and stops when it
+/// stays missing, and so does the separate-tracks export for the camera
+/// track. The rendered export does not read a camera frame again: it draws
+/// the frame without the camera, for as long as the camera has none, so
+/// `warned` keeps the log to one line per decoder.
 fn stand_in_frame(
     decoder: &'static str,
     name: &str,
@@ -842,14 +845,17 @@ fn stand_in_frame(
     export: bool,
     width: u32,
     height: u32,
+    warned: &mut bool,
 ) -> Option<DecodedFrame> {
     if export {
-        tracing::warn!(
-            decoder,
-            name,
-            frame,
-            "Video decoder has no frame for an export request; leaving it unanswered"
-        );
+        if !std::mem::replace(warned, true) {
+            tracing::warn!(
+                decoder,
+                name,
+                frame,
+                "Video decoder has no frame for an export request; leaving it and any later one unanswered"
+            );
+        }
         return None;
     }
     Some(DecodedFrame::new(
@@ -3982,8 +3988,12 @@ mod managed_worker_tests {
 
     #[test]
     fn only_requests_outside_an_export_get_a_stand_in_frame() {
-        assert!(stand_in_frame("FFmpeg", "display", 3, true, 4, 2).is_none());
-        let frame = stand_in_frame("FFmpeg", "display", 3, false, 4, 2).expect("stand-in");
+        let mut warned = false;
+        let frame =
+            stand_in_frame("FFmpeg", "display", 3, false, 4, 2, &mut warned).expect("stand-in");
+        assert!(!warned);
+        assert!(stand_in_frame("FFmpeg", "display", 3, true, 4, 2, &mut warned).is_none());
+        assert!(warned);
         assert_eq!((frame.width(), frame.height()), (4, 2));
         assert_eq!(frame.data().len(), 32);
         assert!(is_blank(&frame));

@@ -188,7 +188,8 @@ impl MFDecoder {
             };
             let mut requests = FrameRequests::new(readahead_frames);
             let mut track_last_frame = None::<Option<u32>>;
-            let answer = |reply: Reply, sample: Option<(cap_video_decode::NV12Data, f64)>| {
+            let mut no_frame_warned = false;
+            let mut answer = |reply: Reply, sample: Option<(cap_video_decode::NV12Data, f64)>| {
                 send_answer(
                     name,
                     reply,
@@ -205,6 +206,7 @@ impl MFDecoder {
                     }),
                     video_width,
                     video_height,
+                    &mut no_frame_warned,
                 );
             };
 
@@ -321,7 +323,14 @@ struct Reply {
 /// Sends `frame` to the request. With no sample to show, playback and
 /// previews get a blank frame and an export request is left unanswered (see
 /// [`super::stand_in_frame`]).
-fn send_answer(name: &str, reply: Reply, frame: Option<DecodedFrame>, width: u32, height: u32) {
+fn send_answer(
+    name: &str,
+    reply: Reply,
+    frame: Option<DecodedFrame>,
+    width: u32,
+    height: u32,
+    no_frame_warned: &mut bool,
+) {
     let frame = frame.or_else(|| {
         super::stand_in_frame(
             "MediaFoundation",
@@ -330,6 +339,7 @@ fn send_answer(name: &str, reply: Reply, frame: Option<DecodedFrame>, width: u32
             reply.export,
             width,
             height,
+            no_frame_warned,
         )
     });
     if let Some(frame) = frame {
@@ -688,10 +698,12 @@ mod tests {
         assert!(requests.request(5, export).is_none());
         assert!(requests.request(5, preview).is_none());
         requests.seeked(5);
+        let mut warned = false;
         for (reply, sample) in requests.stopped(NoSample::EndOfStream) {
             assert_eq!(sample, None);
-            send_answer("display", reply, None, 4, 2);
+            send_answer("display", reply, None, 4, 2, &mut warned);
         }
+        assert!(warned);
 
         assert!(matches!(
             export_answer.try_recv(),
@@ -710,7 +722,7 @@ mod tests {
         for export in [true, false] {
             let (request, mut answer) = reply(export);
             let sample = DecodedFrame::new(vec![7; 32], 4, 2);
-            send_answer("display", request, Some(sample), 4, 2);
+            send_answer("display", request, Some(sample), 4, 2, &mut false);
             assert_eq!(answer.try_recv().expect("frame").data()[0], 7);
         }
     }

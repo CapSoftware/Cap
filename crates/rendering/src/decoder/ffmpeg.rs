@@ -819,6 +819,7 @@ impl FfmpegDecoder {
         // The reader skipped a picture it could not decode since its last
         // reset, so frames after it may be missing until the next keyframe.
         let mut decode_error = false;
+        let mut no_frame_warned = false;
 
         let last_sent_frame = Rc::new(RefCell::new(None::<OutputFrame>));
         let first_ever_frame = Rc::new(RefCell::new(None::<OutputFrame>));
@@ -1410,6 +1411,7 @@ impl FfmpegDecoder {
                                 exact.is_some(),
                                 video_width,
                                 video_height,
+                                &mut no_frame_warned,
                             ) {
                                 (respond)(OutputFrame {
                                     number: requested_frame,
@@ -2058,6 +2060,7 @@ impl FfmpegDecoder {
                             exact.is_some(),
                             video_width,
                             video_height,
+                            &mut no_frame_warned,
                         ) {
                             (respond)(OutputFrame {
                                 number: requested_frame,
