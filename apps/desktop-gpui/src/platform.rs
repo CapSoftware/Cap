@@ -2220,6 +2220,7 @@ mod mac {
     }
 
     const KEY_ON_CLICK: &str = "so.cap.key-on-click";
+    const KEY_WHEN_ACTIVE: &str = "so.cap.key-when-active";
 
     type CanBecomeKey = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> objc2::runtime::Bool;
 
@@ -2244,23 +2245,50 @@ mod mac {
         }
     }
 
+    /// Let `window`, a non-activating panel, become key only while Cap is the
+    /// active app or from a click inside it, so it never takes the keyboard
+    /// from the app in use when another Cap window hides.
+    pub fn take_key_only_when_active(window: &Window) {
+        use objc2::msg_send;
+        let Some(ns_window) = ns_window(window) else {
+            return;
+        };
+        if !install_key_on_click_shim() {
+            return;
+        }
+        let identifier = NSString::from_str(KEY_WHEN_ACTIVE);
+        unsafe {
+            let _: () = msg_send![&*ns_window, setIdentifier: &*identifier];
+        }
+    }
+
     /// `canBecomeKeyWindow` for gpui's panel class: unchanged for every panel
-    /// except those [`take_key_only_on_click`] tagged, which say yes only
-    /// while AppKit handles a mouse-down inside them.
+    /// except those [`take_key_only_on_click`] or [`take_key_only_when_active`]
+    /// tagged, which say yes while AppKit handles a mouse-down inside them,
+    /// and the latter also while Cap is active.
     unsafe extern "C-unwind" fn panel_can_become_key(
         this: *mut AnyObject,
         selector: Sel,
     ) -> objc2::runtime::Bool {
         use objc2::{class, msg_send, runtime::Bool};
         let identifier: Option<Retained<NSString>> = unsafe { msg_send![this, identifier] };
-        if identifier.is_none_or(|identifier| identifier.to_string() != KEY_ON_CLICK) {
-            return match PANEL_CAN_BECOME_KEY.get() {
-                Some(original) => unsafe { original(this, selector) },
-                None => Bool::YES,
-            };
+        let identifier = identifier.map(|identifier| identifier.to_string());
+        let inherited = || match PANEL_CAN_BECOME_KEY.get() {
+            Some(original) => unsafe { original(this, selector) },
+            None => Bool::YES,
+        };
+        let when_active = identifier.as_deref() == Some(KEY_WHEN_ACTIVE);
+        if !when_active && identifier.as_deref() != Some(KEY_ON_CLICK) {
+            return inherited();
         }
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if when_active {
+                let active: bool = msg_send![app, isActive];
+                if active {
+                    return inherited();
+                }
+            }
             let event: *mut AnyObject = msg_send![app, currentEvent];
             if event.is_null() {
                 return Bool::NO;
@@ -3441,6 +3469,14 @@ mod mac {
         applied
     }
 
+    pub fn app_is_active() -> bool {
+        use objc2::{class, msg_send};
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            !app.is_null() && msg_send![app, isActive]
+        }
+    }
+
     /// The policy AppKit currently reports, for the dock-policy probe.
     pub fn activation_policy() -> isize {
         use objc2::{class, msg_send};
@@ -3589,6 +3625,7 @@ mod stub {
     }
     pub fn kick_display_link(_window: &Window) {}
     pub fn take_key_only_on_click(_window: &Window) {}
+    pub fn take_key_only_when_active(_window: &Window) {}
     pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
         let _ = (behavior.level, behavior.join_all_spaces, behavior.shadow);
         apply_always_on_top(window);

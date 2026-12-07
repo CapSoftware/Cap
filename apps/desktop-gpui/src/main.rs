@@ -665,6 +665,7 @@ fn main() {
                         shadow: true,
                     },
                 );
+                platform::take_key_only_when_active(window);
                 #[cfg(target_os = "linux")]
                 if let Err(error) = platform::remove_x11_window_decorations(window) {
                     tracing::warn!(%error, "could not remove X11 main window decorations");

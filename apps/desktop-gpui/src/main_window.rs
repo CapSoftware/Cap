@@ -3455,6 +3455,17 @@ impl MainWindow {
     }
 }
 
+/// The main window is a non-activating panel on macOS, so a click no longer
+/// brings Cap forward by itself.
+fn activate_on_click(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut gpui::App) {
+    #[cfg(target_os = "macos")]
+    if !crate::platform::app_is_active() {
+        cx.activate(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
@@ -3514,6 +3525,7 @@ impl Render for MainWindow {
             .when_some(theme.shell_border(), |this, color| {
                 this.border_1().border_color(color)
             })
+            .capture_any_mouse_down(activate_on_click)
             .font_family(crate::theme::UI_FONT)
             .locale_font()
             // `body { font-weight: 500 }` (`ui-solid/src/main.css:189-192`). The shipping app renders
