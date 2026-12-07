@@ -148,6 +148,18 @@ pub fn default_preview_resolution() -> XY<u32> {
 
 /// The last frame a paused request renders; later requests are clamped to it
 /// (`EditorInstance::spawn_preview_renderer`).
+/// A mouse wheel turn rather than a touchpad swipe. Touchpads report pixels
+/// everywhere but X11, which reports both in lines: whole lines for a wheel
+/// notch and fractions for a touchpad.
+fn mouse_wheel_lines(delta: &gpui::ScrollDelta) -> bool {
+    match delta {
+        gpui::ScrollDelta::Lines(lines) => {
+            !cfg!(target_os = "linux") || (lines.x.fract() == 0. && lines.y.fract() == 0.)
+        }
+        gpui::ScrollDelta::Pixels(_) => false,
+    }
+}
+
 fn last_preview_frame(duration: f64) -> Option<u32> {
     if duration <= 0.0 {
         return None;
@@ -5401,14 +5413,14 @@ impl EditorWindow {
 
     /// Whether a wheel turn over the timeline moves through time rather than
     /// through the tracks: a sideways swipe, anything with Shift, and a mouse
-    /// wheel while every track already fits. A mouse wheel reports lines and
-    /// a trackpad reports pixels, so trackpads keep their up and down.
+    /// wheel while every track already fits. Trackpads keep their up and down
+    /// (see [`mouse_wheel_lines`]).
     fn wheel_pans_time(&self, event: &gpui::ScrollWheelEvent, window: &Window) -> bool {
         let pixels = event.delta.pixel_delta(window.line_height());
         let (x, y) = (f32::from(pixels.x).abs(), f32::from(pixels.y).abs());
         x > y * 0.5
             || event.modifiers.shift
-            || (matches!(event.delta, gpui::ScrollDelta::Lines(_))
+            || (mouse_wheel_lines(&event.delta)
                 && f32::from(self.timeline_scroll.max_offset().y) <= 0.)
     }
 
@@ -5458,7 +5470,7 @@ impl EditorWindow {
             let content_width = timeline::content_width(viewport_width);
             // A mouse notch is one to three lines of about 26 px, which crawls
             // across a wide timeline, so each line steps a share of the view.
-            let delta = if let gpui::ScrollDelta::Lines(_) = event.delta {
+            let delta = if mouse_wheel_lines(&event.delta) {
                 let line = f64::from(f32::from(window.line_height())).max(1.);
                 delta / line * (f64::from(content_width) / 25.).max(line)
             } else {
@@ -18697,6 +18709,30 @@ mod tests {
         }
 
         #[gpui::test]
+        fn q_and_w_never_fall_back_to_the_clip_while_overlays_are_picked(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            editor.update(cx, |editor, _| {
+                editor.playhead = 2.;
+                assert_eq!(editor.trim_target(), Some(TrackKind::Clip));
+
+                editor.selection = Some(Selection {
+                    track: TrackKind::Zoom,
+                    indices: vec![0, 1],
+                });
+                assert_eq!(editor.trim_target(), None);
+
+                editor.selection = None;
+                editor.range.group = vec![
+                    Selection::single(TrackKind::Zoom, 0),
+                    Selection::single(TrackKind::Text, 0),
+                ];
+                assert_eq!(editor.trim_target(), None);
+            });
+        }
+
+        #[gpui::test]
         fn a_mouse_wheel_pans_through_time_when_the_tracks_fit(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = split_clip(cx);
             editor.update(cx, |editor, _| {
@@ -18721,6 +18757,12 @@ mod tests {
                 editor.timeline_wheel(&swipe, window, cx);
             });
             assert_eq!(position(cx), 0.);
+
+            // X11 reports a touchpad as fractional lines.
+            let touchpad = wheel(gpui::ScrollDelta::Lines(point(0., -0.4)));
+            editor.update_in(cx, |editor, window, _| {
+                assert!(!editor.wheel_pans_time(&touchpad, window));
+            });
 
             let notch = wheel(gpui::ScrollDelta::Lines(point(0., -3.)));
             editor.update_in(cx, |editor, window, cx| {

@@ -392,10 +392,17 @@ impl EditorWindow {
 
     pub(super) fn trim_target(&self) -> Option<TrackKind> {
         let time = self.playhead;
+        // Q and W never fall back to the clip while overlay segments are
+        // picked: a marquee group or several segments trim nothing.
+        if !self.range.group.is_empty() {
+            return None;
+        }
         if let Some(selection) = self.selection.as_ref()
             && selection.track != TrackKind::Clip
-            && selection.indices.len() == 1
         {
+            if selection.indices.len() != 1 {
+                return None;
+            }
             let segment = self
                 .timeline
                 .segments(selection.track)
