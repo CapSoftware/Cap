@@ -1598,12 +1598,12 @@ mod mac {
         super::MAIN_WINDOW_LEVEL + 1
     }
 
-    /// The target picker runs one level above the menu bar's status items
-    /// (`kCGStatusWindowLevelKey`, level 25; the menu bar itself is 24). At the
-    /// Tauri app's level 7 the menu bar sat over the overlay, so an area could
-    /// not be started or dragged into it (#1852).
+    /// The target picker runs at the screen saver level
+    /// (`kCGScreenSaverWindowLevelKey`, 1000). It has to clear the menu bar
+    /// (#1852) and also apps whose full-screen view is an ordinary window just
+    /// below that, like Adobe Premiere Pro at level 999 (#5008).
     pub fn target_overlay_level() -> isize {
-        unsafe { CGWindowLevelForKey(9) as isize + 1 }
+        unsafe { CGWindowLevelForKey(13) as isize }
     }
 
     /// Where an Area overlay kept on screen as the recording outline goes once
@@ -3882,10 +3882,10 @@ mod tests {
     fn target_picker_sits_above_the_menu_bar_and_recording_stacking_is_unchanged() {
         const MAIN_MENU_LEVEL: isize = 24;
         const STATUS_LEVEL: isize = 25;
-        const POP_UP_MENU_LEVEL: isize = 101;
+        const FULL_SCREEN_APP_LEVEL: isize = 999;
         let picker = super::target_overlay_level();
         assert!(picker > STATUS_LEVEL && picker > MAIN_MENU_LEVEL);
-        assert!(picker < POP_UP_MENU_LEVEL);
+        assert!(picker > FULL_SCREEN_APP_LEVEL);
         assert_eq!(super::recording_controls_level(), 8);
         assert_eq!(super::recording_area_level(), 7);
     }
