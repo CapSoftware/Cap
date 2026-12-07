@@ -256,7 +256,7 @@ def require_incomplete(row, lines, failed):
     compared = {line[0] for line in lines if line[4] == "SAME" or line[4].startswith("CHANGED")}
     if not compared & set(row.require_any):
         failed.append("frames")
-        lines.append(("frames", "-", "-", "", "INCOMPLETE: no exact frame check was possible ({})".format(
+        lines.append(("frames", "-", "-", "", "INCOMPLETE: no frame check was possible ({})".format(
             " or ".join(row.require_any))))
 
 
@@ -356,7 +356,6 @@ def judge(row, base_summary, head_vals, control_reps, base_runs, expect):
         lines.append((name, "{:.4g}".format(base["median"]), "{:.4g}".format(statistics.median(head_values)),
                       "{:+.1f}% (env {}%){}".format(change, base["envelope_pct"], note) if change is not None else "",
                       verdict))
-    require_incomplete(row, lines, failed)
     errors = [r["error"] for r in head_vals if r.get("error")] + ["main: " + e for e in base_errors]
     if errors:
         failed.append("error")
@@ -430,6 +429,8 @@ def compare_row(ctx, row, base_bins, head_bins, stored, reps, control, expect, g
                 if r.get("_output"):
                     shutil.rmtree(Path(r["_output"]).parent, ignore_errors=True)
         ctx.keep_outputs = False
+    # After the PSNR line, which can be the row's frame check.
+    require_incomplete(row, lines, failed)
     return {"mode": mode, "failed": failed, "errors": errors, "lines": lines, "head": head_vals}
 
 

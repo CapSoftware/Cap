@@ -160,7 +160,10 @@ if os.environ.get("CAP_PROOF_ENCODED_EXACT") == "1":
     EXPORT_METRICS = dict(EXPORT_METRICS, audio_decoded_sha="equal", video_stream_sha="equal",
                           audio_stream_sha="equal", stream_sha="equal", file_sha="equal")
 PSNR_FLOOR_DB = 40.0
-FRAME_CHECKS = ("encoder_input_sha", "encoded_sha")
+# Exact hashes where the build and machine give them; otherwise the export
+# matched main's from the same run within the PSNR floor (a VM's encoder is
+# not reproducible, and golden.frames checks the renderer exactly).
+FRAME_CHECKS = ("encoder_input_sha", "encoded_sha", "psnr_vs_main_db")
 
 
 PLAY_RE = re.compile(r"playback fps=([\d.]+) frames=(\d+) dropped=(\d+)")
