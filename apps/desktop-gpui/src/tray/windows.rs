@@ -34,7 +34,9 @@ struct NativeMenu {
 }
 
 struct Tray {
-    icon: TrayIcon,
+    /// None while Settings hides the icon. Explorer re-adds every registered
+    /// icon when it restarts, so a hidden icon must not exist at all.
+    icon: Option<TrayIcon>,
     native_menu: NativeMenu,
     mode: Mode,
     previous: Vec<PreviousItem>,
@@ -70,7 +72,6 @@ pub fn init(cx: &mut App) {
         let _ = tx.send(event.id);
     }));
     cx.set_global(tray);
-    apply_tooltip(cx.global::<Tray>());
     set_visible(
         !crate::store::GeneralSettings::load().hide_menu_bar_icon,
         cx,
@@ -96,14 +97,8 @@ pub fn init(cx: &mut App) {
 
 fn create_tray(mode: Mode, entries: &[Entry]) -> anyhow::Result<Tray> {
     let native_menu = build_native_menu(entries)?;
-    let icon = TrayIconBuilder::new()
-        .with_id(TRAY_ID)
-        .with_icon(decode_tray_icon(DEFAULT_ICON)?)
-        .with_menu(Box::new(native_menu.menu.clone()))
-        .build()?;
-
     Ok(Tray {
-        icon,
+        icon: None,
         native_menu,
         mode,
         previous: Vec::new(),
@@ -113,6 +108,16 @@ fn create_tray(mode: Mode, entries: &[Entry]) -> anyhow::Result<Tray> {
         previous_generation: 0,
         meeting_title: None,
     })
+}
+
+fn build_icon(tray: &Tray) -> anyhow::Result<TrayIcon> {
+    let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+    Ok(TrayIconBuilder::new()
+        .with_id(TRAY_ID)
+        .with_icon(decode_tray_icon(icon_png(state))?)
+        .with_tooltip(tooltip_text(tray))
+        .with_menu(Box::new(tray.native_menu.menu.clone()))
+        .build()?)
 }
 
 fn decode_tray_icon(bytes: &[u8]) -> anyhow::Result<Icon> {
@@ -255,8 +260,23 @@ pub fn set_visible(visible: bool, cx: &mut App) {
     if !cx.has_global::<Tray>() {
         return;
     }
-    if let Err(error) = cx.global::<Tray>().icon.set_visible(visible) {
-        tracing::warn!("failed to change the Windows tray icon visibility: {error}");
+    let tray = cx.global_mut::<Tray>();
+    if !visible {
+        if tray.icon.take().is_some() {
+            tracing::info!("tray icon removed");
+        }
+        return;
+    }
+    if tray.icon.is_some() {
+        return;
+    }
+    match build_icon(tray) {
+        Ok(icon) => {
+            tray.icon = Some(icon);
+            let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+            tracing::info!(?state, "tray icon created");
+        }
+        Err(error) => tracing::error!("failed to create the Windows tray: {error:#}"),
     }
 }
 
@@ -282,11 +302,14 @@ pub fn set_notes_recording(on: bool, cx: &mut App) {
 }
 
 fn apply_icon(tray: &Tray) {
+    let Some(tray_icon) = &tray.icon else {
+        return;
+    };
     let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
     tracing::info!(?state, "tray icon set");
     match decode_tray_icon(icon_png(state)) {
         Ok(icon) => {
-            if let Err(error) = tray.icon.set_icon(Some(icon)) {
+            if let Err(error) = tray_icon.set_icon(Some(icon)) {
                 tracing::warn!("failed to update the Windows tray icon: {error}");
             }
         }
@@ -294,10 +317,16 @@ fn apply_icon(tray: &Tray) {
     }
 }
 
-fn apply_tooltip(tray: &Tray) {
+fn tooltip_text(tray: &Tray) -> String {
     let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
-    let tooltip = tooltip(tray.mode, state, tray.meeting_title.as_deref());
-    if let Err(error) = tray.icon.set_tooltip(Some(tooltip)) {
+    tooltip(tray.mode, state, tray.meeting_title.as_deref())
+}
+
+fn apply_tooltip(tray: &Tray) {
+    let Some(tray_icon) = &tray.icon else {
+        return;
+    };
+    if let Err(error) = tray_icon.set_tooltip(Some(tooltip_text(tray))) {
         tracing::warn!("failed to update the Windows tray tooltip: {error}");
     }
 }
@@ -376,7 +405,9 @@ pub fn refresh_menu(cx: &mut App) {
         }
     };
     let tray = cx.global_mut::<Tray>();
-    tray.icon.set_menu(Some(Box::new(native_menu.menu.clone())));
+    if let Some(icon) = &tray.icon {
+        icon.set_menu(Some(Box::new(native_menu.menu.clone())));
+    }
     tray.native_menu = native_menu;
 }
 
