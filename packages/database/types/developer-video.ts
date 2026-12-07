@@ -1,3 +1,7 @@
+export const DEVELOPER_KEY_MODES = ["live", "test"] as const;
+
+export type DeveloperKeyMode = (typeof DEVELOPER_KEY_MODES)[number];
+
 export const DEVELOPER_VIDEO_STATUSES = [
 	"uploading",
 	"processing",

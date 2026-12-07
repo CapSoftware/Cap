@@ -32,6 +32,9 @@ pub const PAGE_INSET: f32 = 8.;
 pub const PAGE_RADIUS: f32 = MATERIAL_RADIUS as f32 - PAGE_INSET;
 pub const CARD_RADIUS: f32 = 12.;
 pub const LIST_ROW_HEIGHT: f32 = 56.;
+/// Right of every list row, where a recording's or screenshot's More button
+/// sits, so times line up whether a row has one or not.
+pub const ROW_ACTION_INSET: f32 = 40.;
 pub const GRID_MIN_TILE: f32 = 200.;
 pub const GRID_GAP: f32 = 18.;
 

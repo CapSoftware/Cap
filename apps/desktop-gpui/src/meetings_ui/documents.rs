@@ -20,7 +20,7 @@ pub(crate) mod export;
 pub(crate) mod format;
 mod glass;
 mod home;
-mod menu;
+pub(crate) mod menu;
 mod pane;
 pub(crate) use pane::{PREVIEW_KEY, summary_preview};
 mod player;
