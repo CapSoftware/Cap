@@ -682,11 +682,12 @@ pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_heigh
 
 /// Floor levels per pixel of text height. Text recognition over 11 to 40 pt
 /// text at 1x and 2x, dark on light and light on dark, read nothing from
-/// 0.40 (pixelate), 0.75 (secure blur) and 1.52 (smooth blur) up; these keep
-/// a margin over that.
-pub const REDACT_FLOOR_PIXELATE: f64 = 0.5;
-pub const REDACT_FLOOR_SECURE_BLUR: f64 = 0.9;
-pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 1.8;
+/// 0.40 (pixelate), 0.75 (secure blur) and 1.52 (smooth blur) up, reading the
+/// redacted box alone or the whole image around it; these are at least twice
+/// that.
+pub const REDACT_FLOOR_PIXELATE: f64 = 0.8;
+pub const REDACT_FLOOR_SECURE_BLUR: f64 = 1.5;
+pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 3.05;
 
 /// Steps between neighbouring pixels below this (on the 0..=765 sum of a
 /// pixel's colour bytes) are never edges.
