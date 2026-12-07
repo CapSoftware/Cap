@@ -226,7 +226,11 @@ pub fn scan(library: Option<Library>) -> Scan {
     let mut thumb_versions = Vec::new();
     for rec in crate::library::list_recordings() {
         let at = millis_to_utc(rec.sort_time_millis);
-        if let (Some(path), Some(version)) = (&rec.thumbnail, rec.thumbnail_version) {
+        // The listing's own version is the mtime alone; a preview rewritten
+        // with its mtime kept still changes length.
+        if let Some(path) = &rec.thumbnail
+            && let Some(version) = crate::library::source_version(path)
+        {
             thumb_versions.push((path.clone(), version));
         }
         visual_jobs.push(visuals::recording_job(
