@@ -135,29 +135,30 @@ fun startStudioExport(
             ?.takeIf { cameraRect != null }
             ?.let { CameraHold.of(it, out.absoluteFile.parentFile) }
     val holdMs = if (hold != null) CAMERA_HOLD_MILLIS else 0L
-    val sequences =
-        mutableListOf(
-            screenSequence(
-                context,
-                project,
-                screen,
-                output,
-                frame.display,
-                frame.displayRadius,
-                cameraRect != null,
-                holdMs,
+    fun freshComposition(): Composition {
+        val sequences =
+            mutableListOf(
+                screenSequence(
+                    context,
+                    project,
+                    screen,
+                    output,
+                    frame.display,
+                    frame.displayRadius,
+                    cameraRect != null,
+                    holdMs,
+                )
             )
-        )
-    if (cameraRect != null && camera != null)
-        sequences += cameraSequence(project, camera, cameraRect, hold)
-    val composition =
-        Composition.Builder(sequences)
+        if (cameraRect != null && camera != null)
+            sequences += cameraSequence(project, camera, cameraRect, hold)
+        return Composition.Builder(sequences)
             .apply {
                 if (sequences.size > 1) {
                     setVideoCompositorSettings(CameraPlacement(project, output, cameraRect, holdMs))
                 }
             }
             .build()
+    }
     out.delete()
     lateinit var polling: kotlinx.coroutines.Job
     lateinit var activeTransformer: Transformer
@@ -209,7 +210,7 @@ fun startStudioExport(
                             )
                             val retry = transformer(true)
                             activeTransformer = retry
-                            retry.start(composition, out.path)
+                            retry.start(freshComposition(), out.path)
                             return
                         }
                         finished = true
@@ -223,7 +224,7 @@ fun startStudioExport(
 
     val initial = transformer(false)
     activeTransformer = initial
-    initial.start(composition, out.path)
+    initial.start(freshComposition(), out.path)
     polling = scope.launch {
         val holder = ProgressHolder()
         while (isActive) {
