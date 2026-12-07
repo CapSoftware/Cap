@@ -455,69 +455,34 @@ fn open_notes_lands_on_the_live_note_while_one_is_running() {
 }
 
 #[test]
-fn the_main_row_is_only_there_when_a_meeting_matters() {
+fn the_main_row_is_only_there_while_notes_record() {
     use crate::meetings::ActiveState;
-    let now = Utc::now();
-    let far = event("far", 30, 30, false);
-    assert_eq!(model::main_row(None, &[], &[far.clone()], true, now), None);
     assert_eq!(
-        model::main_row(None, &[], &[event("soon", 3, 30, false)], false, now),
+        model::main_row(None),
         None,
-        "detection off: no offer"
-    );
-
-    let soon = event("soon", 3, 30, false);
-    assert_eq!(
-        model::main_row(None, &[], &[far.clone(), soon], true, now),
-        Some(model::MainRow::Offer {
-            title: "Event soon".into(),
-            starts_in_minutes: Some(3),
-            event_id: Some("cal|soon".into()),
-        })
-    );
-    assert!(model::main_row(None, &[], &[event("six", 6, 30, false)], true, now).is_none());
-
-    let zoom = call("zoom", CallNoun::Meeting);
-    assert_eq!(
-        model::main_row(None, std::slice::from_ref(&zoom), &[], true, now),
-        Some(model::MainRow::Offer {
-            title: "Zoom".into(),
-            starts_in_minutes: None,
-            event_id: None,
-        })
+        "a detected call is not offered here"
     );
 
     let live = active(ActiveState::Recording);
-    assert!(
-        matches!(
-            model::main_row(Some(&live), &[zoom], &[], false, now),
-            Some(model::MainRow::Recording { ref title, .. }) if title == "Standup"
-        ),
-        "a recording shows even with detection off"
-    );
+    assert!(matches!(
+        model::main_row(Some(&live)),
+        Some(model::MainRow::Recording { ref title, .. }) if title == "Standup"
+    ));
+    let starting = active(ActiveState::Starting);
+    assert!(model::main_row(Some(&starting)).is_some());
     let stopping = active(ActiveState::Stopping);
-    assert_eq!(model::main_row(Some(&stopping), &[], &[], false, now), None);
+    assert_eq!(model::main_row(Some(&stopping)), None);
 }
 
 #[test]
-fn the_main_row_only_wakes_when_its_text_can_change() {
-    let now = Utc::now();
-    assert_eq!(model::main_row_wake(None, &[], true, now), None);
-    assert_eq!(
-        model::main_row_wake(None, &[event("x", 30, 30, false)], false, now),
-        None
-    );
-    let wake = model::main_row_wake(None, &[event("x", 30, 30, false)], true, now).unwrap();
-    assert!(
-        wake.as_secs() >= 24 * 60 && wake.as_secs() <= 25 * 60,
-        "{wake:?}"
-    );
+fn the_main_row_only_wakes_while_recording() {
+    assert_eq!(model::main_row_wake(None), None);
     let recording = model::MainRow::Recording {
         title: String::new(),
         secs: 0,
     };
     assert_eq!(
-        model::main_row_wake(Some(&recording), &[], false, now),
+        model::main_row_wake(Some(&recording)),
         Some(std::time::Duration::from_secs(1))
     );
 }

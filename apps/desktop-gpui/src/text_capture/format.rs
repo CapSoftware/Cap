@@ -42,6 +42,10 @@ impl Code {
 pub struct Recognized {
     pub lines: Vec<TextLine>,
     pub codes: Vec<Code>,
+    /// The lines are Live Text's transcript, already laid out (it joins a
+    /// paragraph's lines itself), so each is copied as a line of its own.
+    #[serde(default)]
+    pub transcript: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +82,11 @@ pub fn word_count(text: &str) -> usize {
 /// Text wins over codes: a QR code with a caption copies the caption. A code's
 /// payload is copied as decoded, never trimmed of punctuation.
 pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) -> Option<Clip> {
-    let text = format_lines(&found.lines, keep_line_breaks);
+    let text = if found.transcript {
+        transcript_text(&found.lines)
+    } else {
+        format_lines(&found.lines, keep_line_breaks)
+    };
     if !text.trim().is_empty() {
         if detect_links && let Some(link) = single_link(&text) {
             return Some(Clip::Link(link));
@@ -97,6 +105,15 @@ pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) 
         [payload] => Some(Clip::Text(payload.to_string())),
         many => Some(Clip::Text(many.join("\n"))),
     }
+}
+
+/// An empty line in a transcript is the blank line between two paragraphs.
+fn transcript_text(lines: &[TextLine]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text.trim())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Only an explicit http(s) URL in a code is offered to open: `WIFI:` payloads

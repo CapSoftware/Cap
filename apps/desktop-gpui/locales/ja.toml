@@ -84,9 +84,10 @@ screenshot_display = "ディスプレイのスクリーンショット"
 screenshot_window = "ウィンドウのスクリーンショット"
 select_mode = "モードを選択"
 settings = "設定…"
+status_paused = "一時停止中"
+status_recording = "録画中"
 streaming_mode = "配信モード"
 take_screenshot = "スクリーンショットを撮る"
-tooltip_recording = "Cap - 録画を停止"
 upload_logs = "ログをアップロード"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "アプリ"
 [settings.general.app.dock_icon]
 description = "ウィンドウが開いていないときもCapをDockに表示します。"
 label = "Dockアイコンを常に表示"
+
+[settings.general.app.menu_bar_icon]
+description = "非表示にするとメニューバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+description_windows = "非表示にするとタスクバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+label = "メニューバーにアイコンを表示"
+label_windows = "タスクバーにアイコンを表示"
 
 [settings.general.app.notifications]
 description = "クリップボードへのコピーやファイルの保存などを通知します。システムの通知設定でCapを許可する必要がある場合があります。"
@@ -678,7 +685,7 @@ title = "サインインが必要です"
 [settings.changelog]
 fetch_failed = "変更履歴を取得できませんでした"
 loading = "変更履歴を読み込み中..."
-new = "NEW"
+new = "新着"
 version = "バージョン{version} - {date}"
 
 [settings.license]
@@ -1042,8 +1049,6 @@ no_matching_cameras = "一致するカメラはありません"
 no_matching_microphones = "一致するマイクはありません"
 no_microphone = "マイクなし"
 no_microphones = "マイクが見つかりません"
-system_audio_off = "システム音声なし"
-system_audio_on = "システム音声を録音"
 
 [main.device.picture]
 label = "画像"
@@ -1693,7 +1698,6 @@ locked_body = "クリックしてロックを解除すると、移動、サイ�
 choose_source = "マイクを選択するか、システム音声をオンにしてください"
 description = "画面やカメラは使わず、マイクとコンピュータの音を録音します"
 meter_hint = "何か話してレベルを確認してください"
-system_audio = "システム音声"
 system_audio_only = "システム音声のみを録音します"
 
 [overlay.camera_only]
@@ -3356,19 +3360,11 @@ not_found = "音声ファイルが見つかりません：{path}"
 unsupported = "対応していない音声形式です：.{extension}"
 
 [editor.window.blank_start]
-body = "追加するものを選ぶか、ここにファイルをドロップしてください。"
-clips = "クリップを追加"
+body = "ここにクリップをドロップするか、読み込むか、新しく録画しましょう。"
 drop_failed = "この音声ファイルを追加できませんでした"
+drop_here = "ドロップして追加"
 drop_unsupported = "動画、画像、音声ファイルをドロップして追加します"
-image = "画像を追加"
-image_detail = "ロゴ、スクリーンショット、オーバーレイ"
-keys = "キー入力を追加"
-keys_detail = "入力やショートカットを画面に表示"
-music = "音楽を追加"
-music_detail = "ライブラリまたはファイルから"
-text_item = "テキストを追加"
-text_item_detail = "タイトルや注釈"
-title = "動画をはじめる"
+title = "このプロジェクトは空です"
 
 [editor.window.busy]
 clip_import = "この録画を閉じるか削除する前に、クリップの読み込みが終わるまでお待ちください。"
@@ -4552,9 +4548,6 @@ welcome_title = "Cap Proへようこそ"
 [meeting.row]
 recording = "録音中・{title}・{time}"
 untitled = "会議"
-starts_in = "{title}・{minutes}分後"
-now = "{title}・開催中"
-record = "録音"
 stop = "停止"
 
 [settings.dictionary]
@@ -4955,6 +4948,8 @@ moved_to_recycle_bin = "ごみ箱に移動しました"
 trash_failed = "ゴミ箱に入れられませんでした"
 no_recycle_bin = "このドライブにはごみ箱がないため、何も削除していません。"
 undo = "取り消す"
+link_earlier = "リンクは以前のバージョンです"
+update_link = "リンクを更新"
 
 [screenshot_card.menu]
 close = "閉じる"
@@ -5125,6 +5120,7 @@ failed = "そこにテキストは見つかりませんでした"
 initializing = "テキスト認識を準備しています。インストールやmacOSのアップデート後に行われます。"
 keep_lines = "改行を保持"
 paragraphs = "段落"
+reading = "テキストを読み取っています…"
 undo = "取り消す"
 unreadable = "その範囲を読み取れませんでした"
 
@@ -5221,6 +5217,9 @@ keep_one_month = "1か月"
 other_title = "その他"
 reset_warnings = "「今後確認しない」にした質問をすべて再表示"
 reset_warnings_done = "完了"
+reset_warnings_button = "再表示"
+reset_warnings_description = "非表示にした質問をすべて再び表示します。"
+reset_warnings_label = "「今後確認しない」にした質問"
 
 [scrolling_capture]
 menu = "スクロールスクリーンショット"
@@ -5572,3 +5571,8 @@ upgrade = "アップグレード"
 [screenshot_output.notch_crop]
 label = "ノッチ横の帯を除く"
 description = "フルスクリーン表示のアプリをディスプレイごと撮るとき、カメラのノッチ横の黒い帯を除きます。"
+
+[recording_options]
+settings = "録画の設定"
+system_audio = "システム音声"
+more = "その他の設定"

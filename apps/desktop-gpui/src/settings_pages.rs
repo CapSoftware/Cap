@@ -3056,13 +3056,19 @@ impl SettingsWindow {
             .split_once(COMMAND_MARKER)
             .unwrap_or((installs_command.as_str(), ""));
 
-        // `<code class="font-mono text-gray-12">`.
-        let code_span = |text: String| {
-            div()
-                .font_family(MONO_FONT)
-                .text_color(theme.settings_text())
-                .child(text)
-        };
+        // Separate flex children wrapped as blocks and began a line with the
+        // space after `cap`; one text run wraps as a sentence.
+        let command_start = before_command.len();
+        let installs_command_text = format!("{before_command}cap{after_command}");
+        let installs_command_text =
+            gpui::StyledText::new(installs_command_text).with_highlights(vec![(
+                command_start..command_start + "cap".len(),
+                gpui::HighlightStyle {
+                    color: Some(theme.settings_text()),
+                    font_weight: Some(FontWeight::MEDIUM),
+                    ..Default::default()
+                },
+            )]);
 
         let header = div()
             .flex()
@@ -3083,16 +3089,10 @@ impl SettingsWindow {
                     }))
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(theme.settings_muted())
-                            .child(before_command.to_string())
-                            .child(code_span("cap".into()).text_size(px(12.)))
-                            .child(after_command.to_string()),
+                            .child(installs_command_text),
                     ),
             )
             .child(
@@ -4126,7 +4126,7 @@ impl SettingsWindow {
             );
         }
         form = form.child(
-            div().child(
+            div().flex().flex_row().justify_end().child(
                 ui::Button::settings(
                     &theme,
                     "feedback-submit",
@@ -4143,7 +4143,7 @@ impl SettingsWindow {
             ),
         );
 
-        let discord = div().child(
+        let discord = div().flex().flex_row().child(
             ui::Button::settings(
                 &theme,
                 "feedback-discord",
@@ -4164,7 +4164,7 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(6.))
             .child(
-                div().child(
+                div().flex().flex_row().child(
                     ui::Button::settings(
                         &theme,
                         "feedback-upload-logs",
@@ -4432,7 +4432,7 @@ impl SettingsWindow {
                                                 .rounded(px(6.))
                                                 .bg(Hsla::from(theme.blue_9))
                                                 .text_size(px(12.))
-                                                .font_weight(FontWeight::BOLD)
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(gpui::white())
                                                 .child(tr::settings::changelog::new()),
                                         ),
@@ -4441,7 +4441,7 @@ impl SettingsWindow {
                                 .child(
                                     div()
                                         .text_size(px(14.))
-                                        .font_weight(FontWeight::BOLD)
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .mb(px(8.))
                                         .child(entry.title.clone()),
                                 )
@@ -4460,14 +4460,24 @@ impl SettingsWindow {
                                     markdown_paragraphs(&entry.content).into_iter().map(
                                         |paragraph| {
                                             div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap(px(8.))
                                                 .text_size(px(13.))
                                                 .line_height(px(20.))
                                                 .text_color(theme.settings_muted())
                                                 .when(paragraph.heading, |this| {
-                                                    this.font_weight(FontWeight::BOLD)
+                                                    this.mt(px(6.))
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(theme.settings_text())
                                                 })
-                                                .child(paragraph.text)
+                                                .when(paragraph.bullet, |this| {
+                                                    this.pl(px(2.))
+                                                        .child(div().flex_shrink_0().child("•"))
+                                                })
+                                                .child(
+                                                    div().flex_1().min_w_0().child(paragraph.text),
+                                                )
                                         },
                                     ),
                                 ))
@@ -4489,6 +4499,7 @@ fn changelog_date(published_at: &str) -> String {
 struct MarkdownParagraph {
     text: String,
     heading: bool,
+    bullet: bool,
 }
 
 /// The stand-in for `SolidMarkdown`: paragraphs split on blank lines,
@@ -4512,6 +4523,10 @@ fn markdown_paragraphs(content: &str) -> Vec<MarkdownParagraph> {
             if line.starts_with("![") {
                 return None;
             }
+            let (line, bullet) = match line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                Some(item) if !heading => (item.trim_start(), true),
+                _ => (line, false),
+            };
             let mut text = line.replace("**", "").replace('`', "");
             while let (Some(open), Some(mid)) = (text.find('['), text.find("](")) {
                 let Some(close) = text[mid..].find(')').map(|offset| mid + offset) else {
@@ -4527,6 +4542,7 @@ fn markdown_paragraphs(content: &str) -> Vec<MarkdownParagraph> {
             Some(MarkdownParagraph {
                 text: text.to_string(),
                 heading,
+                bullet,
             })
         })
         .collect()
@@ -4980,54 +4996,50 @@ impl SettingsWindow {
             input.set_placeholder(tr::settings::license::placeholder())
         });
 
-        div()
+        let row = div()
             .flex()
-            .flex_col()
-            .gap(px(12.))
-            .w_full()
-            .max_w(px(700.))
-            .p(px(24.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.settings_border())
-            .bg(theme.settings_card_bg())
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(20.))
-                    .text_center()
-                    .mb(px(8.))
-                    .child(tr::settings::license::have_key()),
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.pages_input("license-key-input", &self.pages.license_input)),
             )
-            .child(self.pages_input("license-key-input", &self.pages.license_input))
-            .child(
-                div()
+            .child(self.button(
+                "license-activate",
+                (ui::ButtonVariant::Primary, None),
+                if activating {
+                    tr::settings::license::activating()
+                } else {
+                    tr::settings::license::activate()
+                },
+                disabled,
+                cx,
+                |this, window, cx| this.license_activate(window, cx),
+            ));
+        self.section(
+            tr::settings::license::have_key(),
+            None,
+            None,
+            vec![
+                self.card(true)
                     .flex()
-                    .flex_row()
-                    .justify_center()
-                    .mt(px(16.))
-                    .child(self.button(
-                        "license-activate",
-                        (ui::ButtonVariant::Primary, None),
-                        if activating {
-                            tr::settings::license::activating()
-                        } else {
-                            tr::settings::license::activate()
-                        },
-                        disabled,
-                        cx,
-                        |this, window, cx| this.license_activate(window, cx),
-                    )),
-            )
-            .when_some(self.pages.license_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .mt(px(8.))
-                        .text_size(px(13.))
-                        .text_center()
-                        .text_color(Hsla::from(theme.red_9))
-                        .child(error),
-                )
-            })
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(row)
+                    .when_some(self.pages.license_error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(Hsla::from(theme.red_9))
+                                .child(error),
+                        )
+                    })
+                    .into_any_element(),
+            ],
+        )
     }
 }
 
@@ -5751,8 +5763,7 @@ impl SettingsWindow {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
-            .pb(px(12.))
+            .gap(px(12.))
             .child(self.button(
                 "integration-back",
                 (ui::ButtonVariant::Gray, Some("icons/arrow-left.svg")),
@@ -5766,8 +5777,10 @@ impl SettingsWindow {
             ))
             .child(
                 div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::BOLD)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
     }
@@ -7877,11 +7890,10 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// `<GroupLabel>`. The catalog holds the uppercase form, so scripts
-    /// without case keep their text.
+    /// `<GroupLabel>`.
     fn group_label(&self, text: &'static str) -> impl IntoElement {
         div()
-            .text_size(px(11.))
+            .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.theme.settings_muted())
             .child(text)
@@ -9773,6 +9785,14 @@ mod tests {
         assert_eq!(paragraphs[0].text, "What's new");
         assert_eq!(paragraphs[1].text, "We shipped a thing, see the docs.");
         assert_eq!(paragraphs[2].text, "And another line.");
+        assert!(paragraphs.iter().all(|paragraph| !paragraph.bullet));
+
+        let items = markdown_paragraphs("- Edit by transcript\n* **Voice EQ**\n-not a bullet");
+        assert_eq!(items.len(), 3);
+        assert!(items[0].bullet && items[1].bullet && !items[2].bullet);
+        assert_eq!(items[0].text, "Edit by transcript");
+        assert_eq!(items[1].text, "Voice EQ");
+        assert_eq!(items[2].text, "-not a bullet");
     }
 
     #[test]

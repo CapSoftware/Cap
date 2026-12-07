@@ -301,8 +301,11 @@ impl SettingsWindow {
             description,
             background.into_any_element(),
         );
-        let desktop_icons = self.desktop_icons_row(cx);
-        let notch_crop = self.notch_crop_row(cx);
+        let desktop_rows: Vec<AnyElement> = self
+            .desktop_icons_row(cx)
+            .into_iter()
+            .chain(self.notch_crop_row(cx))
+            .collect();
         self.section(
             tr::capture_output::window_title(),
             None,
@@ -325,8 +328,7 @@ impl SettingsWindow {
                 div().flex().justify_end().child(reset).into_any_element(),
             ]
             .into_iter()
-            .chain(desktop_icons.map(|row| self.rows(vec![row]).into_any_element()))
-            .chain(notch_crop.map(|row| self.rows(vec![row]).into_any_element()))
+            .chain((!desktop_rows.is_empty()).then(|| self.rows(desktop_rows).into_any_element()))
             .collect(),
         )
     }

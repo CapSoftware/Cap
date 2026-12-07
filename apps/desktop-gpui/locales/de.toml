@@ -84,9 +84,10 @@ screenshot_display = "Bildschirmfoto: Bildschirm"
 screenshot_window = "Bildschirmfoto: Fenster"
 select_mode = "Modus wählen"
 settings = "Einstellungen…"
+status_paused = "Pausiert"
+status_recording = "Aufnahme läuft"
 streaming_mode = "Streaming-Modus"
 take_screenshot = "Bildschirmfoto aufnehmen"
-tooltip_recording = "Cap - Aufnahme beenden"
 upload_logs = "Protokolle hochladen"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Cap auch dann im Dock behalten, wenn keine Fenster geöffnet sind."
 label = "Dock-Symbol immer anzeigen"
+
+[settings.general.app.menu_bar_icon]
+description = "Ausblenden hält die Menüleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+description_windows = "Ausblenden hält die Taskleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+label = "Menüleistensymbol anzeigen"
+label_windows = "Symbol in der Taskleiste anzeigen"
 
 [settings.general.app.notifications]
 description = "Mitteilungen für Kopien in die Zwischenablage, gespeicherte Dateien und mehr anzeigen. Eventuell müssen Sie Cap in den Mitteilungseinstellungen Ihres Systems erlauben."
@@ -678,7 +685,7 @@ title = "Anmeldung erforderlich"
 [settings.changelog]
 fetch_failed = "Änderungsprotokoll konnte nicht abgerufen werden"
 loading = "Änderungsprotokoll wird geladen..."
-new = "NEU"
+new = "Neu"
 version = "Version {version} - {date}"
 
 [settings.license]
@@ -809,7 +816,7 @@ match_any = "Eine Bedingung"
 name = "Name"
 new = "Neue Automatisierung"
 no_presets = "Noch keine Vorlagen. Erstellen Sie zuerst eine im Editor."
-only_if = "NUR AUSFÜHREN, WENN"
+only_if = "Nur ausführen, wenn"
 open_in_browser = "Im Browser öffnen"
 retry_save = "Speichern wiederholen"
 run_through_shell = "Über die Shell ausführen"
@@ -818,9 +825,9 @@ start_from_scratch = "Neu beginnen"
 summary_empty = "{trigger} → noch keine Aktionen"
 templates_description = "Mit einem Klick eine fertige Automatisierung hinzufügen. Danach lässt sich alles anpassen."
 templates_title = "Vorlagen"
-then = "DANN DIES TUN"
+then = "Dann dies tun"
 title = "Automatisierungen"
-when = "WENN DIES PASSIERT"
+when = "Wenn dies passiert"
 
 [settings.automations.status]
 disabled_saved = "Deaktiviert · Gespeichert"
@@ -1042,8 +1049,6 @@ no_matching_cameras = "Keine passenden Kameras"
 no_matching_microphones = "Keine passenden Mikrofone"
 no_microphone = "Kein Mikrofon"
 no_microphones = "Keine Mikrofone gefunden"
-system_audio_off = "Kein Systemaudio"
-system_audio_on = "Systemaudio aufnehmen"
 
 [main.device.picture]
 label = "Bild"
@@ -1693,7 +1698,6 @@ locked_body = "Klicken, um ihn zu entsperren, damit er wieder verschoben, in der
 choose_source = "Wählen Sie ein Mikrofon oder schalten Sie Systemaudio ein"
 description = "Nehmen Sie Ihr Mikrofon und den Ton Ihres Computers auf, ohne Bildschirm und Kamera"
 meter_hint = "Sagen Sie etwas, um den Pegel zu prüfen"
-system_audio = "Systemaudio"
 system_audio_only = "Nur Systemaudio wird aufgenommen"
 
 [overlay.camera_only]
@@ -3356,19 +3360,11 @@ not_found = "Audiodatei nicht gefunden: {path}"
 unsupported = "Nicht unterstütztes Audioformat: .{extension}"
 
 [editor.window.blank_start]
-body = "Wählen Sie etwas aus, oder ziehen Sie Dateien hierher."
-clips = "Clips hinzufügen"
+body = "Ziehen Sie einen Clip hierher, importieren Sie einen oder nehmen Sie etwas Neues auf."
 drop_failed = "Diese Audiodatei konnte nicht hinzugefügt werden"
+drop_here = "Loslassen zum Hinzufügen"
 drop_unsupported = "Ziehen Sie ein Video, ein Bild oder eine Audiodatei hierher, um sie hinzuzufügen"
-image = "Bild hinzufügen"
-image_detail = "Logos, Screenshots, Overlays"
-keys = "Tastenanschläge hinzufügen"
-keys_detail = "Eingaben oder Kurzbefehle einblenden"
-music = "Musik hinzufügen"
-music_detail = "Aus der Bibliothek oder einer Datei"
-text_item = "Text hinzufügen"
-text_item_detail = "Titel und Hinweise"
-title = "Starten Sie Ihr Video"
+title = "Dieses Projekt ist leer"
 
 [editor.window.busy]
 clip_import = "Warten Sie, bis der Clip-Import abgeschlossen ist, bevor Sie diese Aufnahme schließen oder löschen."
@@ -3792,7 +3788,7 @@ open_sentence = "Ihre Notizen öffnen."
 
 [meeting.tray]
 new_note = "Neue Notiz"
-start = "Notizen starten"
+start = "Notiz starten"
 stop = "Aufnahme stoppen · {time}"
 open_notes = "Notizen öffnen"
 next = "{time} {title}"
@@ -4147,9 +4143,9 @@ record_detail = "Cap hört zu und schreibt die Zusammenfassung"
 blank_detail = "Eine leere Seite, ohne Aufnahme"
 more = "Weitere Möglichkeiten"
 recording = "Aufnahme {elapsed}"
-replace_label = "Neue Notizen starten"
+replace_label = "Neue Notiz starten"
 replace_detail = "Beendet zuerst das laufende Meeting"
-replace_confirm = "Dieses Meeting beenden und neue Notizen starten"
+replace_confirm = "Dieses Meeting beenden und neue Notiz starten"
 
 [documents.sidebar]
 recent = "Zuletzt"
@@ -4463,11 +4459,11 @@ no_calendar = "Verbinden Sie einen Kalender, um Ihre Meetings hier zu sehen."
 meeting_mode_off = "Schalten Sie die Meeting-Erkennung ein, um anstehende Termine zu sehen."
 calendar_settings = "Kalendereinstellungen"
 empty_title = "Hier erscheinen Ihre Notizen"
-empty_body = "Drücken Sie zu Beginn eines Meetings auf Notizen starten. Cap hört zu und schreibt alles zusammen, sobald Sie stoppen."
+empty_body = "Drücken Sie zu Beginn eines Meetings auf Notiz starten. Cap hört zu und schreibt alles zusammen, sobald Sie stoppen."
 just_you = "Nur Sie"
 people = { one = "{count} Person", other = "{count} Personen" }
 note = "Notiz"
-start_notes = "Notizen starten"
+start_notes = "Notiz starten"
 
 [documents.panel]
 hide = "Transkript ausblenden"
@@ -4552,9 +4548,6 @@ welcome_title = "Sie haben jetzt Cap Pro"
 [meeting.row]
 recording = "Aufnahme · {title} · {time}"
 untitled = "Meeting"
-starts_in = "{title} · in {minutes} Min."
-now = "{title} · jetzt"
-record = "Aufnehmen"
 stop = "Stopp"
 
 [settings.dictionary]
@@ -4955,6 +4948,8 @@ moved_to_recycle_bin = "In den Papierkorb verschoben"
 trash_failed = "Konnte nicht in den Papierkorb gelegt werden"
 no_recycle_bin = "Dieses Laufwerk hat keinen Papierkorb, daher wurde nichts gelöscht."
 undo = "Widerrufen"
+link_earlier = "Link zeigt eine frühere Version"
+update_link = "Link aktualisieren"
 
 [screenshot_card.menu]
 close = "Schließen"
@@ -5125,6 +5120,7 @@ failed = "Dort wurde kein Text gefunden"
 initializing = "Texterkennung wird vorbereitet. Das passiert nach einer Installation oder einem macOS-Update."
 keep_lines = "Zeilen behalten"
 paragraphs = "Absätze"
+reading = "Text wird gelesen…"
 undo = "Rückgängig"
 unreadable = "Dieser Bereich konnte nicht gelesen werden"
 
@@ -5221,6 +5217,9 @@ keep_one_month = "1 Monat"
 other_title = "Sonstiges"
 reset_warnings = "Alle „Nicht mehr fragen“-Fragen wieder zeigen"
 reset_warnings_done = "Erledigt"
+reset_warnings_button = "Wieder zeigen"
+reset_warnings_description = "Zeigt jede Frage wieder an, die Sie ausgeblendet haben."
+reset_warnings_label = "„Nicht mehr fragen“-Fragen"
 
 [scrolling_capture]
 menu = "Scroll-Bildschirmfoto"
@@ -5572,3 +5571,8 @@ upgrade = "Upgraden"
 [screenshot_output.notch_crop]
 label = "Notch-Streifen weglassen"
 description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den schwarzen Streifen neben der Kamera-Notch weg."
+
+[recording_options]
+settings = "Aufnahmeeinstellungen"
+system_audio = "Systemaudio"
+more = "Weitere Einstellungen"

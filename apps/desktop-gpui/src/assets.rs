@@ -378,6 +378,9 @@ mod tests {
         include_str!("live_draw.rs"),
         include_str!("camera_window.rs"),
         include_str!("target_overlay.rs"),
+        // System audio's cog and the recording settings popover it opens.
+        include_str!("recording_options.rs"),
+        include_str!("ui/start_pill.rs"),
         include_str!("settings_window.rs"),
         include_str!("settings_pages.rs"),
         include_str!("mode_select_window.rs"),
