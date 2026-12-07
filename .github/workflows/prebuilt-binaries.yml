@@ -128,19 +128,18 @@ jobs:
         run: python3 tools/scripts/proof/build_key.py check --repo src
 
       # A pull request also builds its merge base with main, the base a proof
-      # compares against.
+      # compares against (stacked pull requests too: proofs are against main).
       - name: Inputs key
         id: key
         env:
           EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           key="$(python3 tools/scripts/proof/build_key.py key --repo src --verbose HEAD)"
           sha="$(git -C src rev-parse HEAD)"
           commits="$(jq -nc --arg s "$sha" --arg k "$key" '[{sha: $s, key: $k}]')"
           echo "Commit \`${sha:0:10}\`, inputs key \`$key\`" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$EVENT" == pull_request && "$BASE_REF" == main ]]; then
+          if [[ "$EVENT" == pull_request ]]; then
             base="$(git -C src merge-base HEAD origin/main)"
             base_key="$(python3 tools/scripts/proof/build_key.py key --repo src "$base")"
             echo "Merge base \`${base:0:10}\`, inputs key \`$base_key\`" >> "$GITHUB_STEP_SUMMARY"
