@@ -122,6 +122,7 @@ mod print_screen;
 mod presets;
 mod project_save;
 mod recording;
+mod recording_options;
 mod recordings_overlay;
 mod screenshot;
 mod screenshot_annotations;
@@ -183,7 +184,13 @@ use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 use crate::{assets::Assets, main_window::MainWindow, session::RecordingSession};
 
 const MAIN_WINDOW_WIDTH: f32 = 360.;
-const MAIN_WINDOW_HEIGHT: f32 = 435.;
+/// Windows draws a divider under its caption row, so the logo row gets 8px
+/// more room below it there (`main_window::LOGO_ROW_TOP`).
+const MAIN_WINDOW_HEIGHT: f32 = if cfg!(target_os = "windows") {
+    443.
+} else {
+    435.
+};
 
 /// The corner radius the native material is clipped to. `radius = 16` for
 /// material `"panel"` on both visual systems in
