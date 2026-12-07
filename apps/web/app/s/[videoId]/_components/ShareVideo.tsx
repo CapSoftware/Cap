@@ -22,7 +22,9 @@ import {
 	useState,
 } from "react";
 import { finalizeDesktopSegmentsRecording } from "@/actions/video/finalize-desktop-segments";
+import { trackEvent } from "@/app/utils/analytics";
 import { Tooltip } from "@/components/Tooltip";
+import type { CheckoutSource } from "@/lib/checkout/plans";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import type { SpaceUpNext } from "@/lib/space-up-next";
 import type { VideoData } from "../types";
@@ -187,7 +189,9 @@ export const ShareVideo = forwardRef<
 		// Latch, not open-state: once the modal has been requested it stays
 		// mounted so closing still plays its exit animation.
 		const [upgradeModalMounted, setUpgradeModalMounted] = useState(false);
-		const openUpgradeModal = () => {
+		const [upgradeSource, setUpgradeSource] = useState<CheckoutSource>();
+		const openUpgradeModal = (source?: CheckoutSource) => {
+			setUpgradeSource(source);
 			setUpgradeModalMounted(true);
 			setUpgradeModalOpen(true);
 		};
@@ -412,9 +416,13 @@ export const ShareVideo = forwardRef<
 			setConfirmStoppedError(null);
 
 			try {
-				await finalizeDesktopSegmentsRecording({
+				const finalized = await finalizeDesktopSegmentsRecording({
 					videoId: data.id,
 				});
+				if (!finalized.success) {
+					setConfirmStoppedError(finalized.error);
+					return;
+				}
 				setUserConfirmedStopped(true);
 				const url = new URL(window.location.href);
 				url.searchParams.set("recordingStopped", "1");
@@ -424,11 +432,9 @@ export const ShareVideo = forwardRef<
 					`${url.pathname}${url.search}${url.hash}`,
 				);
 				router.refresh();
-			} catch (error) {
+			} catch {
 				setConfirmStoppedError(
-					error instanceof Error
-						? error.message
-						: "Recording could not be finalized",
+					"Recording could not be finalized. Try again in a moment.",
 				);
 			} finally {
 				setIsConfirmingStopped(false);
@@ -589,7 +595,14 @@ export const ShareVideo = forwardRef<
 						<ShareableLinkLimitOverlay
 							isOwner={viewerIsOwner}
 							reason={isOverShareLimit ? "links" : "duration"}
-							onUpgrade={openUpgradeModal}
+							onUpgrade={() => {
+								const source = isOverShareLimit ? "link_limit" : "length_limit";
+								trackEvent("limit_upgrade_opened", {
+									source,
+									placement: "share_overlay",
+								});
+								openUpgradeModal(source);
+							}}
 							onUpgradeHover={() => {
 								void importUpgradeModal();
 							}}
@@ -766,6 +779,8 @@ export const ShareVideo = forwardRef<
 					<UpgradeModal
 						open={upgradeModalOpen}
 						onOpenChange={setUpgradeModalOpen}
+						organizationId={data.orgId ?? undefined}
+						source={upgradeSource}
 					/>
 				)}
 			</>
