@@ -574,6 +574,7 @@ def install(artifact, out, key, target, args):
             for problem in problems:
                 log("verify: " + problem)
             return 2
+        shutil.copy2(work / "zip" / "manifest.json", tree / "manifest.json")
         if out.exists():
             shutil.rmtree(out)
         tree.rename(out)

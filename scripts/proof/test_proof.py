@@ -153,6 +153,27 @@ class SegmentOrderTest(unittest.TestCase):
                          ["segment_001.m4s", "segment_010.m4s", "segment_999.m4s", "segment_1000.m4s"])
 
 
+class NotesCheckTest(unittest.TestCase):
+    def test_a_case_without_all_pass_failed(self):
+        import notes_rows
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp)
+            (case / "check.txt").write_text("PASS indicator shown\nSOME_FAILED\n")
+            self.assertEqual(notes_rows.read_case(case)["checks_failed"], 1)
+            (case / "check.txt").write_text("")
+            self.assertEqual(notes_rows.read_case(case)["checks_failed"], 1)
+            (case / "check.txt").write_text("PASS indicator shown\nALL_PASS\n")
+            self.assertEqual(notes_rows.read_case(case)["checks_failed"], 0)
+
+
+class BaseKeyTest(unittest.TestCase):
+    def test_the_base_build_key_comes_from_its_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(proof.base_build_key(tmp))
+            (Path(tmp) / "manifest.json").write_text(json.dumps({"key": "abc"}))
+            self.assertEqual(proof.base_build_key(tmp), "abc")
+
+
 class HostedResourceTest(unittest.TestCase):
     def test_resource_use_is_reported_not_gated_on_hosted_runners(self):
         row = rowlib.Row("playback.x", "", [], {"rss_mb_median": "lower", "fps": "higher"}, None)
@@ -263,15 +284,15 @@ class NotesCompareTest(unittest.TestCase):
                 "notes.linux.local": {"metrics": {}}, "notes.linux.cloud": {"metrics": {}}}}))
             run = Path(tmp) / "run"
             (run / "local").mkdir(parents=True)
-            (run / "local" / "check.txt").write_text("PASS summary written\n")
+            (run / "local" / "check.txt").write_text("PASS summary written\nALL_PASS\n")
             self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
                                               "--platform", "linux"]), 1)
             (run / "cloud").mkdir()
-            (run / "cloud" / "check.txt").write_text("PASS ok\n")
+            (run / "cloud" / "check.txt").write_text("PASS ok\nALL_PASS\n")
             self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
                                               "--platform", "linux"]), 0)
             (run / "new").mkdir()
-            (run / "new" / "check.txt").write_text("FAIL words lost under 10% 40\n")
+            (run / "new" / "check.txt").write_text("FAIL words lost under 10% 40\nSOME_FAILED\n")
             self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run),
                                               "--platform", "linux"]), 1)
 
@@ -282,7 +303,7 @@ class NotesCompareTest(unittest.TestCase):
             baseline.write_text(json.dumps({"runs": ["1"], "rows": {"notes.linux.local": {"metrics": {}}}}))
             run = Path(tmp) / "run" / "local"
             run.mkdir(parents=True)
-            (run / "check.txt").write_text("PASS ok\n")
+            (run / "check.txt").write_text("PASS ok\nALL_PASS\n")
             self.assertEqual(notes_rows.main(["compare", "--baseline", str(baseline), "--run", str(run.parent),
                                               "--platform", "windows"]), 1)
             (Path(tmp) / "runs").mkdir()

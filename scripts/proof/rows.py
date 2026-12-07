@@ -125,7 +125,9 @@ def export_row(fixture_name):
         if code != 0:
             result["error"] = "cap export exited {}".format(code)
         if not hashing or not hashes.exists():
-            result["wall_s"], result["cpu_s"] = round(wall, 3), round(cpu, 3)
+            result["wall_s"] = round(wall, 3)
+            if cpu is not None:
+                result["cpu_s"] = round(cpu, 3)
         frames_in, input_sha = encoder_input(hashes)
         if input_sha:
             result["frames_in"], result["encoder_input_sha"] = frames_in, input_sha

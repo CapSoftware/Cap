@@ -467,6 +467,14 @@ def fmt(values):
     return distinct[0] if len(distinct) == 1 else "/".join(distinct[:3])
 
 
+def base_build_key(bins):
+    """The inputs key of a fetched build (its manifest), or None."""
+    manifest = Path(bins) / "manifest.json"
+    if not manifest.is_file():
+        return None
+    return json.loads(manifest.read_text()).get("key")
+
+
 def cmd_compare(args):
     ctx, chosen, skipped = prepare(args)
     baseline = json.loads(Path(args.baseline).read_text()) if args.baseline and Path(args.baseline).exists() else None
@@ -476,6 +484,10 @@ def cmd_compare(args):
     elif usable and baseline.get("definitions") != fixtures.definitions(args.fixtures):
         usable = False
         log("stored baseline measured other rows or fixtures; measuring the base beside the head")
+    elif usable and base_build_key(args.base_bins) not in (None, baseline.get("key")):
+        usable = False
+        log("stored baseline is for inputs {}, not the base build {}; measuring the base beside the head".format(
+            baseline.get("key"), base_build_key(args.base_bins)))
     expect = set(e for e in (args.expect_change or "").split(",") if e)
     timing_rows = set(r for r in (args.timing_rows or "").split(",") if r)
     started = time.time()

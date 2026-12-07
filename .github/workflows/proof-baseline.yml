@@ -252,8 +252,13 @@ jobs:
           set -euo pipefail
           runs="$RUNNER_TEMP/meetings"
           mkdir -p "$runs"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/meetings-reliability.yml/runs?branch=main&status=completed&per_page=10" \
-            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id][:7][]' > "$RUNNER_TEMP/run-ids"
+          # Main's own runs from the last 7 days only, each kept with the
+          # commit and time it measured (sources.tsv), so the baseline says
+          # which revisions it pools.
+          since="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/meetings-reliability.yml/runs?branch=main&status=completed&per_page=20&created=>=$since" \
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")][:7][] | [.id, .head_sha, .created_at] | @tsv' > "$RUNNER_TEMP/sources.tsv"
+          cut -f1 "$RUNNER_TEMP/sources.tsv" > "$RUNNER_TEMP/run-ids"
           while read -r id; do
             for platform in linux windows; do
               gh run download "$id" -R "$GITHUB_REPOSITORY" -n "meetings-reliability-$platform" -D "$runs/$id/$platform" 2> /dev/null || true
@@ -268,7 +273,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/baseline"
-          python3 scripts/proof/notes_rows.py baseline --runs "$RUNNER_TEMP/meetings" --key "$KEY" --sha "$SHA" --out "$RUNNER_TEMP/baseline/baseline.json"
+          python3 scripts/proof/notes_rows.py baseline --runs "$RUNNER_TEMP/meetings" --key "$KEY" --sha "$SHA" \
+            --sources "$RUNNER_TEMP/sources.tsv" --out "$RUNNER_TEMP/baseline/baseline.json"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

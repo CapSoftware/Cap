@@ -168,6 +168,14 @@ def run_with_usage(args, env=None, cwd=None, timeout=None, stdout=None):
     started = now()
     process = subprocess.Popen(args, env=env, cwd=cwd, stdout=stdout or subprocess.DEVNULL, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL)
+    if not hasattr(os, "wait4"):
+        # Windows has no rusage: wall time only, and the child never outlives us.
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            code = process.wait()
+        return code, now() - started, None
     if timeout is None:
         _, status, usage = os.wait4(process.pid, 0)
     else:
