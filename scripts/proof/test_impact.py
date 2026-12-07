@@ -130,6 +130,10 @@ class MapTest(unittest.TestCase):
         self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
         self.assertEqual(plan["timing_areas"], [])
 
+    def test_mic_recovery_needs_the_device_rows(self):
+        plan = self.plan(["apps/desktop-gpui/src/meetings/mic_watch.rs"])
+        self.assertIn("box.notes-devices", {r["id"] for r in plan["rows"]["box"]})
+
     def test_draw_cadence_code_times_playback(self):
         plan = self.plan(["apps/desktop-gpui/src/platform/macos_occlusion.rs"])
         self.assertEqual({r["id"] for r in plan["rows"]["kit"]}, {"playback.reference"})
