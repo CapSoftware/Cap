@@ -1,5 +1,5 @@
 name: Proof kit
-run-name: ${{ inputs.marker && format('Proof kit #{0} {1}', inputs.pr, inputs.marker) || github.event.pull_request.title || github.event.head_commit.message || 'Proof kit' }}
+run-name: "${{ inputs.marker && format('Proof kit #{0} {1}', inputs.pr, inputs.marker) || github.event.pull_request.title || github.event.head_commit.message || 'Proof kit' }}"
 
 # Proves a pull request against main with scripts/proof/kit.py, one hosted Mac
 # per row. Start it with the proof-kit label (which also makes Prebuilt
@@ -126,8 +126,9 @@ jobs:
         if: steps.plan.outputs.any_rows == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          KEYS: ${{ steps.plan.outputs.head_key }} ${{ steps.plan.outputs.base_key }}
-        run: python3 scripts/proof/fetch_binaries.py --await-keys $KEYS --target macos --wait-min 80
+          HEAD_KEY: ${{ steps.plan.outputs.head_key }}
+          BASE_KEY: ${{ steps.plan.outputs.base_key }}
+        run: python3 scripts/proof/fetch_binaries.py --await-keys "$HEAD_KEY" "$BASE_KEY" --target macos --wait-min 80
 
   row:
     name: ${{ matrix.row }}
