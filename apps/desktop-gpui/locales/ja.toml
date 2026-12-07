@@ -581,8 +581,6 @@ target = "参照先"
 title = "コマンドライン"
 
 [settings.experimental]
-library_window = "ライブラリウィンドウ"
-library_window_description = "ライブラリを専用のウインドウで開きます。サイドバー、スマートフォルダ、リストまたはマガジン表示を選べます。"
 muxer = "別プロセスのマルチプレクサ"
 muxer_description = "フラグメント化MP4のマルチプレクサを独立したサブプロセスで実行し、マルチプレクサがクラッシュしても録画が失われないようにします。同梱のcap-muxerバイナリが必要です。"
 reliability = "信頼性"

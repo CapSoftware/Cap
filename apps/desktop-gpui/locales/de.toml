@@ -581,8 +581,6 @@ target = "Ziel"
 title = "Befehlszeile"
 
 [settings.experimental]
-library_window = "Bibliotheksfenster"
-library_window_description = "Öffnet die Bibliothek in einem eigenen Fenster mit Seitenleiste, intelligenten Ordnern und einer Ansicht als Liste oder Magazin."
 muxer = "Muxer in separatem Prozess"
 muxer_description = "Führt den Muxer für fragmentiertes MP4 in einem isolierten Unterprozess aus, damit Muxer-Abstürze Ihre Aufnahme nicht beenden. Erfordert das mitgelieferte Programm cap-muxer."
 reliability = "Zuverlässigkeit"

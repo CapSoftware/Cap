@@ -581,8 +581,6 @@ target = "Destino"
 title = "Línea de comandos"
 
 [settings.experimental]
-library_window = "Ventana de biblioteca"
-library_window_description = "Abre la biblioteca en su propia ventana, con barra lateral, carpetas inteligentes y una vista en lista o en revista."
 muxer = "Multiplexor fuera de proceso"
 muxer_description = "Ejecuta el multiplexor de MP4 fragmentado en un subproceso aislado para que sus fallos no arruinen tu grabación. Requiere el binario cap-muxer incluido."
 reliability = "Fiabilidad"

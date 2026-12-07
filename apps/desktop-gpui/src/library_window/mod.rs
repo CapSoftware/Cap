@@ -281,11 +281,26 @@ pub struct LibraryWindow {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The Experimental setting, or `CAP_GPUI_LIBRARY_WINDOW=1` for tests.
+/// Whether the Library buttons open this window. Always, except under
+/// `CAP_GPUI_LIBRARY_PANEL=1`, which keeps the main window's older panel for
+/// side-by-side measurements.
 pub fn enabled() -> bool {
-    std::env::var_os("CAP_GPUI_LIBRARY_WINDOW").is_some()
-        || std::env::var_os("CAP_GPUI_LIBRARY_DIRECTION").is_some()
-        || crate::store::GeneralSettings::load().library_window
+    std::env::var_os("CAP_GPUI_LIBRARY_PANEL").is_none()
+}
+
+/// Looks at the disk again if the window is open: something outside it
+/// (an import, a delete, a new capture) changed what it lists.
+pub fn refresh(cx: &mut App) {
+    let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) else {
+        return;
+    };
+    handle
+        .update(cx, |root, _, cx| {
+            if let Ok(view) = root.downcast::<LibraryWindow>() {
+                view.update(cx, |view, cx| view.reload(cx));
+            }
+        })
+        .ok();
 }
 
 pub fn open(cx: &mut App) {

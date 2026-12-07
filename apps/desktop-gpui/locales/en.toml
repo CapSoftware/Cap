@@ -583,8 +583,6 @@ target = "Target"
 title = "Command Line"
 
 [settings.experimental]
-library_window = "Library window"
-library_window_description = "Open the Library button in its own window, with a sidebar, smart folders and a list or magazine layout."
 muxer = "Out-of-process muxer"
 muxer_description = "Run the fragmented-MP4 muxer in an isolated subprocess so muxer crashes can't take down your recording. Requires the bundled cap-muxer binary."
 reliability = "Reliability"
