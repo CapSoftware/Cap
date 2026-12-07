@@ -102,9 +102,12 @@ export function embedHtml(
 
 const isUrl = (value: string) => /^https?:\/\//i.test(value);
 
-async function readKey(io: QuickstartIo, json: boolean): Promise<Config> {
+async function readKey(
+	io: QuickstartIo,
+	json: boolean,
+): Promise<{ config: Config; prompted: boolean }> {
 	const fromEnv = io.env.CAP_SECRET_KEY?.trim();
-	if (fromEnv) return readConfig(io.env);
+	if (fromEnv) return { config: readConfig(io.env), prompted: false };
 	if (io.askKey === null || json) {
 		throw new ConfigError(
 			`CAP_SECRET_KEY is not set. Get a secret key at ${KEY_PAGE} (a test key to try it free, a live key for production), then run: CAP_SECRET_KEY=csk_... npx -y @cap.so/infra-mcp quickstart`,
@@ -114,7 +117,10 @@ async function readKey(io: QuickstartIo, json: boolean): Promise<Config> {
 		`Paste your Cap Infra secret key. Get one at ${KEY_PAGE}: a test key to try it free, a live key for production.\n`,
 	);
 	const key = await io.askKey();
-	return readConfig({ ...io.env, CAP_SECRET_KEY: key });
+	return {
+		config: readConfig({ ...io.env, CAP_SECRET_KEY: key }),
+		prompted: true,
+	};
 }
 
 function toolCall(
@@ -169,8 +175,11 @@ export async function runQuickstart(
 	}
 
 	let config: Config;
+	let keyPrompted = false;
 	try {
-		config = await readKey(io, parsed.json);
+		const read = await readKey(io, parsed.json);
+		config = read.config;
+		keyPrompted = read.prompted;
 	} catch (error) {
 		if (isCancelled(error)) {
 			io.err("Stopped.\n");
@@ -317,7 +326,7 @@ export async function runQuickstart(
 		if (parsed.json) {
 			io.out(`${redact(JSON.stringify(result))}\n`);
 		} else {
-			io.out(redact(formatResult(result)));
+			io.out(redact(formatResult(result, { keyPrompted })));
 		}
 		return 0;
 	} catch (thrown) {
@@ -369,7 +378,10 @@ function reportFailure(
 	io.err(redact(`${lines.join("\n")}\n`));
 }
 
-export function formatResult(result: QuickstartResult) {
+export function formatResult(
+	result: QuickstartResult,
+	options: { keyPrompted?: boolean } = {},
+) {
 	const rows: [string, string | null][] = [
 		["Watch", result.shareUrl],
 		["Embed", result.embedHtml],
@@ -378,6 +390,12 @@ export function formatResult(result: QuickstartResult) {
 		["Poster", result.posterUrl],
 		["Video id", result.videoId],
 		["Delete", result.deleteCommand],
+		[
+			"",
+			options.keyPrompted
+				? "Set CAP_SECRET_KEY to the key you pasted before running it."
+				: null,
+		],
 	];
 	return [
 		`Ready in ${result.readySeconds} s`,

@@ -87,6 +87,9 @@ describe("quickstart", () => {
 		expect(await runQuickstart([], run.io)).toBe(0);
 		expect(run.err.join("")).toContain("a test key to try it free");
 		expect(run.out.join("")).toContain("Watch     ");
+		expect(run.out.join("")).toContain(
+			"Set CAP_SECRET_KEY to the key you pasted before running it.",
+		);
 		expectNoSecrets(stub, [...run.out, ...run.err]);
 	});
 
