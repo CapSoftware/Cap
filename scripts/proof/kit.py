@@ -334,9 +334,12 @@ def main(argv=None):
     elif rows:
         base_bins, head_bins = fetch(base, args), fetch(head, args)
         if args.grant_capture:
-            aa = Path(args.work) / "proof" / "bins-aa"  # proof.py baseline's second arm
-            (aa / "bin").mkdir(parents=True, exist_ok=True)
-            subprocess.run(["bash", str(HERE / "grant-capture.sh")] + [str(Path(b) / "bin" / n) for b in (base_bins, head_bins, aa)
+            # The second copies of main that proof.py baseline and compare
+            # make; grants are by path, so they are granted before they exist.
+            copies = [Path(args.work) / "proof" / "bins-aa", Path(args.work) / "proof" / "compare-aa" / "bins-aa"]
+            for copy in copies:
+                (copy / "bin").mkdir(parents=True, exist_ok=True)
+            subprocess.run(["bash", str(HERE / "grant-capture.sh")] + [str(Path(b) / "bin" / n) for b in [base_bins, head_bins] + copies
                                                                       for n in ("cap", "cap-gpui")], check=True)
         code, table = prove_machine_rows(args, rows, base_bins, head_bins, base_key, base, out / "rows")
         codes.append(code)
