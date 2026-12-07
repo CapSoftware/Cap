@@ -1,0 +1,105 @@
+:root {
+	--fg: #111;
+	--muted: #666;
+	--bg: #fff;
+	--line: #e5e5e5;
+	--accent: #1a73e8;
+	--error: #c62828;
+	color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--fg: #f2f2f2;
+		--muted: #9a9a9a;
+		--bg: #111;
+		--line: #2a2a2a;
+		--accent: #6ea8ff;
+		--error: #ff8a80;
+	}
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--fg);
+	font:
+		16px / 1.5 system-ui,
+		sans-serif;
+}
+
+main {
+	max-width: 760px;
+	margin: 0 auto;
+	padding: 48px 16px;
+}
+
+h1 {
+	font-size: 28px;
+	margin: 0 0 8px;
+}
+
+main > p {
+	color: var(--muted);
+	margin: 0 0 24px;
+}
+
+.uploader {
+	display: grid;
+	gap: 16px;
+}
+
+.pick {
+	position: relative;
+	justify-self: start;
+	padding: 10px 16px;
+	border-radius: 8px;
+	background: var(--accent);
+	color: #fff;
+	cursor: pointer;
+	font-weight: 500;
+}
+
+.pick.busy {
+	opacity: 0.6;
+	cursor: default;
+}
+
+.pick:focus-within {
+	outline: 2px solid var(--fg);
+	outline-offset: 2px;
+}
+
+.pick input {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+}
+
+.status {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin: 0;
+	color: var(--muted);
+}
+
+.status.error {
+	color: var(--error);
+}
+
+.status a {
+	color: var(--accent);
+}
+
+progress {
+	width: 240px;
+}
+
+.player {
+	width: 100%;
+	border: 0;
+	border-radius: 12px;
+	background: #000;
+}
