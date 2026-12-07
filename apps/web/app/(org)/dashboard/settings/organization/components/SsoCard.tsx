@@ -21,6 +21,8 @@ import {
 	openOrganizationSsoPortal,
 	startOrganizationSsoCheckout,
 } from "@/actions/organization/sso";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import {
 	formatAmount,
 	isSupportedCurrency,
@@ -430,11 +432,11 @@ export function SsoCard({
 								readOnly
 								className="flex-1 h-9 min-w-40"
 							/>
-							<Button
+							<AppButton
 								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+								size="sm"
+								variant="secondary"
+								className="px-4 [@media(pointer:coarse)]:h-10"
 								onClick={async () => {
 									try {
 										await navigator.clipboard.writeText(
@@ -448,9 +450,9 @@ export function SsoCard({
 									}
 								}}
 							>
-								<Copy className="mr-1 size-3.5" aria-hidden="true" />
+								<Icon icon={Copy} size={14} />
 								Copy link
-							</Button>
+							</AppButton>
 						</div>
 					</div>
 				)}
@@ -470,16 +472,16 @@ export function SsoCard({
 					{settings.entitled &&
 						hasVerifiedDomain &&
 						settings.domains.some((entry) => entry.state !== "verified") && (
-							<Button
+							<AppButton
 								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+								size="sm"
+								variant="secondary"
+								className="px-4 [@media(pointer:coarse)]:h-10"
 								onClick={() => openPortal("domain_verification")}
 								disabled={busy || !settings.ssoAvailable}
 							>
 								Verify domains
-							</Button>
+							</AppButton>
 						)}
 					{settings.canManageBilling && settings.hasSubscription && (
 						<Button

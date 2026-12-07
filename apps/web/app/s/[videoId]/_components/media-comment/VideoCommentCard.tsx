@@ -224,7 +224,7 @@ export const VideoCommentCard = ({
 					</div>
 					<span
 						ref={labelRef}
-						className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white"
+						className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-micro tabular-nums text-white"
 					/>
 					<div className="absolute inset-x-0 bottom-0 h-0.5 bg-white/40">
 						<div
@@ -284,7 +284,7 @@ export const VideoCommentCard = ({
 							</svg>
 						</span>
 					</span>
-					<span className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] tabular-nums text-white">
+					<span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-micro tabular-nums text-white">
 						{formatMediaDuration(comment.mediaDuration)}
 					</span>
 				</motion.button>

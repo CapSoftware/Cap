@@ -14,6 +14,7 @@ import {
 } from "@/actions/organization/seat-requests";
 import { previewSeatChange } from "@/actions/organization/update-seat-quantity";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
 import {
 	canManageOrganizationProSeats,
 	getEffectiveOrganizationRole,
@@ -143,20 +144,18 @@ export function SeatRequestsCard() {
 							control={
 								isConfirming ? null : (
 									<>
-										<Button
-											type="button"
-											size="sm"
-											variant="gray"
+										<AppButton
+											className="[@media(pointer:coarse)]:h-10"
+											variant="secondary"
 											aria-label={`Decline ${who}`}
 											disabled={busy}
 											onClick={() => decline.mutate(request.id)}
 										>
 											Decline
-										</Button>
-										<Button
-											type="button"
-											size="sm"
-											variant="dark"
+										</AppButton>
+										<AppButton
+											className="[@media(pointer:coarse)]:h-10"
+											variant="primary"
 											aria-label={`Approve ${who}`}
 											disabled={
 												busy || (data.spareSeats <= 0 && !data.canAddSeats)
@@ -167,14 +166,14 @@ export function SeatRequestsCard() {
 											}}
 										>
 											Approve
-										</Button>
+										</AppButton>
 									</>
 								)
 							}
 						>
 							{isConfirming && (
-								<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-xl bg-gray-2">
-									<span className="text-[13px] text-gray-11">
+								<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-lg bg-app-sunken">
+									<span className="text-ui text-fg-2">
 										{preview.isFetching
 											? "Calculating..."
 											: preview.isError || !preview.data
@@ -186,21 +185,19 @@ export function SeatRequestsCard() {
 													} Next invoice: ${formatAmount(preview.data.recurringAmount / 100, preview.data.currency)} on ${format(new Date(preview.data.nextPaymentDate * 1000), "MMM d")}.`}
 									</span>
 									<div className="flex gap-2 items-center">
-										<Button
-											type="button"
-											size="xs"
-											variant="outline"
-											className="px-4"
+										<AppButton
+											className="[@media(pointer:coarse)]:h-10"
+											variant="secondary"
+											size="sm"
 											disabled={approve.isPending}
 											onClick={() => setConfirming(null)}
 										>
 											Cancel
-										</Button>
+										</AppButton>
 										<Button
 											type="button"
 											size="xs"
-											variant="dark"
-											className="px-4"
+											variant="blue"
 											disabled={
 												approve.isPending ||
 												preview.isFetching ||

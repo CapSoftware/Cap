@@ -28,6 +28,7 @@ import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { Kbd } from "@/components/app-ui/kbd";
+import { SignedImageUrl } from "@/components/SignedImageUrl";
 import type { CommentType } from "../Share";
 import type { VideoData } from "../types";
 import { AuthOverlay } from "./AuthOverlayLazy";
@@ -48,8 +49,6 @@ const RecorderSurface = dynamic(
 	() => import("./timeline/recording/RecorderSurface"),
 	{ ssr: false },
 );
-
-const MotionButton = motion.create(AppButton);
 
 // million-ignore
 interface ToolbarProps {
@@ -603,6 +602,7 @@ export const Toolbar = ({
 		t: number;
 	} | null>(null);
 	const commentButtonRef = useRef<HTMLButtonElement>(null);
+	const commentFieldRef = useRef<HTMLInputElement>(null);
 	const restoreFocus = useRef(false);
 	const pending = useRef<PendingAction | null>(null);
 	const pendingClosedAt = useRef<number | null>(null);
@@ -715,6 +715,10 @@ export const Toolbar = ({
 	useEffect(() => {
 		if (user) replayPending.current(user);
 	}, [user]);
+
+	useEffect(() => {
+		if (commentBoxOpen) commentFieldRef.current?.focus();
+	}, [commentBoxOpen]);
 
 	useEffect(() => {
 		if (commentBoxOpen || !restoreFocus.current) return;
@@ -852,83 +856,94 @@ export const Toolbar = ({
 							key="comment-box"
 							initial={{ opacity: 0, scale: 0.98 }}
 							animate={{ opacity: 1, scale: 1 }}
-							className="flex flex-wrap gap-2 items-center p-1.5 w-full rounded-xl shadow-app-sm transition-shadow duration-150 bg-app-surface focus-within:shadow-[0_0_0_1px_var(--app-accent),0_0_0_4px_var(--app-accent-soft)] sm:w-[30rem] sm:max-w-full sm:flex-nowrap"
+							className="flex gap-2 items-start p-2 w-full rounded-xl border shadow-app-xs transition-[border-color,box-shadow] duration-150 bg-app-surface border-app-line-strong focus-within:border-app-accent focus-within:ring-[3px] focus-within:ring-app-accent-soft sm:w-[30rem] sm:max-w-full"
 						>
-							{/* 16px on phones: anything smaller makes iOS zoom the page
-							    when the field takes focus. */}
-							<motion.input
-								layout
-								autoFocus
-								type="text"
-								value={comment}
-								onChange={(e) => setComment(e.target.value)}
-								placeholder="Add a comment"
-								aria-label="Comment"
-								aria-describedby={
-									remaining <= COMMENT_COUNT_FROM ? countId : undefined
-								}
-								enterKeyHint="send"
-								className="flex-1 px-2.5 h-10 min-w-0 text-base bg-transparent rounded-lg outline-none basis-full text-fg-1 placeholder:text-fg-3 sm:h-8 sm:text-body sm:basis-auto"
-								maxLength={COMMENT_MAX}
-								onKeyDown={(e) => {
-									if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-										e.preventDefault();
-										handleCommentSubmit();
+							{/* The same composer as the comment rail: avatar, the field,
+							    then one footer row with media on the left and Cancel and
+							    Comment on the right. */}
+							{user && (
+								<SignedImageUrl
+									image={user.imageUrl}
+									name={user.name ?? "You"}
+									className="rounded-full size-7 shrink-0"
+									letterClass="text-[11px] font-medium"
+								/>
+							)}
+							<div className="flex-1 min-w-0">
+								{/* 16px on phones: anything smaller makes iOS zoom the page
+								    when the field takes focus. */}
+								<input
+									ref={commentFieldRef}
+									type="text"
+									value={comment}
+									onChange={(e) => setComment(e.target.value)}
+									placeholder="Add a comment"
+									aria-label="Comment"
+									aria-describedby={
+										remaining <= COMMENT_COUNT_FROM ? countId : undefined
 									}
-									// Escape folds the box but keeps the draft for next time.
-									if (e.key === "Escape" && !e.nativeEvent.isComposing) {
-										e.preventDefault();
-										closeCommentBox(false);
-									}
-								}}
-							/>
-							<motion.div
-								layout="position"
-								className="flex flex-wrap gap-1.5 justify-end items-center ml-auto"
-							>
-								{remaining <= COMMENT_COUNT_FROM && (
-									<span
-										id={countId}
-										className={clsx(
-											"px-1 tabular-nums text-caption",
-											remaining <= 0 ? "text-app-danger-text" : "text-fg-2",
-										)}
-									>
-										{remaining}
-									</span>
-								)}
-								{canRecordMedia && (
-									// preventDefault on the way down: the input is focused, and
-									// letting its blur run first would shuffle layout under the
-									// click. Screen/camera/voice replies from right here.
-									<div
-										className="flex items-center gap-0.5 pr-1"
-										onPointerDown={(event) => event.preventDefault()}
-									>
-										<RecordActionButtons onSelect={startRecording} />
-									</div>
-								)}
-								<MotionButton
-									layout="position"
-									variant="ghost"
-									className="[@media(pointer:coarse)]:h-10"
-									onClick={() => closeCommentBox(true)}
-								>
-									Cancel
-								</MotionButton>
-								<MotionButton
-									layout="position"
-									variant="dark"
-									className="[@media(pointer:coarse)]:h-10"
-									disabled={!trimmed || posting}
-									onClick={() => {
-										handleCommentSubmit();
+									enterKeyHint="send"
+									className="w-full h-7 text-base bg-transparent outline-none text-fg-1 placeholder:text-fg-3 sm:text-body"
+									maxLength={COMMENT_MAX}
+									onKeyDown={(e) => {
+										if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+											e.preventDefault();
+											handleCommentSubmit();
+										}
+										// Escape folds the box but keeps the draft for next time.
+										if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+											e.preventDefault();
+											closeCommentBox(false);
+										}
 									}}
+								/>
+								{/* preventDefault on the way down: the input is focused, and
+								    letting its blur run first would shuffle layout under the
+								    click. */}
+								<div
+									className="flex gap-1 items-center mt-2"
+									onPointerDown={(event) => event.preventDefault()}
 								>
-									Comment
-									{!data.isScreenshot && <ComposerTime />}
-								</MotionButton>
-							</motion.div>
+									{canRecordMedia && (
+										<div className="flex items-center gap-0.5 -ml-1">
+											<RecordActionButtons onSelect={startRecording} />
+										</div>
+									)}
+									<div className="flex gap-1.5 items-center ml-auto">
+										{remaining <= COMMENT_COUNT_FROM && (
+											<span
+												id={countId}
+												className={clsx(
+													"mr-1 tabular-nums text-caption",
+													remaining <= 0 ? "text-app-danger-text" : "text-fg-2",
+												)}
+											>
+												{remaining}
+											</span>
+										)}
+										<AppButton
+											size="md"
+											variant="ghost"
+											className="[@media(pointer:coarse)]:h-10"
+											onClick={() => closeCommentBox(true)}
+										>
+											Cancel
+										</AppButton>
+										<AppButton
+											size="md"
+											variant="dark"
+											className="[@media(pointer:coarse)]:h-10"
+											disabled={!trimmed || posting}
+											onClick={() => {
+												handleCommentSubmit();
+											}}
+										>
+											Comment
+											{!data.isScreenshot && <ComposerTime />}
+										</AppButton>
+									</div>
+								</div>
+							</div>
 						</motion.div>
 					) : (
 						<motion.div

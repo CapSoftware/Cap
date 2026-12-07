@@ -32,7 +32,7 @@ export function OpenSeatRequests({
 	}, [organizationId, path, router]);
 
 	return (
-		<p className="p-8 text-sm text-gray-11">
+		<p className="p-8 text-body text-fg-2">
 			{failed
 				? "That workspace couldn't be opened. Switch to it from the sidebar."
 				: "Opening seat requests..."}

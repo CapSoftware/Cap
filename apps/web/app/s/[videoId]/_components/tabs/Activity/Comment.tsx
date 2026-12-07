@@ -40,7 +40,7 @@ const revealOnHover =
 	"opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 
 const jumpChipClass =
-	"hit inline-flex shrink-0 items-center px-1.5 h-5 rounded-md text-caption font-medium tabular-nums transition-colors duration-150 bg-app-accent-soft text-blue-12 hover:bg-blue-4 focus-ring";
+	"hit inline-flex shrink-0 items-center px-1.5 h-5 rounded-md text-caption font-medium tabular-nums transition-colors duration-150 bg-app-accent-soft text-app-accent-text hover:bg-blue-4 focus-ring";
 
 const JumpChip = ({
 	timestamp,
@@ -244,7 +244,7 @@ const CommentComponent: React.FC<{
 							image={comment.authorImage}
 							name={comment.authorName}
 							className="size-6"
-							letterClass="text-xs"
+							letterClass="text-micro"
 						/>
 					) : (
 						<span className="block rounded-full size-6 bg-app-sunken" />

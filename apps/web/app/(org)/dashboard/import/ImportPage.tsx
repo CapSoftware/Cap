@@ -71,12 +71,12 @@ export const ImportPage = ({
 	initialDestination?: LoomImportDestination;
 }) => {
 	return (
-		<div className="flex flex-col w-full h-full">
+		<div className="flex flex-col mx-auto w-full max-w-4xl h-full">
 			<p className="mb-6 text-ui text-fg-2">
 				Upload from your device or bring your videos over from Loom.
 			</p>
 
-			<ul className="w-full max-w-xl rounded-xl border divide-y border-app-line divide-app-line bg-app-surface [&>li:first-child>a]:rounded-t-xl [&>li:last-child>a]:rounded-b-xl">
+			<ul className="w-full rounded-xl border divide-y border-app-line divide-app-line bg-app-surface [&>li:first-child>a]:rounded-t-xl [&>li:last-child>a]:rounded-b-xl">
 				<ImportRow
 					href={uploadFileHref(initialDestination)}
 					icon={<Icon icon={Upload} size={16} className="text-fg-3" />}

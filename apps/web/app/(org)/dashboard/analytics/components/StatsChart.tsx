@@ -102,11 +102,6 @@ export default function StatsChart({
 	const perUnit = granularity === "hour" ? "an hour" : "a day";
 
 	const hints = useMemo<Record<Metric, string>>(() => {
-		const per100 = (value: number) => {
-			if (counts.views === 0) return "No views yet";
-			if (value === 0) return "None yet";
-			return `${((value / counts.views) * 100).toFixed(1).replace(/\.0$/, "")} per 100 views`;
-		};
 		const avg = (value: number) => {
 			if (value === 0) return "None yet";
 			const v = value / completeBuckets;
@@ -117,6 +112,12 @@ export default function StatsChart({
 						? Math.round(v).toLocaleString()
 						: v.toFixed(1).replace(/\.0$/, "");
 			return `About ${amount} ${perUnit}`;
+		};
+		// Without views there is nothing to divide by, so fall back to the rate.
+		const per100 = (value: number) => {
+			if (value === 0) return "None yet";
+			if (counts.views === 0) return avg(value);
+			return `${((value / counts.views) * 100).toFixed(1).replace(/\.0$/, "")} per 100 views`;
 		};
 		return {
 			views: avg(counts.views),

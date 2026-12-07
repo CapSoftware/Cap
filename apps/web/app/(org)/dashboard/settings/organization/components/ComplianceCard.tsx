@@ -38,7 +38,7 @@ export function ComplianceCard() {
 					href={TRUST_PORTAL_URL}
 					target="_blank"
 					rel="noopener noreferrer"
-					className="inline-flex gap-1 items-center text-[13px] font-medium underline-offset-4 text-gray-12 hover:underline"
+					className="inline-flex gap-1 items-center font-medium rounded-sm underline-offset-4 text-ui text-fg-1 hover:underline focus-ring"
 				>
 					Visit Trust Portal
 					<ArrowUpRight className="size-3.5" aria-hidden="true" />
@@ -54,17 +54,13 @@ export function ComplianceCard() {
 						>
 							<SealDoodle lines={seal} delay={index * 0.15} />
 							<div className="flex flex-col gap-0.5">
-								<span className="text-sm font-medium text-gray-12">
-									{label}
-								</span>
-								<span className="text-[13px] leading-5 text-gray-10">
-									{description}
-								</span>
+								<span className="font-medium text-body text-fg-1">{label}</span>
+								<span className="text-ui text-fg-2">{description}</span>
 							</div>
 						</div>
 					))}
 				</div>
-				<p className="px-4 py-3.5 text-[13px] leading-5 text-gray-10 sm:px-5">
+				<p className="px-4 py-3.5 text-ui text-fg-2 sm:px-5">
 					Cap's compliance program is completed and continuously monitored
 					through Comp AI. Request our SOC 2 report, view certifications, and
 					see the full subprocessor list at{" "}
@@ -72,7 +68,7 @@ export function ComplianceCard() {
 						href={TRUST_PORTAL_URL}
 						target="_blank"
 						rel="noopener noreferrer"
-						className="underline text-gray-12 hover:text-gray-11"
+						className="underline text-fg-1 hover:text-fg-2"
 					>
 						trust.cap.so
 					</a>

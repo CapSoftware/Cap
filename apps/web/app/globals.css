@@ -1233,6 +1233,24 @@ footer a {
 	--ring: var(--player-brand-ring);
 }
 
+/* App surfaces take their type from the app scale, not the marketing element
+   defaults earlier in this file (24px line height on inline text, 28 to 40px
+   headings, 18px prose). `:where()` keeps these at element specificity, so any
+   text-* class on the element itself still wins. */
+:where([data-app-surface]) :is(a, p, span, input, label, button, time) {
+	line-height: inherit;
+}
+:where([data-app-surface]) :is(h1, h2, h3, h4, h5) {
+	font-size: inherit;
+	line-height: inherit;
+	font-weight: inherit;
+}
+[data-app-surface] .prose :is(p, li, a) {
+	font-size: inherit !important;
+	line-height: inherit !important;
+	color: inherit !important;
+}
+
 /* App theme for the shared @cap/ui primitives. The dashboard and the share
    page set [data-app-surface] (on their root, and on <body> for portalled
    dialogs and menus); marketing and auth pages keep the primitives as they
@@ -1606,22 +1624,10 @@ footer a {
 	padding: 16px 20px;
 	border-color: var(--app-line);
 }
+/* Dialog headers are the title and at most one line under it. The icon
+   tile was decoration the title already says, so app dialogs drop it. */
 [data-app-surface] [data-cap-dialog-icon] {
-	width: 32px;
-	height: 32px;
-	min-width: 32px;
-	min-height: 32px;
-	border-radius: 8px;
-	border: 0;
-	/* Alpha fill, not --app-sunken: the tile should lift off the raised
-	   dialog in both themes, not cut a hole in it. */
-	background: var(--app-press);
-	box-shadow: inset 0 0 0 1px var(--app-line);
-	color: var(--app-fg-muted);
-}
-/* Centres the 22px title line on the 32px tile; a description wraps below. */
-[data-app-surface] [data-cap-dialog-icon] + div {
-	padding-top: 5px;
+	display: none;
 }
 [data-app-surface] [data-cap-dialog-title] {
 	font-size: 16px;
@@ -1639,7 +1645,7 @@ footer a {
 	gap: 8px;
 	padding: 12px 20px;
 	border-color: var(--app-line);
-	background: var(--app-bg);
+	background: transparent;
 }
 [data-app-surface] [data-cap-dialog-footer] > * + * {
 	margin-left: 0;

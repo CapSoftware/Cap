@@ -3,7 +3,6 @@
 import { buildEnv } from "@cap/env";
 import {
 	Avatar,
-	Button,
 	SelectContent,
 	SelectItem,
 	SelectRoot,
@@ -24,6 +23,7 @@ import { toggleProSeat } from "@/actions/organization/toggle-pro-seat";
 import { updateOrganizationMemberRole } from "@/actions/organization/update-member-role";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import {
 	type AssignableOrganizationRole,
@@ -335,14 +335,15 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 								</span>
 							)}
 						</span>
-						<Button
+						<AppButton
 							type="button"
 							variant="primary"
+							className="[@media(pointer:coarse)]:h-10"
 							onClick={openInvite}
 							disabled={!canManageMembers}
 						>
 							Invite people
-						</Button>
+						</AppButton>
 					</div>
 				}
 			>
@@ -626,9 +627,10 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 								</div>
 							</div>
 							<div className="pl-12 sm:pl-0">
-								<Button
+								<AppButton
 									type="button"
 									variant="secondary"
+									className="[@media(pointer:coarse)]:h-10"
 									aria-label={`Revoke invite for ${invite.invitedEmail}`}
 									onClick={() => {
 										if (canManageMembers) {
@@ -643,7 +645,7 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 									disabled={!canManageMembers}
 								>
 									Revoke invite
-								</Button>
+								</AppButton>
 							</div>
 						</div>
 					))}
@@ -668,14 +670,15 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 									spaces.
 								</p>
 							</div>
-							<Button
+							<AppButton
 								type="button"
 								variant="secondary"
+								className="[@media(pointer:coarse)]:h-10"
 								onClick={openInvite}
 								disabled={!canManageMembers}
 							>
 								Invite people
-							</Button>
+							</AppButton>
 						</div>
 					)}
 				</SettingsCard>

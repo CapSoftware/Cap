@@ -3081,9 +3081,9 @@ function MediaPlayerPlaybackSpeedDial(
 							damping: 38,
 							mass: 0.7,
 						}}
-						className="flex flex-col gap-0.5 sm:gap-1 items-center p-1 sm:p-1.5 rounded-xl sm:rounded-2xl ring-1 shadow-lg sm:shadow-xl bg-black/70 backdrop-blur-md text-white ring-white/10"
+						className="flex gap-1 items-center p-0.5 pr-3 h-8 text-white rounded-full ring-1 shadow-app-md backdrop-blur-md bg-black/60 ring-white/10"
 					>
-						<div className="flex justify-center items-center px-0.5 sm:px-1 min-h-8">
+						<div className="flex items-center">
 							<AnimatePresence mode="popLayout" initial={false}>
 								{open ? (
 									// biome-ignore lint/a11y/useSemanticElements: an animated popover of speed buttons, not a form group.
@@ -3116,7 +3116,7 @@ function MediaPlayerPlaybackSpeedDial(
 													onFocus={() => setPreviewSpeed(speed)}
 													whileTap={{ scale: 0.96 }}
 													transition={{ duration: 0.1 }}
-													className={`hit focus-ring inline-flex justify-center items-center px-1.5 sm:px-2 min-w-8 sm:min-w-10 min-h-8 font-medium tabular-nums rounded-md transition-colors duration-150 text-caption sm:text-ui ${
+													className={`hit focus-ring inline-flex justify-center items-center px-2 min-w-9 h-7 font-medium tabular-nums rounded-full transition-colors duration-150 text-caption ${
 														isCurrent
 															? "text-white bg-white/15"
 															: "text-white/60 hover:text-white"
@@ -3140,14 +3140,14 @@ function MediaPlayerPlaybackSpeedDial(
 										whileTap={{ scale: 0.96 }}
 										onClick={() => setPinned(true)}
 										aria-label={`Playback speed, ${mediaPlaybackRate}×`}
-										className="flex gap-1.5 items-center px-2 min-h-8 rounded-md hit focus-ring sm:gap-2 max-sm:min-h-10 max-sm:px-3"
+										className="flex gap-1.5 items-center px-2.5 h-7 rounded-full transition-colors duration-150 hit focus-ring hover:bg-white/10"
 									>
 										<GaugeIcon
 											aria-hidden="true"
 											strokeWidth={1.5}
-											className="size-3.5 sm:size-4 text-white/80"
+											className="size-3.5 text-white/80"
 										/>
-										<span className="font-medium tabular-nums text-caption sm:text-ui">
+										<span className="font-medium tabular-nums text-caption">
 											{mediaPlaybackRate}×
 										</span>
 									</motion.button>
@@ -3157,7 +3157,7 @@ function MediaPlayerPlaybackSpeedDial(
 						{effectiveDuration > 0 && (
 							<motion.div
 								layout="position"
-								className="flex gap-1 sm:gap-1.5 justify-center items-center px-2 sm:px-3 py-0.5 sm:py-1 text-micro sm:text-caption rounded-lg sm:rounded-xl tabular-nums bg-black/40 max-[359px]:hidden"
+								className="flex gap-1 items-center pl-2.5 h-4 tabular-nums border-l text-caption text-white/80 border-white/20 max-[359px]:hidden"
 							>
 								{showSavings ? (
 									<>

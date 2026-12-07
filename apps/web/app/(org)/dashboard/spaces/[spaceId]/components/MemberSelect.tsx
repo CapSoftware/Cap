@@ -1,19 +1,17 @@
 "use client";
 
 import {
-	Button,
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@cap/ui";
 import type { ImageUpload } from "@cap/web-domain";
-import { faPlus } from "@fortawesome/free-solid-svg-icons/faPlus";
-import { faXmark } from "@fortawesome/free-solid-svg-icons/faXmark";
 import clsx from "clsx";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Plus, X } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState } from "react";
-import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { useDashboardContext } from "../../../Contexts";
 
@@ -117,7 +115,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				className={clsx(
 					"relative flex flex-col flex-wrap items-center flex-grow",
 					!hideSelected &&
-						"p-2 min-h-[52px] border border-gray-5 rounded-2xl bg-gray-1",
+						"p-1.5 min-h-11 rounded-lg border border-app-line-strong bg-app-surface",
 					className,
 					disabled && "pointer-events-none",
 				)}
@@ -160,8 +158,8 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 					<div
 						className={clsx(
 							"flex relative w-full",
-							hideSelected ? "h-8 [@media(pointer:coarse)]:h-10" : "h-[40px]",
-							!hideSelected && selected.length >= 1 && "mb-2",
+							"h-8 [@media(pointer:coarse)]:h-10",
+							!hideSelected && selected.length >= 1 && "mb-1.5",
 						)}
 					>
 						<DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
@@ -173,7 +171,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 										"flex flex-1 justify-between items-center h-full text-left transition-colors duration-150 cursor-pointer focus-ring",
 										hideSelected
 											? "px-3 rounded-lg border border-app-line-strong bg-app-surface text-ui text-fg-2 hover:border-[var(--gray-a8)] hover:text-fg-1"
-											: "px-2 rounded-xl border bg-gray-3 border-gray-4 hover:bg-gray-5 hover:border-gray-6 text-[13px] text-gray-12",
+											: "px-2.5 rounded-md bg-app-sunken text-ui text-fg-2 hover:bg-app-hover hover:text-fg-1",
 									)}
 								>
 									<span className="truncate">{placeholder}</span>
@@ -181,10 +179,10 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 										aria-hidden
 										className={clsx(
 											"ml-1 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
-											hideSelected ? "text-fg-3" : "text-gray-9",
+											"text-fg-3",
 											isOpen ? "rotate-180" : "rotate-0",
 										)}
-										size={hideSelected ? 16 : 18}
+										size={16}
 									/>
 								</button>
 							</DropdownMenuTrigger>
@@ -210,7 +208,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 											name={opt.label}
 											image={opt.image}
 											className="w-5 h-5"
-											letterClass="text-[11px]"
+											letterClass="text-micro"
 										/>
 										{opt.label}
 									</DropdownMenuItem>
@@ -222,35 +220,30 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 
 				{/* Selected members list */}
 				{!hideSelected && selected.length > 0 && (
-					<div className="flex flex-wrap gap-2 justify-start w-full">
+					<div className="flex flex-wrap gap-1.5 justify-start w-full">
 						{selected.map((tag) => (
 							<div
 								key={tag.value}
-								className="flex gap-4 items-center hover:scale-[1.02] transition-transform h-full px-2 py-1.5 min-h-full text-xs rounded-xl bg-gray-3 text-gray-11 wobble"
+								className="flex gap-1.5 items-center py-1 pr-1 pl-1.5 min-w-0 max-w-full rounded-md bg-app-sunken"
 							>
-								<div className="flex gap-2 items-center">
+								<div className="flex gap-2 items-center pr-1 min-w-0">
 									<SignedImageUrl
 										name={tag.label}
 										image={tag.image}
 										className="w-5 h-5"
-										letterClass="text-[11px]"
+										letterClass="text-micro"
 									/>
-									<p className="truncate text-[13px] text-gray-12">
-										{tag.label}
-									</p>
+									<p className="truncate text-ui text-fg-1">{tag.label}</p>
 								</div>
 								{/* Only show remove button if user can manage members and this isn't the current user */}
 								{canManageMembers && tag.value !== user?.id && (
 									<button
 										type="button"
 										onClick={() => handleRemove(tag)}
-										className="flex justify-center items-center rounded-full transition-colors cursor-pointer size-6 bg-gray-6 hover:bg-gray-7"
+										className="flex justify-center items-center rounded transition-colors duration-150 cursor-pointer shrink-0 size-5 text-fg-3 hover:bg-app-hover hover:text-fg-1 focus-ring [@media(pointer:coarse)]:size-7"
 										aria-label={`Remove ${tag.label}`}
 									>
-										<FontAwesomeIcon
-											className="text-gray-12 size-3"
-											icon={faXmark}
-										/>
+										<Icon icon={X} size={14} />
 									</button>
 								)}
 							</div>
@@ -274,17 +267,14 @@ const EmptyMessage: React.FC<EmptyMessageProps> = ({
 	onButtonClick,
 }) => (
 	<div className="flex flex-col gap-2 justify-center items-center py-2 h-full">
-		<p className="text-sm text-center text-gray-10">{message}</p>
+		<p className="text-center text-ui text-fg-2">{message}</p>
 		{showUpgradeButton && (
-			<Button
-				href="/dashboard/settings/organization"
-				variant="dark"
-				size="xs"
-				onClick={onButtonClick}
-			>
-				<FontAwesomeIcon className="size-3" icon={faPlus} />
-				Invite members
-			</Button>
+			<AppButton asChild variant="dark" size="sm">
+				<a href="/dashboard/settings/organization" onClick={onButtonClick}>
+					<Icon icon={Plus} size={14} />
+					Invite members
+				</a>
+			</AppButton>
 		)}
 	</div>
 );

@@ -62,7 +62,7 @@ export const NotificationItem = ({
 			prefetch={false}
 			onClick={markAsReadHandler}
 			className={clsx(
-				"flex gap-3 px-4 py-3 min-h-fit [@media(pointer:coarse)]:min-h-11 transition-colors duration-150 cursor-pointer hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]",
+				"flex shrink-0 gap-3 px-4 py-3 min-h-fit [@media(pointer:coarse)]:min-h-11 transition-colors duration-150 cursor-pointer hover:bg-app-hover focus-visible:outline-none focus-visible:bg-app-hover focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]",
 				isUnread &&
 					"bg-[color-mix(in_oklab,var(--app-accent-soft)_40%,transparent)]",
 				className,

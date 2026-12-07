@@ -91,7 +91,7 @@ export function ActivityComposer({
 				<span className="flex-1 truncate text-base sm:text-body text-fg-3">
 					{placeholder}
 				</span>
-				<span className="inline-flex items-center px-2 h-6 font-medium rounded-md text-caption shrink-0 text-blue-12 bg-app-accent-soft">
+				<span className="inline-flex items-center px-2 h-6 font-medium rounded-md text-caption shrink-0 text-app-accent-text bg-app-accent-soft">
 					Sign in
 				</span>
 			</button>
@@ -116,7 +116,7 @@ export function ActivityComposer({
 						image={user.imageUrl}
 						name={user.name ?? "You"}
 						className="size-7 rounded-full"
-						letterClass="text-[11px] font-medium"
+						letterClass="text-micro font-medium"
 					/>
 				}
 				actions={
@@ -160,7 +160,7 @@ function ComposerTimeLabel() {
 		<>
 			<span
 				aria-hidden
-				className="px-1 font-medium tabular-nums rounded bg-white/15 text-micro"
+				className="px-1 font-medium tabular-nums rounded-md bg-white/15 text-micro"
 			>
 				{label}
 			</span>

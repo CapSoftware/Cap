@@ -42,7 +42,7 @@ export function DevicePill({
 			<SelectTrigger
 				aria-label={`Select ${fallbackLabel.toLowerCase()}`}
 				title={title ?? label}
-				className={`flex h-7 min-w-0 items-center gap-1 rounded-lg border-0 bg-gray-2 px-1.5 text-[11px] text-gray-11 shadow-none ring-1 ring-gray-4 transition-colors hover:bg-gray-3 hover:text-gray-12 focus:ring-gray-5 disabled:cursor-default disabled:opacity-60 [&_.caret-icon]:size-3 [&_.caret-icon]:shrink-0 ${className}`}
+				className={`flex h-7 min-w-0 items-center gap-1 rounded-lg border-0 bg-app-surface px-2 text-caption text-fg-2 shadow-none ring-1 ring-app-line-strong transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus:ring-app-accent disabled:cursor-default disabled:opacity-60 [&_.caret-icon]:size-3 [&_.caret-icon]:shrink-0 ${className}`}
 			>
 				{kind === "camera" ? (
 					<svg

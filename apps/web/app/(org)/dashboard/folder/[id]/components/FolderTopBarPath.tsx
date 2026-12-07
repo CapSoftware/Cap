@@ -202,7 +202,7 @@ function MobilePath({
 
 	return (
 		<div className="flex flex-col gap-0.5 min-w-0 lg:hidden">
-			<div className="flex flex-wrap items-center text-xs font-normal tracking-normal leading-4 text-fg-2 [&_*]:leading-4">
+			<div className="flex flex-wrap items-center font-normal text-caption text-fg-2 [&_*]:leading-4">
 				<ClientMyCapsLink spaceId={spaceId} compact />
 				{breadcrumb.length > 2 && (
 					<HiddenFoldersMenu

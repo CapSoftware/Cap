@@ -6,6 +6,7 @@ import { startTransition, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { AppButton } from "@/components/app-ui/button";
 import type { CommentType } from "../../Share";
 import { AuthOverlay } from "../AuthOverlayLazy";
 import {
@@ -195,12 +196,12 @@ export function TimelineComposer({
 							}
 						}}
 					>
-						<div className="new-card-style flex flex-col gap-2 p-2.5">
+						<div className="flex flex-col gap-2 rounded-xl border border-app-line bg-app-surface p-2.5 shadow-app-md">
 							<div className="flex items-center gap-2">
-								<span className="rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-gray-11 ring-1 ring-gray-4">
+								<span className="inline-flex h-5 items-center rounded-md bg-app-sunken px-1.5 text-micro tabular-nums text-fg-2">
 									{formatClock(anchorTime)}
 								</span>
-								<span className="text-xs text-gray-10">
+								<span className="text-caption text-fg-2">
 									{canComment
 										? "Comment at this moment"
 										: "Join the conversation"}
@@ -229,16 +230,16 @@ export function TimelineComposer({
 											void submit();
 										}
 									}}
-									className="h-8 w-full rounded-lg bg-gray-2 px-2 text-sm text-gray-12 outline-none ring-1 ring-gray-4 placeholder:text-gray-9 focus:ring-blue-9"
+									className="h-8 w-full rounded-lg border border-app-line-strong bg-app-surface px-2.5 text-body text-fg-1 outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-fg-3 hover:border-gray-a8 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)] [@media(pointer:coarse)]:h-10"
 								/>
 							) : (
-								<button
-									type="button"
+								<AppButton
+									variant="dark"
 									onClick={requestAuth}
-									className="h-8 w-full rounded-lg bg-gray-12 text-[13px] font-medium text-white transition-opacity hover:opacity-90"
+									className="w-full"
 								>
 									Sign in to comment
-								</button>
+								</AppButton>
 							)}
 
 							{/* Reserved even when empty so the recording phase can drop its
@@ -264,7 +265,7 @@ export function TimelineComposer({
 													}
 													onRecordIntent(option.kind, anchorTime);
 												}}
-												className="flex size-8 items-center justify-center rounded-lg text-gray-11 transition-colors hover:bg-gray-2 hover:text-gray-12"
+												className="flex size-8 items-center justify-center rounded-lg text-fg-2 transition-colors duration-150 hover:bg-app-hover hover:text-fg-1 focus-ring"
 											>
 												<RecordIcon kind={option.kind} />
 											</button>

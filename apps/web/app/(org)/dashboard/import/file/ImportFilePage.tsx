@@ -126,7 +126,7 @@ export const ImportFilePage = ({
 	return (
 		<section
 			aria-label="Upload a file"
-			className="flex flex-col flex-1 w-full"
+			className="flex flex-col flex-1 mx-auto w-full max-w-4xl"
 			onDragOver={handleDragOver}
 			onDragLeave={handleDragLeave}
 			onDrop={handleDrop}
@@ -141,7 +141,7 @@ export const ImportFilePage = ({
 				aria-describedby={formatsId}
 				onClick={handleBrowseClick}
 				className={clsx(
-					"flex relative flex-col justify-center items-center px-6 py-14 w-full max-w-2xl rounded-xl border-2 border-dashed transition-colors duration-150 ease-snap focus-ring sm:px-8 sm:py-16",
+					"flex relative flex-col justify-center items-center px-6 py-14 w-full rounded-xl border-2 border-dashed transition-colors duration-150 ease-snap focus-ring sm:px-8 sm:py-16",
 					isUploading
 						? "cursor-default border-app-line bg-app-sunken"
 						: isDragOver
@@ -191,7 +191,7 @@ export const ImportFilePage = ({
 								MP4, MOV, AVI, MKV, WebM, JPG or PNG
 							</span>
 						</span>
-						<span className="inline-flex justify-center items-center px-3 mt-1 h-8 font-medium rounded-lg border shadow-xs border-app-line-strong bg-app-surface text-ui text-fg-1 [@media(pointer:coarse)]:h-10">
+						<span className="inline-flex justify-center items-center px-3 mt-1 h-8 font-medium rounded-lg border shadow-app-xs border-app-line-strong bg-app-surface text-ui text-fg-1 [@media(pointer:coarse)]:h-10">
 							Browse files
 						</span>
 					</span>

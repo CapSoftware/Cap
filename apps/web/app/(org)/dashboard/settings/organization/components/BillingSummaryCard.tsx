@@ -15,6 +15,7 @@ import {
 import { manageBilling } from "@/actions/organization/manage-billing";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { trackEvent } from "@/app/utils/analytics";
+import { AppButton } from "@/components/app-ui/button";
 import { formatAmount } from "@/utils/currency";
 import { PlanDoodle } from "../_components/doodles";
 import { SettingsRow, StatusChip } from "../_components/settings-ui";
@@ -123,15 +124,13 @@ export function BillingSummaryCard({
 				title="Upgrade to Cap Pro"
 				description="Get unlimited sharing, custom domains, Cap AI, and more."
 				control={
-					<Button
-						type="button"
-						size="xs"
-						variant="dark"
-						className="px-4"
+					<AppButton
+						className="[@media(pointer:coarse)]:h-10"
+						variant="primary"
 						onClick={() => setUpgradeModalOpen(true)}
 					>
 						Upgrade to Pro
-					</Button>
+					</AppButton>
 				}
 			/>
 		);
@@ -202,7 +201,7 @@ export function BillingSummaryCard({
 							then; add seats or use Manage billing to resume.
 						</span>
 					) : pause ? (
-						<span className="text-amber-700">
+						<span className="text-amber-11">
 							{pause.started
 								? "Paused"
 								: `Pausing from ${format(new Date(pause.startsAt * 1000), "MMM d, yyyy")}`}
@@ -233,9 +232,8 @@ export function BillingSummaryCard({
 					{pause ? (
 						<Button
 							type="button"
-							size="xs"
-							variant="dark"
-							className="px-4"
+							size="sm"
+							variant="blue"
 							spinner={resuming}
 							onClick={handleResume}
 							disabled={resuming}
@@ -243,24 +241,21 @@ export function BillingSummaryCard({
 							{pause.started ? "Resume now" : "Don't pause"}
 						</Button>
 					) : canCancelInApp ? (
-						<Button
-							type="button"
-							size="xs"
-							variant="gray"
-							className="px-4"
+						<AppButton
+							className="[@media(pointer:coarse)]:h-10"
+							variant="secondary"
 							onClick={() => {
 								trackEvent("cancel_flow_opened");
 								setCancelOpen(true);
 							}}
 						>
 							Cancel plan
-						</Button>
+						</AppButton>
 					) : null}
 					<Button
 						type="button"
-						size="xs"
+						size="sm"
 						variant="outline"
-						className="px-4"
 						spinner={billingLoading}
 						onClick={handleManageBilling}
 						disabled={billingLoading}

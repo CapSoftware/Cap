@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AppButton } from "@/components/app-ui/button";
 import {
 	MediaPlayer,
 	MediaPlayerControls,
@@ -45,8 +46,8 @@ export function MediaPreviewPanel({
 	}, [blob]);
 
 	return (
-		<div className="new-card-style flex w-96 max-w-full flex-col gap-2 p-2.5">
-			<div className="relative aspect-video w-full overflow-hidden rounded-xl bg-gray-3">
+		<div className="rounded-xl border border-app-line bg-app-surface shadow-app-md flex w-96 max-w-full flex-col gap-2 p-2.5">
+			<div className="relative aspect-video w-full overflow-hidden rounded-lg bg-app-sunken">
 				{previewUrl && (
 					<MediaPlayer
 						label="Recording preview"
@@ -74,25 +75,17 @@ export function MediaPreviewPanel({
 			</div>
 			<div className="flex items-center gap-1.5">
 				{timestamp > 0 && (
-					<span className="rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-gray-11 ring-1 ring-gray-4">
+					<span className="inline-flex h-5 items-center rounded-md bg-app-sunken px-1.5 text-micro tabular-nums text-fg-2">
 						{formatClock(timestamp)}
 					</span>
 				)}
 				<div className="flex-1" />
-				<button
-					type="button"
-					onClick={onDiscard}
-					className="h-7 rounded-lg px-2.5 text-xs text-gray-10 transition-colors hover:bg-gray-2 hover:text-gray-12"
-				>
+				<AppButton variant="ghost" size="sm" onClick={onDiscard}>
 					Retake
-				</button>
-				<button
-					type="button"
-					onClick={onSend}
-					className="h-7 rounded-lg bg-blue-9 px-3.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
-				>
+				</AppButton>
+				<AppButton variant="primary" size="sm" onClick={onSend}>
 					Send
-				</button>
+				</AppButton>
 			</div>
 		</div>
 	);

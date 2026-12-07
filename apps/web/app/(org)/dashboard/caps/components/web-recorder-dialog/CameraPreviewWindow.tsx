@@ -612,7 +612,7 @@ export const CameraPreviewWindow = forwardRef<
 
 				<div
 					className={clsx(
-						"relative overflow-hidden border-none shadow-lg bg-black text-gray-12",
+						"relative overflow-hidden border-none shadow-lg bg-black text-white",
 						shape === "round" ? "rounded-full" : "rounded-3xl",
 					)}
 					style={{
@@ -653,7 +653,7 @@ export const CameraPreviewWindow = forwardRef<
 					)}
 					{isPictureInPictureSupported && isInPictureInPicture && (
 						<div className="absolute inset-0 flex items-center justify-center z-10">
-							<div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/60 px-3 py-2 text-xs font-medium text-white/90 shadow-sm backdrop-blur-md whitespace-nowrap transition-all duration-300 ease-out">
+							<div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/60 px-3 py-2 text-caption font-medium text-white/90 shadow-sm backdrop-blur-md whitespace-nowrap transition-all duration-300 ease-out">
 								<span>Picture in Picture active</span>
 								<button
 									type="button"

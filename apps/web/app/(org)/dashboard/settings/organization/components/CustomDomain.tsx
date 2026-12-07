@@ -1,4 +1,3 @@
-import { Button } from "@cap/ui";
 import { Organisation } from "@cap/web-domain";
 import { useMutation } from "@tanstack/react-query";
 import { Globe, X } from "lucide-react";
@@ -6,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { removeOrganizationDomain } from "@/actions/organization/remove-domain";
+import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { UpgradeModal } from "@/components/UpgradeModal";
@@ -111,18 +111,17 @@ export function CustomDomain() {
 							<span className="text-ui text-fg-3">Not set up</span>
 						)}
 						{!isVerified && (
-							<Button
+							<AppButton
 								type="submit"
-								size="sm"
-								className="px-4 h-9 min-w-fit"
-								variant="dark"
+								className="min-w-fit [@media(pointer:coarse)]:h-10"
+								variant="primary"
 								onClick={(e) => {
 									e.preventDefault();
 									setShowCustomDomainDialog(true);
 								}}
 							>
 								Set up
-							</Button>
+							</AppButton>
 						)}
 					</div>
 				}

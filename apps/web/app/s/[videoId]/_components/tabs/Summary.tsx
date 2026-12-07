@@ -91,7 +91,7 @@ function ChapterRows({
 							type="button"
 							aria-current={active ? "true" : undefined}
 							onClick={() => onSeek(chapter.start)}
-							className={`flex gap-3 items-start px-2 py-2 w-full text-left rounded-lg transition-colors duration-150 hover:bg-app-hover focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] ${
+							className={`flex gap-3 items-start px-2 py-1.5 w-full text-left rounded-lg transition-colors duration-150 hover:bg-app-hover focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)] ${
 								active ? "bg-app-hover" : ""
 							}`}
 						>

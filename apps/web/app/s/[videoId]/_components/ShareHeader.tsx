@@ -748,7 +748,7 @@ export const ShareHeader = ({
 			>
 				Log in
 			</a>
-			<AppButton variant="dark" className="max-sm:h-10" asChild>
+			<AppButton variant="primary" className="max-sm:h-10" asChild>
 				<a href={`/signup?ref=video_${data.id}&next=${returnPath}`}>
 					Get Cap free
 				</a>
@@ -1154,7 +1154,7 @@ export const ShareHeader = ({
 								{renderSharedStatus()}
 							</div>
 						)}
-						<div className="flex flex-1 gap-2 items-center max-sm:w-full lg:flex-none">
+						<div className="flex flex-1 gap-2 items-center max-sm:basis-full lg:flex-none">
 							{isOwner && (
 								<>
 									{canEditVideo && (

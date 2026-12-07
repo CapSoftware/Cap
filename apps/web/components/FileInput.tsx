@@ -223,16 +223,16 @@ export const FileInput: React.FC<FileInputProps> = ({
 			>
 				{/* Fixed height container to prevent resizing */}
 				{isLoading ? (
-					<div className="flex h-full items-center gap-2 rounded-xl border border-dashed border-gray-4 bg-gray-1 px-4 py-1.5">
+					<div className="flex h-full items-center gap-2 rounded-xl border border-dashed border-app-line-strong bg-app-surface px-4 py-1.5">
 						<LoadingSpinner themeColors size={16} />
-						<p className="truncate text-[13px] text-gray-11">Uploading...</p>
+						<p className="truncate text-ui text-fg-2">Uploading…</p>
 					</div>
 				) : previewUrl ? (
-					<div className="flex h-full items-center gap-2 rounded-xl border border-dashed border-gray-4 bg-gray-1 px-4 py-1.5">
+					<div className="flex h-full items-center gap-2 rounded-xl border border-dashed border-app-line-strong bg-app-surface px-4 py-1.5">
 						<div className="flex flex-1 items-center gap-1.5">
 							<div className="flex flex-1 gap-1 items-center">
 								<div className="flex gap-2 items-center">
-									<p className="text-xs font-medium text-gray-12">
+									<p className="font-medium text-caption text-fg-1">
 										Current icon:{" "}
 									</p>
 									<div
@@ -261,7 +261,7 @@ export const FileInput: React.FC<FileInputProps> = ({
 								onClick={handleRemove}
 							>
 								<FontAwesomeIcon
-									className="size-2.5 transition-colors text-gray-12 group-hover:text-gray-10"
+									className="size-2.5 transition-colors text-fg-2 group-hover:text-fg-1"
 									icon={faTrash}
 								/>
 							</Button>
@@ -275,26 +275,26 @@ export const FileInput: React.FC<FileInputProps> = ({
 						onDragLeave={handleDragLeave}
 						onDrop={handleDrop}
 						className={clsx(
-							"flex gap-3 justify-center items-center px-4 w-full h-full rounded-xl border border-dashed transition-all duration-300 cursor-pointer",
+							"flex gap-3 justify-center items-center px-4 w-full h-full rounded-xl border border-dashed transition-colors duration-150 cursor-pointer",
 							isDragging
-								? "border-blue-500 bg-gray-5"
-								: `border-gray-5 hover:bg-gray-2 ${notDraggingClassName}`,
+								? "border-app-accent bg-app-accent-soft"
+								: `border-app-line-strong hover:bg-app-hover ${notDraggingClassName}`,
 							isLoading || disabled ? "pointer-events-none opacity-50" : "",
 						)}
 					>
 						{isLoading ? (
 							<FontAwesomeIcon
-								className="animate-spin size-4 text-gray-10"
+								className="animate-spin size-4 text-fg-3"
 								icon={faSpinner}
 							/>
 						) : (
 							<FontAwesomeIcon
-								className="size-4 text-gray-10"
+								className="size-4 text-fg-3"
 								icon={faCloudUpload}
 							/>
 						)}
-						<p className="truncate text-[13px] text-gray-11">
-							{isLoading ? "Uploading..." : "Upload or drop an image"}
+						<p className="truncate text-ui text-fg-2">
+							{isLoading ? "Uploading…" : "Upload or drop an image"}
 						</p>
 					</div>
 				)}

@@ -128,7 +128,7 @@ export function BreadcrumbItem({
 			<div
 				className={clsx(
 					"flex gap-1.5 items-center px-1 min-w-0 rounded-md",
-					isDragOver && "bg-gray-4",
+					isDragOver && "bg-app-hover",
 				)}
 				title={name}
 				onDragOver={handleDragOver}
@@ -137,7 +137,7 @@ export function BreadcrumbItem({
 			>
 				<AllFolders color={color} className="size-4 shrink-0" />
 				<p
-					className={clsx("tracking-tight leading-6 truncate text-gray-12", {
+					className={clsx("truncate text-fg-1", {
 						"opacity-70": isMoving,
 					})}
 				>
@@ -157,7 +157,7 @@ export function BreadcrumbItem({
 				"relative min-w-0 rounded-md",
 				compact ? "px-0.5" : "px-1",
 				{
-					"bg-gray-4": isDragOver,
+					"bg-app-hover": isDragOver,
 					"opacity-70": isMoving,
 				},
 			)}
@@ -176,9 +176,7 @@ export function BreadcrumbItem({
 				<p
 					className={clsx(
 						"transition-colors duration-150 hover:text-fg-1",
-						compact
-							? "leading-4 [overflow-wrap:anywhere]"
-							: "tracking-tight leading-6 truncate",
+						compact ? "leading-4 [overflow-wrap:anywhere]" : "truncate",
 						isDragOver ? "text-fg-1" : "text-fg-2",
 					)}
 				>

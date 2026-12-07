@@ -17,6 +17,7 @@ import {
 } from "@/actions/organization/update-seat-quantity";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
 import { formatAmount } from "@/utils/currency";
 import { calculateSeats } from "@/utils/organization";
 import { SeatMeter, SeatsDoodle } from "../_components/doodles";
@@ -222,11 +223,10 @@ export function SeatManagementCard() {
 							<span />
 						)}
 						<div className="flex gap-2 items-center">
-							<Button
-								type="button"
-								size="xs"
-								variant="outline"
-								className="px-4"
+							<AppButton
+								className="[@media(pointer:coarse)]:h-10"
+								variant="secondary"
+								size="sm"
 								onClick={() => {
 									setDesiredQuantity(proSeatsTotal);
 									setDebouncedQuantity(proSeatsTotal);
@@ -237,12 +237,11 @@ export function SeatManagementCard() {
 								disabled={updateMutation.isPending}
 							>
 								Cancel
-							</Button>
+							</AppButton>
 							<Button
 								type="button"
 								size="xs"
-								variant={isCancelRequest ? "destructive" : "dark"}
-								className="px-4"
+								variant={isCancelRequest ? "destructive" : "blue"}
 								onClick={() => {
 									if (isCancelRequest) setCancelDialogOpen(true);
 									else updateMutation.mutate(desiredQuantity);

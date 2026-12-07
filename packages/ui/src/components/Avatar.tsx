@@ -1,6 +1,6 @@
 "use client";
 
-import clsx from "clsx";
+import { classNames } from "@cap/utils";
 
 // Eight tones, each a -200 fill with -800 text (AA in light) and a muted -900
 // fill with -200 text in dark. Full class names so Tailwind can see them.
@@ -38,7 +38,7 @@ export const Avatar: React.FC<AvatarProps> = ({
 				src={imageUrl}
 				alt={name ?? "Avatar"}
 				data-avatar=""
-				className={clsx(
+				className={classNames(
 					"object-cover rounded-full size-4",
 					avatarHairline,
 					className,
@@ -55,14 +55,14 @@ export const Avatar: React.FC<AvatarProps> = ({
 	return (
 		<div
 			data-avatar=""
-			className={clsx(
+			className={classNames(
 				"flex justify-center items-center rounded-full size-4",
 				tone,
 				avatarHairline,
 				className,
 			)}
 		>
-			<span className={clsx("font-medium", letterClass)}>{initial}</span>
+			<span className={classNames("font-medium", letterClass)}>{initial}</span>
 		</div>
 	);
 };

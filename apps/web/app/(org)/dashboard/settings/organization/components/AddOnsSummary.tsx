@@ -6,6 +6,8 @@ import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { AppButton } from "@/components/app-ui/button";
+import { Icon } from "@/components/app-ui/icon";
 import { formatAmount, type SupportedCurrency } from "@/utils/currency";
 import {
 	AgreementDoodle,
@@ -119,19 +121,23 @@ export function AddOnsSummary({ statuses }: { statuses?: AddOnStatuses }) {
 						control={
 							<>
 								{row.price && (
-									<span className="text-[13px] tabular-nums text-gray-11">
+									<span className="tabular-nums text-ui text-fg-2">
 										{row.price}
 									</span>
 								)}
-								<Link
-									href={securityHref(row.anchor)}
-									prefetch={false}
-									aria-label={`${statuses ? row.action : "Manage"} ${row.title}`}
-									className="inline-flex gap-1 justify-center items-center px-4 h-8 text-xs font-medium rounded-full border transition-colors min-w-[88px] border-gray-4 text-gray-12 hover:border-gray-5 hover:bg-gray-3"
+								<AppButton
+									asChild
+									className="min-w-[88px] [@media(pointer:coarse)]:h-10"
 								>
-									{statuses ? row.action : "Manage"}
-									<ArrowRight className="size-3.5" aria-hidden="true" />
-								</Link>
+									<Link
+										href={securityHref(row.anchor)}
+										prefetch={false}
+										aria-label={`${statuses ? row.action : "Manage"} ${row.title}`}
+									>
+										{statuses ? row.action : "Manage"}
+										<Icon icon={ArrowRight} size={14} />
+									</Link>
+								</AppButton>
 							</>
 						}
 					/>

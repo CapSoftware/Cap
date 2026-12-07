@@ -91,7 +91,7 @@ export const FilterTabs = ({
 			ref={scrollContainerRef}
 			role="tablist"
 			aria-label="Filter notifications"
-			className="flex isolate overflow-x-auto relative gap-1 items-center px-3 border-b hide-scroll border-app-line [&[data-overflow]]:[mask-image:linear-gradient(to_right,black_88%,transparent)]"
+			className="flex isolate overflow-x-auto relative gap-1 items-center px-3 border-b shrink-0 hide-scroll border-app-line [&[data-overflow]]:[mask-image:linear-gradient(to_right,black_88%,transparent)]"
 		>
 			{Filters.map((filter) => {
 				const active = activeFilter === filter;

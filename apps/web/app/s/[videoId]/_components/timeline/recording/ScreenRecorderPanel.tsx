@@ -1,5 +1,6 @@
 "use client";
 
+import { AppButton } from "@/components/app-ui/button";
 import { formatClock } from "../timeline-format";
 import { DevicePill } from "./DevicePill";
 import { MicMuteButton } from "./MicMuteButton";
@@ -69,29 +70,29 @@ export function ScreenRecorderPanel({
 	};
 
 	return (
-		<div className="new-card-style flex w-80 flex-col gap-2 p-2.5">
+		<div className="rounded-xl border border-app-line bg-app-surface shadow-app-md flex w-80 flex-col gap-2 p-2.5">
 			{live || phase === "processing" ? (
-				<div className="flex items-center justify-center gap-2.5 rounded-xl bg-gray-3 px-5 py-4">
+				<div className="flex items-center justify-center gap-2.5 rounded-lg bg-app-sunken px-5 py-4">
 					<span className="relative flex size-2.5 shrink-0">
 						{!paused && (
-							<span className="absolute inline-flex size-full animate-ping rounded-full bg-red-500 opacity-60" />
+							<span className="absolute inline-flex size-full animate-ping rounded-full bg-app-record opacity-60" />
 						)}
 						<span
 							className={`relative inline-flex size-2.5 rounded-full ${
-								paused ? "bg-gray-8" : "bg-red-500"
+								paused ? "bg-fg-3" : "bg-app-record"
 							}`}
 						/>
 					</span>
-					<span className="font-mono text-sm tabular-nums text-gray-12">
+					<span className="text-body font-medium tabular-nums text-fg-1">
 						{formatClock(durationMs / 1000)}
 					</span>
-					<span className="text-xs text-gray-10">
+					<span className="text-caption text-fg-2">
 						{paused ? "Paused" : "Recording your screen"}
 					</span>
 				</div>
 			) : (
-				<div className="flex flex-col items-center gap-2.5 rounded-xl bg-gray-3 px-5 py-5 text-center">
-					<span className="grid size-9 place-items-center rounded-full bg-white text-gray-11 ring-1 ring-gray-5">
+				<div className="flex flex-col items-center gap-2.5 rounded-lg bg-app-sunken px-5 py-5 text-center">
+					<span className="grid size-9 place-items-center rounded-full bg-app-surface text-fg-2 ring-1 ring-app-line">
 						<svg
 							viewBox="0 0 16 16"
 							className="size-4 fill-current"
@@ -101,7 +102,7 @@ export function ScreenRecorderPanel({
 							<path d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm3.2 9.4h5.6a.6.6 0 1 1 0 1.2H5.2a.6.6 0 1 1 0-1.2Z" />
 						</svg>
 					</span>
-					<p className="text-xs leading-relaxed text-gray-11">
+					<p className="text-caption text-fg-2">
 						{error
 							? error
 							: phase === "requesting"
@@ -138,7 +139,7 @@ export function ScreenRecorderPanel({
 			<div className="flex items-center gap-1.5">
 				{/* 0 = the viewer wasn't at a moment in the video; no stamp to show. */}
 				{timestamp > 0 && (
-					<span className="rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-gray-11 ring-1 ring-gray-4">
+					<span className="inline-flex h-5 items-center rounded-md bg-app-sunken px-1.5 text-micro tabular-nums text-fg-2">
 						{formatClock(timestamp)}
 					</span>
 				)}
@@ -157,41 +158,37 @@ export function ScreenRecorderPanel({
 
 				{live || phase === "processing" ? (
 					<>
-						<button
-							type="button"
+						<AppButton
+							variant="ghost"
+							size="sm"
 							onClick={handleCancel}
 							disabled={phase === "processing"}
-							className="h-7 rounded-lg px-2.5 text-xs text-gray-10 transition-colors hover:bg-gray-2 hover:text-gray-12 disabled:opacity-40"
 						>
 							Discard
-						</button>
-						<button
-							type="button"
+						</AppButton>
+						<AppButton
+							variant="dark"
+							size="sm"
 							onClick={() => void stop()}
 							disabled={phase === "processing"}
-							className="flex h-7 items-center gap-1.5 rounded-lg bg-gray-12 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
 						>
-							<span className="inline-flex size-2 rounded-sm bg-red-400" />
+							<span className="inline-flex size-2 rounded-sm bg-app-record" />
 							Stop
-						</button>
+						</AppButton>
 					</>
 				) : (
 					<>
-						<button
-							type="button"
-							onClick={handleCancel}
-							className="h-7 rounded-lg px-2.5 text-xs text-gray-10 transition-colors hover:bg-gray-2 hover:text-gray-12"
-						>
+						<AppButton variant="ghost" size="sm" onClick={handleCancel}>
 							Cancel
-						</button>
-						<button
-							type="button"
+						</AppButton>
+						<AppButton
+							variant="primary"
+							size="sm"
 							onClick={() => void startScreen()}
 							disabled={phase === "requesting"}
-							className="h-7 rounded-lg bg-blue-9 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
 						>
 							{error ? "Try again" : "Next"}
-						</button>
+						</AppButton>
 					</>
 				)}
 			</div>

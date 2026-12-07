@@ -203,11 +203,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			);
 		}
 		if (isOwner) return null;
-		return (
-			<p className="shrink-0 leading-5 text-caption text-fg-2">
-				Shared with you
-			</p>
-		);
+		return <p className="shrink-0 text-caption text-fg-2">Shared with you</p>;
 	};
 	const sharedStatus = renderSharedStatus();
 
@@ -215,7 +211,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		if (archivedDate) {
 			return (
 				<Tooltip content={`Recorded ${fullDate}`}>
-					<p className="shrink-0 leading-5 whitespace-nowrap text-caption text-fg-2">
+					<p className="shrink-0 whitespace-nowrap text-caption text-fg-2">
 						Archived {formatShortAgo(archivedDate)}
 					</p>
 				</Tooltip>
@@ -232,7 +228,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 					aria-label="Recorded date"
 					// biome-ignore lint/a11y/noAutofocus: opened by an explicit click
 					autoFocus
-					className="flex-1 px-1 -mx-1 min-w-0 h-5 leading-5 rounded-md ring-1 outline-none text-caption text-fg-1 bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent"
+					className="flex-1 px-1 -mx-1 min-w-0 h-5 rounded-md ring-1 outline-none text-caption text-fg-1 bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent"
 					placeholder="YYYY-MM-DD HH:mm:ss"
 				/>
 			);
@@ -244,7 +240,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 					onClick={handleDateClick}
 					aria-label={canEditDate ? `Edit date, ${fullDate}` : undefined}
 					aria-pressed={canEditDate ? undefined : showFullDate}
-					className="shrink-0 h-5 leading-5 whitespace-nowrap rounded transition-colors duration-150 ease-snap text-caption text-fg-2 hover:text-fg-1 focus-ring"
+					className="inline-flex items-center shrink-0 h-5 whitespace-nowrap rounded transition-colors duration-150 ease-snap text-caption text-fg-2 hover:text-fg-1 focus-ring"
 				>
 					{showFullDate ? fullDate : formatShortAgo(effectiveDate)}
 				</button>
@@ -265,7 +261,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 						onChange={(e) => setDraft(e.target.value)}
 						onBlur={handleTitleBlur}
 						onKeyDown={(e) => handleTitleKeyDown(e)}
-						className="overflow-hidden block px-1 -mx-1 m-0 w-[calc(100%+8px)] text-ui font-medium tracking-normal leading-5 rounded-md ring-1 resize-none outline-none bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent text-fg-1 font-[inherit] [field-sizing:content] max-h-10"
+						className="overflow-hidden block px-1 -mx-1 m-0 w-[calc(100%+8px)] text-ui font-medium tracking-normal rounded-md ring-1 resize-none outline-none bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent text-fg-1 font-[inherit] [field-sizing:content] max-h-9"
 					/>
 				) : canEditTitle ? (
 					<button
@@ -275,14 +271,14 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 						onClick={() => setEditing(true)}
 						className="block p-0 m-0 w-full text-left rounded focus-ring"
 					>
-						<span className="text-ui font-medium tracking-[-0.006em] leading-5 line-clamp-2 text-fg-1 [overflow-wrap:anywhere]">
+						<span className="text-ui font-medium line-clamp-2 text-fg-1 [overflow-wrap:anywhere]">
 							{title}
 						</span>
 					</button>
 				) : (
 					<p
 						title={title}
-						className="p-0 m-0 text-ui font-medium tracking-[-0.006em] leading-5 line-clamp-2 text-fg-1 [overflow-wrap:anywhere]"
+						className="p-0 m-0 text-ui font-medium line-clamp-2 text-fg-1 [overflow-wrap:anywhere]"
 					>
 						{title}
 					</p>
@@ -292,7 +288,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			<div className="flex gap-1.5 items-center min-w-0 h-5">
 				{sharedStatus}
 				{sharedStatus && (
-					<span aria-hidden className="leading-5 text-caption text-fg-3">
+					<span aria-hidden className="text-caption text-fg-3">
 						·
 					</span>
 				)}

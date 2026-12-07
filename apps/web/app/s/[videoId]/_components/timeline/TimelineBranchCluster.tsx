@@ -94,13 +94,13 @@ export const TimelineBranchCluster = memo(function TimelineBranchCluster({
 							image={face.image}
 							name={face.name}
 							className="size-full"
-							letterClass="text-[10px] font-medium"
+							letterClass="text-micro font-medium"
 						/>
 					</span>
 				))}
 				{overflow > 0 && (
 					<span
-						className="shrink-0 rounded-full bg-app-sunken text-center text-micro font-medium leading-5 tabular-nums text-fg-2"
+						className="flex h-5 shrink-0 items-center justify-center rounded-full bg-app-sunken text-micro font-medium tabular-nums text-fg-2"
 						style={{
 							marginLeft: BADGE_GAP,
 							width: CLUSTER_BADGE_W - BADGE_GAP,

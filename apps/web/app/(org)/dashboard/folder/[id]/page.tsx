@@ -65,7 +65,7 @@ const FolderPage = async (props: PageProps<"/dashboard/folder/[id]">) => {
 		return (
 			<div>
 				<FolderTopBarPath breadcrumb={breadcrumb} />
-				<div className="flex overflow-x-auto gap-2 items-center py-1 px-5 -mx-5 -mt-1 mb-5 hide-scroll [scrollbar-width:none] sm:overflow-visible sm:flex-wrap sm:p-0 sm:m-0 sm:mb-6 [&>*]:shrink-0">
+				<div className="flex flex-wrap gap-2 items-center mb-5 sm:mb-6 [&>*]:shrink-0">
 					<WebRecorderDialog folderId={folderId} />
 					<UploadCapButton size="sm" />
 					<NewSubfolderButton parentFolderId={folderId} />

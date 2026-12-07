@@ -30,17 +30,17 @@ export const TranscriptRow = memo(function TranscriptRow({
 		>
 			{/* Inset ring: the list is a scroller and clips anything outside. */}
 			<button
-				className="flex flex-1 gap-3 items-baseline py-1 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
+				className="flex flex-1 gap-3 items-baseline py-1.5 min-w-0 text-left rounded-lg focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--app-accent)]"
 				onClick={() => onSelect(entry)}
 				type="button"
 				aria-current={selected || undefined}
 				aria-label={`Play from ${clock}. ${entry.text}`}
 			>
-				<span className="w-10 tabular-nums shrink-0 text-caption leading-5 text-fg-2">
+				<span className="w-10 tabular-nums shrink-0 text-caption text-fg-2">
 					{clock}
 				</span>
 				<span
-					className={`min-w-0 flex-1 text-ui leading-5 transition-colors duration-150 ${
+					className={`min-w-0 flex-1 text-ui transition-colors duration-150 ${
 						selected ? "text-fg-1" : "text-fg-2 group-hover:text-fg-1"
 					}`}
 				>
@@ -120,7 +120,7 @@ export function TranscriptEditor({
 						if (canSave) void onSave(editText);
 					}
 				}}
-				className="w-full resize-none rounded-lg border border-app-line-strong bg-app-surface p-2.5 text-ui leading-5 text-fg-1 outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-fg-3 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)] disabled:opacity-60"
+				className="w-full resize-none rounded-lg border border-app-line-strong bg-app-surface p-2.5 text-ui text-fg-1 outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-fg-3 focus:border-app-accent focus:shadow-[0_0_0_3px_var(--app-accent-soft)] disabled:opacity-60"
 				rows={Math.max(2, Math.ceil(editText.length / 60))}
 				onClick={(e) => e.stopPropagation()}
 				placeholder="Edit this line"

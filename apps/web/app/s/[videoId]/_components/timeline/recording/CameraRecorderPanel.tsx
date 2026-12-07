@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { AppButton } from "@/components/app-ui/button";
 import { formatClock } from "../timeline-format";
 import { DevicePill } from "./DevicePill";
 import { MicMuteButton } from "./MicMuteButton";
@@ -89,10 +90,10 @@ export function CameraRecorderPanel({
 	const micSwitchable = phase === "ready" || (live && liveMicSwitchable);
 
 	return (
-		<div className="new-card-style flex w-80 flex-col gap-2 p-2.5">
-			<div className="relative aspect-video w-full overflow-hidden rounded-xl bg-gray-3">
+		<div className="rounded-xl border border-app-line bg-app-surface shadow-app-md flex w-80 flex-col gap-2 p-2.5">
+			<div className="relative aspect-video w-full overflow-hidden rounded-lg bg-app-sunken">
 				{error ? (
-					<div className="grid size-full place-items-center px-6 text-center text-xs text-gray-10">
+					<div className="grid size-full place-items-center px-6 text-center text-caption text-fg-2">
 						{error}
 					</div>
 				) : (
@@ -106,14 +107,14 @@ export function CameraRecorderPanel({
 				)}
 				{switchingCamera && (
 					<div className="absolute inset-0 grid place-items-center bg-gray-3/60">
-						<span className="size-5 animate-spin rounded-full border-2 border-gray-8 border-t-transparent" />
+						<span className="size-5 animate-spin rounded-full border-2 border-fg-3 border-t-transparent" />
 					</div>
 				)}
 				{live && (
-					<span className="absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-black/55 px-2 py-0.5 text-[11px] tabular-nums text-white backdrop-blur-md">
+					<span className="absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-black/55 px-2 py-0.5 text-micro tabular-nums text-white backdrop-blur-md">
 						<span
 							className={`inline-flex size-2 rounded-full ${
-								phase === "paused" ? "bg-gray-8" : "bg-red-500"
+								phase === "paused" ? "bg-fg-3" : "bg-app-record"
 							}`}
 						/>
 						{formatClock(durationMs / 1000)}
@@ -153,7 +154,7 @@ export function CameraRecorderPanel({
 			<div className="flex items-center gap-1.5">
 				{/* 0 = the viewer wasn't at a moment in the video; no stamp to show. */}
 				{timestamp > 0 && (
-					<span className="rounded-md bg-gray-2 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-gray-11 ring-1 ring-gray-4">
+					<span className="inline-flex h-5 items-center rounded-md bg-app-sunken px-1.5 text-micro tabular-nums text-fg-2">
 						{formatClock(timestamp)}
 					</span>
 				)}
@@ -170,31 +171,23 @@ export function CameraRecorderPanel({
 
 				<div className="flex-1" />
 
-				<button
-					type="button"
-					onClick={handleCancel}
-					className="h-7 rounded-lg px-2.5 text-xs text-gray-10 transition-colors hover:bg-gray-2 hover:text-gray-12"
-				>
+				<AppButton variant="ghost" size="sm" onClick={handleCancel}>
 					Cancel
-				</button>
+				</AppButton>
 				{live ? (
-					<button
-						type="button"
-						onClick={() => void stop()}
-						className="flex h-7 items-center gap-1.5 rounded-lg bg-gray-12 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90"
-					>
-						<span className="inline-flex size-2 rounded-sm bg-red-400" />
+					<AppButton variant="dark" size="sm" onClick={() => void stop()}>
+						<span className="inline-flex size-2 rounded-sm bg-app-record" />
 						Stop
-					</button>
+					</AppButton>
 				) : (
-					<button
-						type="button"
+					<AppButton
+						variant="primary"
+						size="sm"
 						onClick={() => void startCameraRecording()}
 						disabled={phase !== "ready" || switchingCamera}
-						className="h-7 rounded-lg bg-blue-9 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40"
 					>
 						Start
-					</button>
+					</AppButton>
 				)}
 			</div>
 		</div>
