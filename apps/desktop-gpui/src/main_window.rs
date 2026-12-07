@@ -2752,6 +2752,7 @@ impl MainWindow {
     /// select window all land here, so there is one place a mode change
     /// happens.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.recording_options = None;
         self.clear_mode_hover();
         cx.notify();
         if self.is_preparing_recording()
@@ -5762,6 +5763,7 @@ impl MainWindow {
     }
 
     pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording_options = None;
         self.arm_camera_on_pick = false;
         self.input_poll_task = None;
         self.input_poll_generation = self.input_poll_generation.wrapping_add(1);
