@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use gpui::{App, Global};
 use tray_icon::{
-    Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    Icon, TrayIcon, TrayIconBuilder,
     menu::{
         self, CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
         PredefinedMenuItem, Submenu,
@@ -10,17 +10,22 @@ use tray_icon::{
 };
 
 use super::{
-    Entry, PreviousItem, TrayItem, current_menu_entries, handle_item, scan_previous, stop_recording,
+    Entry, IconState, PreviousItem, TrayItem, current_menu_entries, handle_item, icon_state,
+    scan_previous, tooltip,
 };
-use crate::{i18n::tr, main_window::Mode};
+use crate::main_window::Mode;
 
 const TRAY_ID: &str = "cap-gpui-tray";
 const DEFAULT_ICON: &[u8] = include_bytes!("../../assets/tray/tray-default-icon.png");
-const STOP_ICON: &[u8] = include_bytes!("../../assets/tray/tray-stop-icon.png");
+const RECORDING_ICON: &[u8] = include_bytes!("../../assets/tray/tray-icon-windows-recording.png");
+const PAUSED_ICON: &[u8] = include_bytes!("../../assets/tray/tray-icon-windows-paused.png");
 
-enum Event {
-    Menu(MenuId),
-    Click,
+fn icon_png(state: IconState) -> &'static [u8] {
+    match state {
+        IconState::Idle => DEFAULT_ICON,
+        IconState::Recording => RECORDING_ICON,
+        IconState::Paused => PAUSED_ICON,
+    }
 }
 
 struct NativeMenu {
@@ -34,6 +39,7 @@ struct Tray {
     mode: Mode,
     previous: Vec<PreviousItem>,
     recording: bool,
+    paused: bool,
     /// A Notes meeting is recording: the icon shows it, as for Studio.
     notes_recording: bool,
     previous_generation: u64,
@@ -58,37 +64,27 @@ pub fn init(cx: &mut App) {
             return;
         }
     };
-    let (tx, rx) = flume::unbounded();
-    let menu_tx = tx.clone();
+    let (tx, rx) = flume::unbounded::<MenuId>();
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         crate::screenshot_wiring::note_click_keys();
-        let _ = menu_tx.send(Event::Menu(event.id));
-    }));
-    TrayIconEvent::set_event_handler(Some(move |event| {
-        if activates_tray(&event) {
-            let _ = tx.send(Event::Click);
-        }
+        let _ = tx.send(event.id);
     }));
     cx.set_global(tray);
+    apply_tooltip(cx.global::<Tray>());
+    set_visible(
+        !crate::store::GeneralSettings::load().hide_menu_bar_icon,
+        cx,
+    );
 
     cx.spawn(async move |cx| {
-        while let Ok(event) = rx.recv_async().await {
+        while let Ok(id) = rx.recv_async().await {
             cx.update(|cx| {
                 if !cx.has_global::<Tray>() {
                     return;
                 }
-                match event {
-                    Event::Menu(id) => {
-                        let item = cx.global::<Tray>().native_menu.actions.get(&id).cloned();
-                        if let Some(item) = item {
-                            handle_item(item, cx);
-                        }
-                    }
-                    Event::Click => {
-                        if cx.global::<Tray>().recording {
-                            stop_recording(cx);
-                        }
-                    }
+                let item = cx.global::<Tray>().native_menu.actions.get(&id).cloned();
+                if let Some(item) = item {
+                    handle_item(item, cx);
                 }
             });
         }
@@ -102,7 +98,6 @@ fn create_tray(mode: Mode, entries: &[Entry]) -> anyhow::Result<Tray> {
     let native_menu = build_native_menu(entries)?;
     let icon = TrayIconBuilder::new()
         .with_id(TRAY_ID)
-        .with_tooltip("Cap")
         .with_icon(decode_tray_icon(DEFAULT_ICON)?)
         .with_menu(Box::new(native_menu.menu.clone()))
         .build()?;
@@ -113,21 +108,11 @@ fn create_tray(mode: Mode, entries: &[Entry]) -> anyhow::Result<Tray> {
         mode,
         previous: Vec::new(),
         recording: false,
+        paused: false,
         notes_recording: false,
         previous_generation: 0,
         meeting_title: None,
     })
-}
-
-fn activates_tray(event: &TrayIconEvent) -> bool {
-    matches!(
-        event,
-        TrayIconEvent::Click {
-            id,
-            button_state: MouseButtonState::Up,
-            ..
-        } if id.as_ref() == TRAY_ID
-    )
 }
 
 fn decode_tray_icon(bytes: &[u8]) -> anyhow::Result<Icon> {
@@ -258,12 +243,29 @@ pub fn set_recording(recording: bool, cx: &mut App) {
     }
     let tray = cx.global_mut::<Tray>();
     tray.recording = recording;
-    if recording {
-        tray.icon.set_menu(None);
-    } else {
-        tray.icon
-            .set_menu(Some(Box::new(tray.native_menu.menu.clone())));
+    if !recording {
+        tray.paused = false;
     }
+    apply_icon(tray);
+    apply_tooltip(tray);
+    refresh_menu(cx);
+}
+
+pub fn set_visible(visible: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    if let Err(error) = cx.global::<Tray>().icon.set_visible(visible) {
+        tracing::warn!("failed to change the Windows tray icon visibility: {error}");
+    }
+}
+
+pub fn set_paused(paused: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() || cx.global::<Tray>().paused == paused {
+        return;
+    }
+    let tray = cx.global_mut::<Tray>();
+    tray.paused = paused;
     apply_icon(tray);
     apply_tooltip(tray);
 }
@@ -280,10 +282,9 @@ pub fn set_notes_recording(on: bool, cx: &mut App) {
 }
 
 fn apply_icon(tray: &Tray) {
-    let recording = tray.recording || tray.notes_recording;
-    let bytes = if recording { STOP_ICON } else { DEFAULT_ICON };
-    tracing::info!(recording, "tray icon set");
-    match decode_tray_icon(bytes) {
+    let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+    tracing::info!(?state, "tray icon set");
+    match decode_tray_icon(icon_png(state)) {
         Ok(icon) => {
             if let Err(error) = tray.icon.set_icon(Some(icon)) {
                 tracing::warn!("failed to update the Windows tray icon: {error}");
@@ -294,11 +295,8 @@ fn apply_icon(tray: &Tray) {
 }
 
 fn apply_tooltip(tray: &Tray) {
-    let tooltip = match (&tray.meeting_title, tray.recording || tray.notes_recording) {
-        (_, true) => tr::tray::tooltip_recording().to_string(),
-        (Some(title), false) => format!("Cap · {title}"),
-        (None, false) => "Cap".to_string(),
-    };
+    let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+    let tooltip = tooltip(tray.mode, state, tray.meeting_title.as_deref());
     if let Err(error) = tray.icon.set_tooltip(Some(tooltip)) {
         tracing::warn!("failed to update the Windows tray tooltip: {error}");
     }
@@ -322,6 +320,7 @@ pub fn mode_changed(mode: Mode, cx: &mut App) {
         return;
     }
     cx.global_mut::<Tray>().mode = mode;
+    apply_tooltip(cx.global::<Tray>());
     refresh_menu(cx);
 }
 
@@ -377,16 +376,13 @@ pub fn refresh_menu(cx: &mut App) {
         }
     };
     let tray = cx.global_mut::<Tray>();
-    if !tray.recording {
-        tray.icon.set_menu(Some(Box::new(native_menu.menu.clone())));
-    }
+    tray.icon.set_menu(Some(Box::new(native_menu.menu.clone())));
     tray.native_menu = native_menu;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tray_icon::{MouseButton, Rect};
 
     #[test]
     fn menu_titles_preserve_literal_ampersands() {
@@ -395,30 +391,5 @@ mod tests {
             "Research && Development"
         );
         assert_eq!(menu_text("Studio"), "Studio");
-    }
-
-    #[test]
-    fn recording_stop_uses_one_click_event_for_this_tray() {
-        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-            let event = |id: &str, button_state| TrayIconEvent::Click {
-                id: id.into(),
-                position: Default::default(),
-                rect: Rect::default(),
-                button,
-                button_state,
-            };
-            assert!(activates_tray(&event(TRAY_ID, MouseButtonState::Up)));
-            assert!(!activates_tray(&event(TRAY_ID, MouseButtonState::Down)));
-            assert!(!activates_tray(&event(
-                "another-tray",
-                MouseButtonState::Up
-            )));
-        }
-        assert!(!activates_tray(&TrayIconEvent::DoubleClick {
-            id: TRAY_ID.into(),
-            position: Default::default(),
-            rect: Rect::default(),
-            button: MouseButton::Left,
-        }));
     }
 }

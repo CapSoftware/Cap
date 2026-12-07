@@ -40,20 +40,96 @@ const MAX_PREVIOUS_ITEMS: usize = 6;
 /// `THUMBNAIL_SIZE`.
 const THUMBNAIL_SIZE: u32 = 32;
 
-/// `get_mode_icon(mode)`. Template images (`icon_as_template(true)`), so macOS
-/// tints them for the current menu-bar appearance.
-#[cfg(target_os = "macos")]
-fn mode_icon(mode: Mode) -> &'static [u8] {
-    match mode {
-        Mode::Studio => include_bytes!("../assets/tray/tray-default-icon-studio.png"),
-        Mode::Instant => include_bytes!("../assets/tray/tray-default-icon-instant.png"),
-        Mode::Screenshot => include_bytes!("../assets/tray/tray-default-icon-screenshot.png"),
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IconState {
+    Idle,
+    Recording,
+    Paused,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub(crate) fn icon_state(recording: bool, paused: bool, notes_recording: bool) -> IconState {
+    match (recording, paused) {
+        (true, true) => IconState::Paused,
+        (true, false) => IconState::Recording,
+        (false, _) if notes_recording => IconState::Recording,
+        (false, _) => IconState::Idle,
     }
 }
 
-/// `set_tray_stop_icon`.
 #[cfg(target_os = "macos")]
-const STOP_ICON: &[u8] = include_bytes!("../assets/tray/tray-stop-icon.png");
+fn icon_png(state: IconState) -> &'static [u8] {
+    match state {
+        IconState::Idle => include_bytes!("../assets/tray/tray-icon.png"),
+        IconState::Recording => include_bytes!("../assets/tray/tray-icon-recording.png"),
+        IconState::Paused => include_bytes!("../assets/tray/tray-icon-paused.png"),
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub(crate) fn tooltip(mode: Mode, state: IconState, meeting: Option<&str>) -> String {
+    match (state, meeting) {
+        (IconState::Recording, _) => format!("Cap · {}", tr::tray::status_recording()),
+        (IconState::Paused, _) => format!("Cap · {}", tr::tray::status_paused()),
+        (IconState::Idle, Some(title)) => format!("Cap · {title}"),
+        (IconState::Idle, None) => format!("Cap · {}", mode_name(mode)),
+    }
+}
+
+pub(crate) fn recording_menu(entries: &mut Vec<Entry>) {
+    let mut index = 0;
+    while index < entries.len() {
+        if is_mode_switch(&entries[index]) {
+            entries.remove(index);
+            if matches!(entries.get(index), Some(Entry::Separator)) {
+                entries.remove(index);
+            }
+            continue;
+        }
+        index += 1;
+    }
+    disable_record_rows(entries);
+    entries.splice(
+        0..0,
+        [
+            Entry::item(tr::main::recording::stop(), TrayItem::StopRecording),
+            Entry::Separator,
+        ],
+    );
+}
+
+fn is_mode_switch(entry: &Entry) -> bool {
+    match entry {
+        Entry::ModePicker { .. } => true,
+        Entry::Submenu { items, .. } => items.iter().any(|item| {
+            matches!(
+                item,
+                Entry::Item {
+                    item: Some(
+                        TrayItem::ModeStudio | TrayItem::ModeInstant | TrayItem::ModeScreenshot
+                    ),
+                    ..
+                }
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn disable_record_rows(entries: &mut [Entry]) {
+    for entry in entries {
+        match entry {
+            Entry::Item {
+                item: Some(TrayItem::RecordDisplay | TrayItem::RecordWindow | TrayItem::RecordArea),
+                enabled,
+                ..
+            } => *enabled = false,
+            Entry::Submenu { items, .. } => disable_record_rows(items),
+            _ => {}
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The menu model -- pure, so it can be built and asserted without AppKit
@@ -94,6 +170,7 @@ pub enum TrayItem {
     TogglePins,
     UnlockPins,
     CloseAllPins,
+    StopRecording,
 }
 
 /// A global hotkey as the menu renders it: the NSMenuItem key equivalent on
@@ -641,6 +718,7 @@ fn hotkey_action(item: &TrayItem) -> Option<HotkeyAction> {
         TrayItem::PinLastScreenshot => Some(HotkeyAction::PinLastScreenshot),
         TrayItem::TogglePins => Some(HotkeyAction::TogglePinsVisibility),
         TrayItem::CloseAllPins => Some(HotkeyAction::CloseAllPins),
+        TrayItem::StopRecording => Some(HotkeyAction::StopRecording),
         _ => None,
     }
 }
@@ -679,8 +757,20 @@ fn current_menu_entries(cx: &App, mode: Mode) -> Vec<Entry> {
     meetings::remember_started(&meeting);
     meetings::insert(&mut entries, meetings::entries(&meeting));
     pins::insert(&mut entries, pins::entries(&pins::state(cx)));
+    if capture_running(cx) {
+        recording_menu(&mut entries);
+    }
     decorate_accelerators(&mut entries, cx);
     entries
+}
+
+fn capture_running(cx: &App) -> bool {
+    crate::session::RecordingSession::try_global(cx).is_some_and(|session| {
+        matches!(
+            session.read(cx).phase,
+            crate::session::Phase::Recording { .. }
+        )
+    })
 }
 
 
@@ -822,6 +912,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
         TrayItem::TogglePins => crate::pinned_screenshots::toggle_visibility(cx),
         TrayItem::UnlockPins => crate::pinned_screenshots::unlock_all(cx),
         TrayItem::CloseAllPins => crate::pinned_screenshots::close_all(cx),
+        TrayItem::StopRecording => stop_recording(cx),
     }
 }
 
@@ -905,9 +996,10 @@ pub(crate) fn open_previous_item(path: PathBuf, cx: &mut App) {
     }
 }
 
-/// The status item was clicked while a recording is running: stop it, exactly
-/// as `on_tray_icon_event` does.
 fn stop_recording(cx: &mut App) {
+    if !capture_running(cx) {
+        return;
+    }
     let session = crate::session::RecordingSession::global(cx);
     session.update(cx, |session, cx| session.stop(cx));
 }
@@ -1143,6 +1235,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "toggle_pins" => TrayItem::TogglePins,
         "unlock_pins" => TrayItem::UnlockPins,
         "close_pins" => TrayItem::CloseAllPins,
+        "stop_recording" => TrayItem::StopRecording,
         "scrolling_capture" => TrayItem::Shot(crate::screenshot_entry::ShotAction::Scrolling),
         _ => return None,
     })
@@ -1175,7 +1268,7 @@ mod mac {
     use objc2_app_kit::{
         NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags,
         NSEventTrackingRunLoopMode, NSFont, NSFontWeightSemibold, NSImage, NSMenu, NSMenuDelegate,
-        NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSTextField, NSView,
+        NSMenuItem, NSStatusBar, NSStatusItem, NSTextField, NSView,
     };
     use objc2_foundation::{
         MainThreadMarker, NSData, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSTimer,
@@ -1186,9 +1279,9 @@ mod mac {
         install_key_hook, stop_flash,
     };
     use super::{
-        Accelerator, Entry, PREVIOUS_SYMBOL, PreviousItem, STOP_ICON, TrayItem,
-        current_menu_entries, fallback_symbol, handle_item, mode_icon, mode_submenu, row_symbol,
-        scan_previous, stop_recording,
+        Accelerator, Entry, PREVIOUS_SYMBOL, PreviousItem, TrayItem, current_menu_entries,
+        fallback_symbol, handle_item, icon_png, icon_state, mode_name, mode_submenu, row_symbol,
+        scan_previous, tooltip,
     };
     use crate::main_window::{Mode, TargetType};
 
@@ -1199,9 +1292,8 @@ mod mac {
     const ICON_HEIGHT: f64 = 18.0;
     /// A menu row glyph drawn from Cap's own art, the size of an SF Symbol row.
     const ROW_IMAGE_HEIGHT: f64 = 16.0;
-    /// Not a menu item: the status button itself, clicked mid-recording.
-    const STOP_TAG: isize = -1;
     const REBUILD_TAG: isize = -2;
+    const MODE_LABEL_DURATION: std::time::Duration = std::time::Duration::from_millis(2000);
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Intent {
@@ -1231,7 +1323,9 @@ mod mac {
         static OPTION_HELD: Cell<bool> = const { Cell::new(false) };
         static CURRENT_MODE: Cell<Option<Mode>> = const { Cell::new(None) };
         static ROWS: RefCell<Vec<ActionRow>> = const { RefCell::new(Vec::new()) };
-        static STATUS_ITEM: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
+        /// Only the switch that set the label may clear it.
+        static MODE_LABEL: Cell<Option<u64>> = const { Cell::new(None) };
+        static MODE_LABEL_SERIAL: Cell<u64> = const { Cell::new(0) };
     }
 
     define_class!(
@@ -1254,12 +1348,6 @@ mod mac {
             #[unsafe(method(capTrayMode:))]
             fn tray_mode(&self, sender: &NSMenuItem) {
                 post(sender.tag());
-            }
-
-            /// The status button's action while a recording is running.
-            #[unsafe(method(capTrayStop:))]
-            fn tray_stop(&self, _sender: &NSStatusBarButton) {
-                post(STOP_TAG);
             }
         }
 
@@ -1318,10 +1406,17 @@ mod mac {
             return;
         };
         let tray = cx.global::<Tray>();
+        if MODE_LABEL.with(Cell::get).is_some() {
+            return;
+        }
+        let title = title.filter(|_| !tray.recording).unwrap_or("");
+        set_button_title(tray, title, mtm);
+    }
+
+    fn set_button_title(tray: &Tray, title: &str, mtm: MainThreadMarker) {
         let Some(button) = tray.status_item.button(mtm) else {
             return;
         };
-        let title = title.filter(|_| !tray.recording).unwrap_or("");
         unsafe {
             let _: () = msg_send![&*button, setTitle: &*NSString::from_str(title)];
             let _: () = msg_send![&*button, setImagePosition: if title.is_empty() { 1usize } else { 2usize }];
@@ -1339,8 +1434,6 @@ mod mac {
     struct Tray {
         status_item: Retained<NSStatusItem>,
         target: Retained<TrayTarget>,
-        /// Retained so the menu can be detached (recording) and reattached
-        /// (stopped) without rebuilding it.
         menu: Option<Retained<NSMenu>>,
         /// Tag -> item, rebuilt with the menu. The index *is* the tag.
         actions: Vec<TrayItem>,
@@ -1348,6 +1441,7 @@ mod mac {
         previous: Vec<PreviousItem>,
         previous_generation: u64,
         recording: bool,
+        paused: bool,
         /// A Notes meeting is recording: the icon shows it, as for Studio.
         notes_recording: bool,
     }
@@ -1362,6 +1456,10 @@ mod mac {
             return;
         };
         cx.set_global(tray);
+        set_visible(
+            !crate::store::GeneralSettings::load().hide_menu_bar_icon,
+            cx,
+        );
         install_key_hook();
 
         let (tx, rx) = flume::unbounded::<isize>();
@@ -1372,16 +1470,9 @@ mod mac {
         cx.spawn(async move |cx| {
             while let Ok(tag) = rx.recv_async().await {
                 cx.update(|cx| {
-                    match tag {
-                        STOP_TAG => {
-                            stop_recording(cx);
-                            return;
-                        }
-                        REBUILD_TAG => {
-                            rebuild(cx);
-                            return;
-                        }
-                        _ => {}
+                    if tag == REBUILD_TAG {
+                        rebuild(cx);
+                        return;
                     }
                     let item = cx.global::<Tray>().actions.get(tag as usize).cloned();
                     match item {
@@ -1428,9 +1519,10 @@ mod mac {
             previous: Vec::new(),
             previous_generation: 0,
             recording: false,
+            paused: false,
             notes_recording: false,
         };
-        set_button_image(&tray, mode_icon(mode));
+        apply_status(&tray);
         let button = tray.status_item.button(mtm);
         let frame = button.as_ref().map_or_else(
             || {
@@ -1453,53 +1545,50 @@ mod mac {
         Some(tray)
     }
 
-    /// `set_icon_for_ns_status_item_button`: an 18pt-tall template image on the
-    /// status item's button.
-    fn set_button_image(tray: &Tray, png: &[u8]) {
-        set_status_item_image(&tray.status_item, png);
-    }
-
-    pub(super) fn set_status_mode(mode: Mode) {
-        STATUS_ITEM.with(|slot| {
-            if let Some(status_item) = slot.borrow().as_ref() {
-                set_status_item_image(status_item, mode_icon(mode));
-            }
-        });
-    }
-
-    fn set_status_item_image(status_item: &NSStatusItem, png: &[u8]) {
+    fn apply_status(tray: &Tray) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let Some(button) = status_item.button(mtm) else {
+        let Some(button) = tray.status_item.button(mtm) else {
             return;
         };
-        let Some(image) = ns_image(png, ICON_HEIGHT) else {
-            return;
-        };
-        button.setImage(Some(&image));
-        image.setTemplate(true);
-        tracing::info!(
-            icon = icon_name(png),
-            bytes = png.len(),
-            "status item icon set"
-        );
+        let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
+        if let Some(image) = ns_image(icon_png(state), ICON_HEIGHT) {
+            image.setTemplate(true);
+            button.setImage(Some(&image));
+        }
+        let text = tooltip(tray.mode, state, None);
+        unsafe {
+            let _: () = msg_send![&*button, setToolTip: &*NSString::from_str(&text)];
+        }
+        tracing::info!(?state, tooltip = %text, "status item icon set");
     }
 
-    fn icon_name(png: &[u8]) -> &'static str {
-        if std::ptr::eq(png.as_ptr(), STOP_ICON.as_ptr()) {
-            return "stop";
-        }
-        for mode in [Mode::Studio, Mode::Instant, Mode::Screenshot] {
-            if std::ptr::eq(png.as_ptr(), mode_icon(mode).as_ptr()) {
-                return match mode {
-                    Mode::Studio => "studio",
-                    Mode::Instant => "instant",
-                    Mode::Screenshot => "screenshot",
-                };
-            }
-        }
-        "unknown"
+    fn show_mode_label(mode: Mode, cx: &mut App) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let serial = MODE_LABEL_SERIAL.with(|serial| {
+            serial.set(serial.get() + 1);
+            serial.get()
+        });
+        MODE_LABEL.with(|label| label.set(Some(serial)));
+        set_button_title(cx.global::<Tray>(), mode_name(mode), mtm);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(MODE_LABEL_DURATION).await;
+            cx.update(|cx| {
+                if MODE_LABEL.with(Cell::get) != Some(serial) {
+                    return;
+                }
+                MODE_LABEL.with(|label| label.set(None));
+                set_meeting_title(super::meetings::current_title(cx).as_deref(), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn clear_mode_label() {
+        MODE_LABEL.with(|label| label.set(None));
     }
 
     /// An `NSImage` from PNG bytes, scaled to `height` points with its aspect
@@ -1553,10 +1642,7 @@ mod mac {
         let menu = build_ns_menu(&entries, &target, &mut actions, cx);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
 
-        let tray = cx.global::<Tray>();
-        if !tray.recording {
-            tray.status_item.setMenu(Some(&menu));
-        }
+        cx.global::<Tray>().status_item.setMenu(Some(&menu));
 
         MEETING_TAG.with(|slot| {
             slot.set(
@@ -2137,50 +2223,43 @@ mod mac {
         item
     }
 
-    /// `RecordingStarted` / `RecordingStopped`.
-    ///
-    /// The icon swap is the visible half; the mechanism is the other one. A
-    /// status item with a menu attached never delivers its button's action --
-    /// AppKit opens the menu instead -- so stopping a recording by clicking the
-    /// status item means *detaching* the menu and giving the button a
-    /// target/action, then putting the menu back when the recording ends.
     pub fn set_recording(recording: bool, cx: &mut App) {
         if !cx.has_global::<Tray>() {
             return;
         }
-        cx.global_mut::<Tray>().recording = recording;
-        let tray = cx.global::<Tray>();
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let button = tray.status_item.button(mtm);
-        if recording {
-            tray.status_item.setMenu(None);
-            if let Some(button) = button {
-                unsafe { button.setTarget(Some(&*tray.target)) };
-                unsafe { button.setAction(Some(sel!(capTrayStop:))) };
+        {
+            let tray = cx.global_mut::<Tray>();
+            tray.recording = recording;
+            if !recording {
+                tray.paused = false;
             }
-            set_button_image(tray, STOP_ICON);
-            set_meeting_title(None, cx);
-        } else {
-            if let Some(button) = button {
-                unsafe { button.setAction(None) };
-                unsafe { button.setTarget(None) };
-            }
-            tray.status_item.setMenu(tray.menu.as_deref());
-            set_button_image(tray, idle_icon(tray));
-            set_meeting_title(super::meetings::current_title(cx).as_deref(), cx);
         }
+        clear_mode_label();
+        apply_status(cx.global::<Tray>());
+        let title = if recording {
+            None
+        } else {
+            super::meetings::current_title(cx)
+        };
+        set_meeting_title(title.as_deref(), cx);
+        rebuild(cx);
         tracing::info!(recording, "tray recording state");
     }
 
-    /// The icon while no Studio recording owns it.
-    fn idle_icon(tray: &Tray) -> &'static [u8] {
-        if tray.notes_recording {
-            STOP_ICON
-        } else {
-            mode_icon(tray.mode)
+    pub fn set_visible(visible: bool, cx: &mut App) {
+        if !cx.has_global::<Tray>() {
+            return;
         }
+        cx.global::<Tray>().status_item.setVisible(visible);
+        tracing::info!(visible, "status item visibility");
+    }
+
+    pub fn set_paused(paused: bool, cx: &mut App) {
+        if !cx.has_global::<Tray>() || cx.global::<Tray>().paused == paused {
+            return;
+        }
+        cx.global_mut::<Tray>().paused = paused;
+        apply_status(cx.global::<Tray>());
     }
 
     /// Shows a Notes recording on the icon (the menu stays as it is).
@@ -2189,18 +2268,11 @@ mod mac {
             return;
         }
         cx.global_mut::<Tray>().notes_recording = on;
-        let tray = cx.global::<Tray>();
-        if !tray.recording {
-            set_button_image(tray, idle_icon(tray));
-        }
+        apply_status(cx.global::<Tray>());
     }
 
-    /// `update_tray_icon_for_mode` + `refresh_tray_menu`: the icon follows the
-    /// mode and the ✓ moves.
-    ///
     /// Takes the mode rather than re-reading the store, because the caller has
-    /// only just written it and a re-read is a race the tray loses (the ✓ stays
-    /// on the old mode and the icon never swaps).
+    /// only just written it and a re-read is a race the tray loses.
     pub fn mode_changed(mode: Mode, cx: &mut App) {
         if !cx.has_global::<Tray>() {
             return;
@@ -2209,9 +2281,9 @@ mod mac {
             return;
         }
         cx.global_mut::<Tray>().mode = mode;
+        apply_status(cx.global::<Tray>());
         if !cx.global::<Tray>().recording {
-            let tray = cx.global::<Tray>();
-            set_button_image(tray, idle_icon(tray));
+            show_mode_label(mode, cx);
         }
         rebuild(cx);
     }
@@ -2290,9 +2362,15 @@ mod mac {
                 format!("items={count} notes_row={meeting:?}")
             })
             .unwrap_or_else(|| "none".into());
+        let state = icon_state(tray.recording, tray.paused, tray.notes_recording);
         format!(
-            "{{recording={} menu={} title={:?}}}",
-            tray.recording, rows, title
+            "{{recording={} paused={} icon={:?} tooltip={:?} menu={} title={:?}}}",
+            tray.recording,
+            tray.paused,
+            state,
+            tooltip(tray.mode, state, None),
+            rows,
+            title
         )
     }
 
@@ -2315,6 +2393,8 @@ mod stub {
 
     pub fn init(_cx: &mut App) {}
     pub fn set_recording(_recording: bool, _cx: &mut App) {}
+    pub fn set_paused(_paused: bool, _cx: &mut App) {}
+    pub fn set_visible(_visible: bool, _cx: &mut App) {}
     pub fn set_notes_recording(_on: bool, _cx: &mut App) {}
     pub fn mode_changed(_mode: crate::main_window::Mode, _cx: &mut App) {}
     pub fn refresh_previous(_cx: &mut App) {}
@@ -3049,5 +3129,155 @@ mod tests {
             Some("Design revi… now")
         );
         assert_eq!(meetings::menu_bar_title(&event(20), now), None);
+    }
+
+    const MODES: [Mode; 3] = [Mode::Instant, Mode::Studio, Mode::Screenshot];
+
+    #[test]
+    fn the_icon_is_the_same_in_every_mode() {
+        for mode in MODES {
+            assert_eq!(icon_state(false, false, false), IconState::Idle, "{mode:?}");
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                icon_png(icon_state(false, false, false)),
+                icon_png(IconState::Idle)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_capture_badges_the_icon() {
+        assert_eq!(icon_state(true, false, false), IconState::Recording);
+        assert_eq!(icon_state(true, true, false), IconState::Paused);
+        assert_eq!(icon_state(true, false, true), IconState::Recording);
+        assert_eq!(icon_state(true, true, true), IconState::Paused);
+        assert_eq!(icon_state(false, false, true), IconState::Recording);
+        assert_eq!(icon_state(false, true, false), IconState::Idle);
+    }
+
+    #[test]
+    fn the_hover_text_names_the_mode_or_the_capture() {
+        for mode in MODES {
+            assert_eq!(
+                tooltip(mode, IconState::Idle, None),
+                format!("Cap · {}", mode_name(mode))
+            );
+            assert_eq!(
+                tooltip(mode, IconState::Recording, Some("Standup in 5 min")),
+                format!("Cap · {}", tr::tray::status_recording())
+            );
+            assert_eq!(
+                tooltip(mode, IconState::Paused, None),
+                format!("Cap · {}", tr::tray::status_paused())
+            );
+            assert_eq!(
+                tooltip(mode, IconState::Idle, Some("Standup in 5 min")),
+                "Cap · Standup in 5 min"
+            );
+        }
+    }
+
+    fn find<'a>(entries: &'a [Entry], wanted: &TrayItem) -> Option<&'a Entry> {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Item {
+                item: Some(item), ..
+            } if item == wanted => Some(entry),
+            Entry::Submenu { items, .. } => find(items, wanted),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_recording_menu_leads_with_stop_and_keeps_the_rest() {
+        for mode in MODES {
+            let idle = build_menu(mode, "1.0.0");
+            let mut recording = idle.clone();
+            recording_menu(&mut recording);
+
+            assert!(matches!(
+                &recording[0],
+                Entry::Item {
+                    item: Some(TrayItem::StopRecording),
+                    enabled: true,
+                    ..
+                }
+            ));
+            assert!(matches!(recording[1], Entry::Separator));
+            assert!(!recording.iter().any(is_mode_switch), "{mode:?}");
+            for row in [
+                TrayItem::RecordDisplay,
+                TrayItem::RecordWindow,
+                TrayItem::RecordArea,
+            ] {
+                if let Some(Entry::Item { enabled, .. }) = find(&recording, &row) {
+                    assert!(!enabled, "{row:?} stays startable in {mode:?}");
+                }
+            }
+            for row in [
+                TrayItem::OpenCap,
+                TrayItem::ViewAllRecordings,
+                TrayItem::ViewAllScreenshots,
+                TrayItem::OpenSettings,
+                TrayItem::Quit,
+            ] {
+                assert_eq!(find(&recording, &row), find(&idle, &row), "{row:?}");
+            }
+            assert_eq!(recording.len(), idle.len());
+        }
+    }
+
+    #[test]
+    fn the_idle_menu_has_no_stop_row() {
+        for mode in MODES {
+            assert!(find(&build_menu(mode, "1.0.0"), &TrayItem::StopRecording).is_none());
+        }
+    }
+
+    #[test]
+    fn the_stop_row_shows_the_stop_shortcut() {
+        assert_eq!(
+            hotkey_action(&TrayItem::StopRecording),
+            Some(HotkeyAction::StopRecording)
+        );
+    }
+
+    #[test]
+    fn the_menu_bar_marks_are_template_images() {
+        let marks: [&[u8]; 3] = [
+            include_bytes!("../assets/tray/tray-icon.png"),
+            include_bytes!("../assets/tray/tray-icon-recording.png"),
+            include_bytes!("../assets/tray/tray-icon-paused.png"),
+        ];
+        let mut size = None;
+        for bytes in marks {
+            let image = image::load_from_memory(bytes).unwrap().into_rgba8();
+            assert_eq!(*size.get_or_insert(image.dimensions()), image.dimensions());
+            assert!(image.pixels().all(|pixel| pixel.0[..3] == [0, 0, 0]));
+            assert!(image.pixels().any(|pixel| pixel[3] == 255));
+        }
+    }
+
+    #[test]
+    fn the_windows_badges_sit_on_the_idle_tile() {
+        let tile = image::load_from_memory(include_bytes!("../assets/tray/tray-default-icon.png"))
+            .unwrap()
+            .into_rgba8();
+        for bytes in [
+            include_bytes!("../assets/tray/tray-icon-windows-recording.png") as &[u8],
+            include_bytes!("../assets/tray/tray-icon-windows-paused.png"),
+        ] {
+            let badged = image::load_from_memory(bytes).unwrap().into_rgba8();
+            assert_eq!(badged.dimensions(), tile.dimensions());
+            let (w, h) = tile.dimensions();
+            for y in 0..h / 2 {
+                for x in 0..w / 2 {
+                    let (a, b) = (tile.get_pixel(x, y), badged.get_pixel(x, y));
+                    assert!(
+                        a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) <= 2),
+                        "({x}, {y})"
+                    );
+                }
+            }
+        }
     }
 }
