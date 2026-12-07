@@ -5227,6 +5227,9 @@ keep_one_month = "1 महीना"
 other_title = "अन्य"
 reset_warnings = "“दोबारा न पूछें” वाले सभी सवाल फिर से दिखाएँ"
 reset_warnings_done = "हो गया"
+reset_warnings_button = "फिर दिखाएँ"
+reset_warnings_description = "जिन सवालों को आपने छिपाया था, वे फिर से दिखेंगे।"
+reset_warnings_label = "“दोबारा न पूछें” वाले सवाल"
 
 [scrolling_capture]
 menu = "स्क्रॉलिंग स्क्रीनशॉट"
