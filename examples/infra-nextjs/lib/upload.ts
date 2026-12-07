@@ -32,29 +32,6 @@ async function step<T>(
 	}
 }
 
-function readDuration(file: File): Promise<Record<string, number>> {
-	return new Promise((resolve) => {
-		const probe = document.createElement("video");
-		const done = (info: Record<string, number>) => {
-			URL.revokeObjectURL(probe.src);
-			resolve(info);
-		};
-		probe.preload = "metadata";
-		probe.onloadedmetadata = () =>
-			done(
-				Number.isFinite(probe.duration) && probe.duration > 0
-					? {
-							durationInSecs: probe.duration,
-							width: probe.videoWidth,
-							height: probe.videoHeight,
-						}
-					: { durationInSecs: 1 },
-			);
-		probe.onerror = () => done({ durationInSecs: 1 });
-		probe.src = URL.createObjectURL(file);
-	});
-}
-
 function putPart(url: string, blob: Blob, onSent: (bytes: number) => void) {
 	return new Promise<string>((resolve, reject) => {
 		const request = new XMLHttpRequest();
@@ -75,7 +52,6 @@ export async function uploadFile(
 	session: Session,
 	onProgress: (fraction: number) => void,
 ) {
-	const info = await readDuration(file);
 	const { uploadId } = await step<{ uploadId: string }>(session, "initiate", {
 		contentType: file.type || "video/mp4",
 		contentLength: file.size,
@@ -132,6 +108,6 @@ export async function uploadFile(
 		Array.from({ length: Math.min(PARTS_AT_ONCE, partCount) }, worker),
 	);
 	parts.sort((a, b) => a.partNumber - b.partNumber);
-	await step(session, "complete", { uploadId, parts, ...info });
+	await step(session, "complete", { uploadId, parts, durationInSecs: 1 });
 	onProgress(1);
 }
