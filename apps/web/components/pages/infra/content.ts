@@ -347,7 +347,11 @@ export const LADDER = ["4K", "1440p", "1080p", "720p", "360p"] as const;
 
 export const sourceUrl = (path: string) => `${LINKS.github}/blob/main/${path}`;
 
-export const CAP_PIPELINE = [
+export const CAP_PIPELINE: readonly {
+	name: string;
+	detail: string;
+	path?: string;
+}[] = [
 	{
 		name: "Encoding",
 		detail:
@@ -358,7 +362,6 @@ export const CAP_PIPELINE = [
 		name: "Speech",
 		detail:
 			"Transcripts go to the same speech model as transcripts in Cap, with the same settings.",
-		path: "apps/web/lib/developer-transcript-speech.ts",
 	},
 	{
 		name: "Delivery",
@@ -366,7 +369,7 @@ export const CAP_PIPELINE = [
 			"Videos are stored and streamed from the same storage and CDN as Cap's own videos, through the same signed URLs.",
 		path: "apps/web/lib/developer-video-storage.ts",
 	},
-] as const;
+];
 
 export type Faq = { question: string; answer: string };
 

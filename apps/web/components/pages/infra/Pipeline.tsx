@@ -8,7 +8,7 @@ export const Pipeline = () => (
 			<SectionHeading title="The pipeline Cap runs on.">
 				<p>
 					Your videos go through the same media servers, speech model and CDN as
-					Cap's own recordings. Cap is open source, so you can read each part.
+					Cap's own recordings. Cap is open source, so you can read the code.
 				</p>
 			</SectionHeading>
 			<dl className="m-0 min-w-0 border-t border-[rgba(222,230,246,0.08)] lg:col-start-2 lg:row-span-2 lg:row-start-1">
@@ -24,12 +24,14 @@ export const Pipeline = () => (
 							<p className="m-0 text-pretty text-[14px] leading-[1.55] text-[rgba(232,236,244,0.56)]">
 								{part.detail}
 							</p>
-							<a
-								href={sourceUrl(part.path)}
-								className={`${MONO} ${TEXT_LINK} mt-2.5 inline-block break-all text-[11.5px] leading-[1.6] text-[rgba(232,236,244,0.42)] hover:text-[#E8ECF4]`}
-							>
-								{part.path}
-							</a>
+							{part.path ? (
+								<a
+									href={sourceUrl(part.path)}
+									className={`${MONO} ${TEXT_LINK} mt-2.5 inline-block break-all text-[11.5px] leading-[1.6] text-[rgba(232,236,244,0.42)] hover:text-[#E8ECF4]`}
+								>
+									{part.path}
+								</a>
+							) : null}
 						</dd>
 					</div>
 				))}

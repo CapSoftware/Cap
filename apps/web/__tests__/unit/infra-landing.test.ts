@@ -233,6 +233,7 @@ describe("the Cap Infra landing page", () => {
 			fs.readFileSync(path.join(root, file), "utf8");
 
 		for (const part of content.CAP_PIPELINE) {
+			if (!part.path) continue;
 			expect(fs.existsSync(path.join(root, part.path)), part.path).toBe(true);
 			expect(content.sourceUrl(part.path)).toBe(
 				`https://github.com/CapSoftware/Cap/blob/main/${part.path}`,
