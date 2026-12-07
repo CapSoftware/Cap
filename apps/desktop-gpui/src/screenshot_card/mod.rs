@@ -3543,6 +3543,7 @@ impl Stack {
         card.link_earlier = false;
         card.link_epoch += 1;
         let bundle = card.bundle.clone();
+        cx.notify();
         cx.defer(move |cx| crate::capture_history::link_caught_up(&bundle, cx));
     }
 

@@ -726,6 +726,7 @@ impl Global for HistoryWindows {}
 pub(crate) fn link_caught_up(bundle: &Path, cx: &mut App) {
     if let Some(band) = band_window(cx) {
         let _ = band.update(cx, |view, _, cx| {
+            view.caught_up.insert(bundle.to_path_buf());
             if view.earlier_links.remove(bundle) {
                 cx.notify();
             }
@@ -1438,6 +1439,9 @@ pub struct HistoryView {
     in_window: Vec<HistoryItem>,
     items: Vec<HistoryItem>,
     earlier_links: std::collections::HashSet<PathBuf>,
+    /// Links that caught up while the marks were being worked out: the pass
+    /// must not mark them again.
+    caught_up: std::collections::HashSet<PathBuf>,
     loaded: bool,
     filter: Filter,
     selected: usize,
@@ -1512,6 +1516,7 @@ impl HistoryView {
             prefs: Prefs::load(),
             in_window: Vec::new(),
             earlier_links: Default::default(),
+            caught_up: Default::default(),
             items: Vec::new(),
             loaded: false,
             filter: Filter::All,
@@ -1576,6 +1581,7 @@ impl HistoryView {
                 view.loaded = true;
                 view.now = now;
                 view.in_window = items;
+                view.caught_up.clear();
                 view.apply_prefs(cx);
                 view.prepare_drag(cx);
                 tracing::info!(
@@ -1596,6 +1602,8 @@ impl HistoryView {
                 .await;
             this.update(cx, |view, cx| {
                 if view.scan == generation {
+                    let mut earlier = earlier;
+                    earlier.retain(|bundle| !view.caught_up.contains(bundle));
                     tracing::info!(
                         count = earlier.len(),
                         elapsed_ms = started.elapsed().as_millis() as u64,
