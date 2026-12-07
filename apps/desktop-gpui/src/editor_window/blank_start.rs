@@ -18,7 +18,7 @@ mod art;
 const LEAVE: Duration = Duration::from_millis(220);
 const ENTER: Duration = Duration::from_millis(240);
 const PANEL_REVEAL: Duration = Duration::from_millis(260);
-const COLUMN_WIDTH: f32 = 320.;
+const COLUMN_WIDTH: f32 = 380.;
 const SLATE_PADDING: f32 = 32.;
 const BUTTON_HEIGHT: f32 = 36.;
 
