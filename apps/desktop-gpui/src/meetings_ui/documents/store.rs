@@ -178,6 +178,7 @@ pub struct DocStore {
     pending_open: Option<String>,
     refresh: Option<Task<()>>,
     refresh_again: bool,
+    share_changes: u64,
     pub last_list_ms: Option<f64>,
     _subscriptions: Vec<Subscription>,
 }
@@ -233,6 +234,7 @@ impl DocStore {
             pending_open: None,
             refresh: None,
             refresh_again: false,
+            share_changes: 0,
             last_list_ms: None,
             _subscriptions: subscriptions,
         };
@@ -256,6 +258,7 @@ impl DocStore {
             return;
         };
         let first = !self.listed;
+        let share_changes = self.share_changes;
         self.refresh = Some(cx.spawn(async move |this, cx| {
             if !first {
                 cx.background_executor().timer(REFRESH_COALESCE).await;
@@ -267,21 +270,43 @@ impl DocStore {
                 .await;
             let elapsed = started.elapsed().as_secs_f64() * 1000.;
             this.update(cx, |this, cx| {
-                this.refresh = None;
-                this.last_list_ms = Some(elapsed);
-                tracing::info!(
-                    docs = snapshot.docs.len(),
-                    trashed = snapshot.trashed.len(),
-                    ms = elapsed,
-                    "documents listed"
-                );
-                this.apply(snapshot, cx);
-                if std::mem::take(&mut this.refresh_again) {
-                    this.refresh(cx);
-                }
+                this.listed(snapshot, share_changes, elapsed, cx)
             })
             .ok();
         }));
+    }
+
+    #[cfg(test)]
+    pub(super) fn share_changes(&self) -> u64 {
+        self.share_changes
+    }
+
+    pub(super) fn listed(
+        &mut self,
+        snapshot: Snapshot,
+        share_changes: u64,
+        elapsed: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh = None;
+        self.last_list_ms = Some(elapsed);
+        tracing::info!(
+            docs = snapshot.docs.len(),
+            trashed = snapshot.trashed.len(),
+            ms = elapsed,
+            "documents listed"
+        );
+        // A share landed while this listing was reading the library, so the
+        // listing may predate it. The share is saved before it lands, so
+        // reading again picks it up.
+        if share_changes != self.share_changes {
+            self.refresh(cx);
+            return;
+        }
+        self.apply(snapshot, cx);
+        if std::mem::take(&mut self.refresh_again) {
+            self.refresh(cx);
+        }
     }
 
     fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
@@ -366,7 +391,8 @@ impl DocStore {
         self.reindex();
     }
 
-    fn set_share(&mut self, id: &str, state: ShareState, cx: &mut Context<Self>) {
+    pub(super) fn set_share(&mut self, id: &str, state: ShareState, cx: &mut Context<Self>) {
+        self.share_changes = self.share_changes.wrapping_add(1);
         self.mutate_snapshot(|s| {
             for doc in s.docs.iter_mut().chain(s.trashed.iter_mut()) {
                 if doc.id == id {
