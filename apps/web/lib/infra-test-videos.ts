@@ -74,31 +74,33 @@ export function testVideoLimitRefusal(oldest: Date | null, now: Date) {
 	};
 }
 
-export type TestVideoAllowance =
-	| { allowed: true; ownerId: User.UserId }
-	| ({ allowed: false } & ReturnType<typeof testVideoLimitRefusal>);
-
-export async function testVideoAllowance(
+// Every test video an owner creates is counted and written under a lock on
+// the owner's apps, so parallel requests cannot pass the daily limit and a
+// row is never removed after a retry could have read it.
+export async function insertTestDeveloperVideo(
 	appId: string,
+	values: typeof developerVideos.$inferInsert,
 	now: Date = new Date(),
-): Promise<TestVideoAllowance> {
+) {
 	const ownerId = await appOwnerId(appId);
-	if (!ownerId) {
-		return { allowed: false, ...testVideoLimitRefusal(null, now) };
-	}
-	const recent = await recentTestVideos(ownerId, now);
-	if (recent.count >= INFRA_TEST_VIDEOS_PER_DAY) {
-		return { allowed: false, ...testVideoLimitRefusal(recent.oldest, now) };
-	}
-	return { allowed: true, ownerId };
-}
-
-// Checked again once the row is written. Two requests that both passed the
-// first check can then both be over, and both are refused, so the limit holds
-// without a lock.
-export async function testVideoStillAllowed(ownerId: User.UserId, now: Date) {
-	const recent = await recentTestVideos(ownerId, now);
-	return recent.count <= INFRA_TEST_VIDEOS_PER_DAY
-		? null
-		: testVideoLimitRefusal(recent.oldest, now);
+	if (!ownerId) return testVideoLimitRefusal(null, now);
+	return db().transaction(async (tx) => {
+		await tx
+			.select({ id: developerApps.id })
+			.from(developerApps)
+			.where(eq(developerApps.ownerId, ownerId))
+			.for("update");
+		const [existing] = await tx
+			.select({ id: developerVideos.id })
+			.from(developerVideos)
+			.where(eq(developerVideos.id, values.id))
+			.limit(1);
+		if (existing) return null;
+		const recent = await recentTestVideos(ownerId, now, tx);
+		if (recent.count >= INFRA_TEST_VIDEOS_PER_DAY) {
+			return testVideoLimitRefusal(recent.oldest, now);
+		}
+		await tx.insert(developerVideos).values(values);
+		return null;
+	});
 }

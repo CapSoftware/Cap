@@ -44,10 +44,7 @@ import {
 	testVideoIsTooLong,
 	testVideoTooLongMessage,
 } from "@/lib/infra-test-mode";
-import {
-	testVideoAllowance,
-	testVideoStillAllowed,
-} from "@/lib/infra-test-videos";
+import { insertTestDeveloperVideo } from "@/lib/infra-test-videos";
 import {
 	COMPLETION_IN_PROGRESS,
 	fileTooLargeMessage,
@@ -525,45 +522,29 @@ export async function createInfraVideo({
 		if (replayed) return replayed;
 	}
 
-	const now = new Date();
-	const allowance = test ? await testVideoAllowance(appId, now) : null;
-	if (allowance && !allowance.allowed) return allowance;
-
 	const playbackId = createDeveloperPlaybackId();
-	const insert = db()
-		.insert(developerVideos)
-		.values({
-			id: videoId,
-			appId,
-			externalUserId: request.externalUserId,
-			name: request.name,
-			s3Key: `developer/${appId}/${videoId}/video`,
-			metadata: request.metadata,
-			playbackId,
-			maxResolutionTier: request.maxResolutionTier,
-			test,
-		});
+	const values = {
+		id: videoId,
+		appId,
+		externalUserId: request.externalUserId,
+		name: request.name,
+		s3Key: `developer/${appId}/${videoId}/video`,
+		metadata: request.metadata,
+		playbackId,
+		maxResolutionTier: request.maxResolutionTier,
+		test,
+	};
 
-	if (idempotencyKey) {
-		await insert.onDuplicateKeyUpdate({ set: { id: videoId } });
+	if (test) {
+		const refused = await insertTestDeveloperVideo(appId, values);
+		if (refused) return refused;
+	} else if (idempotencyKey) {
+		await db()
+			.insert(developerVideos)
+			.values(values)
+			.onDuplicateKeyUpdate({ set: { id: videoId } });
 	} else {
-		await insert;
-	}
-
-	if (allowance?.allowed) {
-		const over = await testVideoStillAllowed(allowance.ownerId, now);
-		if (over) {
-			await db()
-				.delete(developerVideos)
-				.where(
-					and(
-						eq(developerVideos.id, videoId),
-						eq(developerVideos.playbackId, playbackId),
-						eq(developerVideos.test, true),
-					),
-				);
-			return over;
-		}
+		await db().insert(developerVideos).values(values);
 	}
 
 	if (idempotencyKey) {
