@@ -483,7 +483,6 @@ impl RenderOnce for Button {
             exposed,
         } = self;
 
-        let icon_color = paint.text;
         let flat = flat_ring.is_some();
         let finish = paint.bg.map(|bg| match &flat_ring {
             Some(ring) => ButtonFinish {
@@ -498,6 +497,14 @@ impl RenderOnce for Button {
             .map(|bg| ButtonFinish::pressed(bg, dark));
         let (fade, level) = super::hover_fade(window, cx, SharedString::from(format!("{id}-fade")));
         let level = if disabled { 0. } else { level };
+        let text = paint.hover_text.map_or(paint.text, |hover| {
+            super::hover_blend(paint.text, hover, level)
+        });
+        let border = paint.border.map(|border| {
+            paint
+                .hover_border
+                .map_or(border, |hover| super::hover_blend(border, hover, level))
+        });
         let faded_fill = paint.hover_bg.filter(|_| level > 0.).map(|hover| {
             let rest = paint.bg.unwrap_or_else(|| hover.opacity(0.));
             let mixed = super::hover_blend(rest, hover, level);
@@ -534,14 +541,12 @@ impl RenderOnce for Button {
             })
             .text_size(size.text_size())
             .when_some(font_weight, |this, weight| this.font_weight(weight))
-            .text_color(paint.text)
+            .text_color(text)
             .when_some(finish, |this, finish| {
                 this.bg(finish.fill).shadow(finish.shadow)
             })
             .when_some(faded_fill, |this, fill| this.bg(fill))
-            .when_some(paint.border, |this, border| {
-                this.border_1().border_color(border)
-            })
+            .when_some(border, |this, border| this.border_1().border_color(border))
             .when(dim_disabled, |this| this.opacity(0.5))
             .when(!disabled, |this| {
                 this.on_hover(move |hovered, _, cx| {
@@ -550,23 +555,13 @@ impl RenderOnce for Button {
                         cx.notify();
                     });
                 })
-                .hover(move |style| {
-                    let style = match paint.hover_text {
-                        Some(color) => style.text_color(color),
-                        None => style,
-                    };
-                    match paint.hover_border {
-                        Some(color) => style.border_color(color),
-                        None => style,
-                    }
-                })
             })
             .children(icon.map(|icon| {
                 svg()
                     .path(icon)
                     .size(size.icon_size())
                     .flex_shrink_0()
-                    .text_color(icon_color)
+                    .text_color(text)
             }))
             .children(label)
             .children(right_icon.map(|icon| {
@@ -574,7 +569,7 @@ impl RenderOnce for Button {
                     .path(icon)
                     .size(px(14.))
                     .flex_shrink_0()
-                    .text_color(icon_color)
+                    .text_color(text)
             }))
             .when(!disabled, |this| {
                 this.active(move |style| match pressed_fill {
@@ -858,6 +853,8 @@ impl RenderOnce for IconButton {
             .when(disabled, |this| this.opacity(0.45))
             .child(svg().path(icon).size(icon_size).text_color(if active {
                 active_color
+            } else if fades {
+                hover_color.map_or(idle, |hover| super::hover_blend(idle, hover, level))
             } else {
                 idle
             }))
@@ -875,7 +872,7 @@ impl RenderOnce for IconButton {
                             Some(bg) => style.bg(bg),
                             None => style,
                         };
-                        match hover_color {
+                        match hover_color.filter(|_| !fades) {
                             Some(color) => style.text_color(color),
                             None => style,
                         }
