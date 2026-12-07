@@ -18,6 +18,7 @@ import android.opengl.GLES20
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Surface
 import androidx.annotation.OptIn
 import androidx.compose.ui.geometry.CornerRadius
@@ -43,6 +44,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size as MediaSize
@@ -57,8 +59,11 @@ import androidx.media3.effect.Presentation
 import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -114,13 +119,13 @@ sealed interface StudioExportResult {
 @OptIn(UnstableApi::class)
 class StudioExport
 internal constructor(
-    private val transformer: Transformer,
+    private val transformer: () -> Transformer,
     private val polling: kotlinx.coroutines.Job,
     private val hold: CameraHold?,
 ) : StudioExportHandle {
     override fun cancel() {
         polling.cancel()
-        transformer.cancel()
+        transformer().cancel()
         hold?.release()
     }
 }
@@ -193,11 +198,22 @@ fun startStudioExport(
             .build()
     out.delete()
     lateinit var polling: kotlinx.coroutines.Job
-    val transformer =
+    lateinit var activeTransformer: Transformer
+    var finished = false
+
+    fun transformer(preferSoftwareDecoders: Boolean): Transformer =
         Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setPortraitEncodingEnabled(true)
+            .setAssetLoaderFactory(
+                DefaultAssetLoaderFactory(
+                    context,
+                    decoderFactory(context, preferSoftwareDecoders),
+                    Clock.DEFAULT,
+                    null,
+                )
+            )
             .setEncoderFactory(
                 StudioEncoderFactory(
                     DefaultEncoderFactory.Builder(context)
@@ -209,6 +225,8 @@ fun startStudioExport(
             .addListener(
                 object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (finished) return
+                        finished = true
                         polling.cancel()
                         hold?.release()
                         onFinished(StudioExportResult.Done(out))
@@ -219,26 +237,54 @@ fun startStudioExport(
                         exportResult: ExportResult,
                         exportException: ExportException,
                     ) {
+                        if (finished) return
+                        out.delete()
+                        if (!preferSoftwareDecoders && isDecoderFailure(exportException)) {
+                            Log.w(
+                                TAG,
+                                "Studio export decoder failed; retrying with software decoders",
+                                exportException,
+                            )
+                            val retry = transformer(true)
+                            activeTransformer = retry
+                            retry.start(composition, out.path)
+                            return
+                        }
+                        finished = true
                         polling.cancel()
                         hold?.release()
-                        out.delete()
                         onFinished(StudioExportResult.Failed(exportMessage(exportException)))
                     }
                 }
             )
             .build()
-    transformer.start(composition, out.path)
+
+    val initial = transformer(false)
+    activeTransformer = initial
+    initial.start(composition, out.path)
     polling = scope.launch {
         val holder = ProgressHolder()
         while (isActive) {
-            if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+            if (activeTransformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
                 onProgress(holder.progress / 100f)
             }
             delay(PROGRESS_MILLIS)
         }
     }
-    return StudioExport(transformer, polling, hold)
+    return StudioExport({ activeTransformer }, polling, hold)
 }
+
+@OptIn(UnstableApi::class)
+private fun decoderFactory(context: Context, preferSoftware: Boolean): Codec.DecoderFactory {
+    val builder = DefaultDecoderFactory.Builder(context).setEnableDecoderFallback(true)
+    if (preferSoftware) builder.setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+    return builder.build()
+}
+
+@OptIn(UnstableApi::class)
+private fun isDecoderFailure(exception: ExportException) =
+    exception.errorCode == ExportException.ERROR_CODE_DECODER_INIT_FAILED ||
+        exception.errorCode == ExportException.ERROR_CODE_DECODING_FAILED
 
 @OptIn(UnstableApi::class)
 internal class StudioEncoderFactory(private val delegate: Codec.EncoderFactory) :
@@ -936,6 +982,7 @@ private val NO_HOLE = floatArrayOf(-1e4f, -1e4f, 0f, 0f, 0f)
 
 private const val MICROS = 1_000_000.0
 private const val HOLD_FRAME_RATE = 30
+private const val TAG = "StudioExporter"
 private const val PROGRESS_MILLIS = 250L
 private const val SOFTWARE_AVC_ENCODER = "c2.android.avc.encoder"
 
