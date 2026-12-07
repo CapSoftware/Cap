@@ -171,6 +171,7 @@ struct Shared {
     keyframes: Mutex<KeyframeState>,
     stopped: AtomicBool,
     disconnected: AtomicBool,
+    size_changed: AtomicBool,
     video_frames: AtomicU64,
     video_dropped: AtomicU64,
     audio_frames: AtomicU64,
@@ -187,6 +188,7 @@ impl Shared {
             keyframes: Mutex::new(KeyframeState::default()),
             stopped: AtomicBool::new(false),
             disconnected: AtomicBool::new(false),
+            size_changed: AtomicBool::new(false),
             video_frames: AtomicU64::new(0),
             video_dropped: AtomicU64::new(0),
             audio_frames: AtomicU64::new(0),
@@ -225,6 +227,230 @@ impl Shared {
             Err(err) if err.is_disconnected() => sinks.audio = None,
             Err(_) => {
                 self.audio_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_ios_session(
+    unique_id: &str,
+    shared: &Arc<Shared>,
+    capture_audio: bool,
+) -> anyhow::Result<cap_device_capture::ios::IosCaptureSession> {
+    use cap_device_capture::ios;
+    use cap_timestamp::MachAbsoluteTimestamp;
+
+    let video_shared = shared.clone();
+    let host_timestamp = |host_time: Option<u64>| -> Timestamp {
+        let now = cidre::mach::abs_time();
+        match host_time {
+            Some(t) if t <= now && now - t < 2_000_000_000 => {
+                Timestamp::MachAbsoluteTime(MachAbsoluteTimestamp::new(t))
+            }
+            _ => Timestamp::MachAbsoluteTime(MachAbsoluteTimestamp::new(now)),
+        }
+    };
+    let on_video = move |sample: ios::VideoSample| {
+        if video_shared.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        *video_shared.size.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((sample.width, sample.height));
+        let timestamp = host_timestamp(sample.host_time);
+        let mach = match timestamp {
+            Timestamp::MachAbsoluteTime(t) => Some(t),
+            _ => None,
+        };
+        let frame =
+            crate::output_pipeline::DeviceNativeFrame(crate::output_pipeline::NativeCameraFrame {
+                sample_buf: sample.sample_buf,
+                timestamp,
+            });
+        let mut sinks = video_shared.sinks();
+        sinks.last_native = crate::output_pipeline::VideoFrame::duplicate(&frame);
+        if let (Some(floor), Some(at)) = (sinks.native_floor, mach)
+            && at.raw() <= floor
+        {
+            return;
+        }
+        let Some(tx) = sinks.native.as_ref() else {
+            return;
+        };
+        match tx.try_send(frame) {
+            Ok(()) => {
+                video_shared.video_frames.fetch_add(1, Ordering::Relaxed);
+                if let Some(at) = mach {
+                    sinks.native_sent = Some(at.raw());
+                }
+            }
+            Err(flume::TrySendError::Disconnected(_)) => sinks.native = None,
+            Err(flume::TrySendError::Full(_)) => {
+                video_shared.video_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    };
+
+    let on_audio: Option<Box<dyn FnMut(ios::AudioSample) + Send>> = capture_audio.then(|| {
+        let audio_shared = shared.clone();
+        Box::new(move |sample: ios::AudioSample| {
+            if audio_shared.stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            let timestamp = host_timestamp(sample.host_time);
+            audio_shared.send_audio(sample.audio, timestamp);
+        }) as Box<dyn FnMut(ios::AudioSample) + Send>
+    });
+
+    ios::IosCaptureSession::start(unique_id, on_video, on_audio).map_err(|e| anyhow!("{e}"))
+}
+
+type AndroidStart = (
+    android::AndroidSession,
+    Vec<std::thread::JoinHandle<()>>,
+    bool,
+);
+
+fn start_android_session(
+    serial: &str,
+    options: android::SessionOptions,
+    shared: &Arc<Shared>,
+) -> anyhow::Result<AndroidStart> {
+    let mut session = android::start_session(serial, options).map_err(|e| anyhow!("{e}"))?;
+    let video_rx = session
+        .video
+        .take()
+        .ok_or_else(|| anyhow!("Device video stream missing"))?;
+    let audio_rx = session.audio.take();
+    let has_audio = audio_rx.is_some();
+
+    let mut threads = Vec::new();
+    let video_shared = shared.clone();
+    threads.push(
+        std::thread::Builder::new()
+            .name("cap-device-video".into())
+            .spawn(move || android_video_loop(video_rx, video_shared))
+            .context("device video thread")?,
+    );
+    if let Some(audio_rx) = audio_rx {
+        let audio_shared = shared.clone();
+        threads.push(
+            std::thread::Builder::new()
+                .name("cap-device-audio".into())
+                .spawn(move || android_audio_loop(audio_rx, audio_shared))
+                .context("device audio thread")?,
+        );
+    }
+    Ok((session, threads, has_audio))
+}
+
+enum Reconnect {
+    #[cfg(target_os = "macos")]
+    Ios {
+        native_id: String,
+        capture_audio: bool,
+    },
+    Android {
+        serial: String,
+        options: android::SessionOptions,
+    },
+}
+
+const RECONNECT_POLL: Duration = Duration::from_millis(500);
+
+fn spawn_supervisor(feed: &Arc<DeviceFeed>, reconnect: Reconnect) {
+    let feed = Arc::downgrade(feed);
+    let spawned = std::thread::Builder::new()
+        .name("cap-device-reconnect".into())
+        .spawn(move || supervise(feed, reconnect));
+    if let Err(err) = spawned {
+        warn!(%err, "device reconnect watcher did not start");
+    }
+}
+
+/// Brings a device back into the recording after it was unplugged: the lost
+/// session is stopped, and once the same device is ready again a new session
+/// feeds the same tracks, so the last picture is held across the gap.
+fn supervise(feed: Weak<DeviceFeed>, reconnect: Reconnect) {
+    loop {
+        std::thread::sleep(RECONNECT_POLL);
+        let Some(feed) = feed.upgrade() else {
+            return;
+        };
+        if feed.shared.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        match &reconnect {
+            #[cfg(target_os = "macos")]
+            Reconnect::Ios {
+                native_id,
+                capture_audio,
+            } => {
+                let present = cap_device_capture::ios::capture_unique_id(native_id);
+                let lost = feed.shared.disconnected.load(Ordering::Acquire);
+                match (lost, present) {
+                    (false, None) => {
+                        warn!(device = %feed.descriptor.id, "device unplugged during the recording");
+                        feed.shared.disconnected.store(true, Ordering::Release);
+                        let old = feed
+                            .backend
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take();
+                        if let Some(Backend::Ios(session)) = old {
+                            session.stop();
+                        }
+                    }
+                    (true, Some(unique_id)) => {
+                        match start_ios_session(&unique_id, &feed.shared, *capture_audio) {
+                            Ok(session) => {
+                                if !feed.resume_with(Backend::Ios(session), Vec::new()) {
+                                    return;
+                                }
+                            }
+                            Err(err) => debug!(%err, "device is back but did not start yet"),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Reconnect::Android { serial, options } => {
+                if feed.shared.size_changed.load(Ordering::Acquire) {
+                    let old = feed
+                        .backend
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(Backend::Android(session)) = old {
+                        session.stop();
+                    }
+                    return;
+                }
+                if !feed.shared.disconnected.load(Ordering::Acquire) {
+                    continue;
+                }
+                let ready = android::list_devices()
+                    .iter()
+                    .any(|d| d.id == feed.descriptor.id && d.status.is_ready());
+                if !ready {
+                    continue;
+                }
+                let old = feed
+                    .backend
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                if let Some(Backend::Android(session)) = old {
+                    session.stop();
+                }
+                match start_android_session(serial, *options, &feed.shared) {
+                    Ok((session, threads, _)) => {
+                        if !feed.resume_with(Backend::Android(session), threads) {
+                            return;
+                        }
+                    }
+                    Err(err) => debug!(%err, "device is back but did not start yet"),
+                }
             }
         }
     }
@@ -332,78 +558,10 @@ impl DeviceFeed {
         native_id: &str,
         options: DeviceFeedOptions,
     ) -> anyhow::Result<Arc<Self>> {
-        use cap_device_capture::ios;
-        use cap_timestamp::MachAbsoluteTimestamp;
-
-        let unique_id = ios::capture_unique_id(native_id)
+        let unique_id = cap_device_capture::ios::capture_unique_id(native_id)
             .ok_or_else(|| anyhow!("The device's screen is not available yet"))?;
         let shared = Arc::new(Shared::new());
-
-        let video_shared = shared.clone();
-        let host_timestamp = |host_time: Option<u64>| -> Timestamp {
-            let now = cidre::mach::abs_time();
-            match host_time {
-                Some(t) if t <= now && now - t < 2_000_000_000 => {
-                    Timestamp::MachAbsoluteTime(MachAbsoluteTimestamp::new(t))
-                }
-                _ => Timestamp::MachAbsoluteTime(MachAbsoluteTimestamp::new(now)),
-            }
-        };
-        let on_video = move |sample: ios::VideoSample| {
-            if video_shared.stopped.load(Ordering::Relaxed) {
-                return;
-            }
-            *video_shared.size.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((sample.width, sample.height));
-            let timestamp = host_timestamp(sample.host_time);
-            let mach = match timestamp {
-                Timestamp::MachAbsoluteTime(t) => Some(t),
-                _ => None,
-            };
-            let frame = crate::output_pipeline::DeviceNativeFrame(
-                crate::output_pipeline::NativeCameraFrame {
-                    sample_buf: sample.sample_buf,
-                    timestamp,
-                },
-            );
-            let mut sinks = video_shared.sinks();
-            sinks.last_native = crate::output_pipeline::VideoFrame::duplicate(&frame);
-            if let (Some(floor), Some(at)) = (sinks.native_floor, mach)
-                && at.raw() <= floor
-            {
-                return;
-            }
-            let Some(tx) = sinks.native.as_ref() else {
-                return;
-            };
-            match tx.try_send(frame) {
-                Ok(()) => {
-                    video_shared.video_frames.fetch_add(1, Ordering::Relaxed);
-                    if let Some(at) = mach {
-                        sinks.native_sent = Some(at.raw());
-                    }
-                }
-                Err(flume::TrySendError::Disconnected(_)) => sinks.native = None,
-                Err(flume::TrySendError::Full(_)) => {
-                    video_shared.video_dropped.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        };
-
-        let on_audio: Option<Box<dyn FnMut(ios::AudioSample) + Send>> =
-            options.capture_audio.then(|| {
-                let audio_shared = shared.clone();
-                Box::new(move |sample: ios::AudioSample| {
-                    if audio_shared.stopped.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let timestamp = host_timestamp(sample.host_time);
-                    audio_shared.send_audio(sample.audio, timestamp);
-                }) as Box<dyn FnMut(ios::AudioSample) + Send>
-            });
-
-        let session = ios::IosCaptureSession::start(&unique_id, on_video, on_audio)
-            .map_err(|e| anyhow!("{e}"))?;
+        let session = start_ios_session(&unique_id, &shared, options.capture_audio)?;
 
         let feed = Arc::new(Self {
             descriptor,
@@ -414,6 +572,13 @@ impl DeviceFeed {
             threads: Mutex::new(Vec::new()),
         });
         feed.wait_for_size()?;
+        spawn_supervisor(
+            &feed,
+            Reconnect::Ios {
+                native_id: native_id.to_string(),
+                capture_audio: options.capture_audio,
+            },
+        );
         Ok(feed)
     }
 
@@ -431,41 +596,15 @@ impl DeviceFeed {
         serial: &str,
         options: DeviceFeedOptions,
     ) -> anyhow::Result<Arc<Self>> {
-        let mut session = android::start_session(
-            serial,
-            android::SessionOptions {
-                max_size: 0,
-                max_fps: options.max_fps.clamp(15, 60),
-                video_bit_rate: 16_000_000,
-                audio: options.capture_audio,
-            },
-        )
-        .map_err(|e| anyhow!("{e}"))?;
-        let video_rx = session
-            .video
-            .take()
-            .ok_or_else(|| anyhow!("Device video stream missing"))?;
-        let audio_rx = session.audio.take();
-        let has_audio = audio_rx.is_some();
+        let session_options = android::SessionOptions {
+            max_size: 0,
+            max_fps: options.max_fps.clamp(15, 60),
+            video_bit_rate: 16_000_000,
+            audio: options.capture_audio,
+        };
         let shared = Arc::new(Shared::new());
-
-        let mut threads = Vec::new();
-        let video_shared = shared.clone();
-        threads.push(
-            std::thread::Builder::new()
-                .name("cap-device-video".into())
-                .spawn(move || android_video_loop(video_rx, video_shared))
-                .context("device video thread")?,
-        );
-        if let Some(audio_rx) = audio_rx {
-            let audio_shared = shared.clone();
-            threads.push(
-                std::thread::Builder::new()
-                    .name("cap-device-audio".into())
-                    .spawn(move || android_audio_loop(audio_rx, audio_shared))
-                    .context("device audio thread")?,
-            );
-        }
+        let (session, threads, has_audio) =
+            start_android_session(serial, session_options, &shared)?;
 
         let feed = Arc::new(Self {
             descriptor,
@@ -490,7 +629,43 @@ impl DeviceFeed {
         if let Err(err) = spawned {
             warn!(%err, "device keyframe watchdog did not start");
         }
+        spawn_supervisor(
+            &feed,
+            Reconnect::Android {
+                serial: serial.to_string(),
+                options: session_options,
+            },
+        );
         Ok(feed)
+    }
+
+    /// Puts a restarted session in place. False when the recording stopped
+    /// meanwhile; the new session is stopped then.
+    fn resume_with(&self, session: Backend, threads: Vec<std::thread::JoinHandle<()>>) -> bool {
+        let mut backend = self.backend.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shared.stopped.load(Ordering::Acquire) {
+            drop(backend);
+            match session {
+                #[cfg(target_os = "macos")]
+                Backend::Ios(session) => session.stop(),
+                Backend::Android(session) => session.stop(),
+            }
+            return false;
+        }
+        *backend = Some(session);
+        drop(backend);
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(threads);
+        {
+            let mut sinks = self.shared.sinks();
+            sinks.awaiting_keyframe = true;
+        }
+        self.shared.want_keyframe();
+        self.shared.disconnected.store(false, Ordering::Release);
+        info!(device = %self.descriptor.id, "device is back in the recording");
+        true
     }
 
     fn wait_for_size(&self) -> anyhow::Result<()> {
@@ -925,7 +1100,18 @@ fn android_video_loop(rx: std::sync::mpsc::Receiver<android::VideoEvent>, shared
         }
         match event {
             android::VideoEvent::Session { width, height } => {
-                *shared.size.lock().unwrap_or_else(|e| e.into_inner()) = Some((width, height));
+                let mut size = shared.size.lock().unwrap_or_else(|e| e.into_inner());
+                if size.is_some_and(|known| known != (width, height)) {
+                    warn!(
+                        ?size,
+                        width,
+                        height,
+                        "device came back with another picture size; it stays out of this recording"
+                    );
+                    shared.size_changed.store(true, Ordering::Release);
+                    break;
+                }
+                *size = Some((width, height));
             }
             android::VideoEvent::Config { data } => {
                 *shared.h264_config.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.clone());

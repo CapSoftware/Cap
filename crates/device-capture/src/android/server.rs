@@ -88,19 +88,28 @@ impl PushedServer {
     }
 }
 
+const CLEANUP_WAIT: Duration = Duration::from_secs(2);
+
 impl Drop for PushedServer {
     fn drop(&mut self) {
         let serial = std::mem::take(&mut self.serial);
         let command = format!("rm -f {}", remote_path(self.scid));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("cap-android-cleanup".into())
             .spawn(move || {
                 if let Err(err) = adb::shell(&serial, &command, SHELL_TIMEOUT) {
                     tracing::debug!(%err, "could not remove the capture server from the device");
                 }
+                let _ = done_tx.send(());
             });
-        if let Err(err) = spawned {
-            tracing::debug!(%err, "could not start the device cleanup");
+        match spawned {
+            // A process exiting right after a failed start would otherwise
+            // end before the file is gone.
+            Ok(_) => {
+                let _ = done_rx.recv_timeout(CLEANUP_WAIT);
+            }
+            Err(err) => tracing::debug!(%err, "could not start the device cleanup"),
         }
     }
 }

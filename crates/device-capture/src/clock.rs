@@ -23,6 +23,7 @@ pub struct DeviceClock {
     window: VecDeque<(f64, f64)>,
     offset: Option<f64>,
     last_arrival: f64,
+    last_device: Option<f64>,
 }
 
 impl DeviceClock {
@@ -33,6 +34,7 @@ impl DeviceClock {
             window: VecDeque::new(),
             offset: None,
             last_arrival: 0.0,
+            last_device: None,
         }
     }
 
@@ -47,6 +49,16 @@ impl DeviceClock {
         let arrival_s = self.secs_since_base(arrival);
         let device_s = device_us as f64 / 1_000_000.0;
         let sample = arrival_s - device_s;
+
+        // A device that rebooted while unplugged starts its clock again, so
+        // nothing learned about the old clock applies.
+        if self.last_device.is_some_and(|last| device_s + 1.0 < last) {
+            tracing::debug!(device_s, "device clock restarted");
+            self.window.clear();
+            self.offset = None;
+            self.last_device = None;
+        }
+        self.last_device = Some(self.last_device.map_or(device_s, |last| last.max(device_s)));
 
         while self
             .window
@@ -193,6 +205,30 @@ mod tests {
         let a = order.next(clock.observe_and_map(1_000_000, base + ms(200)));
         let b = order.next(clock.observe_and_map(1_010_000, base + ms(120)));
         assert!(b >= a);
+    }
+
+    #[test]
+    fn a_restarted_device_clock_is_learned_again() {
+        let base = Instant::now();
+        let mut clock = DeviceClock::new(base, Duration::ZERO);
+        for i in 0..50u64 {
+            clock.observe(900_000_000 + i * 20_000, base + ms(i * 20 + 30));
+        }
+        let back = base + ms(40_000);
+        let close =
+            |a: Instant, b: Instant| a.max(b).duration_since(a.min(b)) < Duration::from_micros(10);
+        let mapped = clock.observe_and_map(4_000_000, back + ms(25));
+        assert!(
+            close(mapped, back + ms(25)),
+            "{:?}",
+            mapped.duration_since(back)
+        );
+        let next = clock.observe_and_map(4_020_000, back + ms(45));
+        assert!(
+            close(next, back + ms(45)),
+            "{:?}",
+            next.duration_since(back)
+        );
     }
 
     #[test]
