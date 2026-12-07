@@ -128,8 +128,22 @@ class CompareTest(unittest.TestCase):
         row = rowlib.Row("export.x", "", [], {"frames_sha": "equal", "wall_s": "lower"}, None,
                          require_any=("frames_sha",))
         summary = stats.summarize_row(row.metrics, [{"frames_sha": "a", "wall_s": 1.0}], [{"frames_sha": "b", "wall_s": 1.0}])
-        failed = proof.judge(row, summary, [{"frames_sha": "c", "wall_s": 1.0}] * 3, [], [], set())[1]
+        lines, failed, _ = proof.judge(row, summary, [{"frames_sha": "c", "wall_s": 1.0}] * 3, [], [], set())
+        proof.require_incomplete(row, lines, failed)
         self.assertIn("frames", failed)
+
+    def test_psnr_against_main_now_is_a_frame_check(self):
+        row = rowlib.Row("export.x", "", [], {"frames_sha": "equal", "wall_s": "lower"}, None,
+                         require_any=("frames_sha", "psnr_vs_main_db"))
+        summary = stats.summarize_row(row.metrics, [{"frames_sha": "a", "wall_s": 1.0}], [{"frames_sha": "b", "wall_s": 1.0}])
+        lines, failed, _ = proof.judge(row, summary, [{"frames_sha": "c", "wall_s": 1.0}] * 3, [], [], set())
+        lines.append(("psnr_vs_main_db", ">= 40", "999.0", "encoded file", "SAME"))
+        proof.require_incomplete(row, lines, failed)
+        self.assertNotIn("frames", failed)
+        lines[-1] = ("psnr_vs_main_db", ">= 40", "31.0", "encoded file", "CHANGED")
+        failed.append("psnr_vs_main_db")
+        proof.require_incomplete(row, lines, failed)
+        self.assertIn("psnr_vs_main_db", failed)
 
 
 class DisagreeTest(unittest.TestCase):
