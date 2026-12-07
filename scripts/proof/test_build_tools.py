@@ -159,5 +159,42 @@ class StageAndVerifyTest(unittest.TestCase):
                                      "--out", os.path.join(tmp, "out"), "--repo", tmp])
 
 
+
+class AwaitKeysTest(unittest.TestCase):
+    def run_await(self, artifacts, in_flight):
+        calls = {"checks": 0}
+        saved = (fetch_binaries.find_artifact, fetch_binaries.build_in_flight, fetch_binaries.log)
+
+        def find(name):
+            calls["checks"] += 1
+            return {"name": name} if artifacts(calls["checks"], name) else None
+        fetch_binaries.find_artifact = find
+        fetch_binaries.build_in_flight = lambda keys, target: in_flight(calls["checks"])
+        fetch_binaries.log = lambda message: None
+        try:
+            clock = iter(range(0, 10 ** 6, 60))
+            code = fetch_binaries.await_keys(["a", "b"], "aarch64-apple-darwin", 80, sleep=lambda s: None,
+                                             clock=lambda: next(clock))
+        finally:
+            fetch_binaries.find_artifact, fetch_binaries.build_in_flight, fetch_binaries.log = saved
+        return code, calls["checks"]
+
+    def test_ready_at_once(self):
+        self.assertEqual(self.run_await(lambda n, name: True, lambda n: False)[0], 0)
+
+    def test_waits_while_a_build_runs(self):
+        code, checks = self.run_await(lambda n, name: n > 20, lambda n: True)
+        self.assertEqual(code, 0)
+        self.assertGreater(checks, 20)
+
+    def test_fails_fast_when_nothing_builds(self):
+        code, checks = self.run_await(lambda n, name: False, lambda n: False)
+        self.assertEqual(code, 3)
+        self.assertLessEqual(checks, 6)
+
+    def test_gives_up_at_the_deadline(self):
+        self.assertEqual(self.run_await(lambda n, name: False, lambda n: True)[0], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

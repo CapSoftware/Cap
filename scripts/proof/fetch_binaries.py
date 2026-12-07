@@ -3,6 +3,7 @@
 
     fetch_binaries.py REV [--target TRIPLE] [--dest DIR] [--repo DIR]
                           [--build-if-missing | --wait] [--wait-min N] [--no-smoke]
+    fetch_binaries.py --await-keys KEY [KEY ...] [--target TRIPLE] [--wait-min N]
 
 REV is any commit, tag or branch of the Cap repository. The binaries come from
 the Prebuilt binaries workflow (.github/workflows/prebuilt-binaries.yml), which
@@ -15,7 +16,9 @@ Exit codes: 0 ok, 2 bad arguments or verify failure, 3 no build for REV.
 Needs git (a Cap clone, default: the one holding this script) and an
 authenticated gh. --build-if-missing pushes REV with these tools on top to
 prebuilt/auto/<sha>-<time> (needs push rights) and waits for that build (one
-artifact check a minute).
+artifact check a minute). --await-keys downloads nothing: it waits until a
+build exists for every inputs key, and gives up after three checks in a row
+with no Prebuilt binaries run planning or building a missing key.
 """
 
 import argparse
@@ -222,6 +225,47 @@ def build_running(sha):
     return False
 
 
+def build_in_flight(keys, target):
+    """True while a Prebuilt binaries run is planning (its keys are not known
+    yet) or building one of keys for target."""
+    wanted = {"Release binaries ({}, {})".format(short_target(target), key) for key in keys}
+    ids = set()
+    for status in ("in_progress", "queued", "pending", "waiting", "requested"):
+        data = gh_json("api", "repos/{}/actions/runs?status={}&per_page=100".format(GH_REPO, status))
+        ids |= {run["id"] for run in (data or {}).get("workflow_runs", []) if run.get("name") == WORKFLOW_NAME}
+    for run_id in sorted(ids):
+        data = gh_json("api", "repos/{}/actions/runs/{}/jobs?per_page=100".format(GH_REPO, run_id))
+        for job in (data or {}).get("jobs", []):
+            if job.get("conclusion") in ("failure", "cancelled"):
+                continue
+            if job.get("name") in wanted or (job.get("name") == "Plan" and job.get("status") != "completed"):
+                return True
+    return False
+
+
+def await_keys(keys, target, wait_min, idle_limit=3, sleep=time.sleep, clock=time.time):
+    deadline = clock() + wait_min * 60
+    idle = 0
+    while True:
+        missing = [key for key in keys if find_artifact(artifact_name(key, target)) is None]
+        if not missing:
+            log("builds ready for {}".format(", ".join(keys)))
+            return 0
+        if build_in_flight(missing, target):
+            idle = 0
+        else:
+            idle += 1
+            if idle >= idle_limit:
+                log("no build exists or is running for {}: label the pull request proof-kit, or run "
+                    "fetch_binaries.py --build-if-missing <sha> for each commit".format(", ".join(missing)))
+                return 3
+        if clock() >= deadline:
+            log("not built within {} min: {}".format(wait_min, ", ".join(missing)))
+            return 3
+        log("waiting for {}".format(", ".join(missing)))
+        sleep(60)
+
+
 def wait_for(name, wait_min):
     deadline = time.time() + wait_min * 60
     while time.time() < deadline:
@@ -235,7 +279,8 @@ def wait_for(name, wait_min):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("rev")
+    parser.add_argument("rev", nargs="?")
+    parser.add_argument("--await-keys", nargs="+", metavar="KEY", help="wait for builds of these inputs keys; download nothing")
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
@@ -246,6 +291,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     target = TARGET_ALIASES.get(args.target, args.target) if args.target else host_target()
+    if args.await_keys:
+        return await_keys(args.await_keys, target, args.wait_min)
+    if not args.rev:
+        parser.error("give REV or --await-keys")
     repo = Path(args.repo)
     sha = ensure_commit(repo, args.rev)
     key, _, _ = build_key.inputs_key(repo, sha)
