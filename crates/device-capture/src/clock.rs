@@ -128,8 +128,10 @@ impl DeviceClock {
                     "device reconnected; mapping carried over"
                 );
             }
+            let learned = relink.min - self.link_bias;
             self.relink = None;
             self.window.clear();
+            self.window.push_back((arrival_s, learned));
         }
         let sample = sample - self.link_bias;
 

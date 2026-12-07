@@ -461,6 +461,7 @@ fn supervise(feed: Weak<DeviceFeed>, reconnect: Reconnect) {
                     }
                     Err(err) => {
                         debug!(%err, "device is back but did not start yet");
+                        shared.disconnected.store(true, Ordering::Release);
                         retry.failed();
                     }
                 }
@@ -1102,7 +1103,10 @@ pub struct DeviceAudioSourceConfig {
 pub struct DeviceAudioSource {
     feed: Arc<DeviceFeed>,
     info: AudioInfo,
+    forwarded: Option<tokio::sync::oneshot::Receiver<()>>,
 }
+
+const AUDIO_HANDOVER_WAIT: Duration = Duration::from_millis(200);
 
 impl AudioSource for DeviceAudioSource {
     type Config = DeviceAudioSourceConfig;
@@ -1114,6 +1118,7 @@ impl AudioSource for DeviceAudioSource {
     ) -> impl std::future::Future<Output = anyhow::Result<Self>> + Send + 'static {
         let cancellation = PipelineBuildScope::current().map(|scope| scope.cancellation());
         let mut rx = config.rx;
+        let (forwarded_tx, forwarded) = tokio::sync::oneshot::channel();
         spawn_capture_task(async move {
             let forward = async move {
                 while let Some(frame) = rx.next().await {
@@ -1131,14 +1136,30 @@ impl AudioSource for DeviceAudioSource {
                 }
                 None => forward.await,
             }
+            let _ = forwarded_tx.send(());
         });
         let info = config.feed.audio_info();
         let feed = config.feed;
-        async move { Ok(Self { feed, info }) }
+        async move {
+            Ok(Self {
+                feed,
+                info,
+                forwarded: Some(forwarded),
+            })
+        }
     }
 
     fn audio_info(&self) -> AudioInfo {
         self.info
+    }
+
+    /// Sound still held while a run of stamps settles is handed to the
+    /// segment, and passed on, before the track takes its last read.
+    async fn finish_capture(&mut self) {
+        self.feed.detach_audio();
+        if let Some(forwarded) = self.forwarded.take() {
+            let _ = tokio::time::timeout(AUDIO_HANDOVER_WAIT, forwarded).await;
+        }
     }
 
     fn stop(&mut self) -> impl std::future::Future<Output = anyhow::Result<()>> + Send {
@@ -1466,9 +1487,69 @@ mod tests {
     fn tone(frames: usize) -> StereoF32 {
         StereoF32 {
             sample_rate: 48_000,
-            left: vec![0.0; frames],
-            right: vec![0.0; frames],
+            left: vec![0.5; frames],
+            right: vec![0.5; frames],
         }
+    }
+
+    struct SoundCounter(Arc<Mutex<usize>>);
+
+    impl crate::output_pipeline::Muxer for SoundCounter {
+        type Config = Arc<Mutex<usize>>;
+
+        async fn setup(
+            config: Self::Config,
+            _: std::path::PathBuf,
+            _: Option<VideoInfo>,
+            _: Option<AudioInfo>,
+            _: Arc<AtomicBool>,
+            _: &mut crate::output_pipeline::TaskPool,
+        ) -> anyhow::Result<Self> {
+            Ok(Self(config))
+        }
+
+        fn finish(&mut self, _: Duration) -> anyhow::Result<anyhow::Result<()>> {
+            Ok(Ok(()))
+        }
+    }
+
+    impl crate::output_pipeline::AudioMuxer for SoundCounter {
+        fn send_audio_frame(&mut self, frame: AudioFrame, _: Duration) -> anyhow::Result<()> {
+            let plane = frame.inner.plane::<f32>(0);
+            let sounding = plane.iter().filter(|sample| sample.abs() > 0.25).count();
+            *self.0.lock().unwrap() += sounding;
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sound_held_at_stop_reaches_the_track() {
+        let timestamps = cap_timestamp::Timestamps::now();
+        let (feed, rx) = feed_with_audio_sink();
+        let feed = Arc::new(feed);
+        let sounding = Arc::new(Mutex::new(0usize));
+        let temp = tempfile::tempdir().unwrap();
+        let pipeline =
+            crate::output_pipeline::OutputPipeline::builder(temp.path().join("phone.ogg"))
+                .with_timestamps(timestamps)
+                .with_audio_source::<DeviceAudioSource>(DeviceAudioSourceConfig {
+                    feed: feed.clone(),
+                    rx,
+                })
+                .build::<SoundCounter>(sounding.clone())
+                .await
+                .unwrap();
+        let base = timestamps
+            .instant()
+            .checked_sub(Duration::from_secs(1))
+            .expect("a second before the take");
+        feed_packets(&feed, base, 0, 10, 0.05);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::timeout(Duration::from_secs(5), pipeline.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*sounding.lock().unwrap(), 10 * 1024);
     }
 
     fn run(
