@@ -725,8 +725,6 @@ fn main() {
             })
             .detach();
         }
-        #[cfg(target_os = "macos")]
-        text_capture::warm_up_after_launch(cx);
         #[cfg(debug_assertions)]
         text_capture::demo::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against

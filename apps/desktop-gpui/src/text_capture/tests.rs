@@ -690,6 +690,7 @@ fn english_strings_read_as_written() {
         (t::toast::paragraphs(), "Paragraphs"),
         (t::toast::keep_lines(), "Keep lines"),
         (t::toast::undo(), "Undo"),
+        (t::toast::reading(), "Reading text…"),
         (
             t::toast::initializing(),
             "Getting text recognition ready. This happens after an install or macOS update.",
@@ -741,9 +742,36 @@ fn english_strings_read_as_written() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn the_macos_build_is_read_for_the_warm_up_marker() {
-    let build = os_build().unwrap();
-    assert!(!build.is_empty() && build.len() < 16, "{build:?}");
+fn live_text_lines_join_into_paragraphs_at_blank_lines() {
+    let found = super::live_text::from_transcript(
+        "Release notes\nFaster exports and\nsharper previews\n\n  Second part  \n",
+    );
+    let lines: Vec<_> = found.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "Release notes",
+            "Faster exports and",
+            "sharper previews",
+            "Second part"
+        ]
+    );
+    assert_eq!(
+        format_lines(&found.lines, true),
+        "Release notes\nFaster exports and\nsharper previews\n\nSecond part"
+    );
+    assert_eq!(
+        format_lines(&found.lines, false),
+        "Release notes Faster exports and sharper previews\n\nSecond part"
+    );
+    assert!(super::live_text::from_transcript("").lines.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn live_text_lines_in_chinese_join_without_spaces() {
+    let found = super::live_text::from_transcript("今天的会议\n改到下午三点");
+    assert_eq!(format_lines(&found.lines, false), "今天的会议改到下午三点");
 }
 
 /// The bundled warm-up image has real text: a blank image warms only Vision's

@@ -163,7 +163,7 @@ struct Row {
 
 /// Roughly how many ems a character takes: half for Latin-like letters, a
 /// whole one for CJK, a little for spaces.
-fn char_weight(c: char) -> f32 {
+pub(super) fn char_weight(c: char) -> f32 {
     if c.is_whitespace() {
         0.3
     } else if is_cjk(c) {

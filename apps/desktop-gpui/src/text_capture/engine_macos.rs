@@ -46,6 +46,17 @@ fn set_automatically_detects_language(request: &vn::RecognizeTextRequest) {
 }
 
 pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized, String> {
+    recognize(path, Some(language))
+}
+
+/// Only the codes: the barcode detector compiles in about a second, where the
+/// text recogniser takes 25 s.
+pub fn recognize_codes(path: &Path) -> Result<Recognized, String> {
+    recognize(path, None)
+}
+
+/// `text`: read text too, in this language (`Some(None)` detects it).
+fn recognize(path: &Path, text: Option<Option<&str>>) -> Result<Recognized, String> {
     let size = image::image_dimensions(path)
         .map_err(|error| format!("Could not read the image: {error}"))?;
     let path = path
@@ -54,13 +65,17 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
     cidre::objc::ar_pool(|| {
         let url = ns::Url::with_fs_path_str(path, false);
         let handler = vn::ImageRequestHandler::with_url(&url, None);
-        let text = text_request(language);
+        let text = text.map(text_request);
         let codes = vn::DetectBarcodesRequest::new();
-        let text_request: &vn::Request = &text;
         let codes_request: &vn::Request = &codes;
+        let mut requests = vec![codes_request];
+        if let Some(text) = &text {
+            let text: &vn::Request = text;
+            requests.insert(0, text);
+        }
         let started = std::time::Instant::now();
         handler
-            .perform(&ns::Array::from_slice(&[text_request, codes_request]))
+            .perform(&ns::Array::from_slice(&requests))
             .map_err(|error| format!("Text recognition failed: {error}"))?;
         tracing::info!(
             perform_ms = started.elapsed().as_millis() as u64,
@@ -68,7 +83,7 @@ pub fn recognize_file(path: &Path, language: Option<&str>) -> Result<Recognized,
         );
 
         let mut found = Recognized::default();
-        if let Some(results) = text.results() {
+        if let Some(results) = text.as_ref().and_then(|text| text.results()) {
             for observation in results.iter() {
                 let candidates = observation.top_candidates(1);
                 let Ok(best) = candidates.get(0) else {
