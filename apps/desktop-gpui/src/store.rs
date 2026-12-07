@@ -1161,6 +1161,7 @@ pub struct GeneralSettings {
     /// GPUI-only key; the Tauri app keeps it as an unknown field.
     pub ui_language: Option<String>,
     pub hide_dock_icon: bool,
+    pub hide_menu_bar_icon: bool,
     pub enable_notifications: bool,
     pub instant_mode_max_resolution: u32,
     pub disable_auto_open_links: bool,
@@ -1686,6 +1687,8 @@ pub fn should_show_onboarding() -> bool {
         || !crate::permissions::necessary_granted()
 }
 
+pub const HIDE_MENU_BAR_ICON_KEY: &str = "hideMenuBarIcon";
+
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self::from_sections(&Map::new(), &Map::new(), &Map::new())
@@ -1782,6 +1785,7 @@ impl GeneralSettings {
             theme: enum_at(general, "theme"),
             ui_language: opt_string_at(general, crate::i18n::SETTING_KEY),
             hide_dock_icon: bool_at(general, "hideDockIcon", false),
+            hide_menu_bar_icon: bool_at(general, HIDE_MENU_BAR_ICON_KEY, false),
             enable_notifications: bool_at(general, "enableNotifications", true),
             instant_mode_max_resolution: u32_at(general, "instantModeMaxResolution", 1920),
             disable_auto_open_links: bool_at(general, "disableAutoOpenLinks", false),
@@ -3516,6 +3520,25 @@ mod tests {
         assert!(!settings.studio_sound_by_default);
         // The section it created did not disturb the others.
         assert_eq!(store.read()["auth"]["user_id"], "u_1");
+    }
+
+    #[test]
+    fn the_menu_bar_icon_shows_unless_hidden() {
+        let store = TempStore::new(
+            "menu-bar-icon",
+            Some(r#"{"general_settings":{"hasCompletedStartup":true}}"#),
+        );
+        assert!(!GeneralSettings::load().hide_menu_bar_icon);
+        assert!(super::set_store_setting(
+            GENERAL_SETTINGS,
+            HIDE_MENU_BAR_ICON_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().hide_menu_bar_icon);
+        assert_eq!(
+            store.read()["general_settings"]["hasCompletedStartup"],
+            Value::Bool(true)
+        );
     }
 
     #[test]

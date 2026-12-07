@@ -84,9 +84,10 @@ screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
 settings = "Settings…"
+status_paused = { text = "Paused", context = "Tray icon hover text while a recording is paused, shown as Cap · Paused." }
+status_recording = { text = "Recording", context = "Tray icon hover text while a recording runs, shown as Cap · Recording." }
 streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
-tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
 
@@ -159,6 +160,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Keep Cap in the dock even when no windows are open."
 label = "Always show dock icon"
+
+[settings.general.app.menu_bar_icon]
+description = "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+description_windows = "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+label = "Show menu bar icon"
+label_windows = "Show icon in the taskbar"
 
 [settings.general.app.notifications]
 description = "Show notifications for clipboard copies, saved files, and more. You may need to allow Cap in your system's notification settings."
