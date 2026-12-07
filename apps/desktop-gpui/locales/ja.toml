@@ -84,9 +84,10 @@ screenshot_display = "ディスプレイのスクリーンショット"
 screenshot_window = "ウィンドウのスクリーンショット"
 select_mode = "モードを選択"
 settings = "設定…"
+status_paused = "一時停止中"
+status_recording = "録画中"
 streaming_mode = "配信モード"
 take_screenshot = "スクリーンショットを撮る"
-tooltip_recording = "Cap - 録画を停止"
 upload_logs = "ログをアップロード"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "アプリ"
 [settings.general.app.dock_icon]
 description = "ウィンドウが開いていないときもCapをDockに表示します。"
 label = "Dockアイコンを常に表示"
+
+[settings.general.app.menu_bar_icon]
+description = "非表示にするとメニューバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+description_windows = "非表示にするとタスクバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+label = "メニューバーにアイコンを表示"
+label_windows = "タスクバーにアイコンを表示"
 
 [settings.general.app.notifications]
 description = "クリップボードへのコピーやファイルの保存などを通知します。システムの通知設定でCapを許可する必要がある場合があります。"

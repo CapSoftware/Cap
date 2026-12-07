@@ -84,9 +84,10 @@ screenshot_display = "Bildschirmfoto: Bildschirm"
 screenshot_window = "Bildschirmfoto: Fenster"
 select_mode = "Modus wählen"
 settings = "Einstellungen…"
+status_paused = "Pausiert"
+status_recording = "Aufnahme läuft"
 streaming_mode = "Streaming-Modus"
 take_screenshot = "Bildschirmfoto aufnehmen"
-tooltip_recording = "Cap - Aufnahme beenden"
 upload_logs = "Protokolle hochladen"
 version = "Cap v{version}"
 
@@ -157,6 +158,12 @@ title = "App"
 [settings.general.app.dock_icon]
 description = "Cap auch dann im Dock behalten, wenn keine Fenster geöffnet sind."
 label = "Dock-Symbol immer anzeigen"
+
+[settings.general.app.menu_bar_icon]
+description = "Ausblenden hält die Menüleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+description_windows = "Ausblenden hält die Taskleiste aufgeräumt. Öffnen Sie Cap erneut, um das Hauptfenster zurückzuholen."
+label = "Menüleistensymbol anzeigen"
+label_windows = "Symbol in der Taskleiste anzeigen"
 
 [settings.general.app.notifications]
 description = "Mitteilungen für Kopien in die Zwischenablage, gespeicherte Dateien und mehr anzeigen. Eventuell müssen Sie Cap in den Mitteilungseinstellungen Ihres Systems erlauben."
