@@ -4,7 +4,7 @@
     fetch_binaries.py REV [--target TRIPLE] [--dest DIR] [--repo DIR]
                           [--build-if-missing | --wait] [--wait-min N] [--no-smoke]
     fetch_binaries.py --await-keys KEY [KEY ...] [--target TRIPLE] [--wait-min N]
-    fetch_binaries.py --find ARTIFACT
+    fetch_binaries.py --find ARTIFACT [--from-workflows FILES] [--no-pr]
 
 REV is any commit, tag or branch of the Cap repository. The binaries come from
 the Prebuilt binaries workflow (.github/workflows/prebuilt-binaries.yml), which
@@ -310,7 +310,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("rev", nargs="?")
     parser.add_argument("--await-keys", nargs="+", metavar="KEY", help="wait for builds of these inputs keys; download nothing")
-    parser.add_argument("--find", metavar="ARTIFACT", help="print the run that built ARTIFACT, or nothing")
+    parser.add_argument("--find", metavar="ARTIFACT", help="print the run that made ARTIFACT, or nothing")
+    parser.add_argument("--from-workflows", default=",".join(BUILD_WORKFLOWS),
+                        help="with --find: comma-separated workflow files that may have made it")
+    parser.add_argument("--no-pr", action="store_true", help="with --find: not from a pull request run")
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
@@ -322,7 +325,7 @@ def main(argv=None):
 
     target = TARGET_ALIASES.get(args.target, args.target) if args.target else host_target()
     if args.find:
-        artifact = find_artifact(args.find)
+        artifact = find_artifact(args.find, tuple(args.from_workflows.split(",")), allow_pr=not args.no_pr)
         print(artifact["workflow_run"]["id"] if artifact else "")
         return 0
     if args.await_keys:
