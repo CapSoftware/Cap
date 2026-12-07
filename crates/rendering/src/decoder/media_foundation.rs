@@ -263,7 +263,7 @@ impl MFDecoder {
                         }
                         Err(e) => {
                             warn!("MediaFoundation seek failed: {e}");
-                            requests.stopped()
+                            requests.stopped(NoSample::SeekError)
                         }
                     },
                     Step::Decode => {
@@ -282,14 +282,14 @@ impl MFDecoder {
                                 }
                                 answers
                             }
-                            Ok(None) => requests.stopped(),
+                            Ok(None) => requests.stopped(NoSample::EndOfStream),
                             Err(e) => {
                                 health.record_error();
                                 warn!(
                                     consecutive_errors = health.consecutive_errors,
                                     "MediaFoundation read error: {e}"
                                 );
-                                requests.stopped()
+                                requests.stopped(NoSample::ReadError)
                             }
                         }
                     }
@@ -365,13 +365,21 @@ struct FrameRequests<T, R> {
     seeked_to: Option<u32>,
     readahead_frames: u32,
     latest_request: Option<u32>,
-    // The last read returned no sample and none has been decoded since: as far as the decoder
-    // can read, the newest sample is the track's last.
-    at_end: bool,
-    // That sample and its frame, kept when a seek sends the decoder on from there. A request
-    // past the end of the track seeks to a position that reads nothing, and the video still
-    // shows this sample there.
+    // The last read returned no sample and none has been decoded since, so the newest sample is
+    // the last one the decoder can read. Recordings can end in a stream error instead of the
+    // end-of-stream flag, so both count.
+    read_dry: bool,
+    // That sample and its frame, kept when a seek sends the decoder on from there. Once the
+    // stream reports its end at the seek position, the request lies past the last sample of the
+    // track, where the video still shows this one. An error after the seek proves nothing about
+    // the track, and the request gets no sample.
     last: Option<(u32, T)>,
+}
+
+enum NoSample {
+    EndOfStream,
+    ReadError,
+    SeekError,
 }
 
 impl<T: Clone, R> FrameRequests<T, R> {
@@ -384,7 +392,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
             seeked_to: None,
             readahead_frames,
             latest_request: None,
-            at_end: false,
+            read_dry: false,
             last: None,
         }
     }
@@ -456,7 +464,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
     }
 
     fn seeked(&mut self, frame: u32) {
-        if !self.at_end {
+        if !self.read_dry {
             self.last = None;
         } else if let Some((&number, (sample, _))) = self.cache.last_key_value() {
             self.last = Some((number, sample.clone()));
@@ -477,7 +485,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
     // A waiting frame the decoder jumped past has no sample at or below it since the seek, so
     // it gets the first one after.
     fn decoded(&mut self, frame: u32, sample: T, bytes: usize) -> Vec<Answer<T, R>> {
-        self.at_end = false;
+        self.read_dry = false;
         self.last = None;
         let (passed, waiting): (Vec<_>, _) = std::mem::take(&mut self.waiting)
             .into_iter()
@@ -509,12 +517,16 @@ impl<T: Clone, R> FrameRequests<T, R> {
         answers
     }
 
-    // No sample came (end of stream or a read error), so nothing reads again until the next
-    // request. With nothing cached since a seek, a request at or past the last sample of a
-    // track the decoder had read to its end holds that sample.
-    fn stopped(&mut self) -> Vec<Answer<T, R>> {
+    // No sample came, so nothing reads again until the next request.
+    fn stopped(&mut self, why: NoSample) -> Vec<Answer<T, R>> {
         self.latest_request = None;
-        self.at_end = true;
+        if !matches!(why, NoSample::SeekError) {
+            self.read_dry = true;
+        }
+        let last = self
+            .last
+            .as_ref()
+            .filter(|_| matches!(why, NoSample::EndOfStream));
         std::mem::take(&mut self.waiting)
             .into_iter()
             .map(|(frame, reply)| {
@@ -527,9 +539,7 @@ impl<T: Clone, R> FrameRequests<T, R> {
                             .map(|(_, (sample, _))| sample)
                     })
                     .or_else(|| {
-                        self.last
-                            .as_ref()
-                            .filter(|(number, _)| *number <= frame)
+                        last.filter(|(number, _)| *number <= frame)
                             .map(|(_, sample)| sample)
                     });
                 (reply, nearest.cloned())
@@ -585,7 +595,7 @@ mod tests {
         assert!(requests.request(5, export).is_none());
         assert!(requests.request(5, preview).is_none());
         requests.seeked(5);
-        for (reply, sample) in requests.stopped() {
+        for (reply, sample) in requests.stopped(NoSample::EndOfStream) {
             assert_eq!(sample, None);
             send_answer("display", reply, None, 4, 2);
         }
@@ -662,12 +672,12 @@ mod tests {
                 Step::Decode => {
                     self.reads += 1;
                     Some(if std::mem::take(&mut self.fail_next_read) {
-                        requests.stopped()
+                        requests.stopped(NoSample::ReadError)
                     } else if let Some(&frame) = self.frames.get(self.next) {
                         self.next += 1;
                         requests.decoded(frame, self.next - 1, self.bytes)
                     } else {
-                        requests.stopped()
+                        requests.stopped(NoSample::EndOfStream)
                     })
                 }
             }
@@ -841,6 +851,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Some recordings end in a stream error where others report the end of the stream.
+    #[test]
+    fn a_track_ending_in_a_read_error_holds_its_last_sample() {
+        let mut requests = FrameRequests::new(0);
+        let mut stream = FakeStream::new(0..10, 5);
+        stream.seek_past_end_reads_nothing = true;
+        requests.request(8, 0);
+        assert_eq!(stream.run(&mut requests), [(0, Some(8))]);
+        requests.request(9, 1);
+        stream.fail_next_read = true;
+        assert_eq!(stream.run(&mut requests), [(1, Some(9))]);
+        requests.request(200, 2);
+        assert_eq!(stream.run(&mut requests), [(2, Some(9))]);
+    }
+
+    #[test]
+    fn a_read_error_after_a_seek_past_the_end_is_not_answered_with_the_last_sample() {
+        let mut requests = FrameRequests::new(0);
+        let mut stream = FakeStream::new(0..10, 5);
+        stream.seek_past_end_reads_nothing = true;
+        requests.request(9, 0);
+        assert_eq!(stream.run(&mut requests), [(0, Some(9))]);
+        requests.request(200, 1);
+        assert!(
+            stream
+                .step(&mut requests)
+                .is_some_and(|seek| seek.is_empty())
+        );
+        stream.fail_next_read = true;
+        assert_eq!(stream.run(&mut requests), [(1, None)]);
+        requests.request(201, 2);
+        assert_eq!(stream.run(&mut requests), [(2, Some(9))]);
     }
 
     #[test]
