@@ -33,6 +33,7 @@ import {
 import { unionAll } from "drizzle-orm/mysql-core";
 import { type Array, Effect } from "effect";
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { CAP_KINDS, type CapKind } from "@/lib/cap-kind";
 import { capKindCondition, capKindIndexHint } from "@/lib/cap-kind-query";
 import { resolveDashboardPageSize } from "@/lib/dashboard-page-size";
@@ -40,6 +41,7 @@ import { parsePageParam } from "@/lib/page-param";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
 import { runPromise } from "@/lib/server";
 import { Caps } from "./Caps";
+import { TeamPathSlot } from "./components/TeamPathSlot";
 
 // Helper function to fetch shared spaces data for videos
 const getSharedSpacesForVideos = Effect.fn(function* (
@@ -439,6 +441,15 @@ export async function CapsPageView({
 			analyticsEnabled={Boolean(
 				serverEnv().TINYBIRD_TOKEN && serverEnv().TINYBIRD_HOST,
 			)}
+			teamPath={
+				!isArchivedView &&
+				(serverEnv().CAP_TEAM_PATH_CARD ||
+					serverEnv().CAP_WORKSPACE_DISCOVERY) ? (
+					<Suspense fallback={null}>
+						<TeamPathSlot />
+					</Suspense>
+				) : null
+			}
 		/>
 	);
 }

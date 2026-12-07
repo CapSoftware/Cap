@@ -11,7 +11,13 @@ import { Effect, Exit } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+	type ReactNode,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
@@ -131,6 +137,7 @@ export const Caps = ({
 	pageSize = DEFAULT_DASHBOARD_PAGE_SIZE,
 	archivedCount = 0,
 	view = "library",
+	teamPath,
 }: {
 	data: VideoData;
 	count: number;
@@ -142,6 +149,7 @@ export const Caps = ({
 	pageSize?: number;
 	archivedCount?: number;
 	view?: "library" | "archived";
+	teamPath?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -426,6 +434,7 @@ export const Caps = ({
 	if (libraryIsEmpty && isOverview && !showUploadPlaceholder)
 		return (
 			<div className="flex flex-col w-full h-full">
+				{teamPath}
 				<div className="flex flex-1 items-center pt-2 pb-12">
 					<EmptyCapState />
 				</div>
@@ -449,6 +458,7 @@ export const Caps = ({
 						open={openNewFolderDialog}
 						onOpenChange={setOpenNewFolderDialog}
 					/>
+					{isOverview && teamPath}
 					{isOverview && (
 						<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
 					)}

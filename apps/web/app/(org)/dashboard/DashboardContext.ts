@@ -3,6 +3,7 @@
 import { createContext, useContext } from "react";
 import type { CurrentUser } from "@/app/Layout/AuthContext";
 import type { CapKindCounts } from "@/lib/cap-kind";
+import type { SeatRequestOffer } from "@/lib/seat-request-state";
 import type {
 	Organization,
 	OrganizationSettings,
@@ -39,6 +40,7 @@ export type SharedContext = {
 	referClickedState: boolean;
 	setReferClickedStateHandler: (referClicked: boolean) => void;
 	shareableLinkUsage: { used: number; limit: number } | null;
+	seatRequestOffer: SeatRequestOffer | null;
 };
 
 export type ITheme = "light" | "dark";

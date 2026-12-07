@@ -85,7 +85,7 @@ export async function generateVideoOgImage(
 	// The media pipeline writes the screenshot asynchronously — fall back to
 	// grabbing a frame from the playable source so fresh uploads still get a
 	// real thumbnail.
-	if (!screenshotUrl) {
+	if (!screenshotUrl && !video.isScreenshot) {
 		screenshotUrl = await extractPosterFrameDataUri(video.id).catch(
 			() => undefined,
 		);
@@ -98,6 +98,7 @@ export async function generateVideoOgImage(
 			ownerName: ownerName ?? undefined,
 			duration: video.duration ?? undefined,
 			screenshotUrl,
+			isScreenshot: video.isScreenshot,
 		},
 	});
 }

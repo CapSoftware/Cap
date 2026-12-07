@@ -23,6 +23,7 @@ export type VideoOgData = {
 	/** Duration in seconds. */
 	duration?: number;
 	screenshotUrl?: string;
+	isScreenshot?: boolean;
 };
 
 export type NoteOgData = {
@@ -152,10 +153,12 @@ const Thumbnail = ({
 	mesh,
 	thumbnail,
 	duration,
+	isScreenshot,
 }: {
 	mesh: string;
 	thumbnail?: OgThumbnail;
 	duration?: number;
+	isScreenshot?: boolean;
 }) => (
 	<MeshFrame
 		mesh={mesh}
@@ -178,7 +181,7 @@ const Thumbnail = ({
 			}}
 		>
 			{thumbnail && <ThumbnailImage thumbnail={thumbnail} />}
-			{thumbnail && (
+			{thumbnail && !isScreenshot && (
 				<div
 					style={{
 						display: "flex",
@@ -192,8 +195,8 @@ const Thumbnail = ({
 					}}
 				/>
 			)}
-			<PlayButton size={96} />
-			{duration != null && duration > 0 && (
+			{!isScreenshot && <PlayButton size={96} />}
+			{!isScreenshot && duration != null && duration > 0 && (
 				<div
 					style={{
 						display: "flex",
@@ -261,6 +264,7 @@ const videoLayout = (
 					mesh={assets.mesh}
 					thumbnail={thumbnail}
 					duration={video.duration}
+					isScreenshot={video.isScreenshot}
 				/>
 			</div>
 			<div

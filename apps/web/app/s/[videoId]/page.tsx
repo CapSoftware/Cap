@@ -74,6 +74,7 @@ import {
 } from "@/lib/share-playback";
 import {
 	buildShareNoteMetadata,
+	buildShareScreenshotMetadata,
 	buildShareVideoMetadata,
 } from "@/lib/share-video-metadata";
 import {
@@ -246,6 +247,13 @@ export async function generateMetadata(
 	const videoId = params.videoId as Video.VideoId;
 	const awaitRecording =
 		isValidVideoIdParam(videoId) && hasRecordingStoppedParam(searchParams);
+	const isScreenshotPromise = db()
+		.select({ isScreenshot: videos.isScreenshot })
+		.from(videos)
+		.where(eq(videos.id, videoId))
+		.limit(1)
+		.then(([row]) => row?.isScreenshot === true)
+		.catch(() => false);
 
 	const headersList = await headers();
 	const referrer =
@@ -256,9 +264,11 @@ export async function generateMetadata(
 	);
 	const canRenderSocialPreview =
 		isAllowedReferrer || isSocialCrawlerUserAgent(requestUserAgent);
+	const iframelyVideo = isIframelyCrawlerUserAgent(requestUserAgent)
+		? await getPublicShareVideo(videoId).catch(() => null)
+		: null;
 	const shouldAdvertiseIframelyPlayer =
-		isIframelyCrawlerUserAgent(requestUserAgent) &&
-		(await getPublicShareVideo(videoId).catch(() => null)) !== null;
+		iframelyVideo !== null && !iframelyVideo.isScreenshot;
 	// Share pages also serve verified custom domains. Metadata has to point at
 	// the host the visitor used, or Slack drops the preview image.
 	const webUrl = await resolveShareWebUrl(headersList);
@@ -268,8 +278,13 @@ export async function generateMetadata(
 	).toString();
 
 	return Effect.flatMap(Videos, (v) => v.getByIdForViewing(videoId)).pipe(
-		Effect.map(
-			Option.match({
+		Effect.flatMap((maybeVideo) =>
+			Effect.promise(() => isScreenshotPromise).pipe(
+				Effect.map((isScreenshot) => ({ maybeVideo, isScreenshot })),
+			),
+		),
+		Effect.map(({ maybeVideo, isScreenshot }) =>
+			Option.match(maybeVideo, {
 				onNone: () =>
 					awaitRecording
 						? {
@@ -288,6 +303,22 @@ export async function generateMetadata(
 							}),
 							robots: "noindex, nofollow",
 						};
+					const robots = canRenderSocialPreview
+						? "index, follow"
+						: "noindex, nofollow";
+					if (isScreenshot) {
+						return {
+							...buildShareScreenshotMetadata({
+								videoId,
+								name: video.name,
+								webUrl,
+								thumbnailVersion: getCustomThumbnailVersion(
+									Option.getOrNull(video.metadata),
+								),
+							}),
+							robots,
+						};
+					}
 					return {
 						...buildShareVideoMetadata({
 							videoId,
@@ -302,9 +333,7 @@ export async function generateMetadata(
 								Option.getOrNull(video.metadata),
 							),
 						}),
-						robots: canRenderSocialPreview
-							? "index, follow"
-							: "noindex, nofollow",
+						robots,
 					};
 				},
 			}),
