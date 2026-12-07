@@ -107,11 +107,11 @@ pub fn clip_for(found: &Recognized, keep_line_breaks: bool, detect_links: bool) 
     }
 }
 
+/// An empty line in a transcript is the blank line between two paragraphs.
 fn transcript_text(lines: &[TextLine]) -> String {
     lines
         .iter()
         .map(|line| line.text.trim())
-        .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
 }

@@ -62,18 +62,28 @@ pub fn read(path: &Path, language: Option<&str>) -> Option<Recognized> {
 }
 
 /// Live Text gives its transcript without line boxes and with a paragraph's
-/// lines already joined, so the lines are kept as it laid them out.
+/// lines already joined, so the lines are kept as it laid them out; a run of
+/// blank lines between them stays one empty line.
 pub(super) fn from_transcript(text: &str) -> Recognized {
-    let lines = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .enumerate()
-        .map(|(row, line)| TextLine::new(line, 0., row as f32 * 20., 0., 16.))
-        .collect();
+    let mut lines: Vec<TextLine> = Vec::new();
+    let mut blank = false;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() {
+            blank = !lines.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut blank) {
+            lines.push(transcript_line("", lines.len()));
+        }
+        lines.push(transcript_line(line, lines.len()));
+    }
     Recognized {
         lines,
         codes: Vec::new(),
         transcript: true,
     }
+}
+
+fn transcript_line(text: &str, row: usize) -> TextLine {
+    TextLine::new(text, 0., row as f32 * 20., 0., 16.)
 }

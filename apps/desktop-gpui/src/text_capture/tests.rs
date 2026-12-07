@@ -753,10 +753,10 @@ fn english_strings_read_as_written() {
 #[test]
 fn a_live_text_transcript_is_copied_as_laid_out() {
     let found = super::live_text::from_transcript(
-        "Release notes say exports are faster\n\n  Second part  \n- one\n- two\n",
+        "\nRelease notes say exports are faster\n\n\n  Second part  \n- one\n- two\n\n",
     );
     assert!(found.transcript);
-    let expected = "Release notes say exports are faster\nSecond part\n- one\n- two";
+    let expected = "Release notes say exports are faster\n\nSecond part\n- one\n- two";
     for keep_line_breaks in [true, false] {
         assert_eq!(
             clip_for(&found, keep_line_breaks, true),
