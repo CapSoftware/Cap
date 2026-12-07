@@ -249,6 +249,9 @@ pub struct LibraryWindow {
     menu_target: Option<actions::Target>,
     /// The item whose menu is open: it keeps its hover look meanwhile.
     menu_item: Option<u32>,
+    /// Bumped by every menu open or close, so a read that finishes after a
+    /// newer one started is dropped.
+    menu_request: u64,
     up_next: Option<UpNext>,
     opened_at: Instant,
     first_paint: bool,
@@ -523,6 +526,7 @@ impl LibraryWindow {
             menu: None,
             menu_target: None,
             menu_item: None,
+            menu_request: 0,
             up_next: None,
             opened_at,
             first_paint: false,
@@ -1102,6 +1106,8 @@ impl LibraryWindow {
         };
         let path = path.clone();
         let screenshot = item.kind == ItemKind::Screenshot;
+        self.menu_request += 1;
+        let request = self.menu_request;
         cx.spawn_in(window, async move |this, cx| {
             let target = cx
                 .background_executor()
@@ -1111,6 +1117,9 @@ impl LibraryWindow {
                 return;
             };
             this.update(cx, |this, cx| {
+                if this.menu_request != request {
+                    return;
+                }
                 let active = crate::session::RecordingSession::active_project_dir_in(cx);
                 let entries = actions::entries(&target, active.as_deref())
                     .into_iter()
@@ -1148,6 +1157,7 @@ impl LibraryWindow {
     }
 
     fn open_new_menu(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.menu_request += 1;
         self.menu = Some(menu::OpenMenu {
             id: "library-new-menu",
             position,
@@ -1164,6 +1174,7 @@ impl LibraryWindow {
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_request += 1;
         self.menu = None;
         self.menu_target = None;
         self.menu_item = None;

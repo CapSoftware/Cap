@@ -450,7 +450,6 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
     })
 }
 
-/// One recording, read the way [`list_recordings`] reads each of its rows.
 pub fn recording_at(path: &Path) -> Option<RecordingItem> {
     let meta = RecordingMeta::load_for_project(path).ok()?;
     Some(recording_item(
@@ -1282,8 +1281,6 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
         })
 }
 
-/// One screenshot bundle, read the way [`list_screenshots_in`] reads each of
-/// its rows.
 pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
     let (png, sort_time_millis) = screenshot_png(bundle)?;
     let meta = RecordingMeta::load_for_project(bundle).ok()?;
