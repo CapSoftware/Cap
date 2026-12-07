@@ -259,6 +259,8 @@ pub struct LibraryWindow {
     /// trigger closes it first, so the trigger's click must not reopen it.
     dismissed: Option<(MenuOwner, Instant)>,
     swallow_click: bool,
+    /// A screen reader is on: items offer their menu as an accessible action.
+    a11y: bool,
     up_next: Option<UpNext>,
     opened_at: Instant,
     first_paint: bool,
@@ -535,6 +537,7 @@ impl LibraryWindow {
             hovered: None,
             dismissed: None,
             swallow_click: false,
+            a11y: false,
             up_next: None,
             opened_at,
             first_paint: false,
@@ -2573,10 +2576,12 @@ impl LibraryWindow {
                     )
                 })
                 .on_hover(self.track_hover(index, cx))
-                .on_a11y_action(
-                    gpui::AccessibleAction::ShowContextMenu,
-                    self.a11y_menu(index, cx),
-                )
+                .when(self.a11y, |el| {
+                    el.on_a11y_action(
+                        gpui::AccessibleAction::ShowContextMenu,
+                        self.a11y_menu(index, cx),
+                    )
+                })
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -2679,10 +2684,12 @@ impl LibraryWindow {
                     )
                 })
                 .on_hover(self.track_hover(index, cx))
-                .on_a11y_action(
-                    gpui::AccessibleAction::ShowContextMenu,
-                    self.a11y_menu(index, cx),
-                )
+                .when(self.a11y, |el| {
+                    el.on_a11y_action(
+                        gpui::AccessibleAction::ShowContextMenu,
+                        self.a11y_menu(index, cx),
+                    )
+                })
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -3627,6 +3634,7 @@ impl LibraryWindow {
 impl Render for LibraryWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme(window, cx);
+        self.a11y = window.is_a11y_active();
         self.texts.borrow_mut().next_frame();
         if !self.first_paint {
             self.first_paint = true;
@@ -3639,8 +3647,14 @@ impl Render for LibraryWindow {
             });
         }
         let model = self.sidebar_model();
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_model(model, cx));
+        if self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.set_model(model, cx))
+        {
+            // A change found while drawing (new counts after a rescan) is
+            // only drawn on the next frame; ask for one.
+            window.request_animation_frame();
+        }
         let p = self.palette;
         let glass = self.glass();
         let radius = if glass {

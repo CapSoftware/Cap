@@ -41,15 +41,12 @@ pub fn fingerprint(scan: &Scan) -> u64 {
     let _ = std::fmt::Write::write_fmt(
         &mut hasher,
         format_args!(
-            "{:?}{:?}{}{:?}{:?}{:?}",
-            scan.items,
-            scan.folders,
-            scan.folders_loaded,
-            scan.visual_jobs,
-            scan.thumb_versions,
-            scan.uploads
+            "{:?}{:?}{}{:?}",
+            scan.items, scan.folders, scan.folders_loaded, scan.visual_jobs
         ),
     );
+    std::hash::Hash::hash(&scan.thumb_versions, &mut hasher.0);
+    std::hash::Hash::hash(&scan.uploads, &mut hasher.0);
     hasher.0.finish()
 }
 
