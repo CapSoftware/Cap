@@ -20,11 +20,12 @@ pub fn mark(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(png, KEYWORD, VERSION)
 }
 
+/// The marker sits right after IHDR, so the file's head is enough.
 fn marked(edited: &Path) -> bool {
     use std::io::Read as _;
     let mut head = Vec::new();
     std::fs::File::open(edited)
-        .and_then(|file| file.take(1 << 20).read_to_end(&mut head))
+        .and_then(|file| file.take(1 << 16).read_to_end(&mut head))
         .is_ok()
         && image_meta::read_text(&head, KEYWORD).as_deref() == Some(VERSION)
 }
@@ -236,9 +237,13 @@ pub fn init(cx: &mut App) {
     })
     .detach();
     // Lists drawn while an edit was stale left its thumbnail out: they load
-    // again once it is drawn.
+    // again once it is drawn, once per batch (the launch pass draws many).
     cx.spawn(async move |cx| {
         while drawn_receive.recv().await.is_some() {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            while drawn_receive.try_recv().is_ok() {}
             let _ = cx.update(|cx| {
                 if let Some(meetings) = crate::meetings::Meetings::try_global(cx) {
                     meetings.update(cx, |_, cx| {
