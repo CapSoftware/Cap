@@ -787,30 +787,77 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
     };
     let mut case = Case::new(&id);
     let start = case.checkpoint();
-    check_instant_output(&mut case, &record());
-    // A machine stall while the fixture was being recorded loses content
-    // from that one recording, and every later read of the fixture would
-    // fail the same way. Record it once more before reporting the loss; a
-    // recorder that always loses content fails both times.
-    if lost_content(&case) {
+    let stall = check_instant_output(&mut case, &record());
+    // A frame the test emitter itself handed over late was lost to a stalled
+    // machine while the fixture was recorded, and every later read of that
+    // fixture would fail the same way: record it once more. Content missing
+    // with the emitter on time is the recorder's and is reported.
+    if let Some((slot, late)) = stall {
         let first = case.problems[start.problems()..].join("; ");
         case.rollback(start);
         fixture::discard_keyed(&spec.cache_key());
         case.note(format!(
-            "the first recording of this fixture lost content ({first}); recorded it once more"
+            "{RERECORDED}: slot {slot} missing, test emitter {:.2} ms late there; first recording: {first}",
+            late * 1e3
         ));
         check_instant_output(&mut case, &record());
     }
     report::settle(case).err()
 }
 
-fn lost_content(case: &Case) -> bool {
-    case.classes
-        .iter()
-        .any(|class| class == "frames-missing" || class.starts_with("audio-"))
+/// Note prefix of a case that passed or failed on a second recording of its
+/// fixture; the job summary counts them.
+const RERECORDED: &str = "re-recorded fixture";
+
+/// A missing screen slot at or next to which the test emitter handed its
+/// frame over more than half a frame late, with that lateness in seconds.
+fn stalled_slot(emitted: &cap_verify::pipeline::Emitted, missing: &[u32]) -> Option<(u32, f64)> {
+    let half_frame = 0.5 / f64::from(emitted.fps);
+    missing.iter().find_map(|&slot| {
+        emitted
+            .screen_sent
+            .iter()
+            .filter(|(sent_slot, _)| sent_slot.abs_diff(slot) <= 1)
+            .filter_map(|&(sent_slot, sent)| {
+                let planned = emitted.screen.iter().find(|e| e.0 == sent_slot)?.1;
+                Some(sent - planned)
+            })
+            .filter(|late| *late > half_frame)
+            .max_by(f64::total_cmp)
+            .map(|late| (slot, late))
+    })
 }
 
-fn check_instant_output(case: &mut Case, dir: &std::path::Path) {
+#[test]
+fn instant_fixture_records_again_only_after_a_late_emitter() {
+    use cap_verify::pipeline::Emitted;
+    let emitted = |late_slot: u32, late: f64| Emitted {
+        screen: (0..40).map(|i| (i, f64::from(i) / 30.0)).collect(),
+        fps: 30,
+        audio: Vec::new(),
+        screen_sent: (0..40)
+            .map(|i| {
+                let delay = if i == late_slot { late } else { 0.001 };
+                (i, f64::from(i) / 30.0 + delay)
+            })
+            .collect(),
+    };
+    assert_eq!(
+        stalled_slot(&emitted(18, 0.026), &[18]).map(|(slot, _)| slot),
+        Some(18)
+    );
+    assert_eq!(
+        stalled_slot(&emitted(17, 0.026), &[18]).map(|(slot, _)| slot),
+        Some(18)
+    );
+    assert_eq!(stalled_slot(&emitted(18, 0.010), &[18]), None);
+    assert_eq!(stalled_slot(&emitted(10, 0.026), &[18]), None);
+    assert_eq!(stalled_slot(&emitted(18, 0.026), &[]), None);
+}
+
+/// Checks an Instant fixture's output and returns the missing screen slot a
+/// stalled test emitter explains, if any.
+fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
     use cap_verify::{
         audio_code::{self, AudioSource},
         media,
@@ -1095,6 +1142,7 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) {
             );
         }
     }
+    stalled_slot(&emitted, &missing)
 }
 
 /// ProRes MOV export.
