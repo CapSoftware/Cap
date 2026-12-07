@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- `npx -y @cap.so/infra-mcp quickstart` uploads a sample clip, a file or an https link, waits until it is ready and prints the share link, embed snippet and playback links. `--json` prints one JSON object for scripts and agents.
+
 ## 0.2.0
 
 - `videos_import` creates a video from a public https link to a video file. Cap downloads and encodes it, so nothing is uploaded from your machine.
