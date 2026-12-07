@@ -76,6 +76,12 @@ vi.mock("@/lib/developer-video-storage", () => ({
 vi.mock("@/lib/developer-transcript-store", () => ({
 	deleteTranscript: vi.fn(async (_appId: string, id: string) => {
 		fixture.deletedTranscripts.push(id);
+		const { developerTranscripts } = await import("@cap/database/schema");
+		const { eq } = await import("drizzle-orm");
+		await (fixture.database as MySql2Database)
+			.update(developerTranscripts)
+			.set({ deletedAt: new Date() })
+			.where(eq(developerTranscripts.id, id));
 		return { ok: true };
 	}),
 }));
@@ -268,15 +274,43 @@ describe.runIf(Boolean(databaseUrl))(
 				.select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
 				.from(developerVideos)
 				.where(eq(developerVideos.appId, appId))) as [{ count: number }];
-			expect(count).toBeLessThanOrEqual(INFRA_TEST_VIDEOS_PER_DAY);
-			expect(results.filter((result) => result.status === 200).length).toBe(
-				count - (INFRA_TEST_VIDEOS_PER_DAY - 3),
-			);
+			expect(count).toBe(INFRA_TEST_VIDEOS_PER_DAY);
+			expect(results.filter((result) => result.status === 200).length).toBe(3);
 			expect(
 				results.every(
 					(result) => result.status === 200 || result.status === 429,
 				),
 			).toBe(true);
+		});
+
+		it("keeps every video a parallel retry was given", async () => {
+			const owner = id();
+			const { appId } = await seedApp(owner);
+			for (let index = 0; index < INFRA_TEST_VIDEOS_PER_DAY - 1; index++) {
+				await seedVideo(appId, { test: true, status: "uploading" });
+			}
+			const idempotencyKey = `retry-${id()}`;
+
+			const results = await Promise.all([
+				createInfraVideo({ appId, test: true, idempotencyKey }),
+				createInfraVideo({ appId, test: true, idempotencyKey }),
+				createInfraVideo({ appId, test: true }),
+				createInfraVideo({ appId, test: true }),
+			]);
+
+			const accepted = results.flatMap((result) =>
+				result.status === 200 ? [result.body.videoId] : [],
+			);
+			const stored = await database()
+				.select({ id: developerVideos.id })
+				.from(developerVideos)
+				.where(inArray(developerVideos.id, accepted));
+			expect(new Set(stored.map((row) => row.id))).toEqual(new Set(accepted));
+			const [{ count }] = (await database()
+				.select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
+				.from(developerVideos)
+				.where(eq(developerVideos.appId, appId))) as [{ count: number }];
+			expect(count).toBe(INFRA_TEST_VIDEOS_PER_DAY);
 		});
 
 		it("never writes a ledger row or counts storage for a test video", async () => {
@@ -352,6 +386,61 @@ describe.runIf(Boolean(databaseUrl))(
 			expect((await ledgerRows(appId)).length).toBe(1);
 		});
 
+		it("removes the transcripts of a test video its owner deleted before the row goes", async () => {
+			const { appId } = await seedApp(id());
+			const video = await seedVideo(appId, {
+				test: true,
+				deletedAt: sql`NOW() - INTERVAL 5 HOUR` as never,
+				filesDeletedAt: sql`NOW()` as never,
+			});
+			const transcriptId = id();
+			await database().insert(developerTranscripts).values({
+				id: transcriptId,
+				appId,
+				status: "complete",
+				sourceType: "video",
+				videoId: video,
+				test: true,
+			});
+
+			await expireTestDeveloperVideos(new Date(), 10_000);
+
+			expect(fixture.deletedTranscripts).toContain(transcriptId);
+			expect(
+				await removePurgedTestDeveloperVideos(10_000),
+			).toBeGreaterThanOrEqual(1);
+			const left = await database()
+				.select({ id: developerVideos.id })
+				.from(developerVideos)
+				.where(eq(developerVideos.id, video));
+			expect(left).toEqual([]);
+		});
+
+		it("keeps a deleted test video row while one of its transcripts is left", async () => {
+			const { appId } = await seedApp(id());
+			const video = await seedVideo(appId, {
+				test: true,
+				deletedAt: sql`NOW() - INTERVAL 5 HOUR` as never,
+				filesDeletedAt: sql`NOW()` as never,
+			});
+			await database().insert(developerTranscripts).values({
+				id: id(),
+				appId,
+				status: "complete",
+				sourceType: "video",
+				videoId: video,
+				test: true,
+			});
+
+			await removePurgedTestDeveloperVideos(10_000);
+
+			const left = await database()
+				.select({ id: developerVideos.id })
+				.from(developerVideos)
+				.where(eq(developerVideos.id, video));
+			expect(left).toHaveLength(1);
+		});
+
 		it("expires test videos after a day, purges their files and then removes the rows", async () => {
 			const { appId } = await seedApp(id());
 			const old = await seedVideo(appId, { test: true });
@@ -397,7 +486,8 @@ describe.runIf(Boolean(databaseUrl))(
 
 			await purgeDeletedDeveloperVideos(10_000);
 			expect(fixture.deletedPrefixes).toContain(`developer/${appId}/${old}/`);
-			expect(await removePurgedTestDeveloperVideos(10_000)).toBe(0);
+			await removePurgedTestDeveloperVideos(10_000);
+			expect(Object.keys(await state())).toContain(old);
 
 			await database()
 				.update(developerVideos)
