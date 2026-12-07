@@ -53,7 +53,7 @@ def pr_files(number, repo):
                           check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
     git("fetch", "--quiet", "--filter=blob:none", "origin", head, "main")
     base = git("merge-base", head, "origin/main").strip()
-    return [line for line in git("diff", "--name-only", "--no-renames", "{}...{}".format(base, head)).splitlines() if line]
+    return [line for line in git("diff", "-z", "--name-only", "--no-renames", base, head).split("\0") if line]
 
 
 def mini_shares(plan, minis, area="auto"):
