@@ -3975,6 +3975,40 @@ mod managed_worker_tests {
         join.join().unwrap();
     }
 
+    /// An export whose first request already lies past the end of the track.
+    async fn assert_an_export_starting_past_the_end_holds_the_last_frame(
+        handle: &AsyncVideoDecoderHandle,
+    ) {
+        let mut wrong = Vec::new();
+        for k in 450..480u32 {
+            let time = (k as f32 + 0.25) / 30.0;
+            match handle.get_frame_for_export(time, k == 450).await {
+                Ok(Some(frame)) if scripted_sample(&frame) == Some(29) => {}
+                other => wrong.push((k, other.map(|f| f.and_then(|f| scripted_sample(&f))))),
+            }
+        }
+        assert!(wrong.is_empty(), "export answers not on screen: {wrong:?}");
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_export_starting_past_the_end_of_the_track_holds_the_last_frame() {
+        let registration = cap_video_decode::scripted::register(one_second());
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, true)
+            .await
+            .unwrap();
+        assert_an_export_starting_past_the_end_holds_the_last_frame(&handle).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn avassetreader_export_starting_past_the_end_of_the_track_holds_the_last_frame() {
+        let registration = cap_video_decode::scripted::register(one_second());
+        let handle = spawn_decoder("model", registration.path().to_path_buf(), 30, 0.0, false)
+            .await
+            .unwrap();
+        assert_an_export_starting_past_the_end_holds_the_last_frame(&handle).await;
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn avassetreader_export_holds_the_last_frame_past_the_end_of_the_track() {
