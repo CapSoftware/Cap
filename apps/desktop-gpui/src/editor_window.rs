@@ -13951,6 +13951,7 @@ impl EditorWindow {
                     .absolute()
                     .bottom_0()
                     .left(px(4.))
+                    .max_w(px(TRACK_ICON_WIDTH - 4.))
                     .h(px(TIMELINE_HEADER_HEIGHT))
                     .flex()
                     .flex_row()
@@ -13966,6 +13967,10 @@ impl EditorWindow {
                     .active(|style| style.opacity(0.8))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
+                    .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| {
+                        ui::Tooltip::new(&theme, tr::editor::window::add_track::button()).view(cx)
+                    })
                     .child(
                         svg()
                             .path(if self.add_track.is_some() {
@@ -13979,8 +13984,8 @@ impl EditorWindow {
                     )
                     .child(
                         div()
-                            .flex_none()
-                            .whitespace_nowrap()
+                            .min_w_0()
+                            .truncate()
                             .child(tr::editor::window::add_track::button()),
                     )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
