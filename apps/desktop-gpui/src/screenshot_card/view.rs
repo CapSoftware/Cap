@@ -23,10 +23,11 @@ use crate::{
 };
 
 const RADIUS: f32 = 10.;
-const CORNER_BUTTON: f32 = 24.;
+/// The round buttons over the image's top corners: Close, and once the
+/// capture is saved, Move to Trash.
+const CORNER_BUTTON: f32 = 22.;
 
-/// Each corner glyph's drawn size, so the marks read at the reference's
-/// weights: a small ✕, a mid pencil and pin, a wide cloud.
+/// Each corner glyph's drawn size: a small ✕, a mid trash can, a wide cloud.
 fn corner_glyph(icon: &str) -> f32 {
     match icon {
         "icons/x.svg" => 8.,
@@ -34,7 +35,16 @@ fn corner_glyph(icon: &str) -> f32 {
         _ => 10.,
     }
 }
-const CORNER_INSET: f32 = 5.;
+const CORNER_INSET: f32 = 6.;
+const CORNER_GAP: f32 = 4.;
+/// The action strip along the bottom of a hovered card.
+const STRIP_HEIGHT: f32 = 30.;
+const STRIP_TEXT: f32 = 12.;
+const STRIP_ICON: f32 = 14.;
+/// The ⋯ at the strip's end.
+const MORE_WIDTH: f32 = 32.;
+/// Room each side of a strip label.
+const CELL_PAD: f32 = 8.;
 /// The upload ring: its size, line, the arc that goes round while the
 /// upload runs, and how long one turn takes.
 const RING: f32 = 30.;
@@ -42,13 +52,128 @@ const RING_STROKE: f32 = 3.;
 const RING_ARC: f32 = std::f32::consts::FRAC_PI_2;
 const RING_TURN: f32 = 0.9;
 const DRAG_THRESHOLD: f32 = 4.;
-const PILL_HEIGHT: f32 = 29.;
-const PILL_GAP: f32 = 8.;
-/// A card at least this tall fits the pills and the trash button below them.
-const ROOMY_HEIGHT: f32 = 150.;
+
+/// What the strip under a hovered card offers before ⋯.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripAction {
+    Copy,
+    Save,
+    GetLink,
+    Edit,
+}
+
+impl StripAction {
+    /// Left to right. Pro trades Save for Get link, and Save moves into ⋯.
+    fn row(pro: bool) -> [Self; 3] {
+        [
+            Self::Copy,
+            if pro { Self::GetLink } else { Self::Save },
+            Self::Edit,
+        ]
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Copy => tr::screenshot_card::copy(),
+            Self::Save => tr::screenshot_card::save(),
+            Self::GetLink => tr::screenshot_card::upload_tooltip(),
+            Self::Edit => tr::screenshot_card::annotate_tooltip(),
+        }
+    }
+
+    /// What its tooltip calls it, beside its keys.
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Copy => tr::screenshot_card::copy_tooltip(),
+            Self::Save => tr::screenshot_card::save_tooltip(),
+            Self::GetLink => tr::screenshot_card::upload_tooltip(),
+            Self::Edit => tr::screenshot_card::annotate_tooltip(),
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Copy => "icons/copy.svg",
+            Self::Save => "icons/download.svg",
+            Self::GetLink => "icons/link.svg",
+            Self::Edit => "icons/pencil.svg",
+        }
+    }
+
+    fn key(self) -> Key {
+        match self {
+            Self::Copy => Key::Copy,
+            Self::Save => Key::Save,
+            Self::GetLink => Key::Upload,
+            Self::Edit => Key::Annotate,
+        }
+    }
+
+    /// The job whose ✓ the action shows once done.
+    fn job(self) -> Option<Job> {
+        match self {
+            Self::Copy => Some(Job::Copy),
+            Self::Save => Some(Job::Save),
+            Self::GetLink | Self::Edit => None,
+        }
+    }
+
+    /// The one action drawn in the accent: Get link on Pro, Copy otherwise.
+    fn primary(self, pro: bool) -> bool {
+        match self {
+            Self::GetLink => true,
+            Self::Copy => !pro,
+            Self::Save | Self::Edit => false,
+        }
+    }
+
+    fn element_id(self) -> &'static str {
+        match self {
+            Self::Copy => "screenshot-card-copy",
+            Self::Save => "screenshot-card-save",
+            Self::GetLink => "screenshot-card-get-link",
+            Self::Edit => "screenshot-card-annotate",
+        }
+    }
+}
+
+/// Whether the strip names its actions in words: when every label, with
+/// room each side, fits beside ⋯ on a card `card_width` wide. Otherwise the
+/// actions show as icons and name themselves in their tooltips.
+fn strip_words(card_width: f32, label_widths: &[f32]) -> bool {
+    let needed: f32 = label_widths
+        .iter()
+        .map(|width| width + CELL_PAD * 2.)
+        .sum::<f32>()
+        + MORE_WIDTH;
+    needed <= card_width
+}
+
+/// A label's drawn width in the strip's type, in the current language.
+fn strip_text_width(text: &str, window: &Window) -> f32 {
+    let mut font = gpui::font(crate::theme::UI_FONT);
+    font.weight = FontWeight::MEDIUM;
+    font.fallbacks = crate::theme::locale_font_fallbacks(crate::i18n::current());
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(
+        window
+            .text_system()
+            .shape_line(text.to_string().into(), px(STRIP_TEXT), &[run], None)
+            .width,
+    )
+    .ceil()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
+    Save,
     SaveAs,
     Annotate,
     Pin,
@@ -81,6 +206,11 @@ enum MenuEntry {
 
 #[derive(Default)]
 struct MenuState {
+    /// Opened from the strip's ⋯ rather than a right-click: the strip
+    /// already shows Edit.
+    more: bool,
+    /// Save left the strip for Get link, so the menu offers it.
+    pro: bool,
     extract_text: bool,
     /// An editor is open on the capture: turns and sizes are made there.
     editing: bool,
@@ -89,15 +219,26 @@ struct MenuState {
     apps: Vec<(String, std::path::PathBuf)>,
 }
 
-/// The right-click menu: Cap's own actions first, then turning and size,
-/// then handing the capture to the system, then where it lives.
+/// The right-click menu, and the strip's ⋯: Cap's own actions first, then
+/// turning and size, then handing the capture to the system, then where it
+/// lives.
 fn menu(state: &MenuState) -> Vec<MenuEntry> {
     let offered = super::actions::OFFERED;
-    let mut rows = vec![MenuEntry::Row(
-        MenuAction::Annotate,
-        tr::screenshot_card::menu::open_editor(),
-        Some(Key::Annotate),
-    )];
+    let mut rows = Vec::new();
+    if !state.more {
+        rows.push(MenuEntry::Row(
+            MenuAction::Annotate,
+            tr::screenshot_card::menu::open_editor(),
+            Some(Key::Annotate),
+        ));
+    }
+    if state.pro {
+        rows.push(MenuEntry::Row(
+            MenuAction::Save,
+            tr::screenshot_card::save(),
+            Some(Key::Save),
+        ));
+    }
     if settings::pin_available() {
         rows.push(MenuEntry::Row(MenuAction::Pin, tr::screenshot_card::menu::pin(), None));
     }
@@ -110,7 +251,16 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     }
     rows.extend([
         MenuEntry::Separator,
-        MenuEntry::Row(MenuAction::Upload, tr::screenshot_card::menu::upload(), Some(Key::Upload)),
+        // Without Pro, Get Link says it is part of Pro.
+        MenuEntry::Row(
+            MenuAction::Upload,
+            if state.pro {
+                tr::screenshot_card::menu::upload()
+            } else {
+                tr::screenshot_card::menu::upload_pro()
+            },
+            Some(Key::Upload),
+        ),
         MenuEntry::Row(
             MenuAction::LinkOptions,
             tr::screenshot_card::menu::upload_with_options(),
@@ -218,6 +368,13 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
             Some(Key::Close),
         ),
     ]);
+    // A group left empty leaves no separator behind.
+    rows.dedup_by(|next, kept| {
+        matches!((next, kept), (MenuEntry::Separator, MenuEntry::Separator))
+    });
+    if matches!(rows.first(), Some(MenuEntry::Separator)) {
+        rows.remove(0);
+    }
     rows
 }
 
@@ -283,6 +440,9 @@ pub struct CardView {
     /// Replaced by a new window (stack to tab or back): keeps its last frame
     /// until it closes.
     retired: bool,
+    /// Whether the strip shows words, for the card width, plan and language
+    /// it was measured at.
+    strip_words: Option<((u32, bool, u8), bool)>,
     _observe: Subscription,
 }
 
@@ -304,6 +464,7 @@ impl CardView {
             swiping: None,
             ticker: None,
             retired: false,
+            strip_words: None,
             _observe: observe,
         }
     }
@@ -313,6 +474,24 @@ impl CardView {
     pub fn retire(&mut self) {
         self.retired = true;
         self.ticker = None;
+    }
+
+    /// Whether the strip names its actions in words on cards `card_width`
+    /// wide, measured once per width, plan and language.
+    fn strip_words(&mut self, card_width: f32, pro: bool, window: &Window) -> bool {
+        let at = (card_width.to_bits(), pro, crate::i18n::current() as u8);
+        if let Some((measured, words)) = self.strip_words
+            && measured == at
+        {
+            return words;
+        }
+        let widths: Vec<f32> = StripAction::row(pro)
+            .iter()
+            .map(|action| strip_text_width(action.label(), window))
+            .collect();
+        let words = strip_words(card_width, &widths);
+        self.strip_words = Some((at, words));
+        words
     }
 
     fn update_stack(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut Stack, &mut Context<Stack>)) {
@@ -436,10 +615,14 @@ impl CardView {
         }
     }
 
-    fn context_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    /// The card's menu at the pointer: from a right-click, or from the
+    /// strip's ⋯ (`more`).
+    fn context_menu(&mut self, id: u64, more: bool, window: &mut Window, cx: &mut Context<Self>) {
         let state = {
             let stack = self.model.read(cx);
             MenuState {
+                more,
+                pro: stack.pro,
                 extract_text: super::hooks(cx).extract_text.is_some(),
                 editing: stack.editing(id, cx),
                 can_trash: stack.can_trash(id),
@@ -555,6 +738,7 @@ impl CardView {
         cx: &mut Context<Self>,
     ) {
         match action {
+            MenuAction::Save => self.save(id, false, window, cx),
             MenuAction::SaveAs => self.save_as(id, window, cx),
             MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
             MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
@@ -678,6 +862,9 @@ impl CardView {
         let _ = (file, window, cx);
     }
 
+    /// A round button over the image's top corners: dark and see-through, so
+    /// it reads on any capture, a little darker under the pointer and again
+    /// while pressed.
     fn corner_button(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -686,43 +873,100 @@ impl CardView {
         key: Option<Key>,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
-        let theme = self.theme;
         let id: gpui::ElementId = id.into();
-        let group: SharedString = format!("{id:?}").into();
-        // The disc stays put; only the glyph lightens under the pointer.
-        div()
-            .id(id)
-            .group(group.clone())
-            .size(px(CORNER_BUTTON))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            // Translucent like the reference, so the thumbnail tints it; a
-            // press darkens it about twenty-five levels, like the pills, and
-            // holds while the pointer is dragged off; releasing outside does
-            // nothing.
-            .bg(gpui::white().opacity(0.70))
-            .active(|style| style.bg(gpui::white().opacity(0.49)))
+        let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
+        self.with_tip(
+            div()
+                .id(id.clone())
+                .size(px(CORNER_BUTTON))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(corner_glyph(icon)))
+                        .text_color(gpui::white()),
+                ),
+            &id,
+            label,
+            chips,
+            on_click,
+        )
+    }
+
+    /// Get link without Pro: the cloud and its Pro marker, so the upgrade
+    /// stays in sight on every hovered card.
+    fn pro_link_button(
+        &self,
+        id: u64,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let id: gpui::ElementId = ("screenshot-card-upload", id).into();
+        self.with_tip(
+            div()
+                .id(id.clone())
+                .h(px(CORNER_BUTTON))
+                .pl(px(7.))
+                .pr(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .child(
+                    svg()
+                        .path("icons/cloud-upload.svg")
+                        .size(px(corner_glyph("icons/cloud-upload.svg")))
+                        .text_color(gpui::white()),
+                )
+                .child(
+                    div()
+                        .h(px(14.))
+                        .px(px(4.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .bg(self.theme.blue_9)
+                        .text_color(gpui::white())
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr::pro_link::badge()),
+                ),
+            &id,
+            tr::pro_link::tooltip(),
+            Key::Upload.chips(),
+            on_click,
+        )
+    }
+
+    /// The fill, press guard, tooltip and click every control over the
+    /// image shares.
+    fn with_tip(
+        &self,
+        control: gpui::Stateful<gpui::Div>,
+        id: &gpui::ElementId,
+        label: &'static str,
+        chips: &'static [&'static str],
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let owner: SharedString = format!("{id:?}").into();
+        control
+            .flex_shrink_0()
+            .bg(gpui::black().opacity(0.5))
+            .hover(|style| style.bg(gpui::black().opacity(0.64)))
+            .active(|style| style.bg(gpui::black().opacity(0.76)))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
             })
-            .child(
-                svg()
-                    .path(icon)
-                    .size(px(corner_glyph(icon)))
-                    .text_color(gpui::rgb(0x121212))
-                    .group_hover(group.clone(), |style| style.text_color(gpui::rgb(0x353535))),
-            )
             .on_hover({
                 let model = self.model.clone();
-                let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
                 move |hovered: &bool, _, cx| {
                     let hovered = *hovered;
-                    let tip = (theme, label, chips);
                     model.update(cx, |stack, cx| {
-                        stack.tip_hover(group.clone(), tip, hovered, cx)
+                        stack.tip_hover(owner.clone(), (theme, label, chips), hovered, cx)
                     });
                 }
             })
@@ -730,48 +974,47 @@ impl CardView {
             .into_any_element()
     }
 
-    /// Copy, Save and Get link: no hover state, a darker fill while
-    /// pressed, and ✓ in place of the label once done. `primary` draws it in
-    /// the accent (Get link, for Pro).
+    /// One action in the strip: its word, or its icon on a card too narrow
+    /// for the words, and ✓ in its place once done. A light fill under the
+    /// pointer, a deeper one while pressed.
     #[allow(clippy::too_many_arguments)]
-    fn pill(
+    fn strip_cell(
         &self,
-        id: impl Into<gpui::ElementId>,
+        id: gpui::ElementId,
         label: &'static str,
-        done: bool,
         tooltip: &'static str,
-        key: Key,
+        icon: &'static str,
+        words: bool,
+        done: bool,
         primary: bool,
+        key: Key,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
-        let id: gpui::ElementId = id.into();
         let ink = if primary {
-            gpui::white()
+            theme.blue_11
         } else {
-            gpui::black().opacity(0.88)
+            theme.gray_12
         };
+        let owner: SharedString = format!("{id:?}").into();
         div()
-            .id(id.clone())
-            .h(px(PILL_HEIGHT))
-            .px(px(11.))
+            .id(id)
+            .h_full()
+            .min_w_0()
+            .map(|this| {
+                if words {
+                    this.flex_grow()
+                } else {
+                    this.flex_1()
+                }
+            })
+            .px(px(CELL_PAD))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            // Translucent: (209,218,222) over the dimmed thumbnail, and about
-            // twenty levels darker while pressed. The accent one is solid.
-            .when(primary, |this| {
-                this.bg(theme.blue_9)
-                    .active(move |style| style.bg(theme.blue_10))
-            })
-            .when(!primary, |this| {
-                this.bg(gpui::white().opacity(0.66))
-                    .active(|style| style.bg(gpui::white().opacity(0.48)))
-            })
             .text_color(ink)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
+            .hover(move |style| style.bg(theme.gray_3))
+            .active(move |style| style.bg(theme.gray_4))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
@@ -781,25 +1024,122 @@ impl CardView {
                     this.child(
                         svg()
                             .path("icons/check.svg")
-                            .size(px(14.))
+                            .size(px(STRIP_ICON))
                             .text_color(ink),
                     )
+                } else if words {
+                    this.whitespace_nowrap().child(label)
                 } else {
-                    this.child(label)
+                    this.child(svg().path(icon).size(px(STRIP_ICON)).text_color(ink))
                 }
             })
             .on_hover({
                 let model = self.model.clone();
-                let owner: SharedString = format!("{id:?}").into();
                 move |hovered: &bool, _, cx| {
                     let hovered = *hovered;
-                    let tip = (theme, tooltip, key.chips());
                     model.update(cx, |stack, cx| {
-                        stack.tip_hover(owner.clone(), tip, hovered, cx)
+                        stack.tip_hover(owner.clone(), (theme, tooltip, key.chips()), hovered, cx)
                     });
                 }
             })
             .on_click(on_click)
+            .into_any_element()
+    }
+
+    /// Copy, Save or Get link, and Edit along the bottom of the hovered card,
+    /// then ⋯ for the card's menu. The image above stays as it is.
+    fn strip(
+        &self,
+        id: u64,
+        pro: bool,
+        words: bool,
+        done: impl Fn(Job) -> bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let divider = || div().w(px(1.)).h(px(14.)).flex_shrink_0().bg(theme.gray_5);
+        let mut strip = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(STRIP_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(theme.gray_1)
+            .border_t_1()
+            .border_color(theme.gray_5)
+            .text_size(px(STRIP_TEXT))
+            .font_weight(FontWeight::MEDIUM);
+        for (index, action) in StripAction::row(pro).into_iter().enumerate() {
+            if index > 0 {
+                strip = strip.child(divider());
+            }
+            let on_click = cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                let alt = event.modifiers().alt;
+                match action {
+                    StripAction::Copy => this.update_stack(cx, |stack, cx| stack.copy(id, alt, cx)),
+                    StripAction::Save => this.save(id, alt, window, cx),
+                    StripAction::GetLink => this.get_link(id, alt, window, cx),
+                    StripAction::Edit => this.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
+                }
+            });
+            strip = strip.child(self.strip_cell(
+                (action.element_id(), id).into(),
+                action.label(),
+                action.tooltip(),
+                action.icon(),
+                words,
+                action.job().is_some_and(&done),
+                action.primary(pro),
+                action.key(),
+                on_click,
+            ));
+        }
+        let more: gpui::ElementId = ("screenshot-card-more", id).into();
+        let owner: SharedString = format!("{more:?}").into();
+        strip
+            .child(divider())
+            .child(
+                div()
+                    .id(more)
+                    .h_full()
+                    .w(px(MORE_WIDTH))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |style| style.bg(theme.gray_3))
+                    .active(move |style| style.bg(theme.gray_4))
+                    .on_mouse_down(MouseButton::Left, {
+                        let pressed = self.control_pressed.clone();
+                        move |_, _, _| pressed.set(true)
+                    })
+                    .child(
+                        svg()
+                            .path("icons/more-horizontal.svg")
+                            .size(px(STRIP_ICON + 2.))
+                            .text_color(theme.gray_11),
+                    )
+                    .on_hover({
+                        let model = self.model.clone();
+                        move |hovered: &bool, _, cx| {
+                            let hovered = *hovered;
+                            model.update(cx, |stack, cx| {
+                                stack.tip_hover(
+                                    owner.clone(),
+                                    (theme, tr::screenshot_card::more(), &[]),
+                                    hovered,
+                                    cx,
+                                )
+                            });
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.context_menu(id, true, window, cx);
+                    })),
+            )
             .into_any_element()
     }
 
@@ -853,6 +1193,7 @@ impl CardView {
             leave_distance,
             below,
             veil,
+            words,
         } = motion;
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
@@ -920,7 +1261,6 @@ impl CardView {
         }
         let checked = |job: Job| card.check.is_some_and(|(done, _)| done == job);
         let thumbnail = card.sharp.clone().or_else(|| card.shown.clone());
-        let blurred = card.blurred.clone();
 
         let image = thumbnail.map(|thumbnail| {
             img(thumbnail)
@@ -931,85 +1271,43 @@ impl CardView {
                 .object_fit(ObjectFit::Cover)
         });
 
+        // On hover: Close over the top-left corner; Get link's Pro marker
+        // without Pro, and Move to Trash once saved, over the top-right; and
+        // the action strip along the bottom. The image stays sharp.
+        let top_right = div()
+            .absolute()
+            .top(px(CORNER_INSET))
+            .right(px(CORNER_INSET))
+            .flex()
+            .flex_row()
+            .gap(px(CORNER_GAP))
+            // Once the capture is saved as a file, it can go straight to the
+            // Trash from here; the library keeps it.
+            .when(saved, |this| {
+                this.child(self.corner_button(
+                    ("screenshot-card-trash", id),
+                    "icons/trash.svg",
+                    trash_label(),
+                    None,
+                    cx.listener(move |this, _, _, cx| {
+                        this.update_stack(cx, |stack, cx| stack.trash(id, cx));
+                    }),
+                ))
+            })
+            .when(!pro, |this| {
+                this.child(self.pro_link_button(
+                    id,
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        this.get_link(id, event.modifiers().alt, window, cx);
+                    }),
+                ))
+            });
         let controls = div()
             .absolute()
             .inset_0()
             .rounded(px(RADIUS))
             .overflow_hidden()
             .opacity(if idle { hover } else { 0. })
-            .when_some(blurred, |this, blurred| {
-                this.child(
-                    img(blurred)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(RADIUS))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(RADIUS))
-                    .bg(gpui::black().opacity(0.52)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(PILL_GAP))
-                    // A short card makes room under the pills for the trash
-                    // button.
-                    .when(saved && height < ROOMY_HEIGHT, |this| {
-                        this.pb(px(CORNER_BUTTON + CORNER_INSET))
-                    })
-                    .child(self.pill(
-                        ("screenshot-card-copy", id),
-                        tr::screenshot_card::copy(),
-                        checked(Job::Copy),
-                        tr::screenshot_card::copy_tooltip(),
-                        Key::Copy,
-                        false,
-                        cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                            let keep = event.modifiers().alt;
-                            this.update_stack(cx, |stack, cx| stack.copy(id, keep, cx));
-                        }),
-                    ))
-                    // Pro: Get link is the second action, one click to a
-                    // copied link. Free: Save, and Get link sits in a corner.
-                    .map(|this| {
-                        if pro {
-                            this.child(self.pill(
-                                ("screenshot-card-get-link", id),
-                                tr::screenshot_card::upload_tooltip(),
-                                false,
-                                tr::screenshot_card::upload_tooltip(),
-                                Key::Upload,
-                                true,
-                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.get_link(id, event.modifiers().alt, window, cx);
-                                }),
-                            ))
-                        } else {
-                            this.child(self.pill(
-                                ("screenshot-card-save", id),
-                                tr::screenshot_card::save(),
-                                checked(Job::Save),
-                                tr::screenshot_card::save_tooltip(),
-                                Key::Save,
-                                false,
-                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.save(id, event.modifiers().alt, window, cx);
-                                }),
-                            ))
-                        }
-                    }),
-            )
             .child(
                 div()
                     .absolute()
@@ -1025,89 +1323,8 @@ impl CardView {
                         }),
                     )),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(CORNER_INSET))
-                    .right(px(CORNER_INSET))
-                    .child(self.corner_button(
-                        ("screenshot-card-annotate", id),
-                        "icons/pencil.svg",
-                        tr::screenshot_card::annotate_tooltip(),
-                        Some(Key::Annotate),
-                        cx.listener(move |this, _, _, cx| {
-                            this.update_stack(cx, |stack, cx| stack.annotate(id, cx));
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(CORNER_INSET))
-                    .left(px(CORNER_INSET))
-                    .map(|this| {
-                        if pro {
-                            this.child(self.corner_button(
-                                ("screenshot-card-save", id),
-                                "icons/download.svg",
-                                tr::screenshot_card::save_tooltip(),
-                                Some(Key::Save),
-                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.save(id, event.modifiers().alt, window, cx);
-                                }),
-                            ))
-                        } else {
-                            this.child(self.corner_button(
-                                ("screenshot-card-upload", id),
-                                "icons/cloud-upload.svg",
-                                tr::pro_link::tooltip(),
-                                Some(Key::Upload),
-                                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.get_link(id, event.modifiers().alt, window, cx);
-                                }),
-                            ))
-                        }
-                    }),
-            )
-            .when(settings::pin_available(), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom(px(CORNER_INSET))
-                        .right(px(CORNER_INSET))
-                        .child(self.corner_button(
-                            ("screenshot-card-pin", id),
-                            "icons/pin.svg",
-                            tr::screenshot_card::pin_tooltip(),
-                            None,
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_stack(cx, |stack, cx| stack.pin(id, cx));
-                            }),
-                        )),
-                )
-            })
-            // Once the capture is saved as a file, it can go straight to the
-            // Trash from here; the library keeps it.
-            .when(saved, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom(px(CORNER_INSET))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(self.corner_button(
-                            ("screenshot-card-trash", id),
-                            "icons/trash.svg",
-                            trash_label(),
-                            None,
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_stack(cx, |stack, cx| stack.trash(id, cx));
-                            }),
-                        )),
-                )
-            });
+            .child(top_right)
+            .child(self.strip(id, pro, words, checked, cx));
 
         animating |= !reduce && card.state == CardState::Busy(Job::Upload);
         // Copy and Save answer in their pill; only Upload and failures take
@@ -1332,7 +1549,7 @@ impl CardView {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, window, cx| this.context_menu(id, window, cx)),
+                cx.listener(move |this, _, window, cx| this.context_menu(id, false, window, cx)),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() >= 2 {
@@ -1430,11 +1647,12 @@ impl CardView {
 impl Render for CardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.theme.refresh(window, cx, false);
-        let (emptied, folded, card_layout) = {
+        let (emptied, folded, pro, card_layout) = {
             let stack = self.model.read(cx);
             (
                 stack.emptied_for_screenshot,
                 stack.folded,
+                stack.pro,
                 (
                     stack.prefs.card_width(),
                     stack.prefs.card_height(),
@@ -1519,6 +1737,7 @@ impl Render for CardView {
             None if frozen_down => distance,
             None => 0.,
         };
+        let words = self.strip_words(card_layout.0, pro, window);
         let motion = Motion {
             now,
             reduce,
@@ -1526,6 +1745,7 @@ impl Render for CardView {
             leave_distance,
             below: if top_anchor { extend } else { 0. },
             veil,
+            words,
         };
         let last = cards.len().saturating_sub(1);
         let elements: Vec<AnyElement> = cards
@@ -1626,6 +1846,8 @@ struct Motion {
     below: f32,
     /// How far the cards have frosted over on their way into the tab.
     veil: f32,
+    /// The strip names its actions in words, not icons.
+    words: bool,
 }
 
 /// Where the upload ring's arc starts, `since` into the card's life: one
@@ -1717,6 +1939,155 @@ fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
 }
 
 #[cfg(test)]
+mod strip_tests {
+    use super::*;
+
+    fn rows(state: &MenuState) -> Vec<(MenuAction, &'static str, Option<Key>)> {
+        menu(state)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Row(action, label, key) => Some((action, label, key)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pro_trades_save_for_get_link_and_one_action_takes_the_accent() {
+        assert_eq!(
+            StripAction::row(false),
+            [StripAction::Copy, StripAction::Save, StripAction::Edit]
+        );
+        assert_eq!(
+            StripAction::row(true),
+            [StripAction::Copy, StripAction::GetLink, StripAction::Edit]
+        );
+        for pro in [false, true] {
+            let primary: Vec<_> = StripAction::row(pro)
+                .into_iter()
+                .filter(|action| action.primary(pro))
+                .collect();
+            let expected = if pro {
+                StripAction::GetLink
+            } else {
+                StripAction::Copy
+            };
+            assert_eq!(primary, [expected]);
+        }
+    }
+
+    #[test]
+    fn every_strip_action_keeps_its_shortcut() {
+        let keys: Vec<Key> = [
+            StripAction::Copy,
+            StripAction::Save,
+            StripAction::GetLink,
+            StripAction::Edit,
+        ]
+        .into_iter()
+        .map(StripAction::key)
+        .collect();
+        assert_eq!(keys, [Key::Copy, Key::Save, Key::Upload, Key::Annotate]);
+        assert_eq!(StripAction::Copy.job(), Some(Job::Copy));
+        assert_eq!(StripAction::Save.job(), Some(Job::Save));
+        assert_eq!(StripAction::GetLink.job(), None);
+    }
+
+    #[test]
+    fn the_strip_falls_back_to_icons_when_its_words_do_not_fit() {
+        // English at the default width fits; longer words do not, until the
+        // card is wide enough for them.
+        assert!(strip_words(210., &[28., 46., 22.]));
+        assert!(!strip_words(210., &[52., 52., 64.]));
+        assert!(strip_words(350., &[52., 52., 64.]));
+        assert!(!strip_words(140., &[28., 27., 22.]));
+        let exact = 30. + 20. + 10. + CELL_PAD * 6. + MORE_WIDTH;
+        assert!(strip_words(exact, &[30., 20., 10.]));
+        assert!(!strip_words(exact - 1., &[30., 20., 10.]));
+    }
+
+    #[test]
+    fn more_leaves_out_edit_and_pro_brings_save_into_the_menu() {
+        let right_click = rows(&MenuState::default());
+        assert_eq!(right_click[0].0, MenuAction::Annotate);
+        assert!(!right_click.iter().any(|row| row.0 == MenuAction::Save));
+
+        let more = rows(&MenuState {
+            more: true,
+            ..Default::default()
+        });
+        assert!(!more.iter().any(|row| row.0 == MenuAction::Annotate));
+        assert!(!more.iter().any(|row| row.0 == MenuAction::Save));
+
+        let more_pro = rows(&MenuState {
+            more: true,
+            pro: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            more_pro[0],
+            (
+                MenuAction::Save,
+                tr::screenshot_card::save(),
+                Some(Key::Save)
+            )
+        );
+        assert!(!more_pro.iter().any(|row| row.0 == MenuAction::Annotate));
+    }
+
+    #[test]
+    fn get_link_carries_its_pro_marker_without_pro() {
+        let label = |pro| {
+            rows(&MenuState {
+                more: true,
+                pro,
+                ..Default::default()
+            })
+            .into_iter()
+            .find(|row| row.0 == MenuAction::Upload)
+            .map(|row| (row.1, row.2))
+        };
+        assert_eq!(
+            label(false),
+            Some((tr::screenshot_card::menu::upload_pro(), Some(Key::Upload)))
+        );
+        assert_eq!(
+            label(true),
+            Some((tr::screenshot_card::menu::upload(), Some(Key::Upload)))
+        );
+    }
+
+    #[test]
+    fn no_menu_starts_with_or_doubles_a_separator() {
+        for bits in 0..32u8 {
+            let state = MenuState {
+                more: bits & 1 != 0,
+                pro: bits & 2 != 0,
+                extract_text: bits & 4 != 0,
+                editing: bits & 8 != 0,
+                can_trash: bits & 16 != 0,
+                apps: Vec::new(),
+            };
+            let entries = menu(&state);
+            assert!(
+                !matches!(entries.first(), Some(MenuEntry::Separator)),
+                "{bits}"
+            );
+            assert!(
+                !matches!(entries.last(), Some(MenuEntry::Separator)),
+                "{bits}"
+            );
+            assert!(
+                !entries
+                    .windows(2)
+                    .any(|pair| matches!(pair, [MenuEntry::Separator, MenuEntry::Separator])),
+                "{bits}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod ring_tests {
     use super::*;
 
@@ -1746,7 +2117,6 @@ struct CardSnapshot {
     /// last edited, or nothing while an older edit is drawn again.
     shown: Option<std::path::PathBuf>,
     sharp: Option<std::path::PathBuf>,
-    blurred: Option<std::path::PathBuf>,
     state: CardState,
     link_copied: bool,
     /// Its capture is saved as a file, which the card can move to the Trash.
@@ -1768,7 +2138,6 @@ impl From<&Card> for CardSnapshot {
             id: card.id,
             shown: card.ready_content().map(std::path::Path::to_path_buf),
             sharp: card.sharp.clone(),
-            blurred: card.blurred.clone(),
             state: card.state.clone(),
             link_copied: card.link_copied,
             saved: card.has_saved_file(),
