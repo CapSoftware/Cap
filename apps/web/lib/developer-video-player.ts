@@ -19,6 +19,7 @@ interface DeveloperVideoFrame {
 	name: string;
 	width: number;
 	height: number;
+	test?: boolean;
 }
 
 export type DeveloperVideoPlayer = DeveloperVideoFrame &
@@ -37,12 +38,18 @@ export type DeveloperVideoPlayer = DeveloperVideoFrame &
 
 type PlayableVideo = NonNullable<Awaited<ReturnType<typeof findPlayableVideo>>>;
 
-function frameOf({ name, width, height }: PlayableVideo): DeveloperVideoFrame {
+function frameOf({
+	name,
+	width,
+	height,
+	test,
+}: PlayableVideo): DeveloperVideoFrame {
 	const measured = width !== null && height !== null && width > 0 && height > 0;
 	return {
 		name,
 		width: measured ? width : DEFAULT_WIDTH,
 		height: measured ? height : DEFAULT_HEIGHT,
+		...(test ? { test: true } : {}),
 	};
 }
 

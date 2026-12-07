@@ -94,6 +94,12 @@ export const TRANSCRIPT_REQUEST_ERRORS = [
 		meaning: "Cap Infra is not enabled for this account",
 	},
 	{
+		status: 403,
+		code: "test_key_not_allowed",
+		meaning:
+			"A test key sent a URL or a file. Test keys only transcribe test videos",
+	},
+	{
 		status: 404,
 		code: "transcript_not_found",
 		meaning: "No transcript with this ID belongs to the app",
