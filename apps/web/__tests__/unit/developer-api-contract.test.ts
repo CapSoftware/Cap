@@ -597,6 +597,19 @@ describe("test and live keys", () => {
 		expect(mocks.createVideo).not.toHaveBeenCalled();
 	});
 
+	it("does not let a test key manage webhooks", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await call(rest, "GET", "/api/developer/v1/webhooks", {
+			key: testKey(),
+		});
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: "test_key_not_allowed",
+		});
+	});
+
 	it("does not let a test key import a video from a URL", async () => {
 		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
 
