@@ -227,6 +227,43 @@ pub(crate) fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Opt
     x11_points(capture_display_bounds(display)?, root_width, screen.size.width)
 }
 
+/// `area` (gpui's points) less the window manager's panels and docks on an
+/// X11 screen, as `_NET_WORKAREA` has them; `area` as it is elsewhere, or
+/// when the window manager says nothing usable about it.
+#[cfg(target_os = "linux")]
+pub(crate) fn x11_panel_free(area: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
+    if uses_wayland() {
+        return area;
+    }
+    let work = crate::x11_query::work_area()
+        .zip(crate::x11_query::root_size())
+        .and_then(|((x, y, width, height), (root_width, _))| {
+            let pixels = Bounds {
+                origin: point(px(x as f32), px(y as f32)),
+                size: size(px(width as f32), px(height as f32)),
+            };
+            x11_points(
+                pixels,
+                root_width,
+                cx.primary_display()?.bounds().size.width,
+            )
+        });
+    work.map_or(area, |work| clear_of_panels(area, work))
+}
+
+/// The part of `area` inside the screen's `work` area. `_NET_WORKAREA` is one
+/// rectangle for every monitor, so a panel on one can cut far into another:
+/// a cut that leaves less than half of `area` either way is not taken.
+#[cfg(target_os = "linux")]
+fn clear_of_panels(area: Bounds<Pixels>, work: Bounds<Pixels>) -> Bounds<Pixels> {
+    let clear = area.intersect(&work);
+    if clear.size.width * 2. < area.size.width || clear.size.height * 2. < area.size.height {
+        area
+    } else {
+        clear
+    }
+}
+
 /// The X11 monitor holding `point` (gpui's global points), where the X screen
 /// has more than one.
 #[cfg(target_os = "linux")]
@@ -11259,6 +11296,38 @@ mod tests {
             Some(bounds(960., 0., 640., 512.))
         );
         assert_eq!(x11_points(bounds(0., 0., 10., 10.), 0, px(100.)), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_x11_work_area_leaves_out_the_panels() {
+        let bounds = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        let monitor = bounds(0., 0., 1920., 1080.);
+        // A 30 px panel along the bottom.
+        assert_eq!(
+            clear_of_panels(monitor, bounds(0., 0., 1920., 1050.)),
+            bounds(0., 0., 1920., 1050.)
+        );
+        // A second monitor to the right keeps the part the screen's work
+        // area covers.
+        assert_eq!(
+            clear_of_panels(
+                bounds(1920., 0., 1280., 1024.),
+                bounds(0., 0., 3200., 1050.)
+            ),
+            bounds(1920., 0., 1280., 1024.)
+        );
+        // A panel on a monitor above cuts this one away: kept whole.
+        assert_eq!(
+            clear_of_panels(
+                bounds(0., 1080., 1920., 1080.),
+                bounds(0., 0., 1920., 1050.)
+            ),
+            bounds(0., 1080., 1920., 1080.)
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -1615,6 +1615,9 @@ pub struct OverlayWindow {
     display_origin: Option<(f64, f64)>,
     capture_scale: f32,
     controls_work_area: AreaRect,
+    /// Where the Quick Capture bar may go: the work area, clear of X11
+    /// panels too.
+    hud_work_area: AreaRect,
     /// Physical pixels, for the `1920x1080 · 60FPS` line.
     physical_size: Option<(u32, u32)>,
     refresh_rate: f64,
@@ -1827,23 +1830,31 @@ impl OverlayWindow {
             })
             .unwrap_or((1920., 1080.));
 
-        let controls_work_area = display
-            .raw_handle()
-            .logical_bounds()
-            .zip(app_windows::display_work_area(Some(display), cx))
-            .map(|(bounds, available)| AreaRect {
-                x: f32::from(available.origin.x) - bounds.position().x() as f32 / capture_scale,
-                y: f32::from(available.origin.y) - bounds.position().y() as f32 / capture_scale,
-                width: f32::from(available.size.width),
-                height: f32::from(available.size.height),
-            })
-            .unwrap_or(AreaRect {
-                x: 0.,
-                y: 0.,
-                width: logical.0,
-                height: logical.1,
-            })
-            .clamped(logical);
+        let available = app_windows::display_work_area(Some(display), cx);
+        let local = |available: Option<gpui::Bounds<gpui::Pixels>>| {
+            display
+                .raw_handle()
+                .logical_bounds()
+                .zip(available)
+                .map(|(bounds, available)| AreaRect {
+                    x: f32::from(available.origin.x) - bounds.position().x() as f32 / capture_scale,
+                    y: f32::from(available.origin.y) - bounds.position().y() as f32 / capture_scale,
+                    width: f32::from(available.size.width),
+                    height: f32::from(available.size.height),
+                })
+                .unwrap_or(AreaRect {
+                    x: 0.,
+                    y: 0.,
+                    width: logical.0,
+                    height: logical.1,
+                })
+                .clamped(logical)
+        };
+        let controls_work_area = local(available);
+        #[cfg(target_os = "linux")]
+        let hud_work_area = local(available.map(|area| app_windows::x11_panel_free(area, cx)));
+        #[cfg(not(target_os = "linux"))]
+        let hud_work_area = controls_work_area;
         #[cfg(target_os = "macos")]
         import_legacy_area_selection();
         let area_screen = AreaScreen::of(&display.id(), cx);
@@ -1874,6 +1885,7 @@ impl OverlayWindow {
             display_origin,
             capture_scale,
             controls_work_area,
+            hud_work_area,
             physical_size: display
                 .physical_size()
                 .map(|size| (size.width() as u32, size.height() as u32)),
