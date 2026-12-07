@@ -886,7 +886,6 @@ fn screen_blur_over_cursor(
     )
 }
 
-/// Whether the screen's pan smear lands on the cursor this frame.
 fn screen_smears_pan(display: &crate::composite_frame::CompositeVideoFrameUniforms) -> bool {
     screen_blur_over_cursor(display, [0.0; 4]).0[0] == 1.0
 }
@@ -1442,8 +1441,7 @@ mod tests {
 
     #[test]
     fn a_pan_smears_the_cursor_with_the_screen() {
-        // The cursor holds still on a screen panning 30px right: it moves
-        // 30px on the frame, so it smears 30px like the screen under it.
+        // A still cursor on a screen panning 30px right moves 30px on the frame.
         assert_eq!(
             cursor_own_motion(XY::new(30.0, 0.0), XY::new(0.0, 0.0)),
             XY::new(30.0, 0.0)
@@ -1694,10 +1692,6 @@ mod tests {
             let cursor_smear = smear_length(
                 pointer(blurred, blurred_screen),
                 pointer(sharp, sharp_screen),
-            );
-            println!(
-                "path_kernel={path_kernel} frame={pan_frame} screen_smear={screen_smear:.2} \
-                 cursor_smear={cursor_smear:.2}"
             );
             assert!(screen_smear > 8.0, "the bar smears: {screen_smear}");
             assert!(

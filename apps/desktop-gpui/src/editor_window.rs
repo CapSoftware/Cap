@@ -4252,7 +4252,11 @@ impl EditorWindow {
 
     pub(crate) fn unused_media_request(&self) -> Option<crate::unused_media::Request> {
         let instance = self.instance.as_ref()?;
-        crate::unused_media::Request::new(&self.project, &instance.recordings)
+        let blank = instance
+            .meta()
+            .studio_meta()
+            .is_some_and(|studio| studio.is_blank());
+        crate::unused_media::Request::new(&self.project, &instance.recordings, blank)
     }
 
     pub fn timeline_transform(&self) -> Transform {

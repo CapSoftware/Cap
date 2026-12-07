@@ -3295,6 +3295,9 @@ fn source_timeline_segments_for_import(
     }
 
     if imported_segments.is_empty() {
+        if canvas.is_some() {
+            return Err(tr::editor::clips::error::blank_source().to_string());
+        }
         full_timeline_for_source_segments(source_meta, source_segments, canvas)
     } else {
         Ok(imported_segments)
@@ -4904,6 +4907,31 @@ mod tests {
             panic!("target is not multi-segment");
         };
         assert_eq!(inner.segments.len(), 2);
+    }
+
+    #[test]
+    fn a_blank_project_whose_recording_left_its_timeline_gives_no_clip() {
+        let target = ImportFixture::new(MP4_WITHOUT_AUDIO);
+        let (source, _) = blank_target(&target.root, true);
+        append_cap_project_to_editor(&source, &target.project).unwrap();
+        let mut config = ProjectConfiguration::load(&source).unwrap();
+        config
+            .timeline
+            .as_mut()
+            .unwrap()
+            .segments
+            .retain(|segment| segment.recording_clip == 0);
+        config.write(&source).unwrap();
+        assert_eq!(clip_order(&source), vec![0]);
+        let before = std::fs::read(target.project.join("recording-meta.json")).unwrap();
+
+        let error = append_cap_project_to_editor(&target.project, &source).unwrap_err();
+
+        assert_eq!(error, tr::editor::clips::error::blank_source());
+        assert_eq!(
+            std::fs::read(target.project.join("recording-meta.json")).unwrap(),
+            before
+        );
     }
 
     #[test]
