@@ -79,6 +79,15 @@ def resolve(args):
     return head, base, branch
 
 
+def select_rows(plan, areas):
+    """auto (a plan): exactly the rows the impact map chose; mini and box rows
+    stay in the plan for other machines. An explicit area: all its rows."""
+    if plan:
+        runnable = {r for area_rows in PROOF_ROWS.values() for r in area_rows}
+        return sorted({e["id"] for e in plan["rows"]["kit"]} & runnable)
+    return [r for a in areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
+
+
 def areas_for(args, head, base):
     if args.area == "render":
         return ["export", "playback", "render"], None
@@ -315,7 +324,7 @@ def main(argv=None):
     head_key = build_key.inputs_key(args.repo, head)[0]
     log("head {} (inputs {}), base {} (inputs {}), areas {}".format(head[:10], head_key, base[:10], base_key, areas))
 
-    rows = [r for a in areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
+    rows = select_rows(plan, areas)
     timing_areas = plan["timing_areas"] if plan else [a for a in areas if a != "render"]
     timing_rows = [r for a in timing_areas if a in PROOF_ROWS for r in PROOF_ROWS[a]]
     if args.timing_rows is not None:

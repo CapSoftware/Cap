@@ -34,6 +34,14 @@ class SharesTest(unittest.TestCase):
 
 
 
+class SelectRowsTest(unittest.TestCase):
+    def test_auto_runs_the_rows_the_map_chose(self):
+        import impact
+        plan = impact.ImpactMap.load().plan(["apps/desktop-gpui/src/store.rs"])
+        self.assertEqual(kit.select_rows(plan, plan["areas"]), ["playback.reference"])
+        self.assertEqual(kit.select_rows(None, ["playback"]), ["playback.reference", "playback.zoom"])
+
+
 class KeepMeasuredTest(unittest.TestCase):
     def test_measured_rows_join_the_cache_only_with_the_same_definitions(self):
         import json
