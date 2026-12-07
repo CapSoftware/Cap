@@ -4027,6 +4027,11 @@ impl Render for MainWindow {
                     cx.stop_propagation();
                     return;
                 }
+                // The open recording settings popover owns the keys: a digit
+                // must not pick a capture source behind it.
+                if this.recording_options.is_some() {
+                    return;
+                }
                 let blockers = this.tile_key_blockers(window, cx);
                 let screenshot = this.effective_mode(cx) == Mode::Screenshot
                     && screenshot_mode_hooks(cx).is_none();

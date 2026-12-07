@@ -2493,10 +2493,15 @@ impl Render for OverlayWindow {
             .track_focus(&self.focus)
             .key_context("TargetSelectOverlay")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if this.recording_options.is_some() && event.keystroke.key == "escape" {
-                    this.recording_options = None;
-                    cx.notify();
-                    cx.stop_propagation();
+                // An open recording settings popover owns the keyboard: Escape
+                // closes it, and no key reaches the overlay's shortcuts (Enter
+                // would otherwise start a recording behind it).
+                if this.recording_options.is_some() {
+                    if event.keystroke.key == "escape" {
+                        this.recording_options = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if let Some(menu) = &mut this.countdown_menu {
