@@ -40,6 +40,82 @@ const STRIP_ICON: f32 = 14.;
 const MORE_WIDTH: f32 = 32.;
 const CELL_PAD: f32 = 8.;
 const DIVIDER: f32 = 1.;
+/// A pressed control's fill and icon shrink to this; words stay put.
+const PRESS_SCALE: f32 = 0.97;
+
+/// How far a `length` side moves in when its control is pressed.
+fn press_inset(length: f32) -> f32 {
+    length * (1. - PRESS_SCALE) / 2.
+}
+
+/// A control's fill under its content: it fades with the pointer
+/// (`level`, from [`ui::hover_fade`]) and shrinks while `group` is pressed.
+/// `size` is the control's size, or its height alone when its width follows
+/// its content.
+fn control_face(
+    id: impl Into<gpui::ElementId>,
+    group: &SharedString,
+    size: (Option<f32>, f32),
+    fill: (Hsla, Hsla, Hsla),
+    level: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let (rest, hover, pressed) = fill;
+    let (width, height) = size;
+    let (x, y) = (press_inset(width.unwrap_or(height)), press_inset(height));
+    div()
+        .id(id)
+        // A group of its own gives the face the hitbox gpui needs to track
+        // its control's press, without a pointer cursor.
+        .group(SharedString::from(format!("{group}-face")))
+        .absolute()
+        .inset_0()
+        .bg(ui::hover_blend(rest, hover, level))
+        .group_active(group.clone(), move |style| {
+            style
+                .top(px(y))
+                .bottom(px(y))
+                .left(px(x))
+                .right(px(x))
+                .bg(pressed)
+        })
+}
+
+/// An icon that shrinks with its control while `group` is pressed.
+fn control_icon(
+    id: impl Into<gpui::ElementId>,
+    group: &SharedString,
+    icon: &'static str,
+    size: f32,
+    color: Hsla,
+) -> impl IntoElement {
+    svg()
+        .id(id)
+        .group(SharedString::from(format!("{group}-icon")))
+        .path(icon)
+        .size(px(size))
+        .flex_shrink_0()
+        .text_color(color)
+        .group_active(group.clone(), move |style| {
+            style.size(px(size * PRESS_SCALE))
+        })
+}
+
+/// A strip cell's fill: none at rest, as the strip's hover and press fills
+/// were. `width` is the cell's when it is fixed.
+fn strip_face(
+    group: &SharedString,
+    width: Option<f32>,
+    level: f32,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    control_face(
+        "face",
+        group,
+        (width, STRIP_HEIGHT),
+        (theme.gray_3.opacity(0.), theme.gray_3, theme.gray_4),
+        level,
+    )
+}
 
 fn control_lift() -> Vec<gpui::BoxShadow> {
     vec![
@@ -920,27 +996,36 @@ impl CardView {
         label: &'static str,
         key: Option<Key>,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let id: gpui::ElementId = id.into();
         let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
+        let group: SharedString = format!("{id:?}").into();
         self.with_tip(
             div()
                 .id(id.clone())
                 .size(px(CORNER_BUTTON))
                 .flex()
                 .items_center()
-                .justify_center()
-                .rounded_full()
-                .child(
-                    svg()
-                        .path(icon)
-                        .size(px(corner_glyph(icon)))
-                        .text_color(gpui::white()),
-                ),
+                .justify_center(),
+            vec![
+                control_icon(
+                    "icon",
+                    &group,
+                    icon,
+                    corner_glyph(icon),
+                    gpui::white(),
+                )
+                .into_any_element(),
+            ],
+            (Some(CORNER_BUTTON), CORNER_BUTTON),
             &id,
             label,
             chips,
             on_click,
+            window,
+            cx,
         )
     }
 
@@ -950,8 +1035,11 @@ impl CardView {
         &self,
         id: u64,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let id: gpui::ElementId = ("screenshot-card-upload", id).into();
+        let group: SharedString = format!("{id:?}").into();
         self.with_tip(
             div()
                 .id(id.clone())
@@ -960,50 +1048,72 @@ impl CardView {
                 .pr(px(4.))
                 .flex()
                 .items_center()
-                .gap(px(5.))
-                .rounded_full()
-                .child(
-                    svg()
-                        .path("icons/cloud-upload.svg")
-                        .size(px(corner_glyph("icons/cloud-upload.svg")))
-                        .text_color(gpui::white()),
+                .gap(px(5.)),
+            vec![
+                control_icon(
+                    "icon",
+                    &group,
+                    "icons/cloud-upload.svg",
+                    corner_glyph("icons/cloud-upload.svg"),
+                    gpui::white(),
                 )
-                .child(
-                    div()
-                        .h(px(14.))
-                        .px(px(4.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .bg(self.theme.blue_9)
-                        .text_color(gpui::white())
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr::pro_link::badge()),
-                ),
+                .into_any_element(),
+                div()
+                    .h(px(14.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(self.theme.blue_9)
+                    .text_color(gpui::white())
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr::pro_link::badge())
+                    .into_any_element(),
+            ],
+            (None, CORNER_BUTTON),
             &id,
             tr::pro_link::tooltip(),
             Key::Upload.chips(),
             on_click,
+            window,
+            cx,
         )
     }
 
+    /// A round control over the capture: `content` sits on a face that
+    /// carries its fill and lift. `size` is as [`control_face`] takes it.
+    #[allow(clippy::too_many_arguments)]
     fn with_tip(
         &self,
         control: gpui::Stateful<gpui::Div>,
+        content: Vec<AnyElement>,
+        size: (Option<f32>, f32),
         id: &gpui::ElementId,
         label: &'static str,
         chips: &'static [&'static str],
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let theme = self.theme;
         let owner: SharedString = format!("{id:?}").into();
+        let (fade, level) = ui::hover_fade(window, cx, SharedString::from(format!("{owner}-fade")));
+        let fill = (
+            gpui::black().opacity(0.5),
+            gpui::black().opacity(0.64),
+            gpui::black().opacity(0.76),
+        );
         control
+            .group(owner.clone())
+            .relative()
             .flex_shrink_0()
-            .shadow(control_lift())
-            .bg(gpui::black().opacity(0.5))
-            .hover(|style| style.bg(gpui::black().opacity(0.64)))
-            .active(|style| style.bg(gpui::black().opacity(0.76)))
+            .child(
+                control_face("face", &owner, size, fill, level)
+                    .rounded_full()
+                    .shadow(control_lift()),
+            )
+            .children(content)
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
@@ -1012,6 +1122,10 @@ impl CardView {
                 let model = self.model.clone();
                 move |hovered: &bool, _, cx| {
                     let hovered = *hovered;
+                    fade.update(cx, |fade, cx| {
+                        fade.set_hovered(hovered);
+                        cx.notify();
+                    });
                     model.update(cx, |stack, cx| {
                         stack.tip_hover(owner.clone(), (theme, label, chips), hovered, cx)
                     });
@@ -1033,6 +1147,8 @@ impl CardView {
         primary: bool,
         key: Option<Key>,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let theme = self.theme;
         let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
@@ -1042,8 +1158,11 @@ impl CardView {
             theme.gray_12
         };
         let owner: SharedString = format!("{id:?}").into();
+        let (fade, level) = ui::hover_fade(window, cx, SharedString::from(format!("{owner}-fade")));
         div()
             .id(id)
+            .group(owner.clone())
+            .relative()
             .h_full()
             .min_w_0()
             .map(|this| {
@@ -1058,30 +1177,28 @@ impl CardView {
             .items_center()
             .justify_center()
             .text_color(ink)
-            .hover(move |style| style.bg(theme.gray_3))
-            .active(move |style| style.bg(theme.gray_4))
+            .child(strip_face(&owner, None, level, &theme))
             .on_mouse_down(MouseButton::Left, {
                 let pressed = self.control_pressed.clone();
                 move |_, _, _| pressed.set(true)
             })
             .map(|this| {
                 if done {
-                    this.child(
-                        svg()
-                            .path("icons/check.svg")
-                            .size(px(STRIP_ICON))
-                            .text_color(ink),
-                    )
+                    this.child(control_icon("icon", &owner, "icons/check.svg", STRIP_ICON, ink))
                 } else if words {
                     this.whitespace_nowrap().child(label)
                 } else {
-                    this.child(svg().path(icon).size(px(STRIP_ICON)).text_color(ink))
+                    this.child(control_icon("icon", &owner, icon, STRIP_ICON, ink))
                 }
             })
             .on_hover({
                 let model = self.model.clone();
                 move |hovered: &bool, _, cx| {
                     let hovered = *hovered;
+                    fade.update(cx, |fade, cx| {
+                        fade.set_hovered(hovered);
+                        cx.notify();
+                    });
                     model.update(cx, |stack, cx| {
                         stack.tip_hover(owner.clone(), (theme, tooltip, chips), hovered, cx)
                     });
@@ -1091,6 +1208,7 @@ impl CardView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn strip(
         &self,
         id: u64,
@@ -1098,6 +1216,7 @@ impl CardView {
         link_earlier: bool,
         words: bool,
         done: impl Fn(Job) -> bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
@@ -1156,6 +1275,8 @@ impl CardView {
                 action.primary(pro),
                 action.key(),
                 on_click,
+                window,
+                cx,
             ));
         }
         if !menu_opens() {
@@ -1163,33 +1284,40 @@ impl CardView {
         }
         let more: gpui::ElementId = ("screenshot-card-more", id).into();
         let owner: SharedString = format!("{more:?}").into();
+        let (fade, level) = ui::hover_fade(window, cx, SharedString::from(format!("{owner}-fade")));
         strip
             .child(divider())
             .child(
                 div()
                     .id(more)
+                    .group(owner.clone())
+                    .relative()
                     .h_full()
                     .w(px(MORE_WIDTH))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |style| style.bg(theme.gray_3))
-                    .active(move |style| style.bg(theme.gray_4))
+                    .child(strip_face(&owner, Some(MORE_WIDTH), level, &theme))
                     .on_mouse_down(MouseButton::Left, {
                         let pressed = self.control_pressed.clone();
                         move |_, _, _| pressed.set(true)
                     })
-                    .child(
-                        svg()
-                            .path("icons/more-horizontal.svg")
-                            .size(px(STRIP_ICON + 2.))
-                            .text_color(theme.gray_11),
-                    )
+                    .child(control_icon(
+                        "icon",
+                        &owner,
+                        "icons/more-horizontal.svg",
+                        STRIP_ICON + 2.,
+                        theme.gray_11,
+                    ))
                     .on_hover({
                         let model = self.model.clone();
                         move |hovered: &bool, _, cx| {
                             let hovered = *hovered;
+                            fade.update(cx, |fade, cx| {
+                                fade.set_hovered(hovered);
+                                cx.notify();
+                            });
                             model.update(cx, |stack, cx| {
                                 stack.tip_hover(
                                     owner.clone(),
@@ -1240,6 +1368,7 @@ impl CardView {
 
     /// One card at `now`. Returns it and whether anything on it is still
     /// moving, so the window keeps drawing frames until it settles.
+    #[allow(clippy::too_many_arguments)]
     fn render_card(
         &self,
         card: &CardSnapshot,
@@ -1247,6 +1376,7 @@ impl CardView {
         bottom: bool,
         layout: (f32, f32, settings::Side),
         motion: Motion,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
         let (width, height, side) = layout;
@@ -1353,6 +1483,8 @@ impl CardView {
                     cx.listener(move |this, _, _, cx| {
                         this.update_stack(cx, |stack, cx| stack.trash(id, cx));
                     }),
+                    window,
+                    cx,
                 ))
             })
             .when(!pro, |this| {
@@ -1361,6 +1493,8 @@ impl CardView {
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         this.get_link(id, event.modifiers().alt, window, cx);
                     }),
+                    window,
+                    cx,
                 ))
             });
         let controls = div()
@@ -1382,10 +1516,12 @@ impl CardView {
                         cx.listener(move |this, _, _, cx| {
                             this.update_stack(cx, |stack, cx| stack.close(id, cx));
                         }),
+                        window,
+                        cx,
                     )),
             )
             .child(top_right)
-            .child(self.strip(id, pro, card.link_earlier, words, checked, cx));
+            .child(self.strip(id, pro, card.link_earlier, words, checked, window, cx));
 
         animating |= !reduce && card.state == CardState::Busy(Job::Upload);
         // Copy and Save answer in their pill; only Upload and failures take
@@ -1818,7 +1954,15 @@ impl Render for CardView {
             .filter(|_| tab_here.is_none())
             .map(|(index, card)| {
                 let (element, moving) =
-                    self.render_card(card, index == 0, index == last, card_layout, motion, cx);
+                    self.render_card(
+                        card,
+                        index == 0,
+                        index == last,
+                        card_layout,
+                        motion,
+                        window,
+                        cx,
+                    );
                 animating |= moving;
                 element
             })
