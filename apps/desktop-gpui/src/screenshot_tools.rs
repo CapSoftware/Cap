@@ -1747,16 +1747,13 @@ pub fn arrow_inverted(setting: bool, option_held: bool) -> bool {
     setting != option_held
 }
 
-pub const STROKE_REACH: f64 = 3.;
-
 /// Screen pixels.
 pub const GRAB_SLOP: f64 = 6.;
 
 /// `handle_size` is in frame units at the zoom in force, which keeps the reach
 /// the same on screen at every zoom.
 pub fn grab_reach(handle_size: f64) -> f64 {
-    let screen_px = handle_size / crate::screenshot_annotations::HANDLE_SCREEN_SIZE;
-    (screen_px * GRAB_SLOP).max(STROKE_REACH)
+    handle_size / crate::screenshot_annotations::HANDLE_SCREEN_SIZE * GRAB_SLOP
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1818,8 +1815,7 @@ pub fn hit_styled(annotation: &Annotation, point: (f64, f64), tolerance: f64) ->
         );
     if outline_only {
         // An unfilled shape is hit on its stroke; a press inside draws.
-        let reach = tolerance.max(annotation.stroke_width / 2. + STROKE_REACH);
-        return Some(outline_distance(annotation, point) <= reach);
+        return Some(outline_distance(annotation, point) <= tolerance);
     }
     if annotation.annotation_type != AnnotationType::Arrow {
         return None;

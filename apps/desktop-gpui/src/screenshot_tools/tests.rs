@@ -774,9 +774,10 @@ fn an_unfilled_shape_is_hit_on_its_stroke_only() {
         let mut shape = create(tool, (0., 0.));
         shape.width = 100.;
         shape.height = 60.;
-        assert_eq!(hit_styled(&shape, (50., 30.), 4.), Some(false), "{tool:?}");
-        assert_eq!(hit_styled(&shape, (100. + 5., 30.), 4.), Some(true), "{tool:?}");
-        assert_eq!(hit_styled(&shape, (100. + 8., 30.), 4.), Some(false), "{tool:?}");
+        let reach = shape.stroke_width / 2. + 3.;
+        assert_eq!(hit_styled(&shape, (50., 30.), reach), Some(false), "{tool:?}");
+        assert_eq!(hit_styled(&shape, (100. + 5., 30.), reach), Some(true), "{tool:?}");
+        assert_eq!(hit_styled(&shape, (100. + 8., 30.), reach), Some(false), "{tool:?}");
     }
     let mut filled = create(Tool::FilledRectangle, (0., 0.));
     filled.width = 100.;
@@ -1077,7 +1078,7 @@ fn the_grab_reach_is_the_same_on_screen_at_every_zoom() {
     // `handle_size` is ten screen pixels in frame units.
     assert_eq!(grab_reach(10.), GRAB_SLOP);
     assert_eq!(grab_reach(40.), GRAB_SLOP * 4.);
-    assert_eq!(grab_reach(2.), STROKE_REACH);
+    assert_eq!(grab_reach(2.5), GRAB_SLOP / 4.);
 
     // A 2 px line on a capture shown at a quarter size: 20 frame px off the
     // line is 5 screen px, close enough to take it.
