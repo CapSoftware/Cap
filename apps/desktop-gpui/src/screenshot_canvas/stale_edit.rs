@@ -16,19 +16,34 @@ use crate::i18n::tr;
 
 const KEYWORD: &str = "Cap render";
 const VERSION: &str = "2";
+const REDRAWN: &str = "Cap redrawn";
 
 pub fn mark(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(png, KEYWORD, VERSION)
 }
 
+pub fn mark_redrawn(png: Vec<u8>) -> Vec<u8> {
+    image_meta::with_text(mark(png), REDRAWN, "1")
+}
+
 /// The marker sits right after IHDR, so the file's head is enough.
-fn marked(edited: &Path) -> bool {
+fn head_text(edited: &Path, keyword: &str) -> Option<String> {
     use std::io::Read as _;
     let mut head = Vec::new();
     std::fs::File::open(edited)
         .and_then(|file| file.take(1 << 16).read_to_end(&mut head))
-        .is_ok()
-        && image_meta::read_text(&head, KEYWORD).as_deref() == Some(VERSION)
+        .ok()?;
+    image_meta::read_text(&head, keyword)
+}
+
+fn marked(edited: &Path) -> bool {
+    head_text(edited, KEYWORD).as_deref() == Some(VERSION)
+}
+
+/// The edit was drawn again from its project at launch or on first use,
+/// not made by a person: a link saved before it is not updated by itself.
+pub fn drawn_again(edited: &Path) -> bool {
+    head_text(edited, REDRAWN).is_some()
 }
 
 /// Whether the project covers anything with a redaction; `None` when the
@@ -188,7 +203,7 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
         if sources(&target) != before {
             return Ok(false);
         }
-        super::output::write_edit(&image, &target).map(|_| true)
+        super::output::write_redrawn_edit(&image, &target).map(|_| true)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -489,6 +504,16 @@ mod tests {
             is_stale(unreadable.path()),
             "a project read again after it was lost is never trusted"
         );
+    }
+
+    #[test]
+    fn only_a_redrawn_edit_says_it_was_drawn_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        let edited = super::super::output::write_redrawn_edit(&image, dir.path()).unwrap();
+        assert!(drawn_again(&edited) && marked(&edited));
+        super::super::output::write_edit(&image, dir.path()).unwrap();
+        assert!(!drawn_again(&edited) && marked(&edited));
     }
 
     #[test]
