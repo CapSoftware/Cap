@@ -261,6 +261,8 @@ jobs:
           NOTES_RESULT: ${{ needs.notes.result }}
         run: |
           set -uo pipefail
+          # No row ran, so no artifact came down: an empty folder, not an error.
+          mkdir -p reports
           verdict=PASS
           [[ "$ROW_RESULT" == failure || "$NOTES_RESULT" == failure ]] && verdict=FAIL
           [[ "$ROW_RESULT" == cancelled || "$NOTES_RESULT" == cancelled ]] && verdict="NOT PROVEN (cancelled)"
