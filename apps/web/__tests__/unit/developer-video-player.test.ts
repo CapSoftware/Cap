@@ -276,6 +276,20 @@ describe("developer video player data", () => {
 		});
 	});
 
+	it("keeps playing a free test video while the app is paused", async () => {
+		mocks.store.video = ready({ test: true });
+		mocks.standing.mockResolvedValue({
+			state: "paused",
+			pausesAt: new Date("2026-11-01T00:00:00Z"),
+		});
+
+		expect(await loadDeveloperVideoPlayer(PLAYBACK_ID)).toMatchObject({
+			kind: "playing",
+			test: true,
+		});
+		expect(mocks.standing).not.toHaveBeenCalled();
+	});
+
 	it("keeps playing through the grace period", async () => {
 		mocks.standing.mockResolvedValue({
 			state: "grace",

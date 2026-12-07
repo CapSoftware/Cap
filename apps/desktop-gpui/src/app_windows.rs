@@ -9198,6 +9198,7 @@ fn screenshot_landed(
         crate::pinned_screenshots::remember_screenshot(&png, cx);
     }
     crate::tray::refresh_previous(cx);
+    crate::library_window::refresh(cx);
     if let Some(settings) = cx.global::<AppWindows>().settings {
         settings
             .update(cx, |view, window, cx| view.refresh_screenshots(window, cx))
@@ -9614,6 +9615,7 @@ pub(crate) fn finish_library_screenshot_delete(key: Option<PathBuf>, cx: &gpui::
 
 pub fn refresh_screenshot_surfaces(cx: &mut App) {
     crate::tray::refresh_previous(cx);
+    crate::library_window::refresh(cx);
     if let Some(settings) = cx.global::<AppWindows>().settings {
         settings
             .update(cx, |view, window, cx| view.refresh_screenshots(window, cx))
@@ -9699,6 +9701,7 @@ pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
 }
 
 pub fn refresh_library_after_delete(cx: &mut App) {
+    crate::library_window::refresh(cx);
     let main = cx.global::<AppWindows>().main;
     let settings = cx.global::<AppWindows>().settings;
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
