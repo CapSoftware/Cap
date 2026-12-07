@@ -35,7 +35,10 @@ vi.mock("@cap/ui", async () => {
 	const { Button } = await import(
 		"../../../../packages/ui/src/components/Button"
 	);
-	return { Button };
+	const { Avatar } = await import(
+		"../../../../packages/ui/src/components/Avatar"
+	);
+	return { Avatar, Button };
 });
 
 const videoId = "video" as Video.VideoId;

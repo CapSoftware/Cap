@@ -105,6 +105,23 @@ const button = (label: string) =>
 		(element) => element.textContent === label,
 	);
 
+// Link access is one radio per choice; its first line is the label.
+const option = (label: string) =>
+	Array.from(
+		document.querySelectorAll<HTMLButtonElement>("[role='radio']"),
+	).find(
+		(element) =>
+			element.firstElementChild?.nextElementSibling?.firstElementChild
+				?.textContent === label,
+	);
+
+async function choose(label: string) {
+	const target = option(label);
+	if (!target) throw new Error(`Missing ${label} option`);
+	await act(async () => target.click());
+	await flushUpdates();
+}
+
 const text = () => document.body.textContent ?? "";
 
 async function click(label: string) {
@@ -117,9 +134,11 @@ async function click(label: string) {
 describe("sharing dialog link access", () => {
 	it("offers no choice in a restricted organization that has not allowed it", async () => {
 		await render({ allowedEmailDomain: "company.com" });
-		expect(text()).toContain("Restricted link access");
-		expect(button("Matching emails only")).toBeUndefined();
-		expect(button("Anyone with the link")).toBeUndefined();
+		expect(text()).toContain("Only users with matching email can view");
+		expect(
+			option("People with a matching email")?.getAttribute("aria-checked"),
+		).toBe("true");
+		expect(option("Anyone with the link")).toBeUndefined();
 
 		// Nothing changed yet, so there is nothing to save.
 		expect(button("Save")?.disabled).toBe(true);
@@ -130,7 +149,7 @@ describe("sharing dialog link access", () => {
 	it("offers no choice when the organization has no restriction", async () => {
 		await render({ allowedEmailDomain: null, allowLinkOverride: true });
 		expect(text()).toContain("Anyone on the internet with the link can view");
-		expect(button("Matching emails only")).toBeUndefined();
+		expect(option("People with a matching email")).toBeUndefined();
 	});
 
 	it("hides the choice while the link is private", async () => {
@@ -139,8 +158,12 @@ describe("sharing dialog link access", () => {
 			allowedEmailDomain: "company.com",
 			allowLinkOverride: true,
 		});
-		expect(text()).toContain("Private");
-		expect(button("Matching emails only")).toBeUndefined();
+		expect(
+			option("Only people with access")?.getAttribute("aria-checked"),
+		).toBe("true");
+		expect(option("Anyone with the link")?.getAttribute("aria-checked")).toBe(
+			"false",
+		);
 	});
 
 	it("opens one link to anyone and saves only that change", async () => {
@@ -148,14 +171,17 @@ describe("sharing dialog link access", () => {
 			allowedEmailDomain: "company.com",
 			allowLinkOverride: true,
 		});
-		expect(text()).toContain("Restricted link access");
-		expect(button("Matching emails only")?.getAttribute("aria-pressed")).toBe(
+		expect(
+			option("People with a matching email")?.getAttribute("aria-checked"),
+		).toBe("true");
+
+		await choose("Anyone with the link");
+		expect(
+			option("People with a matching email")?.getAttribute("aria-checked"),
+		).toBe("false");
+		expect(option("Anyone with the link")?.getAttribute("aria-checked")).toBe(
 			"true",
 		);
-
-		await click("Anyone with the link");
-		expect(text()).not.toContain("Restricted link access");
-		expect(text()).toContain("Anyone on the internet with the link can view");
 
 		await click("Save");
 		expect(mocks.share.mock.calls[0]?.[0]).toEqual({
@@ -175,9 +201,11 @@ describe("sharing dialog link access", () => {
 			allowLinkOverride: true,
 			linkOpenToAnyone: true,
 		});
-		expect(text()).not.toContain("Restricted link access");
+		expect(option("Anyone with the link")?.getAttribute("aria-checked")).toBe(
+			"true",
+		);
 
-		await click("Matching emails only");
+		await choose("People with a matching email");
 		await click("Save");
 		expect(mocks.share.mock.calls[0]?.[0]).toMatchObject({
 			linkAccess: "restricted",
@@ -204,7 +232,7 @@ describe("sharing dialog link access", () => {
 			allowLinkOverride: true,
 		};
 		await render(props);
-		await click("Anyone with the link");
+		await choose("Anyone with the link");
 
 		const passwordSwitch = Array.from(
 			document.querySelectorAll<HTMLButtonElement>("button[role='switch']"),
@@ -234,7 +262,7 @@ describe("sharing dialog link access", () => {
 		// Inviting or removing a viewer refreshes the page, which renders the
 		// dialog again with a new sharedSpaces array.
 		await render(props);
-		expect(button("Anyone with the link")?.getAttribute("aria-pressed")).toBe(
+		expect(option("Anyone with the link")?.getAttribute("aria-checked")).toBe(
 			"true",
 		);
 		expect(passwordInput().value).toBe("secret-pass");
