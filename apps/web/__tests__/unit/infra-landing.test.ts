@@ -225,6 +225,41 @@ describe("the Cap Infra landing page", () => {
 		expect(rest).toMatch(/^#+ Multipart Upload$/m);
 		expect(heading).toBe("multipart-upload");
 	});
+
+	it("links each shared part of Cap's pipeline to code that both sides use", async () => {
+		const content = await load("true");
+		const root = path.join(process.cwd(), "../..");
+		const read = (file: string) =>
+			fs.readFileSync(path.join(root, file), "utf8");
+
+		for (const part of content.CAP_PIPELINE) {
+			if (!part.path) continue;
+			expect(fs.existsSync(path.join(root, part.path)), part.path).toBe(true);
+			expect(content.sourceUrl(part.path)).toBe(
+				`https://github.com/CapSoftware/Cap/blob/main/${part.path}`,
+			);
+		}
+
+		for (const encoder of [
+			"apps/media-server/src/lib/media-video.ts",
+			"apps/media-server/src/lib/hls-ladder-encode.ts",
+		]) {
+			expect(read(encoder), encoder).toContain('from "./nvenc-encoder"');
+		}
+
+		for (const speech of [
+			"apps/web/lib/developer-transcript-speech.ts",
+			"apps/web/workflows/transcribe.ts",
+		]) {
+			expect(read(speech), speech).toMatch(
+				/createAssemblyAIClient[\s\S]*getAssemblyAITranscriptionOptions[\s\S]*from "@\/lib\/assemblyai"/,
+			);
+		}
+
+		expect(read("apps/web/lib/developer-video-storage.ts")).toContain(
+			"S3Buckets.getBucketAccess(Option.none())",
+		);
+	});
 });
 
 describe("the rendered page", () => {
