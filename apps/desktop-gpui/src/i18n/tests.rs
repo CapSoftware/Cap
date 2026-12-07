@@ -12,6 +12,9 @@ fn english_matches_the_literals_it_replaced() {
     let app_name = crate::menus::APP_NAME;
     let pairs: &[(&str, String)] = &[
         (tr::common::add(), "Add".into()),
+        (tr::recording_options::system_audio(), "System audio".into()),
+        (tr::recording_options::more(), "More settings".into()),
+        (tr::recording_options::settings(), "Recording settings".into()),
         (
             tr::editor::audio_only::body(),
             "This recording has no video. Export the sound as MP3 or WAV, or add visuals to turn it into a video.".into(),

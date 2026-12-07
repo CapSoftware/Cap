@@ -1575,6 +1575,21 @@ pub fn open_screenshot_shortcuts(cx: &mut App) {
     });
 }
 
+/// Settings > General at its Recording section: the recording settings
+/// popover's More settings.
+pub fn open_recording_settings(cx: &mut App) {
+    open_settings(Page::General, cx);
+    cx.defer(move |cx| {
+        if let Some(settings) = cx.global::<AppWindows>().settings {
+            settings
+                .update(cx, |view, window, cx| {
+                    view.show_recording_settings(window, cx)
+                })
+                .ok();
+        }
+    });
+}
+
 pub fn open_settings(page: Page, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {
