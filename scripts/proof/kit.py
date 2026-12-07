@@ -83,7 +83,9 @@ def areas_for(args, head, base):
         return ["export", "playback", "render"], None
     if args.area != "auto":
         return [args.area], None
-    files = run(["git", "-C", args.repo, "diff", "--name-only", "--no-renames", "{}...{}".format(base, head)]).splitlines()
+    # The two builds the kit compares, diffed directly (a base that is not an
+    # ancestor of the head still counts), NUL-separated so no path is quoted.
+    files = run(["git", "-C", args.repo, "diff", "-z", "--name-only", "--no-renames", base, head]).split("\0")
     plan = impact.ImpactMap.load().plan([f for f in files if f])
     return plan["areas"], plan
 
@@ -185,13 +187,16 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
             shutil.copy2(fresh, shared / "baseline.json")
             (shared / "name.txt").write_text("proof-baseline-{}-{}-{}\n".format(base_key, args.machine, "+".join(missing)))
             baseline = keep_measured(Path(args.cache) / "{}-{}.json".format(base_key, args.machine), fresh, definitions)
+    # A report left by an earlier run must never stand for this one.
+    report = Path(out) / "report.md"
+    if report.exists():
+        report.unlink()
     code = subprocess.run(proof_cmd("compare", "--base-bins", base_bins, "--head-bins", head_bins,
                                     *(["--baseline", str(baseline)] if baseline else []), "--control", str(args.control),
                                     "--expect-change", args.expect_change, "--out", str(out),
                                     *(["--golden", "--timing-rows", args.timing_rows] if not args.no_golden else []),
                                     *(["--sequential"] if not args.fixed_reps else []),
                                     *common(rows))).returncode
-    report = Path(out) / "report.md"
     if not report.exists():
         return 2, "INCOMPLETE: the comparison wrote no report (exit {})".format(code)
     return code, report.read_text()
