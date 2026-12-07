@@ -66,6 +66,9 @@ pub struct Hint {
     /// Keep to `side` even when the pointer is in the way, for a row of
     /// controls whose hints should all drop the same way.
     pub pinned: bool,
+    /// A native hint above its control rises clear of this line instead of
+    /// the control's own top: for a control inside a taller bar.
+    pub clear_of: Option<Pixels>,
 }
 
 impl Hint {
@@ -75,6 +78,7 @@ impl Hint {
             body: None,
             side: None,
             pinned: false,
+            clear_of: None,
         }
     }
 
@@ -86,6 +90,11 @@ impl Hint {
     pub fn pinned(mut self, side: Side) -> Self {
         self.side = Some(side);
         self.pinned = true;
+        self
+    }
+
+    pub fn clear_of(mut self, top: Pixels) -> Self {
+        self.clear_of = Some(top);
         self
     }
 
@@ -385,7 +394,14 @@ impl Hints {
         cx.notify();
     }
 
-    fn render_native(&self, window: &Window, showing: u64, hint: &Hint, dark: bool) -> AnyElement {
+    fn render_native(
+        &self,
+        window: &Window,
+        showing: u64,
+        hint: &Hint,
+        control: Bounds<Pixels>,
+        dark: bool,
+    ) -> AnyElement {
         let at = match self.native_at.get() {
             Some((shown, at)) if shown == showing => at,
             _ => {
@@ -446,8 +462,19 @@ impl Hints {
         } else {
             label.shadow(shadow).into_any_element()
         };
+        // A hint asked for above (its control is at the foot of the screen)
+        // rises clear of the control instead of dropping under the pointer.
+        let (anchor, y) = if hint.side == Some(Side::Above) {
+            (
+                gpui::Anchor::BottomLeft,
+                hint.clear_of.unwrap_or(control.origin.y) - px(8.),
+            )
+        } else {
+            (gpui::Anchor::TopLeft, at.y + px(18.))
+        };
         gpui::anchored()
-            .position(point(at.x - px(3.), at.y + px(18.)))
+            .anchor(anchor)
+            .position(point(at.x - px(3.), y))
             .snap_to_window_with_margin(px(MARGIN))
             .child(label)
             .into_any_element()
@@ -490,7 +517,13 @@ impl Hints {
             (anchor.bounds, anchor.hint.clone())
         };
         if self.native.is_some() {
-            return Some(self.render_native(window, active.showing, &hint, theme.is_dark()));
+            return Some(self.render_native(
+                window,
+                active.showing,
+                &hint,
+                bounds,
+                theme.is_dark(),
+            ));
         }
 
         let dark = theme.is_dark();
