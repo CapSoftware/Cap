@@ -130,7 +130,7 @@ const CommentInput: React.FC<CommentInputProps> = ({
 						    row out from under the click. */}
 						{expanded && (
 							<div
-								className="flex gap-1 items-center mt-2"
+								className="flex flex-wrap gap-1 items-center mt-2"
 								onPointerDown={(event) => event.preventDefault()}
 							>
 								{actions && (

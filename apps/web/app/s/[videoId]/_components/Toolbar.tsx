@@ -865,7 +865,7 @@ export const Toolbar = ({
 								<SignedImageUrl
 									image={user.imageUrl}
 									name={user.name ?? "You"}
-									className="rounded-full size-7 shrink-0"
+									className="rounded-full size-7 shrink-0 max-sm:hidden"
 									letterClass="text-[11px] font-medium"
 								/>
 							)}
@@ -901,7 +901,7 @@ export const Toolbar = ({
 								    letting its blur run first would shuffle layout under the
 								    click. */}
 								<div
-									className="flex gap-1 items-center mt-2"
+									className="flex flex-wrap gap-1 items-center mt-2"
 									onPointerDown={(event) => event.preventDefault()}
 								>
 									{canRecordMedia && (
