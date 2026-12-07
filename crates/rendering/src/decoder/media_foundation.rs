@@ -403,7 +403,7 @@ struct FrameRequests<T, R> {
     // That sample and its frame, kept when a seek sends the decoder on from there. Once the
     // stream reports its end at the seek position, the request lies past the last sample of the
     // track, where the video still shows this one. An error after the seek proves nothing about
-    // the track, and the request gets no sample.
+    // the track by itself (see `read_failed`).
     last: Option<(u32, T)>,
 }
 
