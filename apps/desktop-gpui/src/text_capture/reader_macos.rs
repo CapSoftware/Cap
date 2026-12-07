@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -133,6 +133,9 @@ fn read_with(
 
 /// Vision's read, or `None` once it has taken `limit`: it is compiling, so it
 /// goes on in the background and settles the model's state when done.
+/// Whichever side sets `finished` second owns the outcome: a read that ends
+/// just as the wait gives up is still taken, and one that ends later settles
+/// the state itself.
 fn vision_within(
     source: Source,
     language: Option<&str>,
@@ -140,15 +143,19 @@ fn vision_within(
     limit: Duration,
 ) -> Option<Result<Recognized, String>> {
     let (sender, receiver) = mpsc::channel();
+    let finished = Arc::new(AtomicBool::new(false));
     let language = language.map(str::to_string);
     let job_source = source.clone();
     let job_language = language.clone();
+    let job_finished = finished.clone();
     let spawned = std::thread::Builder::new()
         .name("text-capture-vision".into())
         .spawn(move || {
             let result = vision(job_source.path(), job_language.as_deref());
-            if let Err(mpsc::SendError(result)) = sender.send(result) {
+            if job_finished.swap(true, Ordering::AcqRel) {
                 settle(&result);
+            } else {
+                let _ = sender.send(result);
             }
         });
     if spawned.is_err() {
@@ -157,8 +164,17 @@ fn vision_within(
     match receiver.recv_timeout(limit) {
         Ok(result) => Some(result),
         Err(mpsc::RecvTimeoutError::Timeout) => {
+            // Before giving up, so a read that ends after it settles last.
             VISION.store(COMPILING, Ordering::Release);
-            None
+            if !finished.swap(true, Ordering::AcqRel) {
+                return None;
+            }
+            // The read ended in between and sent its result.
+            let result = receiver
+                .recv()
+                .unwrap_or_else(|_| Err("Text recognition stopped".to_string()));
+            settle(&result);
+            Some(result)
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             Some(Err("Text recognition stopped".to_string()))
