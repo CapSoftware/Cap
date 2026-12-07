@@ -196,7 +196,10 @@ def prove_notes(args, head, branch, base_key, out):
     artifact = find_artifact("proof-baseline-{}-meetings-reliability".format(base_key))
     if artifact is None:
         data = gh_json("api", "repos/{}/actions/artifacts?per_page=100".format(GH_REPO))
-        stored = [a for a in (data or {}).get("artifacts", []) if a["name"].endswith("-meetings-reliability") and not a["expired"]]
+        # The newest trusted Notes baseline of any key: the Notes rows read the
+        # scripted meetings, not the build, so an older main's rows still apply.
+        stored = [a for a in (data or {}).get("artifacts", []) if a["name"].endswith("-meetings-reliability")
+                  and not a["expired"] and fetch_binaries.trusted(a, BASELINE_WORKFLOWS, allow_pr=False)]
         stored.sort(key=lambda a: a["created_at"], reverse=True)
         artifact = stored[0] if stored else None
     if artifact is None:
