@@ -20,8 +20,11 @@ The secret key stays on servers and in environment files. Never paste it into a 
 ## 2. Play a video in one command
 
 ```bash
+set -a; source .env; set +a
 npx -y @cap.so/infra-mcp quickstart --json
 ```
+
+The first line exports the variables in `.env` to the shell without printing them. Use the name of the file the key is in, or skip that line when `CAP_SECRET_KEY` is already exported.
 
 It needs Node 20 or newer. It reads `CAP_SECRET_KEY` from the environment, uploads a short sample clip, waits until the video is ready and prints one JSON object on stdout:
 
@@ -47,7 +50,7 @@ It needs Node 20 or newer. It reads `CAP_SECRET_KEY` from the environment, uploa
 - `shareUrl` is a page that plays the video. Open it, or hand it to the person.
 - `embedHtml` is an iframe that plays it on any page.
 - `readySeconds` is the time from starting the command to a ready video. A short clip is usually ready in under 10 seconds.
-- On failure the object has an `error` with `code`, `message` and `hint`, plus `videoId` when a video was created and `addCreditAt` when the app needs credit. The exit code is not `0`.
+- On failure the object has an `error` with `code`, `message` and `hint`, plus `videoId` when a video was created and `addCreditAt` when the app needs credit. The exit code is not `0`. With `--json` every failure, including a missing key, comes back this way, and the command never asks for input.
 
 Use your own video by passing a file or a public https link to a video file:
 
