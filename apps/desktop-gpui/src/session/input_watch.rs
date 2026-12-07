@@ -90,8 +90,10 @@ fn presence_update(
         Some(true) => reopen.camera = current.camera,
         None => next.camera = false,
     }
-    if presence.phone == Some(false) {
-        next.phone = true;
+    match presence.phone {
+        Some(false) => next.phone = true,
+        Some(true) => next.phone = false,
+        None => {}
     }
     (next, reopen)
 }
@@ -216,6 +218,9 @@ impl RecordingSession {
             }
             if next.phone && !current.phone {
                 tracing::warn!("recording device disconnected; recording continues without it");
+            }
+            if current.phone && !next.phone {
+                tracing::info!("recording device is back in the recording");
             }
             self.input_watch.disconnected = next;
             cx.notify();
@@ -405,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_phone_stays_reported_for_the_take() {
+    fn a_phone_that_comes_back_clears_its_warning() {
         let none = DisconnectedInputs::default();
         let gone = Presence {
             phone: Some(false),
@@ -418,8 +423,9 @@ mod tests {
             phone: Some(true),
             ..presence(None, None)
         };
-        let (still, _) = presence_update(next, back);
-        assert!(still.phone);
+        let (cleared, reopen) = presence_update(next, back);
+        assert!(!cleared.phone);
+        assert_eq!(reopen, none);
     }
 
     #[test]

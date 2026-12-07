@@ -5,6 +5,8 @@ use std::{
 
 const WINDOW: Duration = Duration::from_secs(10);
 const MAX_SLEW_PER_SEC: f64 = 0.0005;
+// One stream's backlog never puts the device clock this far behind the other.
+const RESTART_JUMP_S: f64 = 10.0;
 
 /// Maps timestamps from a device's own monotonic clock onto this host's
 /// `Instant` timeline.
@@ -52,7 +54,10 @@ impl DeviceClock {
 
         // A device that rebooted while unplugged starts its clock again, so
         // nothing learned about the old clock applies.
-        if self.last_device.is_some_and(|last| device_s + 1.0 < last) {
+        if self
+            .last_device
+            .is_some_and(|last| device_s + RESTART_JUMP_S < last)
+        {
             tracing::debug!(device_s, "device clock restarted");
             self.window.clear();
             self.offset = None;

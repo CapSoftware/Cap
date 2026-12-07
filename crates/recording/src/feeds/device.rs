@@ -348,6 +348,7 @@ enum Reconnect {
     #[cfg(target_os = "macos")]
     Ios {
         native_id: String,
+        unique_id: String,
         capture_audio: bool,
     },
     Android {
@@ -357,6 +358,7 @@ enum Reconnect {
 }
 
 const RECONNECT_POLL: Duration = Duration::from_millis(500);
+const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(10);
 
 fn spawn_supervisor(feed: &Arc<DeviceFeed>, reconnect: Reconnect) {
     let feed = Arc::downgrade(feed);
@@ -372,86 +374,143 @@ fn spawn_supervisor(feed: &Arc<DeviceFeed>, reconnect: Reconnect) {
 /// session is stopped, and once the same device is ready again a new session
 /// feeds the same tracks, so the last picture is held across the gap.
 fn supervise(feed: Weak<DeviceFeed>, reconnect: Reconnect) {
+    let Some(shared) = feed.upgrade().map(|feed| feed.shared.clone()) else {
+        return;
+    };
+    let mut retry = Retry::default();
+    #[cfg(target_os = "macos")]
+    let mut capturing = match &reconnect {
+        Reconnect::Ios { unique_id, .. } => Some(unique_id.clone()),
+        Reconnect::Android { .. } => None,
+    };
     loop {
         std::thread::sleep(RECONNECT_POLL);
-        let Some(feed) = feed.upgrade() else {
-            return;
-        };
-        if feed.shared.stopped.load(Ordering::Acquire) {
+        if shared.stopped.load(Ordering::Acquire) || feed.strong_count() == 0 {
             return;
         }
+        let lost = shared.disconnected.load(Ordering::Acquire);
         match &reconnect {
             #[cfg(target_os = "macos")]
             Reconnect::Ios {
                 native_id,
                 capture_audio,
+                ..
             } => {
-                let present = cap_device_capture::ios::capture_unique_id(native_id);
-                let lost = feed.shared.disconnected.load(Ordering::Acquire);
-                match (lost, present) {
-                    (false, None) => {
-                        warn!(device = %feed.descriptor.id, "device unplugged during the recording");
-                        feed.shared.disconnected.store(true, Ordering::Release);
-                        let old = feed
-                            .backend
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .take();
-                        if let Some(Backend::Ios(session)) = old {
-                            session.stop();
-                        }
+                if !lost {
+                    let present = capturing
+                        .as_deref()
+                        .is_some_and(cap_device_capture::ios::capture_device_present);
+                    if !present {
+                        warn!("device unplugged during the recording");
+                        shared.disconnected.store(true, Ordering::Release);
+                        stop_backend(take_backend(&feed));
                     }
-                    (true, Some(unique_id)) => {
-                        match start_ios_session(&unique_id, &feed.shared, *capture_audio) {
-                            Ok(session) => {
-                                if !feed.resume_with(Backend::Ios(session), Vec::new()) {
-                                    return;
-                                }
-                            }
-                            Err(err) => debug!(%err, "device is back but did not start yet"),
+                    continue;
+                }
+                if !retry.due() {
+                    continue;
+                }
+                let Some(unique_id) = cap_device_capture::ios::capture_unique_id(native_id) else {
+                    continue;
+                };
+                match start_ios_session(&unique_id, &shared, *capture_audio) {
+                    Ok(session) => {
+                        if !resume(&feed, Backend::Ios(session), Vec::new()) {
+                            return;
                         }
+                        capturing = Some(unique_id);
+                        retry = Retry::default();
                     }
-                    _ => {}
+                    Err(err) => {
+                        debug!(%err, "device is back but did not start yet");
+                        retry.failed();
+                    }
                 }
             }
             Reconnect::Android { serial, options } => {
-                if feed.shared.size_changed.load(Ordering::Acquire) {
-                    let old = feed
-                        .backend
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take();
-                    if let Some(Backend::Android(session)) = old {
-                        session.stop();
-                    }
+                if shared.size_changed.load(Ordering::Acquire) {
+                    stop_backend(take_backend(&feed));
                     return;
                 }
-                if !feed.shared.disconnected.load(Ordering::Acquire) {
+                if !lost || !retry.due() {
                     continue;
                 }
+                let id = DeviceDescriptor::id_for(DevicePlatform::Android, serial);
                 let ready = android::list_devices()
                     .iter()
-                    .any(|d| d.id == feed.descriptor.id && d.status.is_ready());
+                    .any(|d| d.id == id && d.status.is_ready());
                 if !ready {
                     continue;
                 }
-                let old = feed
-                    .backend
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take();
-                if let Some(Backend::Android(session)) = old {
-                    session.stop();
-                }
-                match start_android_session(serial, *options, &feed.shared) {
+                stop_backend(take_backend(&feed));
+                match start_android_session(serial, *options, &shared) {
                     Ok((session, threads, _)) => {
-                        if !feed.resume_with(Backend::Android(session), threads) {
+                        if !resume(&feed, Backend::Android(session), threads) {
                             return;
                         }
+                        retry = Retry::default();
                     }
-                    Err(err) => debug!(%err, "device is back but did not start yet"),
+                    Err(err) => {
+                        debug!(%err, "device is back but did not start yet");
+                        retry.failed();
+                    }
                 }
             }
+        }
+    }
+}
+
+/// Waits longer after each failed restart, so a phone that keeps refusing to
+/// start is not pushed a capture server twice a second.
+#[derive(Default)]
+struct Retry {
+    failures: u32,
+    next: Option<Instant>,
+}
+
+impl Retry {
+    fn due(&self) -> bool {
+        self.next.is_none_or(|next| Instant::now() >= next)
+    }
+
+    fn failed(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+        let wait = RECONNECT_POLL
+            .saturating_mul(1 << self.failures.min(5))
+            .min(RECONNECT_BACKOFF_MAX);
+        self.next = Some(Instant::now() + wait);
+    }
+}
+
+fn take_backend(feed: &Weak<DeviceFeed>) -> Option<Backend> {
+    let feed = feed.upgrade()?;
+    feed.backend
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+fn stop_backend(backend: Option<Backend>) {
+    match backend {
+        #[cfg(target_os = "macos")]
+        Some(Backend::Ios(session)) => session.stop(),
+        Some(Backend::Android(session)) => session.stop(),
+        None => {}
+    }
+}
+
+/// Hands a restarted session to the feed. A feed that is gone or stopped
+/// meanwhile gets nothing, and the session is stopped.
+fn resume(
+    feed: &Weak<DeviceFeed>,
+    session: Backend,
+    threads: Vec<std::thread::JoinHandle<()>>,
+) -> bool {
+    match feed.upgrade() {
+        Some(feed) => feed.resume_with(session, threads),
+        None => {
+            stop_backend(Some(session));
+            false
         }
     }
 }
@@ -576,6 +635,7 @@ impl DeviceFeed {
             &feed,
             Reconnect::Ios {
                 native_id: native_id.to_string(),
+                unique_id,
                 capture_audio: options.capture_audio,
             },
         );
@@ -653,16 +713,19 @@ impl DeviceFeed {
             return false;
         }
         *backend = Some(session);
-        drop(backend);
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(threads);
+        drop(backend);
         {
             let mut sinks = self.shared.sinks();
             sinks.awaiting_keyframe = true;
         }
         self.shared.want_keyframe();
+        if self.shared.size_changed.load(Ordering::Acquire) {
+            return true;
+        }
         self.shared.disconnected.store(false, Ordering::Release);
         info!(device = %self.descriptor.id, "device is back in the recording");
         true
@@ -922,7 +985,14 @@ impl DeviceFeed {
 
 impl Drop for DeviceFeed {
     fn drop(&mut self) {
-        self.stop();
+        // The last reference often goes away on an async worker; stopping
+        // waits on the device, so the worker's other tasks move off it first.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| self.stop());
+            }
+            _ => self.stop(),
+        }
     }
 }
 

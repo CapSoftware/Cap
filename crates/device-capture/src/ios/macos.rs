@@ -81,6 +81,15 @@ pub fn list_capture_devices() -> Vec<CaptureDeviceInfo> {
     })
 }
 
+/// Whether the capture device a session uses is still attached. Cheaper than
+/// listing devices, so it is what a running recording polls.
+pub fn capture_device_present(unique_id: &str) -> bool {
+    objc::ar_pool(|| {
+        av::CaptureDevice::with_unique_id(&ns::String::with_str(unique_id))
+            .is_some_and(|device| device.is_connected())
+    })
+}
+
 pub struct VideoSample {
     pub sample_buf: arc::R<cm::SampleBuf>,
     /// Presentation time on the host clock, in mach ticks.
