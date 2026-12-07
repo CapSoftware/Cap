@@ -127,6 +127,14 @@ pub fn waits_for_open(opening_for: Option<Duration>) -> bool {
     opening_for.is_some_and(|waited| waited < OPEN_WAIT)
 }
 
+/// What a note's first open leaves for the watch to wait on, where
+/// `follows` says a pick moves a recording note on this computer: only
+/// there can a pick land while that input is still opening. Elsewhere
+/// nothing, and the watch keeps its own schedule from the start.
+pub fn first_open_mark(follows: bool, now: Instant) -> Option<Instant> {
+    follows.then_some(now)
+}
+
 /// While the meeting is on another microphone, how often to look for its own.
 const AWAY_EVERY: Duration = Duration::from_secs(5);
 
@@ -192,6 +200,18 @@ mod tests {
             !waits_for_open(Some(OPEN_WAIT)),
             "an open that never answers does not hold the watch for good"
         );
+    }
+
+    #[test]
+    fn a_first_open_is_waited_on_only_where_a_pick_moves_a_note() {
+        let now = Instant::now();
+        let waited = |follows| first_open_mark(follows, now).map(|_| Duration::from_secs(3));
+        assert!(waits_for_open(waited(true)));
+        assert!(
+            !waits_for_open(waited(false)),
+            "the watch acts three seconds in, as it did before"
+        );
+        assert_eq!(first_open_mark(false, now), None);
     }
 
     #[test]

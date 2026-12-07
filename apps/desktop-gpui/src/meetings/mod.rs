@@ -2562,7 +2562,10 @@ impl Meetings {
                                 if let Some(recording) = this.recording.as_mut() {
                                     recording.mic_actor = actor;
                                     recording.mic_own.get_or_insert(name.clone());
-                                    recording.opening_since = Some(Instant::now());
+                                    recording.opening_since = mic_watch::first_open_mark(
+                                        MIC_FOLLOWS_SETTING,
+                                        Instant::now(),
+                                    );
                                 }
                                 if let Some(built_in) = built_in.filter(|b| *b != name) {
                                     this.start_lid_trial(
