@@ -3,25 +3,52 @@
 Prove a desktop change against main from prebuilt release binaries and stored
 main baselines, running only the rows the change can affect.
 
-```
-python3 scripts/proof/impact.py --pr 1234          # which rows, on which machine
-python3 scripts/proof/kit.py auto --pr 1234 --machine mini-m4
-```
+## How to prove a desktop change
+
+1. **Push the change and open the pull request.** Nothing here runs yet: these
+   workflows start only on request.
+2. **See what to prove.** `python3 scripts/proof/impact.py --pr 1234` lists
+   the rows the change can affect, whether timing can change, the machine each
+   row needs and the files that pulled each one in. A stacked pull request is
+   proved against main, so its rows cover the whole stack.
+3. **Start the kit.** Add the `proof-kit` label to the pull request. That
+   builds the head and its merge base with main (each once per set of build
+   inputs, reused when already built) and starts `Proof kit`, which waits on a
+   small runner until both builds exist, then runs every row on its own hosted
+   Mac at once. The head is rebuilt on each push while the label stays; remove
+   and re-add the label to prove the new head.
+   - Without the label (a pull request whose base branch does not have these
+     workflows yet, or any two commits): run
+     `python3 scripts/proof/fetch_binaries.py --build-if-missing <sha>` for the
+     head and the merge base, then dispatch `Proof kit` with `pr=1234`, or push
+     these tools to `proof-kit/h<head sha>-b<base sha>-auto`.
+4. **Read one table.** The `Report` job's summary merges every row: base,
+   head, change and envelope per metric, and one verdict. A change that is meant
+   to alter frames passes `expect_change` (for example
+   `export.reference.encoder_input_sha`) and says so in the table.
+5. **Rows the kit cannot drive** (UI screenshots, Notes devices, lid, Windows
+   GPU, no-GPU) are listed under "Needs a machine" in the plan. Run only those
+   by hand, or with `python3 scripts/proof/fanout.py --pr 1234` across free
+   worker minis.
+
+On a worker mini: `python3 scripts/proof/kit.py auto --pr 1234 --machine mini-m4`.
+
+## Pieces
 
 | Piece | What it does |
 |---|---|
 | `build-inputs.txt`, `build_key.py` | Key a commit by the git object ids of its source paths plus the version of the build tools in use. Commits with the same key share one build and one baseline. |
-| `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key on main pushes and pull requests (macOS arm64; Windows and Linux on the `prebuilt-all-targets` label or dispatch). Push any commit to `prebuilt/<name>` to build it. |
-| `fetch_binaries.py REV` | Downloads and verifies the build for any commit; `--build-if-missing` pushes the commit with the tools on top to a `prebuilt/auto/<sha>-<time>` branch and waits for that build (same key as the commit). |
+| `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key, on request only: the `proof-kit` or `prebuilt-all-targets` label (head and merge base), a push to `prebuilt/<name>`, or a dispatch of a branch. macOS arm64; Windows and Linux with `prebuilt-all-targets` or a dispatch. |
+| `fetch_binaries.py REV` | Downloads and verifies the build for any commit; `--build-if-missing` pushes the commit with the tools on top to a `prebuilt/auto/<sha>-<time>` branch and waits for that build (same key as the commit); `--await-keys` waits for builds without downloading. |
 | `rows.py`, `proof.py` | The standard rows (export, playback, recording) and `baseline` / `compare`. |
-| `.github/workflows/proof-baseline.yml` | Stores main's rows and their same-binary noise envelope per key and machine, after each main build and nightly. |
+| `.github/workflows/proof-baseline.yml` | Stores main's rows and their same-binary noise envelope per key and machine, on dispatch. Kits store the main baselines they measure too. |
 | `notes_rows.py` | Reads the scripted-meeting runs (`meetings-reliability.yml`) as Notes rows. |
 | `impact-map.json`, `impact.py` | Changed paths to rows. |
-| `kit.py`, `.github/workflows/proof-kit.yml` | One command per area. On CI: dispatch, the `proof-kit` label, or push to `proof-kit/<pr>-<area>`. |
+| `kit.py`, `.github/workflows/proof-kit.yml` | One command per area. On CI: the `proof-kit` label, dispatch, or push to `proof-kit/<pr>-<area>`. |
 
 ## Machines
 
-- Hosted Mac (`blacksmith-macos-15`): export, playback (no GPU counter: the GPU is virtual) and CLI recording rows. The kit workflow runs here.
+- Hosted Mac (`blacksmith-macos-15`): export, playback (no GPU counter: the GPU is virtual) and CLI recording rows. The kit workflow runs here. Export, golden and recording rows run the `cap` CLI; playback runs the app.
 - Worker mini (`mini-m4`): the same rows plus GPU busy on a real Apple GPU and the VideoToolbox encoder. Clone `CapSoftware/cap-performance-fixtures` to `~/cap-proof/fixtures` once and grant Screen Recording to the terminal; baselines cache in `~/cap-proof/baselines`.
 - Rows the kits cannot drive yet (Notes devices, lid, Windows GPU box, no-GPU box) are listed by `impact.py` with the machine they need.
 
