@@ -10,7 +10,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Anchor, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px, svg,
 };
 use serde_json::Value;
 
@@ -42,7 +43,6 @@ pub struct Options {
     pub capture_keyboard: bool,
 }
 
-/// One change made from the popover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Countdown(u32),
@@ -108,7 +108,6 @@ impl Options {
     }
 }
 
-/// The label a system audio row carries, whatever the switch says.
 pub fn system_audio_label() -> &'static str {
     tr::recording_options::system_audio()
 }
@@ -213,6 +212,7 @@ pub fn popover(
     let toggle_row =
         |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
             let on_change = on_change.clone();
+            let on_switch = on_change.clone();
             div()
                 .id(SharedString::from(format!("{id}-{key}")))
                 .h(px(ROW_HEIGHT))
@@ -240,7 +240,12 @@ pub fn popover(
                         ElementId::from(SharedString::from(format!("{id}-{key}-toggle"))),
                         checked,
                     )
-                    .label(label),
+                    .label(label)
+                    // The switch is the row's keyboard stop.
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_switch(&change(!checked), window, cx);
+                    }),
                 )
                 .on_click(move |_, window, cx| on_change(&change(!checked), window, cx))
         };
@@ -276,6 +281,7 @@ pub fn popover(
                         .collect(),
                 )
                 .item_padding(px(8.), px(0.))
+                .tab_stops()
                 .on_select(move |index, window, cx| {
                     if let Some((seconds, _)) = COUNTDOWNS.get(*index) {
                         on_change(&Change::Countdown(*seconds), window, cx);
@@ -286,6 +292,9 @@ pub fn popover(
 
     let more = div()
         .id(SharedString::from(format!("{id}-more")))
+        .map(ui::keyboard_nav::stop)
+        .role(gpui::Role::Button)
+        .aria_label(tr::recording_options::more())
         .h(px(32.))
         .px(px(10.))
         .flex()

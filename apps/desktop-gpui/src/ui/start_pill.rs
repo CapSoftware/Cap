@@ -11,7 +11,6 @@ use gpui::{Background, Hsla, linear_color_stop, linear_gradient};
 
 use crate::theme::Theme;
 
-/// The pill's fill.
 pub fn fill(theme: &Theme) -> Background {
     let (from, to) = if theme.is_dark() {
         (theme.blue_9, theme.blue_10)
@@ -40,7 +39,6 @@ pub fn caret_fill() -> Hsla {
     gpui::hsla(0., 0., 1., 0.05)
 }
 
-/// The caret glyph and its size.
 pub const CARET_ICON: &str = "icons/caret-down.svg";
 pub const CARET_WIDTH: f32 = 10.;
 pub const CARET_HEIGHT: f32 = 6.;
