@@ -189,6 +189,7 @@ jobs:
       CAP_VERIFY_REPORT_DIR: ${{ github.workspace }}/verify-report
       CAP_VERIFY_DUMP: ${{ github.workspace }}/verify-dump
       CAP_VERIFY_HOST: ${{ startsWith(matrix.runner, 'blacksmith-') && 'blacksmith' || 'github-hosted' }}
+      CAP_VERIFY_RUN_ATTEMPT: ${{ github.run_attempt }}
       # A case this runner cannot run fails, except system audio as the only
       # audio while the stimulus stays silent (see below).
       CAP_VERIFY_REQUIRE_SUPPORTED: "1"
@@ -249,6 +250,19 @@ jobs:
         run: |
           sudo mdutil -a -i off || true
           sudo mdutil -as || true
+
+      # An independent client of the machine's video encoder, running from
+      # before the build to the end of the oracle, so the job also shows how
+      # the encoder behaves while Cap is not recording (ENCODER_PROBE_ENV in
+      # crates/verify/tests/recording.rs).
+      - name: Encoder probe
+        run: |
+          mkdir -p "$CAP_VERIFY_DUMP"
+          if swiftc -O scripts/verify/encoder-probe.swift -o "$RUNNER_TEMP/encoder-probe"; then
+            nohup "$RUNNER_TEMP/encoder-probe" "$CAP_VERIFY_DUMP/encoder-probe.log" > /dev/null 2>&1 &
+            echo $! > "$RUNNER_TEMP/encoder-probe.pid"
+            echo "CAP_VERIFY_ENCODER_PROBE=$CAP_VERIFY_DUMP/encoder-probe.log" >> "$GITHUB_ENV"
+          fi
 
       - name: Build
         run: |
@@ -357,6 +371,7 @@ jobs:
           status=$?
           set -e
           kill "$top_pid" || true
+          if [[ -f "$RUNNER_TEMP/encoder-probe.pid" ]]; then kill "$(cat "$RUNNER_TEMP/encoder-probe.pid")" || true; fi
           echo "test seconds: $(( $(date +%s) - start ))"
           exit "$status"
 
