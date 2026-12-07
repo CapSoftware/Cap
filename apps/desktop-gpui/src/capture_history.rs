@@ -1537,6 +1537,7 @@ impl HistoryView {
         self.scan += 1;
         let generation = self.scan;
         let prefs = self.prefs.clone();
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let now = now_millis();
             let items = cx
@@ -1557,6 +1558,11 @@ impl HistoryView {
                 view.in_window = items;
                 view.apply_prefs(cx);
                 view.prepare_drag(cx);
+                tracing::info!(
+                    count = view.in_window.len(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "capture history items loaded"
+                );
             })
             .ok();
         })
