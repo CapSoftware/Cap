@@ -242,6 +242,42 @@ pub fn late_lid_move(step: LidClosedMove, lid: Option<bool>) -> LidClosedMove {
     }
 }
 
+/// What a note does about a closed-lid move that a screen recording blocked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LidRetry {
+    /// The screen recording still holds the feed.
+    Wait,
+    /// A microphone was picked by name since: that choice stands.
+    Forget,
+    /// The feed is free: the closed lid's choice is made again.
+    Retry,
+}
+
+pub fn lid_retry_step(screen_idle: bool, automatic: bool) -> LidRetry {
+    if !automatic {
+        LidRetry::Forget
+    } else if screen_idle {
+        LidRetry::Retry
+    } else {
+        LidRetry::Wait
+    }
+}
+
+/// Whether the closed lid's choice is made again after a pick that did not
+/// open put the note back where it was: when Automatic was picked while that
+/// one was still opening, so nothing has chosen for the closed lid yet.
+pub fn rechoose_after_failed_pick(automatic: bool, lid: Option<bool>) -> bool {
+    automatic && lid == Some(true)
+}
+
+/// The built-in microphone to move on from when a pick did not open: only a
+/// pick the closed lid made for Automatic (`lid_built_in`: the built-in it
+/// moved off) and only while the setting is still Automatic. Any other pick
+/// that does not open leaves the note on its own microphone and says so.
+pub fn failed_lid_pick(lid_built_in: Option<String>, automatic: bool) -> Option<String> {
+    lid_built_in.filter(|_| automatic)
+}
+
 /// Automatic picked while a note records with the lid closed: what Start
 /// would record from `current` (the feed's input, else the system default),
 /// and whether that is the built-in microphone with nothing else to hear.
@@ -847,6 +883,45 @@ mod tests {
             next_lid_candidate(all, &names(&["USB Audio", "AirPods"]), built_in),
             None
         );
+    }
+
+    #[test]
+    fn a_blocked_closed_lid_move_is_made_again_once_the_feed_is_free() {
+        assert_eq!(lid_retry_step(false, true), LidRetry::Wait);
+        assert_eq!(lid_retry_step(true, true), LidRetry::Retry);
+        assert_eq!(
+            lid_retry_step(true, false),
+            LidRetry::Forget,
+            "picked by name since"
+        );
+        assert_eq!(lid_retry_step(false, false), LidRetry::Forget);
+    }
+
+    #[test]
+    fn a_failed_pick_under_automatic_with_the_lid_closed_gets_the_lid_choice() {
+        assert!(rechoose_after_failed_pick(true, Some(true)));
+        assert!(!rechoose_after_failed_pick(true, Some(false)), "lid open");
+        assert!(
+            !rechoose_after_failed_pick(true, None),
+            "a lid that can't be read is not a closed one"
+        );
+        assert!(
+            !rechoose_after_failed_pick(false, Some(true)),
+            "a named microphone is set"
+        );
+    }
+
+    #[test]
+    fn a_failed_pick_moves_on_only_when_the_closed_lid_made_it_for_automatic() {
+        let built_in = || Some("MacBook Pro Microphone".to_string());
+        assert_eq!(failed_lid_pick(built_in(), true), built_in());
+        assert_eq!(
+            failed_lid_pick(built_in(), false),
+            None,
+            "a microphone was picked by name since"
+        );
+        assert_eq!(failed_lid_pick(None, true), None, "not a closed-lid move");
+        assert_eq!(failed_lid_pick(None, false), None);
     }
 
     #[test]

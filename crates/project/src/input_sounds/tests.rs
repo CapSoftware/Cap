@@ -1043,3 +1043,106 @@ fn the_segment_on_screen_matches_the_renderers_choice_on_a_long_track() {
         assert_eq!(shown_at(&spans, time), brute(&segments, time), "at {time}");
     }
 }
+
+/// Two 2 s clips behind a 1 s opening title, with a closing title after
+/// them: the titles hold 0..1 and 5..7 of the output.
+fn titled_clips() -> ProjectConfiguration {
+    let mut project = project(
+        serde_json::json!({
+            "segments": [
+                { "start": 0.0, "end": 2.0, "timescale": 1.0, "recordingSegment": 0 },
+                { "start": 2.0, "end": 4.0, "timescale": 1.0, "recordingSegment": 0 }
+            ],
+            "zoomSegments": [],
+            "textSegments": [
+                { "start": 0.0, "end": 1.0, "layout": "fullscreen" },
+                { "start": 5.0, "end": 7.0, "layout": "fullscreen" }
+            ]
+        }),
+        true,
+        false,
+    );
+    let timeline = project.timeline.as_mut().unwrap();
+    timeline.segments[0].volume = Some(0.5);
+    timeline.segments[1].volume = Some(0.25);
+    assert_eq!(timeline.hold_windows(), [(0.0, 1.0), (5.0, 7.0)]);
+    project
+}
+
+#[test]
+fn keys_added_by_hand_over_a_closing_title_sound_as_the_last_clip_does() {
+    let keyboard = KeyboardEvents::default();
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.0,
+        clicks: &[],
+    }];
+    let mut project = titled_clips();
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 5.0, 6.2, "⌘K")];
+    let events = input_sound_events(&project, &takes);
+    assert_times(&key_times(&events, true), &[5.0, 5.07]);
+    assert_eq!(key_times(&events, false).len(), 2);
+    assert!(events.iter().all(|event| event.gain == 0.25));
+
+    // Silent where the last clip is.
+    project.timeline.as_mut().unwrap().segments[1].speed_audio_mode =
+        Some(crate::ClipSpeedAudioMode::Mute);
+    assert!(input_sound_events(&project, &takes).is_empty());
+
+    // With no title there the timeline is over, and so are the sounds.
+    let timeline = project.timeline.as_mut().unwrap();
+    timeline.segments[1].speed_audio_mode = None;
+    timeline.text_segments.pop();
+    assert_eq!(timeline.hold_windows(), [(0.0, 1.0)]);
+    assert!(input_sound_events(&project, &takes).is_empty());
+}
+
+#[test]
+fn keys_added_by_hand_over_an_opening_title_sound_as_the_first_clip_does() {
+    let keyboard = KeyboardEvents::default();
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.0,
+        clicks: &[],
+    }];
+    let mut project = titled_clips();
+    project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 0.0, 0.9, "⌘K")];
+    let events = input_sound_events(&project, &takes);
+    assert_times(&key_times(&events, true), &[0.0, 0.07]);
+    assert_eq!(key_times(&events, false).len(), 2);
+    assert!(events.iter().all(|event| event.gain == 0.5));
+}
+
+#[test]
+fn a_shift_shortcut_added_by_hand_sounds_once_per_key() {
+    let keyboard = KeyboardEvents::default();
+    let takes = [InputSoundTake {
+        keyboard: &keyboard,
+        keyboard_offset_secs: 0.0,
+        clicks: &[],
+    }];
+    for (typed, key) in [
+        ("shift+tab", KeySoundClass::Modifier),
+        ("shift+f5", KeySoundClass::Letter),
+        ("shift+a", KeySoundClass::Letter),
+    ] {
+        let mut project = one_clip(true);
+        let text = crate::keyboard::manual_key_text(typed);
+        project.timeline.as_mut().unwrap().keyboard_segments = vec![manual("1", 2.0, 3.2, &text)];
+        let events = input_sound_events(&project, &takes);
+        let downs: Vec<(f64, KeySoundClass)> = events
+            .iter()
+            .filter_map(|event| match event.kind {
+                InputSoundKind::Key { class, down: true } => Some((event.time, class)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downs.len(), 2, "{typed}: {downs:?}");
+        assert!((downs[0].0 - 2.0).abs() < 1e-9 && downs[0].1 == KeySoundClass::Modifier);
+        assert!(
+            (downs[1].0 - 2.07).abs() < 1e-9 && downs[1].1 == key,
+            "{typed}"
+        );
+        assert_eq!(key_times(&events, false).len(), 2, "{typed}");
+    }
+}

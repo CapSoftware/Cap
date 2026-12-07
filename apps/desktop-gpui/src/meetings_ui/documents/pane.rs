@@ -3086,12 +3086,10 @@ impl Pane {
             PaneAction::Microphone(name) => {
                 if let Some(meetings) = Meetings::try_global(cx) {
                     meetings.update(cx, |m, cx| {
-                        m.update_settings(
-                            |s| {
-                                s.recording.microphone = match name {
-                                    Some(name) => Microphone::Named(name),
-                                    None => Microphone::Auto,
-                                }
+                        m.pick_microphone(
+                            match name {
+                                Some(name) => Microphone::Named(name),
+                                None => Microphone::Auto,
                             },
                             cx,
                         )
@@ -3185,6 +3183,15 @@ mod mic_menu_tests {
         );
         assert!(!pick_moves_note(false, true));
         assert!(!pick_moves_note(false, false));
+        let pick_retries = crate::meetings::pick_retries;
+        let other = Microphone::Named("MacBook Pro Microphone".into());
+        assert!(
+            pick_retries(&current, &current),
+            "the same microphone picked again"
+        );
+        assert!(!pick_retries(&other, &current), "another microphone");
+        assert!(!pick_retries(&current, &Microphone::Auto));
+        assert!(!pick_retries(&Microphone::Auto, &Microphone::Auto));
     }
 }
 
