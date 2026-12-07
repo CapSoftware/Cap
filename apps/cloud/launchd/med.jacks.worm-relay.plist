@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>med.jacks.worm-relay</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__NODE__</string>
+		<string>__CLOUD__/scripts/questions.mjs</string>
+		<string>relay</string>
+		<string>--notify-item</string>
+		<string>oncall-967mr</string>
+		<string>--notify</string>
+		<string>human:clay,human:jacksoncantrell</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__CLOUD__</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>__PATH__</string>
+	</dict>
+	<key>StartInterval</key>
+	<integer>900</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/worm-relay.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/worm-relay.log</string>
+</dict>
+</plist>

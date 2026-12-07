@@ -27,6 +27,12 @@ const VOICE_TYPES = {
 };
 const MAX_SECONDS = 120;
 const PAGE_LIMIT = 50;
+const PERSON = /^human:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PEOPLE_LIMIT = 8;
+const LABEL_LIMIT = 300;
+const TITLE_LIMIT = 240;
+const PAGE_LABELS =
+	/<script type="application\/json" id="comment-anchors">([\s\S]*?)<\/script>/;
 const run = promisify(execFile);
 
 export function validComment(comment) {
@@ -102,6 +108,83 @@ export function commentBody(comment, heard) {
 	return lines.join("\n");
 }
 
+const oneLine = (text, limit) => {
+	const line = text
+		.replace(new RegExp(CONTROL.source, "g"), " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
+};
+
+const words = (text) => text.replace(/[-_]+/g, " ").trim();
+
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+export function anchorWords(anchor) {
+	const colon = anchor.indexOf(":");
+	if (colon < 1) return capital(words(anchor)) || anchor;
+	const kind = capital(words(anchor.slice(0, colon)));
+	const numbered = /^(.*)#(\d+)$/.exec(anchor.slice(colon + 1));
+	if (!numbered) return `${kind}: ${words(anchor.slice(colon + 1))}`;
+	const name = words(numbered[1]);
+	return `${kind} ${numbered[2]}${name ? ` in ${name}` : ""}`;
+}
+
+// A page may name its anchors for the people told about its comments, as one
+// JSON object in <script type="application/json" id="comment-anchors">.
+export function pageLabels(html) {
+	const found = PAGE_LABELS.exec(html);
+	if (!found) return {};
+	try {
+		const labels = JSON.parse(found[1]);
+		return typeof labels === "object" &&
+			labels !== null &&
+			!Array.isArray(labels)
+			? labels
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+export function parseNotify(item, people) {
+	const to = String(people)
+		.split(",")
+		.map((name) => name.trim())
+		.filter(Boolean);
+	if (
+		typeof item !== "string" ||
+		!WORK_ITEM.test(item) ||
+		!to.length ||
+		to.length > PEOPLE_LIMIT ||
+		new Set(to).size !== to.length ||
+		!to.every((name) => PERSON.test(name))
+	)
+		throw new Error(
+			`--notify-item is a zm work item id and --notify is 1 to ${PEOPLE_LIMIT} different people, as human:NAME,human:NAME.`,
+		);
+	return { workItem: item, to };
+}
+
+export function noticeText(comment, { title, label, heard } = {}) {
+	const page = comment.space ? "review page" : "shared page";
+	const named = typeof title === "string" ? oneLine(title, TITLE_LIMIT) : "";
+	const about =
+		(typeof label === "string" && oneLine(label, LABEL_LIMIT)) ||
+		anchorWords(comment.anchor);
+	const lines = [
+		named
+			? `Someone left a comment on the ${page} "${named}".`
+			: `Someone left a comment on a ${page}.`,
+		"",
+		`From: ${comment.contact}`,
+		`About: ${about}`,
+		`They wrote: ${comment.text ? indented(comment.text) : "(voice memo only)"}`,
+	];
+	if (heard) lines.push(voiceLine(heard));
+	return lines.join("\n");
+}
+
 const projectArgs = (target) =>
 	target.project ? ["--project", target.project] : [];
 
@@ -126,6 +209,20 @@ export function mailArgs(target, mark, body) {
 	return [
 		"send",
 		...projectArgs(target),
+		"--client-request-id",
+		requestId(target, mark),
+		"--",
+		target.mailbox,
+		body,
+	];
+}
+
+export function noticeArgs(target, mark, body) {
+	return [
+		"send",
+		...projectArgs(target),
+		"--kind",
+		"report",
 		"--client-request-id",
 		requestId(target, mark),
 		"--",
@@ -518,7 +615,7 @@ async function relayAll(
 	zm,
 	kind,
 	query,
-	{ dryRun = false, log = console.log, transcribe = whisper } = {},
+	{ dryRun = false, log = console.log, transcribe = whisper, notice } = {},
 ) {
 	const summary = { recorded: 0, failed: 0, more: false };
 	for (let page = 0; ; page += 1) {
@@ -546,6 +643,7 @@ async function relayAll(
 				log,
 				summary,
 				transcribe,
+				notice,
 			});
 		}
 		if (!next) break;
@@ -554,10 +652,61 @@ async function relayAll(
 	return summary;
 }
 
-export function relayComments(api, zm, { share, ...options } = {}) {
+// What a notice says beyond the comment itself: the space's title and the
+// page's own name for the anchor. Each is read once a run; when either cannot
+// be read the notice goes out without it.
+function noticeContext(api, log) {
+	const spaces = new Map();
+	const pages = new Map();
+	const once = (cache, key, read) => {
+		if (!cache.has(key))
+			cache.set(
+				key,
+				read().catch((error) => {
+					log(`NOTE ${key} could not be read for a notice: ${error.message}`);
+					return undefined;
+				}),
+			);
+		return cache.get(key);
+	};
+	return async (comment) => {
+		if (!comment.space) return {};
+		const path = `/api/v1/spaces/${encodeURIComponent(comment.space)}`;
+		const space = await once(spaces, `space ${comment.space}`, () => api(path));
+		const version = comment.version;
+		const labels =
+			Number.isSafeInteger(version) && version > 0
+				? await once(pages, `space ${comment.space} v${version}`, async () =>
+						pageLabels(
+							new TextDecoder().decode(
+								await api(`${path}/versions/${version}`, { raw: true }),
+							),
+						),
+					)
+				: undefined;
+		return {
+			title: space?.title,
+			label:
+				labels && Object.hasOwn(labels, comment.anchor)
+					? labels[comment.anchor]
+					: undefined,
+		};
+	};
+}
+
+export function relayComments(api, zm, { share, notify, ...options } = {}) {
 	const query = new URLSearchParams({ state: "pending" });
 	if (share) query.set("share", share);
-	return relayAll(api, zm, COMMENTS, query, options);
+	const context = notify && noticeContext(api, options.log ?? console.log);
+	return relayAll(api, zm, COMMENTS, query, {
+		...options,
+		notice: notify && {
+			people: (comment) =>
+				comment.workItem === notify.workItem ? notify.to : [],
+			text: async (comment, heard) =>
+				noticeText(comment, { ...(await context(comment)), heard }),
+		},
+	});
 }
 
 export function relayFeedback(api, zm, options = {}) {
@@ -575,12 +724,15 @@ async function relayOne(
 	zm,
 	kind,
 	item,
-	{ dryRun, log, summary, transcribe },
+	{ dryRun, log, summary, transcribe, notice },
 ) {
 	const path = kind.path(item);
 	const label = kind.label(item);
 	const target = kind.target(item);
 	const mark = kind.marker(item);
+	const people = notice?.people(item) ?? [];
+	const command = (args) =>
+		`WOULD RUN zm ${args.map((arg) => JSON.stringify(arg)).join(" ")}`;
 	let posted = false;
 	if (target.workItem)
 		try {
@@ -590,46 +742,68 @@ async function relayOne(
 			summary.failed += 1;
 			return;
 		}
+	let heard;
+	if (item.voice && (!posted || people.length)) {
+		try {
+			const bytes = new Uint8Array(await api(`${path}/voice`, { raw: true }));
+			const sum = createHash("sha256").update(bytes).digest("hex");
+			if (sum !== item.voice.sha256)
+				throw new Error("the voice memo does not match its checksum");
+			heard = dryRun
+				? { text: "(not transcribed in a dry run)" }
+				: await transcribe(bytes, item.voice.contentType).catch((error) => {
+						if (!error?.unreadable) throw error;
+						log(`NOTE ${label}: voice memo: ${error.message}`);
+						return { unreadable: true };
+					});
+		} catch (error) {
+			log(`FAILED ${label}: voice memo: ${error.message}`);
+			summary.failed += 1;
+			return;
+		}
+	}
 	if (!posted) {
-		let heard;
-		if (item.voice) {
-			try {
-				const bytes = new Uint8Array(await api(`${path}/voice`, { raw: true }));
-				const sum = createHash("sha256").update(bytes).digest("hex");
-				if (sum !== item.voice.sha256)
-					throw new Error("the voice memo does not match its checksum");
-				heard = dryRun
-					? { text: "(not transcribed in a dry run)" }
-					: await transcribe(bytes, item.voice.contentType).catch((error) => {
-							if (!error?.unreadable) throw error;
-							log(`NOTE ${label}: voice memo: ${error.message}`);
-							return { unreadable: true };
-						});
-			} catch (error) {
-				log(`FAILED ${label}: voice memo: ${error.message}`);
+		const body = kind.body(item, heard);
+		if (dryRun)
+			log(
+				command(
+					target.workItem
+						? postArgs(target, body)
+						: mailArgs(target, mark, body),
+				),
+			);
+		else {
+			const outcome = deliver(zm, target, mark, body);
+			if (outcome === "repeat") posted = true;
+			else if (outcome !== "sent") {
+				log(`FAILED ${label}: ${outcome}`);
 				summary.failed += 1;
 				return;
 			}
 		}
-		const body = kind.body(item, heard);
-		if (dryRun) {
-			const args = target.workItem
-				? postArgs(target, body)
-				: mailArgs(target, mark, body);
-			log(`WOULD RUN zm ${args.map((arg) => JSON.stringify(arg)).join(" ")}`);
-			return;
-		}
-		const outcome = deliver(zm, target, mark, body);
-		if (outcome === "repeat") posted = true;
-		else if (outcome !== "sent") {
-			log(`FAILED ${label}: ${outcome}`);
-			summary.failed += 1;
-			return;
-		}
-	} else if (dryRun) {
+	} else if (dryRun)
 		log(`WOULD MARK ${label}: zm already holds this ${kind.noun}`);
-		return;
+	if (people.length) {
+		const text = await notice.text(item, heard);
+		// Each person's notice has its own request id, which zm refuses to
+		// reuse, so a rerun after one of them failed tells only who is missing.
+		for (const mailbox of people) {
+			const args = noticeArgs({ mailbox, project: target.project }, mark, text);
+			if (dryRun) {
+				log(command(args));
+				continue;
+			}
+			const result = zm(args);
+			if (!result.ok && !MAIL_REPEAT.test(result.output)) {
+				log(
+					`FAILED ${label}: zm has the ${kind.noun} but telling ${mailbox} failed: ${result.output}`,
+				);
+				summary.failed += 1;
+				return;
+			}
+		}
 	}
+	if (dryRun) return;
 	try {
 		await api(`${path}/recorded`, { method: "POST" });
 		log(`RECORDED ${label}${posted ? " (zm already had it)" : ""}`);

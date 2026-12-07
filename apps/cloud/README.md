@@ -157,7 +157,7 @@ Voice memo, 0:42 (Whisper transcript): <transcript>
 [page comment SHARE_ID/COMMENT_ID]
 ```
 
-and marks the comment recorded. The memo's length is read from its decoded audio, since Chrome's WebM recordings carry no duration. It is safe to run again: recorded comments are not listed, and a comment whose marker already ends a comment on the work item (a run that stopped before marking) is only marked. A failed transcription or zm call leaves the comment pending; a memo ffmpeg cannot decode is relayed with its text and a line saying the memo could not be read, so one broken file never holds back the rest. Run one relay at a time: two at once can both post the same comment. `--dry-run` prints each zm command in full, comment text included, so keep its output private. Transcription uses the recorder's Cloudflare account unless `CLOUDFLARE_ACCOUNT_ID` names yours; ffmpeg reads each memo only as its declared format, from the one file.
+and marks the comment recorded. The memo's length is read from its decoded audio, since Chrome's WebM recordings carry no duration. It is safe to run again: recorded comments are not listed, and a comment whose marker already ends a comment on the work item (a run that stopped before marking) is only marked. A failed transcription or zm call leaves the comment pending; a memo ffmpeg cannot decode is relayed with its text and a line saying the memo could not be read, so one broken file never holds back the rest. Only one relay runs at a time (a second one started meanwhile does nothing; see [Telling people about new comments](#telling-people-about-new-comments)), because two at once could both post the same comment. `--dry-run` prints each zm command in full, comment text included, so keep its output private. Transcription uses the recorder's Cloudflare account unless `CLOUDFLARE_ACCOUNT_ID` names yours; ffmpeg reads each memo only as its declared format, from the one file.
 
 ## Review spaces
 
@@ -200,6 +200,42 @@ A second, optional credential for a website that publishes review pages on its o
 Every other owner route (comments, answers, replies, readers, revoke, versions, recovery, feedback, one-off shares, another space) answers this key exactly as it answers a key the server never issued. Its spaces belong to the owner like any other: the owner credential lists and reads them (`publishKey: true` in the space view), relays their comments, adds readers and revokes them.
 
 Its spaces take comments only on the binding the server holds: the plain vars `PUBLISH_COMMENTS_WORK_ITEM` and optional `PUBLISH_COMMENTS_PROJECT` (in `wrangler.jsonc` `vars`). The caller sends only `comments: {contact}`; a `workItem` or `project` from the caller is refused, and so is any `comments` when the work item var is unset. Its version shares cannot carry `questions` or `comments`, so a leaked key cannot write to any other zm item or ask. Neither credential is stored or logged.
+
+## Telling people about new comments
+
+`relay --notify-item ITEM --notify human:NAME,human:NAME` also tells up to eight people about each new comment bound to that work item, one zm report each (`zm send [--project P] --kind report -- human:NAME TEXT`, in the comment's own project):
+
+```
+Someone left a comment on the review page "<the space's title>".
+
+From: <contact or reader>
+About: <what the comment is on>
+They wrote: <text, or (voice memo only)>
+Voice memo, 0:42 (Whisper transcript): <transcript>
+```
+
+It carries no ids, links or keys. "About" is the page's own name for the anchor when the page gives one: a page may hold one JSON object from anchor to label in `<script type="application/json" id="comment-anchors">`, such as `{"rule:Rotations#7": "Rule: No more than two night blocks in a row"}`, and the relay reads it from the version the comment was written on. Without one the anchor is put in words: `rule:Rotations#7` becomes "Rule 7 in Rotations" and `general` becomes "General". A title or label that cannot be read is left out and never holds the comment back.
+
+Each person's report has its own `--client-request-id`, derived from the comment's marker, which zm refuses to reuse. A comment is marked recorded only after its work item has it and every person was told; if telling someone fails it stays pending, and the next run tells only who is missing. Comments recorded before `--notify` was turned on are not told.
+
+The relay holds a lock file while it runs (`~/.config/cap-ux/relay.lock`, with its process id), so a scheduled run and one started by hand never overlap: the second prints that another relay is running and does nothing. A lock whose process is gone, or that is over an hour old, was left by a run that died and is taken over. `--dry-run` takes no lock.
+
+### On a schedule (macOS)
+
+`launchd/med.jacks.worm-relay.plist` runs the relay every 15 minutes as a LaunchAgent, with the notify flags for the review pages a website publishes with the publish-only key. It is a template. Install it on the one Mac that holds the owner credential in its keychain and a zm identity that may write to those people, from a checkout that stays on `main` with `npm ci` run in `apps/cloud`:
+
+```sh
+cd apps/cloud
+node scripts/questions.mjs relay --dry-run --notify-item oncall-967mr --notify human:clay,human:jacksoncantrell
+sed -e "s|__NODE__|$(command -v node)|" -e "s|__CLOUD__|$PWD|g" \
+  -e "s|__PATH__|$PATH|" -e "s|__HOME__|$HOME|g" \
+  launchd/med.jacks.worm-relay.plist > ~/Library/LaunchAgents/med.jacks.worm-relay.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/med.jacks.worm-relay.plist
+tail ~/Library/Logs/worm-relay.log                    # the first run starts at once
+launchctl bootout gui/$(id -u)/med.jacks.worm-relay   # stops it
+```
+
+Run these in a shell where `node`, `zm` and `ffmpeg` are on `PATH`, because the job is given that `PATH`. The dry run comes first for two reasons: it prints what would be sent without sending it (comment text included, so keep it private), and the keychain may ask once to let `security` read the credential (choose Always Allow), which a background job cannot answer. The job runs only while that user is logged in, and a sleeping Mac relays when it wakes. Its log has a line for each relayed item (ids and anchors, never comment text) and a short summary of each run.
 
 ## Feedback from your web apps
 

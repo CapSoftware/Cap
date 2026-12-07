@@ -1,10 +1,22 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { relayComments, relayFeedback, relayReplies } from "./notes-relay.mjs";
+import {
+	parseNotify,
+	relayComments,
+	relayFeedback,
+	relayReplies,
+} from "./notes-relay.mjs";
 import { binding, render } from "./questions-page.mjs";
 import { relay, specFromAsks, zmCli } from "./relay.mjs";
 
@@ -28,11 +40,14 @@ const USAGE = `Usage: questions.mjs <command> [options]
   space-show <slug>   the space, its versions and readers (JSON)
   space-revoke <slug>   end the space and every link to it
   reply <slug> <comment id> <text>   answer a relayed space comment directly, without zm
-  relay [--share ID] [--dry-run] [--reply-from machine,...]   record each pending answer in zm as the contact's, then each
+  relay [--share ID] [--dry-run] [--reply-from machine,...] [--notify-item ID --notify human:NAME,...]
+      record each pending answer in zm as the contact's, then each
       pending comment on its work item and, without --share, each pending feedback report on
       its site's work item or mailbox (voice transcribed), marking each recorded; then post
       each REPLY [space comment SLUG/ID]: zm comment back to its space comment as Addressed
-      (only from this machine's zm sessions, or the machines --reply-from names)
+      (only from this machine's zm sessions, or the machines --reply-from names);
+      --notify also sends each new comment bound to the work item --notify-item names to those
+      people as a zm report in plain words. Only one relay runs at a time.
   comments [--share ID] [--state pending|recorded|all]   comments waiting to be relayed (JSON)
   pending [--share ID] [--state pending|recorded|all]   answers waiting to be recorded (JSON)
   recorded <share id> <ask id> <revision>   mark one answer recorded
@@ -285,6 +300,51 @@ export function replyMachines(zm, list) {
 	return new Set([machine]);
 }
 
+export function notifyOption(named) {
+	if (!!named["notify-item"] !== !!named.notify)
+		throw new Error("--notify-item and --notify go together.");
+	return named.notify
+		? parseNotify(named["notify-item"], named.notify)
+		: undefined;
+}
+
+function running(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+const LOCK_STALE_MS = 60 * 60 * 1000;
+
+// Two relays at once can both post the same comment, and a scheduled run can
+// meet one started by hand. The lock holds the running relay's process id. A
+// run that died leaves its lock behind, and after a restart its process id can
+// belong to something else, so a lock is honoured only while that process can
+// be signalled and the lock is under an hour old.
+export function takeLock(
+	path = join(homedir(), ".config/cap-ux/relay.lock"),
+	{ alive = running, now = Date.now } = {},
+) {
+	mkdirSync(dirname(path), { recursive: true });
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		try {
+			writeFileSync(path, `${process.pid}\n`, { flag: "wx" });
+			return () => rmSync(path, { force: true });
+		} catch (error) {
+			if (error.code !== "EEXIST") throw error;
+			const holder = Number(readFileSync(path, "utf8").trim());
+			const fresh = now() - statSync(path).mtimeMs < LOCK_STALE_MS;
+			if (fresh && Number.isSafeInteger(holder) && holder > 0 && alive(holder))
+				return undefined;
+			rmSync(path, { force: true });
+		}
+	}
+	return undefined;
+}
+
 function commentBinding(named) {
 	if (!!named["work-item"] !== !!named.contact)
 		throw new Error("--work-item and --contact go together.");
@@ -348,15 +408,29 @@ async function main() {
 	} else if (command === "relay" && positional.length === 0) {
 		const zm = zmCli();
 		const scope = { share: named.share, dryRun: !!named["dry-run"] };
-		const answers = await relay(api, zm, scope);
-		const comments = await relayComments(api, zm, scope);
-		const replies = await relayReplies(api, zm, {
-			...scope,
-			machines: replyMachines(zm, named["reply-from"]),
-		});
-		const reports = named.share
-			? undefined
-			: await relayFeedback(api, zm, { dryRun: scope.dryRun });
+		const notify = notifyOption(named);
+		const release = scope.dryRun ? () => {} : takeLock();
+		if (!release) {
+			console.log("Another relay is running, so this one did nothing.");
+			return;
+		}
+		let answers;
+		let comments;
+		let replies;
+		let reports;
+		try {
+			answers = await relay(api, zm, scope);
+			comments = await relayComments(api, zm, { ...scope, notify });
+			replies = await relayReplies(api, zm, {
+				...scope,
+				machines: replyMachines(zm, named["reply-from"]),
+			});
+			reports = named.share
+				? undefined
+				: await relayFeedback(api, zm, { dryRun: scope.dryRun });
+		} finally {
+			release();
+		}
 		console.log(
 			`answers: recorded ${answers.recorded}, skipped ${answers.skipped}, failed ${answers.failed}${answers.more ? "; more are waiting, run it again" : ""}`,
 		);
