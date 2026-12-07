@@ -156,7 +156,7 @@ export type AgentDeveloperVideoRow = Pick<
 	| "processing"
 	| "createdAt"
 	| "updatedAt"
-> & { takenDown: boolean };
+> & { takenDown: boolean; test?: boolean };
 
 export function toAgentDeveloperVideo(video: AgentDeveloperVideoRow) {
 	const status = developerVideoIsReady(video) ? "ready" : video.status;
@@ -176,6 +176,7 @@ export function toAgentDeveloperVideo(video: AgentDeveloperVideoRow) {
 		renditions: video.renditions ?? [],
 		transcriptionStatus: video.transcriptionStatus,
 		takenDown: video.takenDown === true,
+		test: video.test === true,
 		...developerVideoPlaybackUrls(video),
 		...(video.playbackId
 			? developerVideoPageUrls(video.playbackId)
@@ -237,6 +238,7 @@ export function serializeDeveloperVideoStatus(video: DeveloperVideoRow) {
 		playbackId: video.playbackId,
 		renditions: video.renditions ?? [],
 		takenDown: developerVideoIsTakenDown(video),
+		test: video.test,
 		...developerVideoPlaybackUrls(video),
 		outputs: developerVideoOutputStates(video),
 	};

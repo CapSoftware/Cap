@@ -582,8 +582,6 @@ target = "Ziel"
 title = "Befehlszeile"
 
 [settings.experimental]
-library_window = "Bibliotheksfenster"
-library_window_description = "Öffnet die Bibliothek in einem eigenen Fenster mit Seitenleiste, intelligenten Ordnern und einer Ansicht als Liste oder Magazin."
 muxer = "Muxer in separatem Prozess"
 muxer_description = "Führt den Muxer für fragmentiertes MP4 in einem isolierten Unterprozess aus, damit Muxer-Abstürze Ihre Aufnahme nicht beenden. Erfordert das mitgelieferte Programm cap-muxer."
 reliability = "Zuverlässigkeit"
@@ -2195,6 +2193,7 @@ outside_darkness = "Abdunklung außen"
 pixel_size = "Pixelgröße"
 pixelate = "Verpixeln"
 sensitive = "Vertraulich"
+solid = "Deckend"
 title = "Maske {number}"
 
 [editor.panel.scene]
@@ -3321,7 +3320,7 @@ save_failed = "{path} konnte nicht gespeichert werden. Lassen Sie den Editor ge�
 undo = "Rückgängig"
 
 [editor.window.add_track]
-button = "Spur hinzufügen"
+button = "Neue Spur"
 hide_3d = "Die 3D-Spur ausblenden."
 hint = "Wählen Sie eine Spur, die Sie Ihrer Zeitleiste hinzufügen möchten."
 
@@ -4583,6 +4582,8 @@ file_read_only = "Intelligente Ordner wurden von einer neueren Cap-Version geän
 file_unreadable = "Ihre intelligenten Ordner konnten nicht gelesen werden. Eine Kopie wurde daneben aufbewahrt."
 folder = "Ordner"
 folders = "Ordner"
+import_image = "Bild importieren…"
+import_video = "Video importieren…"
 kind_meeting = "Meeting"
 kind_note = "Notiz"
 kind_recording = "Aufnahme"
@@ -4620,6 +4621,8 @@ op_starts_with = "beginnt mit"
 pinned = "Angeheftet"
 recordings = "Aufnahmen"
 remove_rule = "Regel entfernen"
+save_as = "Speichern unter…"
+save_audio = "Audio speichern…"
 save_failed = "Dieser intelligente Ordner konnte nicht gespeichert werden. Versuchen Sie es erneut."
 save_read_only = "Intelligente Ordner sind hier schreibgeschützt, daher wurde dieser nicht gespeichert."
 screenshots = "Bildschirmfotos"

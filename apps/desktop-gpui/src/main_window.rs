@@ -3496,6 +3496,27 @@ impl MainWindow {
     }
 }
 
+/// The main window is a non-activating panel on macOS, so a click no longer
+/// brings Cap forward by itself. A window-level listener, because `.occlude()`
+/// overlays (modals, the microphone warning) hide the root from element ones.
+fn activate_on_click() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, phase, _, cx| {
+                #[cfg(target_os = "macos")]
+                if phase == gpui::DispatchPhase::Capture && !crate::platform::app_is_active() {
+                    cx.activate(true);
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = (phase, cx);
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
@@ -3600,6 +3621,7 @@ impl Render for MainWindow {
                 }
             }))
             .child(ui::keyboard_nav::pointer_watcher())
+            .child(activate_on_click())
     }
 }
 

@@ -4252,7 +4252,11 @@ impl EditorWindow {
 
     pub(crate) fn unused_media_request(&self) -> Option<crate::unused_media::Request> {
         let instance = self.instance.as_ref()?;
-        crate::unused_media::Request::new(&self.project, &instance.recordings)
+        let blank = instance
+            .meta()
+            .studio_meta()
+            .is_some_and(|studio| studio.is_blank());
+        crate::unused_media::Request::new(&self.project, &instance.recordings, blank)
     }
 
     pub fn timeline_transform(&self) -> Transform {
@@ -13939,14 +13943,14 @@ impl EditorWindow {
                 )
             })
             // `TrackManager`'s trigger. Drawn after the scrub surface so a
-            // press anywhere on it opens the tray, even where a long label
-            // reaches past `TRACK_GUTTER - START_SNAP_PX`.
+            // press anywhere on it opens the tray.
             .child(
                 div()
                     .id("add-track")
                     .absolute()
                     .bottom_0()
                     .left(px(4.))
+                    .max_w(px(TRACK_ICON_WIDTH - 4.))
                     .h(px(TIMELINE_HEADER_HEIGHT))
                     .flex()
                     .flex_row()
@@ -13962,6 +13966,10 @@ impl EditorWindow {
                     .active(|style| style.opacity(0.8))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
+                    .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| {
+                        ui::Tooltip::new(&theme, tr::editor::window::add_track::button()).view(cx)
+                    })
                     .child(
                         svg()
                             .path(if self.add_track.is_some() {
@@ -13975,8 +13983,8 @@ impl EditorWindow {
                     )
                     .child(
                         div()
-                            .flex_none()
-                            .whitespace_nowrap()
+                            .min_w_0()
+                            .truncate()
                             .child(tr::editor::window::add_track::button()),
                     )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
