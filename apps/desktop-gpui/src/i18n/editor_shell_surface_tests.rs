@@ -1135,32 +1135,18 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::audio_segment_changed(),
             "This audio segment changed. Select it and choose a replacement again.",
         ),
-        (tr::editor::window::blank_start::title(), "Start your video"),
+        (
+            tr::editor::window::blank_start::title(),
+            "This project is empty",
+        ),
         (
             tr::editor::window::blank_start::body(),
-            "Pick something to add, or drop files here.",
-        ),
-        (tr::editor::window::blank_start::clips(), "Add clips"),
-        (tr::editor::window::blank_start::keys(), "Add keystrokes"),
-        (
-            tr::editor::window::blank_start::keys_detail(),
-            "Show typing or shortcuts on screen",
+            "Drop a clip here, import one, or record something new.",
         ),
         (
-            tr::editor::window::blank_start::text_item_detail(),
-            "Titles and callouts",
+            tr::editor::window::blank_start::drop_here(),
+            "Drop to add it",
         ),
-        (
-            tr::editor::window::blank_start::music_detail(),
-            "From the library or a file",
-        ),
-        (
-            tr::editor::window::blank_start::image_detail(),
-            "Logos, screenshots, overlays",
-        ),
-        (tr::editor::window::blank_start::text_item(), "Add text"),
-        (tr::editor::window::blank_start::music(), "Add music"),
-        (tr::editor::window::blank_start::image(), "Add an image"),
         (
             tr::editor::window::blank_start::drop_failed(),
             "That sound file could not be added",

@@ -895,13 +895,7 @@ impl EditorWindow {
                         .tooltip(&theme, tr::editor::clips::record_new())
                         .disabled(importing)
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            if !this.begin_editor_recording(cx) {
-                                return;
-                            }
-                            let project_path = this.project_path.clone();
-                            cx.defer(move |cx| {
-                                app_windows::open_editor_recording_main(project_path, cx);
-                            });
+                            this.record_new_clip(cx);
                         })),
                 )
                 .child(
@@ -1271,6 +1265,18 @@ impl EditorWindow {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Opens the recorder for a recording that lands in this project as a
+    /// new clip.
+    pub(crate) fn record_new_clip(&mut self, cx: &mut Context<Self>) {
+        if !self.begin_editor_recording(cx) {
+            return;
+        }
+        let project_path = self.project_path.clone();
+        cx.defer(move |cx| {
+            app_windows::open_editor_recording_main(project_path, cx);
+        });
     }
 
     fn begin_editor_recording(&mut self, cx: &mut Context<Self>) -> bool {

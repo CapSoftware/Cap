@@ -3355,19 +3355,11 @@ not_found = "Fichier audio introuvable : {path}"
 unsupported = "Format audio non pris en charge : .{extension}"
 
 [editor.window.blank_start]
-body = "Choisissez quoi ajouter, ou déposez des fichiers ici."
-clips = "Ajouter des clips"
+body = "Déposez un clip ici, importez-en un ou enregistrez quelque chose de nouveau."
 drop_failed = "Impossible d'ajouter ce fichier audio"
+drop_here = "Relâchez pour l'ajouter"
 drop_unsupported = "Déposez une vidéo, une image ou un fichier audio pour l'ajouter"
-image = "Ajouter une image"
-image_detail = "Logos, captures, superpositions"
-keys = "Ajouter des frappes"
-keys_detail = "Montrer la saisie ou les raccourcis"
-music = "Ajouter de la musique"
-music_detail = "Depuis la bibliothèque ou un fichier"
-text_item = "Ajouter du texte"
-text_item_detail = "Titres et légendes"
-title = "Commencez votre vidéo"
+title = "Ce projet est vide"
 
 [editor.window.busy]
 clip_import = "Attendez la fin de l'importation du clip avant de fermer ou de supprimer cet enregistrement."

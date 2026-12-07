@@ -2063,6 +2063,7 @@ pub struct EditorWindow {
     blank_start_view: Entity<EditorSectionView>,
     blank_start: blank_start::BlankStart,
     blank_panel: blank_start::BlankPanel,
+    blank_drop: blank_start::BlankDrop,
     /// The ruler and the track rows. The playhead, the ghost line and the
     /// minimap draw in `timeline_overlay_view` above it, so a playhead tick
     /// or a ghost-line move leaves the rows cached.
@@ -2725,7 +2726,9 @@ impl EditorWindow {
     pub fn new(project_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                this.wake_blank_start(cx);
+            } else {
                 if let Some(crop) = this.crop.as_mut()
                     && crop.keys.release()
                 {
@@ -2942,6 +2945,7 @@ impl EditorWindow {
             blank_start_view,
             blank_start: blank_start::BlankStart::default(),
             blank_panel: blank_start::BlankPanel::default(),
+            blank_drop: blank_start::BlankDrop::default(),
             timeline_view,
             timeline_overlay_view,
             timeline_rows_key: Cell::new(None),

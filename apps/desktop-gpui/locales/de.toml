@@ -3355,19 +3355,11 @@ not_found = "Audiodatei nicht gefunden: {path}"
 unsupported = "Nicht unterstütztes Audioformat: .{extension}"
 
 [editor.window.blank_start]
-body = "Wählen Sie etwas aus, oder ziehen Sie Dateien hierher."
-clips = "Clips hinzufügen"
+body = "Ziehen Sie einen Clip hierher, importieren Sie einen oder nehmen Sie etwas Neues auf."
 drop_failed = "Diese Audiodatei konnte nicht hinzugefügt werden"
+drop_here = "Loslassen zum Hinzufügen"
 drop_unsupported = "Ziehen Sie ein Video, ein Bild oder eine Audiodatei hierher, um sie hinzuzufügen"
-image = "Bild hinzufügen"
-image_detail = "Logos, Screenshots, Overlays"
-keys = "Tastenanschläge hinzufügen"
-keys_detail = "Eingaben oder Kurzbefehle einblenden"
-music = "Musik hinzufügen"
-music_detail = "Aus der Bibliothek oder einer Datei"
-text_item = "Text hinzufügen"
-text_item_detail = "Titel und Hinweise"
-title = "Starten Sie Ihr Video"
+title = "Dieses Projekt ist leer"
 
 [editor.window.busy]
 clip_import = "Warten Sie, bis der Clip-Import abgeschlossen ist, bevor Sie diese Aufnahme schließen oder löschen."

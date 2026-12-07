@@ -3355,19 +3355,11 @@ not_found = "音声ファイルが見つかりません：{path}"
 unsupported = "対応していない音声形式です：.{extension}"
 
 [editor.window.blank_start]
-body = "追加するものを選ぶか、ここにファイルをドロップしてください。"
-clips = "クリップを追加"
+body = "ここにクリップをドロップするか、読み込むか、新しく録画しましょう。"
 drop_failed = "この音声ファイルを追加できませんでした"
+drop_here = "ドロップして追加"
 drop_unsupported = "動画、画像、音声ファイルをドロップして追加します"
-image = "画像を追加"
-image_detail = "ロゴ、スクリーンショット、オーバーレイ"
-keys = "キー入力を追加"
-keys_detail = "入力やショートカットを画面に表示"
-music = "音楽を追加"
-music_detail = "ライブラリまたはファイルから"
-text_item = "テキストを追加"
-text_item_detail = "タイトルや注釈"
-title = "動画をはじめる"
+title = "このプロジェクトは空です"
 
 [editor.window.busy]
 clip_import = "この録画を閉じるか削除する前に、クリップの読み込みが終わるまでお待ちください。"

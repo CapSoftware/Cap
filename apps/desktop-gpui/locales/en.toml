@@ -3357,19 +3357,11 @@ not_found = "Audio file not found: {path}"
 unsupported = { text = "Unsupported audio format: .{extension}", context = "{extension} is a file extension such as ogg." }
 
 [editor.window.blank_start]
-body = "Pick something to add, or drop files here."
-clips = "Add clips"
+body = { text = "Drop a clip here, import one, or record something new.", context = "Under the heading of a new, empty project. Import and Record are the buttons below it." }
 drop_failed = "That sound file could not be added"
+drop_here = { text = "Drop to add it", context = "Replaces the empty project heading while files are dragged over the editor window." }
 drop_unsupported = "Drop a video, image or sound file to add it"
-image = "Add an image"
-image_detail = "Logos, screenshots, overlays"
-keys = "Add keystrokes"
-keys_detail = "Show typing or shortcuts on screen"
-music = "Add music"
-music_detail = "From the library or a file"
-text_item = "Add text"
-text_item_detail = "Titles and callouts"
-title = { text = "Start your video", context = "Heading over the actions shown in a new, empty project." }
+title = { text = "This project is empty", context = "Heading of a new project with nothing in it yet." }
 
 [editor.window.busy]
 clip_import = "Wait for the clip import to finish before closing or deleting this recording."
