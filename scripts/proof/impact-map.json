@@ -386,8 +386,35 @@
 				"crates/recording/src/stop_progress.rs",
 				"crates/enc-ffmpeg/src/video/**"
 			],
-			"rows": ["ci.windows-encoder", "box.windows-gpu"],
+			"rows": ["box.windows-gpu"],
 			"evidence": "#4525 #4585 #4666 #4670: driver reset and NVENC rows only exist on the NVIDIA box",
+			"timing": true
+		},
+		{
+			"paths": [
+				"crates/enc-ffmpeg/**",
+				"crates/enc-mediafoundation/**",
+				"crates/recording/src/output_pipeline/win_fragmented_m4s.rs",
+				"crates/recording/src/output_pipeline/core.rs",
+				"crates/recording/src/sources/screen_capture/windows.rs",
+				"crates/recording/src/studio_recording.rs",
+				"crates/recording/src/stop_progress.rs",
+				"crates/recording/src/recovery.rs"
+			],
+			"rows": ["ci.windows-encoder"],
+			"evidence": "exactly the paths windows-recording-encoder.yml starts on, so the plan names only runs that exist",
+			"timing": false
+		},
+		{
+			"paths": ["crates/scap-cpal/**"],
+			"rows": ["ci.tests", "recording.studio", "recording.instant", "notes.scripted"],
+			"evidence": "Windows system audio capture for recordings and Notes (buffer sizing, silence keepalive)",
+			"timing": true
+		},
+		{
+			"paths": ["crates/camera-effects/**"],
+			"rows": ["ci.tests", "export.reference", "playback.reference", "golden.frames"],
+			"evidence": "cap-rendering runs its blur on camera frames in editor playback and exports, not only in capture",
 			"timing": true
 		},
 		{
