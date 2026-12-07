@@ -392,6 +392,7 @@ export async function runLoomImport(
 								container === "webm" ? "webm" : "mp4",
 								audioCodec !== null,
 								audio,
+								codecs.h264Level,
 							),
 					settings.remuxTimeoutMs,
 					signal,

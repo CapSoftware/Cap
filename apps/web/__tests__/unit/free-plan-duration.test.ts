@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	serverEnv: {
 		CAP_FREE_PLAN_DESKTOP_LIMIT_FROM: undefined as string | undefined,
+		CAP_FREE_PLAN_DESKTOP_LIMIT_ALL_BUILDS_FROM: undefined as
+			| string
+			| undefined,
 	},
 	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" as string | undefined },
 	rows: [] as unknown[][],
@@ -28,6 +31,7 @@ vi.mock("@cap/database", () => {
 });
 
 import {
+	desktopLimitAppliesTo,
 	exceedsFreePlanMeasuredDuration,
 	FREE_PLAN_MAX_MEASURED_SECONDS,
 	FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM,
@@ -55,6 +59,185 @@ const video = (overrides: Record<string, unknown> = {}) => ({
 	createdAt: new Date(FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM.getTime() + 1),
 	metadata: null,
 	...overrides,
+});
+
+const stamped = { version: "0.6.4", gpui: true, stopsAtFreeLimit: true };
+const unstamped = { version: "0.6.3", gpui: true };
+
+describe("desktop limit decision", () => {
+	const from = "2026-12-10T00:00:00.000Z";
+	const allBuildsFrom = "2027-01-10T00:00:00.000Z";
+	const beforeFrom = new Date("2026-12-09T23:59:59.999Z");
+	const atFrom = new Date(from);
+	const beforeAllBuilds = new Date("2027-01-09T23:59:59.999Z");
+	const atAllBuilds = new Date(allBuildsFrom);
+
+	const segments = (createdAt: Date, desktopClient?: object) => ({
+		id: "video-1",
+		ownerId: "owner-1",
+		source: { type: "desktopSegments" },
+		createdAt,
+		metadata: desktopClient ? { desktopClient } : null,
+	});
+	const published = (createdAt: Date, desktopClient?: object) => ({
+		...segments(createdAt, desktopClient),
+		source: {
+			type: "desktopMP4",
+			outputKey: "owner-1/video-1/.recording/outputs/abc/result.mp4",
+		},
+	});
+
+	const setEnv = (limitFrom?: string, allBuilds?: string) => {
+		mocks.serverEnv.CAP_FREE_PLAN_DESKTOP_LIMIT_FROM = limitFrom;
+		mocks.serverEnv.CAP_FREE_PLAN_DESKTOP_LIMIT_ALL_BUILDS_FROM = allBuilds;
+	};
+
+	beforeEach(() => setEnv());
+
+	it.each<
+		[
+			string,
+			string | undefined,
+			string | undefined,
+			Date,
+			object | undefined,
+			boolean,
+		]
+	>([
+		[
+			"both dates unset, stamped",
+			undefined,
+			undefined,
+			atAllBuilds,
+			stamped,
+			false,
+		],
+		[
+			"both dates unset, unstamped",
+			undefined,
+			undefined,
+			atAllBuilds,
+			unstamped,
+			false,
+		],
+		[
+			"only the all-builds date set",
+			undefined,
+			allBuildsFrom,
+			atAllBuilds,
+			stamped,
+			false,
+		],
+		[
+			"stamped, before the limit date",
+			from,
+			undefined,
+			beforeFrom,
+			stamped,
+			false,
+		],
+		["stamped, at the limit date", from, undefined, atFrom, stamped, true],
+		[
+			"unstamped, after the limit date",
+			from,
+			undefined,
+			atAllBuilds,
+			unstamped,
+			false,
+		],
+		[
+			"no client recorded, after the limit date",
+			from,
+			undefined,
+			atAllBuilds,
+			undefined,
+			false,
+		],
+		[
+			"unstamped, before the all-builds date",
+			from,
+			allBuildsFrom,
+			beforeAllBuilds,
+			unstamped,
+			false,
+		],
+		[
+			"unstamped, at the all-builds date",
+			from,
+			allBuildsFrom,
+			atAllBuilds,
+			unstamped,
+			true,
+		],
+		[
+			"no client recorded, at the all-builds date",
+			from,
+			allBuildsFrom,
+			atAllBuilds,
+			undefined,
+			true,
+		],
+		[
+			"stamped, between the two dates",
+			from,
+			allBuildsFrom,
+			atFrom,
+			stamped,
+			true,
+		],
+		[
+			"stamped, before the limit date with both set",
+			from,
+			allBuildsFrom,
+			beforeFrom,
+			stamped,
+			false,
+		],
+	])("%s", (_, limitFrom, allBuilds, createdAt, client, held) => {
+		setEnv(limitFrom, allBuilds);
+		expect(desktopLimitAppliesTo(segments(createdAt, client))).toBe(held);
+		expect(desktopLimitAppliesTo(published(createdAt, client))).toBe(held);
+	});
+
+	it("only counts a stamp that is exactly true", () => {
+		setEnv(from);
+		for (const stopsAtFreeLimit of ["true", 1, null, false]) {
+			expect(
+				desktopLimitAppliesTo(
+					segments(atFrom, { ...unstamped, stopsAtFreeLimit }),
+				),
+			).toBe(false);
+		}
+		expect(desktopLimitAppliesTo({ ...segments(atFrom), metadata: "x" })).toBe(
+			false,
+		);
+	});
+
+	it.each<[string, string | undefined, string | undefined]>([
+		["both dates unset", undefined, undefined],
+		["the limit date in the future", "2099-01-01T00:00:00.000Z", undefined],
+		[
+			"both dates in the future",
+			"2099-01-01T00:00:00.000Z",
+			"2099-02-01T00:00:00.000Z",
+		],
+	])("holds other sources as before with %s", (_, limitFrom, allBuilds) => {
+		setEnv(limitFrom, allBuilds);
+		for (const source of [
+			{ type: "webMP4" },
+			{ type: "local" },
+			{ type: "MediaConvert" },
+			{ type: "desktopMP4" },
+			{
+				type: "desktopMP4",
+				outputKey: "owner-2/video-1/.recording/outputs/abc/result.mp4",
+			},
+		]) {
+			expect(
+				desktopLimitAppliesTo({ ...segments(beforeFrom, unstamped), source }),
+			).toBe(true);
+		}
+	});
 });
 
 describe("free plan measured duration", () => {
@@ -159,7 +342,10 @@ describe("free plan measured duration", () => {
 	});
 
 	it("limits desktop pipeline recordings only from the desktop limit date", async () => {
-		const pipeline = video({ source: { type: "desktopSegments" } });
+		const pipeline = video({
+			source: { type: "desktopSegments" },
+			metadata: { desktopClient: stamped },
+		});
 		await expect(getFreePlanDurationLimit(pipeline)).resolves.toBeNull();
 		expect(mocks.queries).toBe(0);
 
