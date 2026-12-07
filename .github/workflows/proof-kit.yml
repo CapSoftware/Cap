@@ -153,7 +153,7 @@ jobs:
           persist-credentials: false
 
       - name: FFmpeg for frame checksums
-        if: startsWith(matrix.row, 'export.')
+        if: startsWith(matrix.row, 'export.') || matrix.row == 'recording.instant'
         run: command -v ffmpeg || brew install ffmpeg
 
       - name: Prove

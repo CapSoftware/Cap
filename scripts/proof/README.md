@@ -38,7 +38,7 @@ On a worker mini: `python3 scripts/proof/kit.py auto --pr 1234 --machine mini-m4
 | Piece | What it does |
 |---|---|
 | `build-inputs.txt`, `build_key.py` | Key a commit by the git object ids of its source paths plus the version of the build tools in use. Commits with the same key share one build and one baseline. |
-| `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key, on request only: the `proof-kit` or `prebuilt-all-targets` label (head and merge base), a push to `prebuilt/<name>`, or a dispatch of a branch. macOS arm64; Windows and Linux with `prebuilt-all-targets` or a dispatch. |
+| `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key, on request only: the `proof-kit` or `prebuilt-all-targets` label (head and merge base), or a push to `prebuilt/<name>`. macOS arm64; Windows and Linux with `prebuilt-all-targets`. |
 | `fetch_binaries.py REV` | Downloads and verifies the build for any commit; `--build-if-missing` pushes the commit with the tools on top to a `prebuilt/auto/<sha>-<time>` branch and waits for that build (same key as the commit); `--await-keys` waits for builds without downloading. |
 | `rows.py`, `proof.py` | The standard rows (export, playback, recording) and `baseline` / `compare`. |
 | `.github/workflows/proof-baseline.yml` | Stores main's rows and their same-binary noise envelope per key and machine, on dispatch. Kits store the main baselines they measure too. |
