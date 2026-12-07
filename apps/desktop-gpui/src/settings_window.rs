@@ -2769,7 +2769,7 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::recordings::empty_library())
+                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
                     .into_any_element(),
             ]
         } else {
@@ -2812,7 +2812,7 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.recordings_message(tr::settings::screenshots::empty_library())
+                self.empty_library_message(Page::Screenshots.icon(), tr::settings::screenshots::empty_library())
                     .into_any_element(),
             ]
         } else {
@@ -3064,6 +3064,46 @@ impl SettingsWindow {
                     cx.defer(move |cx| crate::app_windows::open_screenshot_editor(png, cx));
                 }
             })
+    }
+
+    fn empty_library_message(
+        &self,
+        icon: &'static str,
+        message: impl Into<SharedString>,
+    ) -> gpui::Div {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(220.))
+            .w_full()
+            .gap(px(12.))
+            .items_center()
+            .justify_center()
+            .rounded(px(12.))
+            .bg(theme.settings_card_bg())
+            .child(
+                div()
+                    .size(px(40.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.settings_fill())
+                    .child(
+                        svg()
+                            .path(icon)
+                            .size(px(18.))
+                            .text_color(theme.settings_muted()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.settings_muted())
+                    .child(message.into()),
+            )
     }
 
     /// Both empty states: `text-center text-(--text-tertiary) absolute flex
