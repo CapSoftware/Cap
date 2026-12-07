@@ -266,8 +266,12 @@ fn register_history(cx: &mut App) {
     if crate::pinned_screenshots::available() {
         crate::capture_history::set_pin_handler(
             |item, cx| {
-                if item.kind == crate::capture_history::Kind::Screenshot {
-                    crate::pinned_screenshots::pin_screenshot(item.path.clone(), cx);
+                // The capture as last edited, like Copy and drag, so a
+                // redaction stays on the pin.
+                if item.kind == crate::capture_history::Kind::Screenshot
+                    && let Some(file) = item.file()
+                {
+                    crate::pinned_screenshots::pin_screenshot(file, cx);
                 }
             },
             cx,
