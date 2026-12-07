@@ -620,14 +620,36 @@ fn edit_fingerprint(edited: &Path) -> Option<String> {
 /// link was made: the link shows an earlier version of the capture. Blocking:
 /// hashes the edit.
 pub(crate) fn link_shows_earlier(bundle: &Path) -> bool {
-    let Some(sharing) = RecordingMeta::load_for_project(bundle)
+    type Key = [Option<(std::time::SystemTime, u64)>; 3];
+    type Seen = std::collections::HashMap<PathBuf, (Key, bool)>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let version = |path: PathBuf| {
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
+    };
+    let key: Key = [
+        version(bundle.join("recording-meta.json")),
+        version(crate::screenshot_canvas::output::edited_path(bundle)),
+        version(bundle.join("project-config.json")),
+    ];
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some((at, earlier)) = seen.lock().ok().and_then(|seen| seen.get(bundle).copied())
+        && at == key
+    {
+        return earlier;
+    }
+    let earlier = RecordingMeta::load_for_project(bundle)
         .ok()
         .and_then(|meta| meta.sharing)
-    else {
-        return false;
-    };
-    crate::screenshot_canvas::stale_edit::redacted_edit(bundle)
-        .is_some_and(|edited| sharing.content_hash != edit_fingerprint(&edited))
+        .is_some_and(|sharing| {
+            crate::screenshot_canvas::stale_edit::redacted_edit(bundle)
+                .is_some_and(|edited| sharing.content_hash != edit_fingerprint(&edited))
+        });
+    if let Ok(mut seen) = seen.lock() {
+        seen.insert(bundle.to_path_buf(), (key, earlier));
+    }
+    earlier
 }
 
 /// What Get link hands out for a capture: the image it shows (the last
@@ -695,14 +717,36 @@ pub fn upload_capture(png: PathBuf, cx: &mut App) {
         tracing::warn!(path = %png.display(), "only a capture in the library can be uploaded");
         return;
     };
-    cx.spawn(async move |cx| match share_link(bundle, png, cx).await {
-        Ok(Some(link)) => {
-            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(link)));
-        }
-        Ok(None) => {}
-        Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
-    })
+    cx.spawn(
+        async move |cx| match share_link(bundle.clone(), png, cx).await {
+            Ok(Some(link)) => {
+                cx.update(|cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                    link_now_current(&bundle, cx);
+                });
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!("uploading the screenshot failed: {error}"),
+        },
+    )
     .detach();
+}
+
+/// The saved link of the capture at `bundle` shows its current edit now: a
+/// card of it and an open Recent drop the earlier-link mark.
+fn link_now_current(bundle: &Path, cx: &mut App) {
+    let card = existing_model(cx).and_then(|model| {
+        let id = model
+            .read(cx)
+            .visible_cards()
+            .find(|card| card.bundle == bundle)?
+            .id;
+        Some((model, id))
+    });
+    match card {
+        Some((model, id)) => model.update(cx, |stack, cx| stack.link_caught_up(id, cx)),
+        None => crate::capture_history::link_caught_up(bundle, cx),
+    }
 }
 
 /// How often a card asks an open editor to write its edits before giving up,
