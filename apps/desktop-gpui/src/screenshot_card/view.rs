@@ -80,16 +80,40 @@ enum StripAction {
     Save,
     GetLink,
     Edit,
+    Pin,
+}
+
+/// The card's menu is placed and closed through X11, so it cannot open on
+/// Wayland. There the strip carries what ⋯ would add: Save on Pro, and Pin.
+fn menu_opens() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static OPENS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OPENS.get_or_init(|| !crate::app_windows::uses_wayland())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
 }
 
 impl StripAction {
-    /// Pro trades Save for Get link, and Save moves into ⋯.
-    fn row(pro: bool) -> [Self; 3] {
-        [
-            Self::Copy,
-            if pro { Self::GetLink } else { Self::Save },
-            Self::Edit,
-        ]
+    /// Pro trades Save for Get link, and Save moves into ⋯. Without the
+    /// menu, Save and Pin stay in the strip.
+    fn row(pro: bool, menu: bool, pin: bool) -> Vec<Self> {
+        let mut row = vec![Self::Copy, if pro { Self::GetLink } else { Self::Save }];
+        if pro && !menu {
+            row.push(Self::Save);
+        }
+        row.push(Self::Edit);
+        if pin && !menu {
+            row.push(Self::Pin);
+        }
+        row
+    }
+
+    fn here(pro: bool) -> Vec<Self> {
+        Self::row(pro, menu_opens(), settings::pin_available())
     }
 
     fn label(self) -> &'static str {
@@ -98,6 +122,7 @@ impl StripAction {
             Self::Save => tr::screenshot_card::save(),
             Self::GetLink => tr::screenshot_card::upload_tooltip(),
             Self::Edit => tr::screenshot_card::annotate_tooltip(),
+            Self::Pin => tr::screenshot_card::menu::pin(),
         }
     }
 
@@ -107,6 +132,7 @@ impl StripAction {
             Self::Save => tr::screenshot_card::save_tooltip(),
             Self::GetLink => tr::screenshot_card::upload_tooltip(),
             Self::Edit => tr::screenshot_card::annotate_tooltip(),
+            Self::Pin => tr::screenshot_card::menu::pin(),
         }
     }
 
@@ -116,15 +142,17 @@ impl StripAction {
             Self::Save => "icons/download.svg",
             Self::GetLink => "icons/link.svg",
             Self::Edit => "icons/pencil.svg",
+            Self::Pin => "icons/pin.svg",
         }
     }
 
-    fn key(self) -> Key {
+    fn key(self) -> Option<Key> {
         match self {
-            Self::Copy => Key::Copy,
-            Self::Save => Key::Save,
-            Self::GetLink => Key::Upload,
-            Self::Edit => Key::Annotate,
+            Self::Copy => Some(Key::Copy),
+            Self::Save => Some(Key::Save),
+            Self::GetLink => Some(Key::Upload),
+            Self::Edit => Some(Key::Annotate),
+            Self::Pin => None,
         }
     }
 
@@ -132,7 +160,7 @@ impl StripAction {
         match self {
             Self::Copy => Some(Job::Copy),
             Self::Save => Some(Job::Save),
-            Self::GetLink | Self::Edit => None,
+            Self::GetLink | Self::Edit | Self::Pin => None,
         }
     }
 
@@ -140,7 +168,7 @@ impl StripAction {
         match self {
             Self::GetLink => true,
             Self::Copy => !pro,
-            Self::Save | Self::Edit => false,
+            Self::Save | Self::Edit | Self::Pin => false,
         }
     }
 
@@ -150,19 +178,23 @@ impl StripAction {
             Self::Save => "screenshot-card-save",
             Self::GetLink => "screenshot-card-get-link",
             Self::Edit => "screenshot-card-annotate",
+            Self::Pin => "screenshot-card-pin",
         }
     }
 }
 
 /// Whether the strip names its actions in words: when every label, with its
-/// padding and divider, fits beside ⋯ on a card `card_width` wide. Otherwise
-/// the actions show as icons and name themselves in their tooltips.
-fn strip_words(card_width: f32, label_widths: &[f32]) -> bool {
+/// padding and dividers, fits on a card `card_width` wide, beside ⋯ when
+/// `more`. Otherwise the actions show as icons and name themselves in their
+/// tooltips.
+fn strip_words(card_width: f32, label_widths: &[f32], more: bool) -> bool {
+    let cells = label_widths.len() + usize::from(more);
     let needed: f32 = label_widths
         .iter()
-        .map(|width| width + CELL_PAD * 2. + DIVIDER)
+        .map(|width| width + CELL_PAD * 2.)
         .sum::<f32>()
-        + MORE_WIDTH;
+        + DIVIDER * cells.saturating_sub(1) as f32
+        + if more { MORE_WIDTH } else { 0. };
     needed <= card_width
 }
 
@@ -497,11 +529,11 @@ impl CardView {
         {
             return words;
         }
-        let widths: Vec<f32> = StripAction::row(pro)
+        let widths: Vec<f32> = StripAction::here(pro)
             .iter()
             .map(|action| strip_text_width(action.label(), window))
             .collect();
-        let words = strip_words(card_width, &widths);
+        let words = strip_words(card_width, &widths, menu_opens());
         self.strip_words = Some((at, words));
         words
     }
@@ -991,10 +1023,11 @@ impl CardView {
         words: bool,
         done: bool,
         primary: bool,
-        key: Key,
+        key: Option<Key>,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
+        let chips: &'static [&'static str] = key.map_or(&[], |key| key.chips());
         let ink = if primary {
             theme.blue_11
         } else {
@@ -1042,7 +1075,7 @@ impl CardView {
                 move |hovered: &bool, _, cx| {
                     let hovered = *hovered;
                     model.update(cx, |stack, cx| {
-                        stack.tip_hover(owner.clone(), (theme, tooltip, key.chips()), hovered, cx)
+                        stack.tip_hover(owner.clone(), (theme, tooltip, chips), hovered, cx)
                     });
                 }
             })
@@ -1083,7 +1116,7 @@ impl CardView {
             .border_color(theme.gray_5)
             .text_size(px(STRIP_TEXT))
             .font_weight(FontWeight::MEDIUM);
-        for (index, action) in StripAction::row(pro).into_iter().enumerate() {
+        for (index, action) in StripAction::here(pro).into_iter().enumerate() {
             if index > 0 {
                 strip = strip.child(divider());
             }
@@ -1094,6 +1127,7 @@ impl CardView {
                     StripAction::Save => this.save(id, alt, window, cx),
                     StripAction::GetLink => this.get_link(id, alt, window, cx),
                     StripAction::Edit => this.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
+                    StripAction::Pin => this.update_stack(cx, |stack, cx| stack.pin(id, cx)),
                 }
             });
             strip = strip.child(self.strip_cell(
@@ -1107,6 +1141,9 @@ impl CardView {
                 action.key(),
                 on_click,
             ));
+        }
+        if !menu_opens() {
+            return strip.into_any_element();
         }
         let more: gpui::ElementId = ("screenshot-card-more", id).into();
         let owner: SharedString = format!("{more:?}").into();
@@ -1961,16 +1998,18 @@ mod strip_tests {
 
     #[test]
     fn pro_trades_save_for_get_link_and_one_action_takes_the_accent() {
-        assert_eq!(
-            StripAction::row(false),
-            [StripAction::Copy, StripAction::Save, StripAction::Edit]
-        );
-        assert_eq!(
-            StripAction::row(true),
-            [StripAction::Copy, StripAction::GetLink, StripAction::Edit]
-        );
+        for pin in [false, true] {
+            assert_eq!(
+                StripAction::row(false, true, pin),
+                [StripAction::Copy, StripAction::Save, StripAction::Edit]
+            );
+            assert_eq!(
+                StripAction::row(true, true, pin),
+                [StripAction::Copy, StripAction::GetLink, StripAction::Edit]
+            );
+        }
         for pro in [false, true] {
-            let primary: Vec<_> = StripAction::row(pro)
+            let primary: Vec<_> = StripAction::row(pro, true, true)
                 .into_iter()
                 .filter(|action| action.primary(pro))
                 .collect();
@@ -1985,16 +2024,26 @@ mod strip_tests {
 
     #[test]
     fn every_strip_action_keeps_its_shortcut() {
-        let keys: Vec<Key> = [
+        let keys: Vec<Option<Key>> = [
             StripAction::Copy,
             StripAction::Save,
             StripAction::GetLink,
             StripAction::Edit,
+            StripAction::Pin,
         ]
         .into_iter()
         .map(StripAction::key)
         .collect();
-        assert_eq!(keys, [Key::Copy, Key::Save, Key::Upload, Key::Annotate]);
+        assert_eq!(
+            keys,
+            [
+                Some(Key::Copy),
+                Some(Key::Save),
+                Some(Key::Upload),
+                Some(Key::Annotate),
+                None
+            ]
+        );
         assert_eq!(StripAction::Copy.job(), Some(Job::Copy));
         assert_eq!(StripAction::Save.job(), Some(Job::Save));
         assert_eq!(StripAction::GetLink.job(), None);
@@ -2002,13 +2051,48 @@ mod strip_tests {
 
     #[test]
     fn the_strip_falls_back_to_icons_when_its_words_do_not_fit() {
-        assert!(strip_words(210., &[28., 46., 22.]));
-        assert!(!strip_words(210., &[52., 52., 64.]));
-        assert!(strip_words(350., &[52., 52., 64.]));
-        assert!(!strip_words(140., &[28., 27., 22.]));
+        assert!(strip_words(210., &[28., 46., 22.], true));
+        assert!(!strip_words(210., &[52., 52., 64.], true));
+        assert!(strip_words(350., &[52., 52., 64.], true));
+        assert!(!strip_words(140., &[28., 27., 22.], true));
         let exact = 30. + 20. + 10. + CELL_PAD * 6. + DIVIDER * 3. + MORE_WIDTH;
-        assert!(strip_words(exact, &[30., 20., 10.]));
-        assert!(!strip_words(exact - 1., &[30., 20., 10.]));
+        assert!(strip_words(exact, &[30., 20., 10.], true));
+        assert!(!strip_words(exact - 1., &[30., 20., 10.], true));
+        let bare = 30. + 20. + 10. + CELL_PAD * 6. + DIVIDER * 2.;
+        assert!(strip_words(bare, &[30., 20., 10.], false));
+        assert!(!strip_words(bare - 1., &[30., 20., 10.], false));
+    }
+
+    #[test]
+    fn without_the_menu_save_and_pin_stay_in_the_strip() {
+        assert_eq!(
+            StripAction::row(true, false, true),
+            [
+                StripAction::Copy,
+                StripAction::GetLink,
+                StripAction::Save,
+                StripAction::Edit,
+                StripAction::Pin
+            ]
+        );
+        assert_eq!(
+            StripAction::row(false, false, true),
+            [
+                StripAction::Copy,
+                StripAction::Save,
+                StripAction::Edit,
+                StripAction::Pin
+            ]
+        );
+        assert_eq!(
+            StripAction::row(true, false, false),
+            [
+                StripAction::Copy,
+                StripAction::GetLink,
+                StripAction::Save,
+                StripAction::Edit
+            ]
+        );
     }
 
     #[test]

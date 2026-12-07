@@ -412,8 +412,6 @@ mod tests {
         // The screenshot card and the preview beside it.
         include_str!("screenshot_card/view.rs"),
         include_str!("screenshot_card/preview.rs"),
-        // The library's pinned rows draw the pin the card no longer shows.
-        include_str!("library_window/mod.rs"),
         // The screenshot editor's toolbar, popovers and zoom HUD; the
         // annotation module names the tool and layer glyphs.
         include_str!("screenshot_editor.rs"),
