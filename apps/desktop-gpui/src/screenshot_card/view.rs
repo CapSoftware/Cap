@@ -1738,12 +1738,12 @@ fn earlier_link_chip(opacity: f32) -> impl IntoElement {
             div()
                 .flex()
                 .flex_row()
-                .items_center()
+                .items_start()
                 .gap(px(5.))
                 .min_w(px(0.))
                 .px(px(8.))
-                .py(px(3.))
-                .rounded_full()
+                .py(px(4.))
+                .rounded(px(8.))
                 .bg(gpui::black().opacity(0.72))
                 .text_color(gpui::white())
                 .text_size(px(11.))
@@ -1752,13 +1752,15 @@ fn earlier_link_chip(opacity: f32) -> impl IntoElement {
                     svg()
                         .path("icons/link.svg")
                         .size(px(11.))
+                        .mt(px(2.))
                         .flex_shrink_0()
                         .text_color(gpui::white()),
                 )
                 .child(
                     div()
+                        .flex_1()
                         .min_w(px(0.))
-                        .truncate()
+                        .line_clamp(2)
                         .child(tr::screenshot_card::link_earlier()),
                 ),
         )
