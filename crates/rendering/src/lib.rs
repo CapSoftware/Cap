@@ -8203,10 +8203,9 @@ mod export_order_tests {
 
     /// Exports a recording whose only sample never decodes, read by the real
     /// FFmpeg decoder on a 1 fps grid so that every export frame asks for
-    /// that sample.
-    fn run_export_with_no_decodable_frame(
-        rgba: bool,
-    ) -> Option<(Result<(), RenderingError>, Vec<u32>)> {
+    /// that sample. One pixel format: the export waits out its own retry
+    /// delays, about a minute, and both formats decode through the same code.
+    fn run_export_with_no_decodable_frame() -> Option<(Result<(), RenderingError>, Vec<u32>)> {
         let _one_export_at_a_time = EXPORTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8242,7 +8241,7 @@ mod export_order_tests {
                         )
                         .await
                         .expect("decoder");
-                        Some(export(&constants, screen, rgba).await)
+                        Some(export(&constants, screen, false).await)
                     })
             })
             .expect("export thread")
@@ -8254,22 +8253,20 @@ mod export_order_tests {
     /// frame, instead of encoding blank ones.
     #[test]
     fn no_decodable_frame_stops_the_export_before_a_frame_is_written() {
-        for rgba in [false, true] {
-            let Some((result, order)) = run_export_with_no_decodable_frame(rgba) else {
-                return;
-            };
-            assert!(
-                matches!(
-                    result,
-                    Err(RenderingError::FrameDecodeFailed {
-                        consecutive_failures: MAX_INITIAL_CONSECUTIVE_FAILURES,
-                        ..
-                    })
-                ),
-                "rgba: {rgba}: {result:?}"
-            );
-            assert_eq!(order, Vec::<u32>::new(), "rgba: {rgba}");
-        }
+        let Some((result, order)) = run_export_with_no_decodable_frame() else {
+            return;
+        };
+        assert!(
+            matches!(
+                result,
+                Err(RenderingError::FrameDecodeFailed {
+                    consecutive_failures: MAX_INITIAL_CONSECUTIVE_FAILURES,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(order, Vec::<u32>::new());
     }
 
     /// The first frame's decode outlasts the 10 s deadline of an export's
