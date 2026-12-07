@@ -1191,11 +1191,13 @@ fn link_behind_edit(bundle: &Path) -> bool {
         Some(hash) => hash.starts_with(EDIT_FINGERPRINT_PREFIX),
     };
     // An edit only drawn again from its project waits for a press: the
-    // card marks it (see `link_shows_earlier`).
-    owed && crate::screenshot_canvas::output::edited_image(bundle)
-        .filter(|edited| !crate::screenshot_canvas::stale_edit::drawn_again(edited))
-        .and_then(|edited| edit_fingerprint(&edited))
-        .is_some_and(|current| sharing.content_hash.as_ref() != Some(&current))
+    // card marks it (see `link_shows_earlier`). One not drawn again yet is
+    // left too, so the upload's own redraw cannot stand in for a press.
+    owed && !crate::screenshot_canvas::stale_edit::is_stale(bundle)
+        && crate::screenshot_canvas::output::edited_image(bundle)
+            .filter(|edited| !crate::screenshot_canvas::stale_edit::drawn_again(edited))
+            .and_then(|edited| edit_fingerprint(&edited))
+            .is_some_and(|current| sharing.content_hash.as_ref() != Some(&current))
 }
 
 /// Link updates running with no card to show them, which an app restart
@@ -5270,6 +5272,12 @@ mod editor_done_tests {
         let edited = image::RgbaImage::from_pixel(4, 4, image::Rgba([7, 7, 7, 255]));
         crate::screenshot_canvas::output::write_edit(&edited, bundle).unwrap();
         assert!(link_behind_edit(bundle), "a person's edit still updates");
+
+        // An edit from before the marker, not drawn again yet: left alone too.
+        edited
+            .save(crate::screenshot_canvas::output::edited_path(bundle))
+            .unwrap();
+        assert!(!link_behind_edit(bundle), "not before its redraw either");
     }
 
     /// A capture with a redaction whose saved link was made before its
