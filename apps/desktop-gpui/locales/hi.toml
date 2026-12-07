@@ -5463,6 +5463,10 @@ add_screenshot = "इमेज जोड़ें"
 background = "बैकग्राउंड जोड़ें (B)"
 crop_resize = "क्रॉप और आकार बदलें (K)"
 
+[screenshot_canvas.redraw]
+failed = "Cap इस स्क्रीनशॉट के छिपाए गए हिस्से फिर से नहीं बना सका, इसलिए कुछ भी कॉपी, सेव या शेयर नहीं हुआ। उन्हें दोबारा बनाने के लिए इसे एडिटर में खोलें।"
+failed_title = "स्क्रीनशॉट तैयार नहीं हो सका"
+
 [screenshot_canvas.save]
 done_tooltip = "हो गया (Ctrl+S)"
 done_tooltip_mac = "हो गया (⌘S)"

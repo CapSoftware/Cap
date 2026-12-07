@@ -558,13 +558,13 @@ impl CardView {
             MenuAction::SaveAs => self.save_as(id, window, cx),
             MenuAction::Annotate => self.update_stack(cx, |stack, cx| stack.annotate(id, cx)),
             MenuAction::Pin => self.update_stack(cx, |stack, cx| stack.pin(id, cx)),
-            MenuAction::ExtractText => {
-                let recognize = super::hooks(cx).extract_text;
-                let image = self.model.read(cx).card(id).map(|card| card.content().to_path_buf());
-                if let (Some(recognize), Some(image)) = (recognize, image) {
-                    cx.defer(move |cx| recognize(image, cx));
+            MenuAction::ExtractText => self.update_stack(cx, |stack, cx| {
+                // Read from the capture as last edited, after an older edit
+                // is drawn again.
+                if !stack.wait_on_stack(id, cx, move |stack, cx| extract_text(stack, id, cx)) {
+                    extract_text(stack, id, cx);
                 }
-            }
+            }),
             MenuAction::Upload => self.update_stack(cx, |stack, cx| stack.upload(id, cx)),
             MenuAction::LinkOptions => self.link_options(id, window, cx),
             MenuAction::Preview => self.update_stack(cx, |stack, cx| stack.toggle_preview(id, cx)),
@@ -592,6 +592,19 @@ impl CardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // An older edit is drawn again first; the hand-off then goes on.
+        let (handle, view, again) = (window.window_handle(), cx.weak_entity(), action.clone());
+        let waits = self.model.update(cx, |stack, cx| {
+            stack.wait_for_edit(id, cx, move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.hand_off(id, again, window, cx))
+                        .ok();
+                });
+            })
+        });
+        if waits {
+            return;
+        }
         let Some(file) = self.model.read(cx).hand_off(id) else {
             return;
         };
@@ -906,15 +919,17 @@ impl CardView {
             animating |= now.saturating_duration_since(since) < length;
         }
         let checked = |job: Job| card.check.is_some_and(|(done, _)| done == job);
-        let thumbnail = card.sharp.clone().unwrap_or_else(|| card.png.clone());
+        let thumbnail = card.sharp.clone().or_else(|| card.shown.clone());
         let blurred = card.blurred.clone();
 
-        let image = img(thumbnail)
-            .absolute()
-            .inset_0()
-            .size_full()
-            .rounded(px(RADIUS))
-            .object_fit(ObjectFit::Cover);
+        let image = thumbnail.map(|thumbnail| {
+            img(thumbnail)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(px(RADIUS))
+                .object_fit(ObjectFit::Cover)
+        });
 
         let controls = div()
             .absolute()
@@ -1191,7 +1206,7 @@ impl CardView {
             .bg(self.theme.gray_12)
             .shadow_lg()
             .opacity(appear * opacity)
-            .child(image)
+            .children(image)
             .child(controls)
             .when_some(status, |this, status| this.child(status))
             // The edge is drawn over the image, never over the card's own
@@ -1689,6 +1704,18 @@ fn upload_ring(spin: Option<f32>, color: Hsla) -> impl IntoElement {
         })
 }
 
+/// Copy Text: the text in the card's capture as last edited.
+fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
+    let recognize = super::hooks(cx).extract_text;
+    let image = stack
+        .card(id)
+        .and_then(|card| card.ready_content())
+        .map(std::path::Path::to_path_buf);
+    if let (Some(recognize), Some(image)) = (recognize, image) {
+        cx.defer(move |cx| recognize(image, cx));
+    }
+}
+
 #[cfg(test)]
 mod ring_tests {
     use super::*;
@@ -1715,7 +1742,9 @@ struct CardSnapshot {
     check: Option<(Job, std::time::Instant)>,
     dim: Option<(std::time::Instant, f32, f32, Duration, bool)>,
     id: u64,
-    png: std::path::PathBuf,
+    /// What the card shows before its thumbnail is made: the capture as
+    /// last edited, or nothing while an older edit is drawn again.
+    shown: Option<std::path::PathBuf>,
     sharp: Option<std::path::PathBuf>,
     blurred: Option<std::path::PathBuf>,
     state: CardState,
@@ -1737,7 +1766,7 @@ impl From<&Card> for CardSnapshot {
             check: card.check,
             dim: card.dim,
             id: card.id,
-            png: card.png.clone(),
+            shown: card.ready_content().map(std::path::Path::to_path_buf),
             sharp: card.sharp.clone(),
             blurred: card.blurred.clone(),
             state: card.state.clone(),

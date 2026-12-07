@@ -5463,6 +5463,10 @@ add_screenshot = "Añadir imagen"
 background = "Añadir fondo (B)"
 crop_resize = "Recortar y redimensionar (K)"
 
+[screenshot_canvas.redraw]
+failed = "Cap no pudo volver a dibujar las censuras de esta captura, así que no se copió, guardó ni compartió nada. Ábrela en el editor para rehacerlas."
+failed_title = "No se pudo preparar la captura"
+
 [screenshot_canvas.save]
 done_tooltip = "Listo (Ctrl+S)"
 done_tooltip_mac = "Listo (⌘S)"

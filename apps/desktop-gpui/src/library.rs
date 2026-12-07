@@ -1261,14 +1261,23 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
         .into_iter()
         .filter_map(|(bundle, png, sort_time_millis)| {
             let meta = RecordingMeta::load_for_project(&bundle).ok()?;
-            let thumbnail = crate::screenshot_canvas::output::edited_image(&bundle)
-                .unwrap_or_else(|| png.clone());
+            // An edit drawn before redactions followed the text shows no
+            // thumbnail until it is drawn again.
+            let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+                crate::screenshot_canvas::stale_edit::request(&bundle);
+                None
+            } else {
+                Some(
+                    crate::screenshot_canvas::output::edited_image(&bundle)
+                        .unwrap_or_else(|| png.clone()),
+                )
+            };
             Some(ScreenshotItem {
                 path: png,
                 pretty_name: meta.pretty_name,
                 sort_time_millis,
-                thumbnail_version: source_version(&thumbnail),
-                thumbnail: Some(thumbnail),
+                thumbnail_version: thumbnail.as_deref().and_then(source_version),
+                thumbnail,
                 bundle,
             })
         })
@@ -1705,6 +1714,14 @@ impl CacheSlot {
                 let _ = std::fs::remove_file(&path);
             }
         }
+    }
+}
+
+/// Drops every cached thumbnail of `source` but the one for its current
+/// version: an image rewritten in place leaves none of its old pixels behind.
+pub(crate) fn drop_cached_thumbnails(source: &Path) {
+    if let Some(slot) = CacheSlot::for_source(source) {
+        slot.remove_stale_variants(&slot.file());
     }
 }
 
@@ -4661,6 +4678,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rewritten_image_leaves_no_older_thumbnail_behind() {
+        let root = temp_dir("drop-thumbnails");
+        let screenshots = root.join("bundle.cap").join("screenshots");
+        std::fs::create_dir_all(&screenshots).unwrap();
+        let display = screenshots.join("display.jpg");
+        image::RgbImage::from_pixel(800, 600, image::Rgb([10, 120, 240]))
+            .save_with_format(&display, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert!(decode_thumbnail(&display).is_some());
+        let older = thumbnail_cache_file(&display).expect("a cache slot");
+        assert!(older.is_file());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        image::RgbImage::from_pixel(600, 600, image::Rgb([240, 120, 10]))
+            .save_with_format(&display, image::ImageFormat::Jpeg)
+            .unwrap();
+        drop_cached_thumbnails(&display);
+        assert!(!older.exists(), "the older thumbnail is gone");
+        assert!(display.is_file(), "the image itself stays");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_same_mtime_length_change_misses_the_decode_cache() {
         let root = temp_dir("same-mtime-cache");
         let screenshots = root.join("bundle.cap").join("screenshots");
@@ -4794,6 +4835,9 @@ mod tests {
     fn an_edited_screenshot_shows_its_edit_and_keeps_its_capture() {
         let root = temp_dir("screenshot-edited");
         let bundle = write_screenshot_bundle(&root, "shot");
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
         let png = bundle.join("shot.png");
         let edited = bundle.join("edited.png");
         std::fs::write(&edited, b"edited").unwrap();

@@ -5463,6 +5463,10 @@ add_screenshot = "Bild hinzufügen"
 background = "Hintergrund hinzufügen (B)"
 crop_resize = "Zuschneiden & Größe ändern (K)"
 
+[screenshot_canvas.redraw]
+failed = "Cap konnte die Schwärzungen dieses Bildschirmfotos nicht neu zeichnen, daher wurde nichts kopiert, gesichert oder geteilt. Öffnen Sie es im Editor, um sie neu anzulegen."
+failed_title = "Bildschirmfoto konnte nicht vorbereitet werden"
+
 [screenshot_canvas.save]
 done_tooltip = "Fertig (Strg+S)"
 done_tooltip_mac = "Fertig (⌘S)"

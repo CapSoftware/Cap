@@ -5463,6 +5463,10 @@ add_screenshot = "画像を追加"
 background = "背景を追加 (B)"
 crop_resize = "切り取りとサイズ変更 (K)"
 
+[screenshot_canvas.redraw]
+failed = "このスクリーンショットの墨消しを描き直せなかったため、コピー、保存、共有は行われていません。エディタで開いて墨消しをやり直してください。"
+failed_title = "スクリーンショットを準備できませんでした"
+
 [screenshot_canvas.save]
 done_tooltip = "完了 (Ctrl+S)"
 done_tooltip_mac = "完了 (⌘S)"

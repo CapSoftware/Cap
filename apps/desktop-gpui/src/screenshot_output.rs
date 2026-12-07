@@ -351,6 +351,25 @@ pub fn is_unstyled(config: &ProjectConfiguration) -> bool {
 }
 
 pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
+    // An edit drawn before redactions followed the text is drawn again
+    // first; while it cannot be, nothing is handed out and the person is
+    // told why.
+    let refreshed = crate::screenshot_canvas::stale_edit::refresh(bundle.clone()).await;
+    let check = bundle.clone();
+    let stale =
+        tokio::task::spawn_blocking(move || crate::screenshot_canvas::stale_edit::is_stale(&check))
+            .await
+            .map_err(|error| error.to_string())?;
+    if let Err(error) = refreshed.and_then(|_| {
+        if stale {
+            Err("The screenshot's redactions could not be drawn again".to_string())
+        } else {
+            Ok(())
+        }
+    }) {
+        crate::screenshot_canvas::stale_edit::refused(&bundle, &error);
+        return Err(error);
+    }
     // The last Done edit is the capture as the user left it: what it blurs or
     // pixelates lives only in that image, so it is the source when it exists.
     if let Some(edited) = crate::screenshot_canvas::output::edited_image(&bundle) {
@@ -922,6 +941,7 @@ mod tests {
     async fn an_edited_capture_copies_and_saves_its_edit() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().to_path_buf();
+        capture_config().write(&bundle).unwrap();
         image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
             .save(bundle.join("original.png"))
             .unwrap();
@@ -932,12 +952,29 @@ mod tests {
         assert_eq!(bundle_pixels(bundle).await.unwrap(), edited);
     }
 
+    /// An edit from before the marker over a project that does not read is
+    /// not handed out, and neither is the capture under it.
+    #[tokio::test]
+    async fn an_older_edit_over_an_unreadable_project_is_not_handed_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(bundle.join("original.png"))
+            .unwrap();
+        RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255]))
+            .save(crate::screenshot_canvas::output::edited_path(&bundle))
+            .unwrap();
+        std::fs::write(bundle.join("project-config.json"), b"{ not json").unwrap();
+        assert!(bundle_pixels(bundle).await.is_err());
+    }
+
     /// A capture turned on the canvas and then pixelated: the Done image,
     /// which carries both, wins over re-applying the turn to the original.
     #[tokio::test]
     async fn a_rotated_redacted_capture_exports_its_edit() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().to_path_buf();
+        capture_config().write(&bundle).unwrap();
         RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]))
             .save(bundle.join("original.png"))
             .unwrap();
