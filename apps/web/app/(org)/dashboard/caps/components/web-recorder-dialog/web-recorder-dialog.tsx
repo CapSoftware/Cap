@@ -9,6 +9,7 @@ import {
 } from "@cap/ui";
 import type { Folder } from "@cap/web-domain";
 import { MonitorIcon } from "lucide-react";
+import dynamic from "next/dynamic";
 import {
 	type ReactElement,
 	useCallback,
@@ -17,6 +18,7 @@ import {
 	useState,
 } from "react";
 import { toast } from "sonner";
+import { trackEvent } from "@/app/utils/analytics";
 import { AppButton } from "@/components/app-ui/button";
 import { useDashboardContext } from "../../../Contexts";
 import {
@@ -24,6 +26,11 @@ import {
 	type CameraPreviewWindowHandle,
 } from "./CameraPreviewWindow";
 import { CameraSelector } from "./CameraSelector";
+import {
+	checkoutNeedsNewTab,
+	shouldOfferCountdownUpgrade,
+	shouldShowLimitUpgradePrompt,
+} from "./free-limit-upgrade";
 import { HowItWorksButton } from "./HowItWorksButton";
 import { HowItWorksPanel } from "./HowItWorksPanel";
 import { InProgressRecordingBar } from "./InProgressRecordingBar";
@@ -50,6 +57,10 @@ import { useMicrophoneDevices } from "./useMicrophoneDevices";
 import { useWebRecorder } from "./useWebRecorder";
 import { FREE_PLAN_MAX_RECORDING_MS } from "./web-recorder-constants";
 import { WebRecorderDialogHeader } from "./web-recorder-dialog-header";
+
+const importUpgradeModal = () =>
+	import("@/components/UpgradeModal").then((m) => m.UpgradeModal);
+const UpgradeModal = dynamic(importUpgradeModal, { ssr: false });
 
 const recoveredRecordingTimeFormatter = new Intl.DateTimeFormat(undefined, {
 	dateStyle: "medium",
@@ -94,6 +105,8 @@ export const WebRecorderDialog = ({
 	const [micSelectOpen, setMicSelectOpen] = useState(false);
 	const [noMicPromptOpen, setNoMicPromptOpen] = useState(false);
 	const [requestingMic, setRequestingMic] = useState(false);
+	const [limitUpgradeOpen, setLimitUpgradeOpen] = useState(false);
+	const [limitUpgradeMounted, setLimitUpgradeMounted] = useState(false);
 	const dialogContentRef = useRef<HTMLDivElement>(null);
 	const startSoundRef = useRef<HTMLAudioElement | null>(null);
 	const stopSoundRef = useRef<HTMLAudioElement | null>(null);
@@ -139,6 +152,9 @@ export const WebRecorderDialog = ({
 	}, [playAudio]);
 
 	const { activeOrganization, user } = useDashboardContext();
+	const limitUpgradeHandlerRef = useRef<
+		((placement: "countdown" | "auto_stop") => void) | null
+	>(null);
 	const organisationId = activeOrganization?.organization.id;
 	const { devices: availableMics, refresh: refreshMics } =
 		useMicrophoneDevices(open);
@@ -213,6 +229,9 @@ export const WebRecorderDialog = ({
 		restartRecording,
 		resetState,
 		dismissRecoveredDownload,
+		isFreePlan,
+		stoppedAtFreeLimit,
+		noteLimitUpgradeOpened,
 	} = useWebRecorder({
 		organisationId,
 		folderId,
@@ -227,7 +246,16 @@ export const WebRecorderDialog = ({
 		},
 		onRecordingStart: handleRecordingStartSound,
 		onRecordingStop: handleRecordingStopSound,
+		onFreePlanLimitUpgrade: () => limitUpgradeHandlerRef.current?.("auto_stop"),
 	});
+
+	const openLimitUpgrade = (placement: "countdown" | "auto_stop") => {
+		trackEvent("limit_upgrade_opened", { source: "length_limit", placement });
+		noteLimitUpgradeOpened();
+		setLimitUpgradeMounted(true);
+		setLimitUpgradeOpen(true);
+	};
+	limitUpgradeHandlerRef.current = openLimitUpgrade;
 
 	useEffect(() => {
 		if (
@@ -355,9 +383,19 @@ export const WebRecorderDialog = ({
 	const showCameraPreview =
 		selectedCameraId &&
 		(recordingMode !== "camera" || (!isSettingUp && !isBusy));
-	const recordingTimerDisplayMs = user.isPro
-		? durationMs
-		: Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs);
+	const recordingTimerDisplayMs = isFreePlan
+		? Math.max(0, FREE_PLAN_MAX_RECORDING_MS - durationMs)
+		: durationMs;
+	const showLimitUpgradePrompt = shouldShowLimitUpgradePrompt({
+		isFreePlan,
+		stoppedAtFreeLimit,
+		phase,
+	});
+	const offerCountdownUpgrade = shouldOfferCountdownUpgrade({
+		isFreePlan,
+		phase,
+		durationMs,
+	});
 
 	return (
 		<>
@@ -500,6 +538,30 @@ export const WebRecorderDialog = ({
 								</AppButton>
 							</output>
 						)}
+						{showLimitUpgradePrompt && (
+							<section
+								aria-label="Record longer with Cap Pro"
+								className="rounded-lg border border-app-line bg-app-sunken p-3"
+							>
+								<p className="text-ui font-medium text-fg-1">
+									Free recordings stop at {FREE_PLAN_MAX_RECORDING_MS / 60_000}{" "}
+									minutes
+								</p>
+								<p className="mt-0.5 text-caption text-fg-2">
+									Cap Pro has no recording limit.
+								</p>
+								<AppButton
+									variant="primary"
+									className="mt-3 w-full"
+									onClick={() => openLimitUpgrade("auto_stop")}
+									onPointerEnter={() => {
+										void importUpgradeModal();
+									}}
+								>
+									Upgrade to Cap Pro
+								</AppButton>
+							</section>
+						)}
 						{phase === "idle" && recoveredDownloads.length > 0 && (
 							<section
 								aria-label="Recovered recordings"
@@ -566,6 +628,19 @@ export const WebRecorderDialog = ({
 					onResume={resumeRecording}
 					onRestart={restartRecording}
 					isRestarting={isRestarting}
+					onUpgrade={
+						offerCountdownUpgrade
+							? () => openLimitUpgrade("countdown")
+							: undefined
+					}
+				/>
+			)}
+			{limitUpgradeMounted && (
+				<UpgradeModal
+					open={limitUpgradeOpen}
+					onOpenChange={setLimitUpgradeOpen}
+					source="length_limit"
+					checkoutInNewTab={checkoutNeedsNewTab(phase)}
 				/>
 			)}
 			{showCameraPreview && (

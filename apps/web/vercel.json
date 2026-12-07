@@ -34,6 +34,14 @@
 		{
 			"path": "/api/cron/developer-delivery",
 			"schedule": "23 * * * *"
+		},
+		{
+			"path": "/api/cron/pause-reminders",
+			"schedule": "11 * * * *"
+		},
+		{
+			"path": "/api/cron/payment-recovery",
+			"schedule": "11 * * * *"
 		}
 	],
 	"installCommand": "cd ../.. && bunx bun@1.4.4 install --frozen-lockfile",

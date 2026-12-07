@@ -1428,6 +1428,7 @@ export const ShareHeader = ({
 				<UpgradeModal
 					open={upgradeModalOpen}
 					onOpenChange={setUpgradeModalOpen}
+					organizationId={data.orgId ?? undefined}
 				/>
 			)}
 		</>

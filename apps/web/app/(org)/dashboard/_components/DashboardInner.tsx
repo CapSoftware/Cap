@@ -5,8 +5,10 @@ import { TopBarTitleProvider } from "./TopBarTitle";
 
 export default function DashboardInner({
 	children,
+	notice,
 }: {
 	children: React.ReactNode;
+	notice?: React.ReactNode;
 }) {
 	return (
 		<TopBarTitleProvider>
@@ -22,6 +24,7 @@ export default function DashboardInner({
 				>
 					<div className="flex overflow-y-auto overscroll-y-contain relative flex-col flex-1 p-5 h-full lg:px-8 lg:pt-4 lg:pb-24">
 						<div className="flex flex-col flex-1 gap-4 min-h-fit">
+							{notice}
 							{children}
 						</div>
 					</div>
