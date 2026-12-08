@@ -130,7 +130,7 @@ describe("first view email", () => {
 			await laterView();
 
 			expect(mocks.sendEmail).not.toHaveBeenCalled();
-			expect(mocks.sendSlack).toHaveBeenCalledOnce();
+			expect(mocks.sendSlack).not.toHaveBeenCalled();
 		},
 	);
 
@@ -198,13 +198,32 @@ describe("first view Slack message", () => {
 		expect(mocks.sendEmail).not.toHaveBeenCalled();
 	});
 
-	it("stays quiet in Slack for owners who turned off every view alert", async () => {
-		storeVideo({ pauseViews: true, pauseAnonViews: true });
+	it.each([
+		{
+			viewer: "anonymous",
+			pauses: { pauseAnonViews: true },
+			view: anonymousView,
+		},
+		{ viewer: "signed-in", pauses: { pauseViews: true }, view: signedInView },
+	])(
+		"follows the email for $viewer viewers until Slack is set on its own",
+		async ({ pauses, view }) => {
+			storeVideo(pauses);
 
-		await anonymousView();
+			await view();
 
-		expect(mocks.sendSlack).not.toHaveBeenCalled();
-		expect(mocks.sendEmail).not.toHaveBeenCalled();
+			expect(mocks.sendSlack).not.toHaveBeenCalled();
+			expect(mocks.sendEmail).not.toHaveBeenCalled();
+		},
+	);
+
+	it("messages in Slack for a view type whose email is still on", async () => {
+		storeVideo({ pauseAnonViews: true });
+
+		await signedInView();
+
+		expect(mocks.sendSlack).toHaveBeenCalledOnce();
+		expect(mocks.sendEmail).toHaveBeenCalledOnce();
 	});
 
 	it("still messages in Slack when the owner turned it on but paused the email", async () => {
