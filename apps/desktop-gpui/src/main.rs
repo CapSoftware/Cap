@@ -526,7 +526,6 @@ fn main() {
     // portals only take an app id before the first one.
     #[cfg(target_os = "linux")]
     runtime.block_on(linux_portal_id::register());
-    // Which hand-offs the screenshot card can offer; asked in the background.
     #[cfg(target_os = "linux")]
     runtime.spawn(linux_hand_off::probe());
 
