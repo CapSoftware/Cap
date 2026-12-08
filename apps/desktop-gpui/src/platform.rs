@@ -3977,6 +3977,9 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::*;
 
+#[cfg(target_os = "linux")]
+mod x11_key_grab;
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod stub {
     use gpui::Window;
@@ -4471,18 +4474,42 @@ mod stub {
             tracing::warn!(%error, "could not open About Cap");
         }
     }
+    // The pickers' global Escape and Return: on X11 a grab held while the
+    // focus is outside Cap (`x11_key_grab`); nothing on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn escape_hotkey_events() -> flume::Receiver<()> {
+        super::x11_key_grab::events(super::x11_key_grab::Key::Escape)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn escape_hotkey_events() -> flume::Receiver<()> {
         // A channel whose sender is dropped immediately: the drain task's
         // `recv` errors once and the task exits.
         flume::unbounded().1
     }
-    pub fn register_escape_hotkey() {}
-    pub fn unregister_escape_hotkey() {}
+    pub fn register_escape_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Escape, true);
+    }
+    pub fn unregister_escape_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Escape, false);
+    }
+    #[cfg(target_os = "linux")]
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        super::x11_key_grab::events(super::x11_key_grab::Key::Return)
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn return_hotkey_events() -> flume::Receiver<()> {
         flume::unbounded().1
     }
-    pub fn register_return_hotkey() {}
-    pub fn unregister_return_hotkey() {}
+    pub fn register_return_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Return, true);
+    }
+    pub fn unregister_return_hotkey() {
+        #[cfg(target_os = "linux")]
+        super::x11_key_grab::set_wanted(super::x11_key_grab::Key::Return, false);
+    }
     pub fn minimize_native(_native: &NativeWindow) {}
     pub fn window_is_minimized(_window: &Window) -> bool {
         false
