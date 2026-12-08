@@ -672,6 +672,7 @@ mod tests {
         assert_eq!(autostart_entry_program("[Desktop Entry]\nName=Cap\n"), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_running_program_is_the_appimage_or_the_binary_without_deleted() {
         use std::path::PathBuf;
