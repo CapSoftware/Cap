@@ -1559,16 +1559,34 @@ impl ZoomTransformTimeline {
         let next = (idx + 1).min(last);
         let frac = (pos - idx as f64).clamp(0.0, 1.0) as f32;
 
-        let mut a = self.samples[idx];
-        let mut b = self.samples[next];
+        let a = self.samples[idx];
+        let b = self.samples[next];
         if a.snapped && b.snapped && frac > 0.0 {
-            match self.instant_cut_side(f64::from(timeline_secs).max(0.0), idx, next) {
-                Some(CutSide::Before) => b = a,
-                Some(CutSide::After) => a = b,
-                None => {}
-            }
+            return self.sample_between_snapped_steps(timeline_secs, idx, next, frac);
         }
+        Self::blend(a, b, frac)
+    }
 
+    /// Out of line so `sample` makes no call on the eased path every frame
+    /// takes.
+    #[inline(never)]
+    fn sample_between_snapped_steps(
+        &self,
+        timeline_secs: f32,
+        idx: usize,
+        next: usize,
+        frac: f32,
+    ) -> InterpolatedZoom {
+        let (a, b) = (self.samples[idx], self.samples[next]);
+        match self.instant_cut_side(f64::from(timeline_secs).max(0.0), idx, next) {
+            Some(CutSide::Before) => Self::blend(a, a, frac),
+            Some(CutSide::After) => Self::blend(b, b, frac),
+            None => Self::blend(a, b, frac),
+        }
+    }
+
+    #[inline(always)]
+    fn blend(a: TimelineSample, b: TimelineSample, frac: f32) -> InterpolatedZoom {
         let amount = a.amount + (b.amount - a.amount) * frac;
         let center_x = a.center.x + (b.center.x - a.center.x) * frac;
         let center_y = a.center.y + (b.center.y - a.center.y) * frac;
