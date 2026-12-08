@@ -42,8 +42,6 @@ public static class WinLib5167Probe {
 
     public static IntPtr FindLibraryWindow(int pid) {
         IntPtr exact = IntPtr.Zero;
-        IntPtr fallback = IntPtr.Zero;
-        int bestArea = 0;
         EnumWindows((hWnd, lParam) => {
             if (!IsWindowVisible(hWnd)) return true;
             uint wpid;
