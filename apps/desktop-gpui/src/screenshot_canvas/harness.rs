@@ -51,6 +51,17 @@ pub enum Step {
     Escape,
     /// Opens a header popover, for Esc-with-a-popover runs.
     Popover,
+    /// Probe: picks a background and, in the same step, copies the capture
+    /// the way the Library window's Copy does.
+    BackgroundListCopy(u64),
+    /// Probe: picks a background and presses the editor's own Copy in the
+    /// same step.
+    BackgroundCopy,
+    /// Probe: picks a background and presses Done in the same step.
+    BackgroundDone,
+    /// Probe: picks a background and presses the editor's Save in the same
+    /// step.
+    BackgroundSave,
     Wait(u64),
 }
 
@@ -72,6 +83,10 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "done" => Step::Done,
                 "escape" => Step::Escape,
                 "popover" => Step::Popover,
+                "bglistcopy" => Step::BackgroundListCopy(value.parse().unwrap_or(0)),
+                "bgcopy" => Step::BackgroundCopy,
+                "bgdone" => Step::BackgroundDone,
+                "bgsave" => Step::BackgroundSave,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -221,6 +236,37 @@ impl ScreenshotEditorWindow {
             }
             Step::Popover => {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
+            }
+            Step::BackgroundListCopy(delay) => {
+                self.run_harness_step(Step::Background, window, cx);
+                let bundle = self.bundle.clone();
+                cx.spawn(async move |_, cx| {
+                    if delay > 0 {
+                        cx.background_executor().timer(Duration::from_millis(delay)).await;
+                    }
+                    let copied = cx.update(|cx| {
+                        tracing::info!(delay, "probe list copy start");
+                        crate::screenshot_output::copy_bundle(bundle, cx)
+                    });
+                    let result = copied.await;
+                    tracing::info!(?result, "probe list copy done");
+                })
+                .detach();
+            }
+            Step::BackgroundCopy => {
+                self.run_harness_step(Step::Background, window, cx);
+                tracing::info!("probe editor copy start");
+                self.copy_output(window, cx);
+            }
+            Step::BackgroundDone => {
+                self.run_harness_step(Step::Background, window, cx);
+                tracing::info!("probe editor done start");
+                self.save_and_close(window, cx);
+            }
+            Step::BackgroundSave => {
+                self.run_harness_step(Step::Background, window, cx);
+                tracing::info!("probe editor save start");
+                self.export_image(crate::screenshot_editor::ExportDestination::File, window, cx);
             }
             Step::Wait(_) => {}
         }
