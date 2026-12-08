@@ -213,10 +213,12 @@ export interface DeliveryVideo {
 	maxResolutionTier: DeveloperVideoResolutionTier;
 	renditions: { name: string; width: number; height: number; bytes: number }[];
 	mp4Bytes: number | null;
+	test?: boolean;
 }
 
 export function readDeliveryVideo(row: {
 	appId: string;
+	test?: boolean;
 	duration: number | null;
 	width: number | null;
 	height: number | null;
@@ -248,6 +250,7 @@ export function readDeliveryVideo(row: {
 		maxResolutionTier: row.maxResolutionTier,
 		renditions,
 		mp4Bytes: typeof mp4Bytes === "number" ? mp4Bytes : null,
+		...(row.test ? { test: true } : {}),
 	};
 }
 
@@ -551,6 +554,8 @@ export async function meterDeliveryLog(
 		lines += 1;
 		const request = parseDeliveryLine(line);
 		if (!request) return;
+		// Test videos are free to watch, so their requests are never metered.
+		if ((await resolver.video(request))?.test) return;
 		if (request.abandoned) {
 			const tier = await abandonedTier(request, resolver);
 			if (tier) tally.abandon(request, tier);

@@ -616,8 +616,6 @@ target = "Cible"
 title = "Ligne de commande"
 
 [settings.experimental]
-library_window = "Fenêtre Bibliothèque"
-library_window_description = "Ouvre la bibliothèque dans sa propre fenêtre, avec une barre latérale, des dossiers intelligents et un affichage en liste ou en magazine."
 muxer = "Multiplexeur hors processus"
 muxer_description = "Exécute le multiplexeur MP4 fragmenté dans un sous-processus isolé pour que ses plantages ne fassent pas échouer votre enregistrement. Nécessite le binaire cap-muxer fourni."
 reliability = "Fiabilité"
@@ -2208,6 +2206,7 @@ outside_darkness = "Assombrissement extérieur"
 pixel_size = "Taille des pixels"
 pixelate = "Pixeliser"
 sensitive = "Sensible"
+solid = "Uni"
 title = "Masque {number}"
 
 [editor.panel.scene]
@@ -3334,7 +3333,7 @@ save_failed = "Impossible d'enregistrer {path}. Gardez l'éditeur ouvert et rée
 undo = "Annuler"
 
 [editor.window.add_track]
-button = "Ajouter une piste"
+button = "Ajouter"
 hide_3d = "Masquer la piste 3D."
 hint = "Choisissez une piste à ajouter à votre timeline."
 
@@ -4600,6 +4599,8 @@ file_read_only = "Une version plus récente de Cap a modifié les dossiers intel
 file_unreadable = "Vos dossiers intelligents n'ont pas pu être lus. Une copie a été conservée à côté."
 folder = "Dossier"
 folders = "Dossiers"
+import_image = "Importer une image…"
+import_video = "Importer une vidéo…"
 kind_meeting = "Réunion"
 kind_note = "Note"
 kind_recording = "Enregistrement"
@@ -4637,6 +4638,8 @@ op_starts_with = "commence par"
 pinned = "Épinglées"
 recordings = "Enregistrements"
 remove_rule = "Supprimer la règle"
+save_as = "Enregistrer sous…"
+save_audio = "Enregistrer l'audio…"
 save_failed = "Impossible d'enregistrer ce dossier intelligent. Réessayez."
 save_read_only = "Les dossiers intelligents sont en lecture seule ici, celui-ci n'a donc pas été enregistré."
 screenshots = "Captures d'écran"

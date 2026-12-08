@@ -80,7 +80,7 @@ const MAX_ZOOM: f32 = 8.;
 /// `DEFAULT_BACKGROUND_SHADOW` (`BackgroundSettingsPopover.tsx:29`).
 const DEFAULT_BACKGROUND_SHADOW: f32 = 73.6;
 /// `solid-toast`'s default duration.
-const TOAST_DURATION: Duration = Duration::from_millis(3500);
+pub(crate) const TOAST_DURATION: Duration = Duration::from_millis(3500);
 
 struct LoadedScreenshot {
     config: ProjectConfiguration,
@@ -322,6 +322,16 @@ async fn render_still(
     config: &ProjectConfiguration,
     resolution_base: Option<cap_project::XY<u32>>,
 ) -> Result<RenderedFrame, String> {
+    // The source becomes one texture: past the device's limit wgpu fails the
+    // allocation and the frame's readback panics, so refuse it here instead.
+    let limit = constants.device.limits().max_texture_dimension_2d;
+    crate::screenshot_canvas::note_gpu_texture_limit(limit);
+    if source.width() > limit || source.height() > limit {
+        return Err(tr::screenshot_editor::error::too_large(
+            source.width(),
+            source.height(),
+        ));
+    }
     let segment_frames = DecodedSegmentFrames {
         screen_size: cap_project::XY::new(source.width(), source.height()),
         screen_frame: Some(source.clone()),
@@ -392,16 +402,12 @@ pub(crate) async fn render_export_rgba(
         1.0,
     );
 
-    let resolution_base = cap_project::XY::new(
-        (((base_width as f64 * export_scale).ceil() as u32) + 3) & !3,
-        (((base_height as f64 * export_scale).ceil() as u32) + 1) & !1,
+    let (width, height) = export_resolution(
+        (base_width, base_height),
+        export_scale,
+        constants.device.limits().max_texture_dimension_2d,
     );
-    if resolution_base.x > MAX_DIMENSION || resolution_base.y > MAX_DIMENSION {
-        return Err(format!(
-            "Export dimensions exceed maximum: {}x{}",
-            resolution_base.x, resolution_base.y
-        ));
-    }
+    let resolution_base = cap_project::XY::new(width, height);
 
     let frame = render_still(
         constants,
@@ -445,6 +451,20 @@ pub(crate) async fn render_export_rgba(
         base_width: preview.0,
         base_height: preview.1,
     })
+}
+
+/// The export's render size: the base size at `export_scale`, aligned the
+/// way the exporter aligns it, and scaled down (aspect kept) to fit the
+/// device's texture limit rather than failing the save.
+fn export_resolution(base: (u32, u32), export_scale: f64, limit: u32) -> (u32, u32) {
+    let (base_width, base_height) = (f64::from(base.0.max(1)), f64::from(base.1.max(1)));
+    let fit = f64::from(limit & !3) / base_width;
+    let fit = fit.min(f64::from(limit & !1) / base_height);
+    let scale = export_scale.min(fit);
+    (
+        ((((base_width * scale).ceil() as u32) + 3) & !3).clamp(4, (limit & !3).max(4)),
+        ((((base_height * scale).ceil() as u32) + 1) & !1).clamp(2, (limit & !1).max(2)),
+    )
 }
 
 /// The Phase 1/2 export shape -- the styled frame straight to PNG, no
@@ -891,6 +911,17 @@ pub(crate) struct PreviewGeometry {
     pub(crate) fit_scale: f32,
     pub(crate) scaled: (f32, f32),
     pub(crate) content: (f32, f32),
+}
+
+/// Whether a pinch over the editor's notice goes on to the image: only with
+/// the preview up (crop mode draws its own canvas there, which does not
+/// zoom) and only where the notice sits over the preview, not a side panel.
+fn notice_pinch_reaches_image(
+    crop_mode: bool,
+    preview: Option<Bounds<Pixels>>,
+    position: Point<Pixels>,
+) -> bool {
+    !crop_mode && preview.is_some_and(|area| area.contains(&position))
 }
 
 /// `handleWheel`'s pan arm (`Preview.tsx:317-320`), in gpui's sign convention.
@@ -1464,9 +1495,20 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .child(
                     div()
-                        // Presses on it never reach the preview under it.
+                        // Presses on it never reach the preview under it;
+                        // scrolls do, and it hands its pinches on, so the
+                        // image still pans and zooms under the pointer.
                         .id("screenshot-editor-notice")
-                        .occlude()
+                        .block_mouse_except_scroll()
+                        .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
+                            if notice_pinch_reaches_image(
+                                this.canvas.crop.is_some(),
+                                this.preview_area.get(),
+                                event.position,
+                            ) {
+                                this.preview_pinch(event, window, cx);
+                            }
+                        }))
                         .w(px(360.))
                         .flex()
                         .flex_row()
@@ -1560,6 +1602,14 @@ impl ScreenshotEditorWindow {
         });
         self.dismiss_after(id, window, cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error_toasts(&self) -> usize {
+        self.toasts
+            .iter()
+            .filter(|toast| matches!(toast.kind, ToastKind::Error))
+            .count()
     }
 
     fn dismiss_after(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -4871,6 +4921,50 @@ pub(crate) async fn run_renderer(
 mod tests {
     use super::*;
 
+    /// A padded canvas whose export wanted 36104 x 28880 (past the 8192 px
+    /// texture limit) is saved scaled down to fit, aspect kept; a normal one
+    /// keeps the size it always had.
+    #[test]
+    fn the_export_size_fits_the_texture_limit() {
+        let (width, height) = export_resolution((9026, 7220), 4.0, 8192);
+        assert!(width <= 8192 && height <= 8192, "{width}x{height}");
+        assert_eq!(width, 8192);
+        let aspect = f64::from(width) / f64::from(height);
+        assert!((aspect - 9026. / 7220.).abs() < 0.01, "aspect {aspect}");
+
+        let (width, height) = export_resolution((4152, 11024), 1.0, 8192);
+        assert_eq!(height, 8192);
+        assert!(width <= 8192 && width % 4 == 0, "{width}");
+
+        assert_eq!(export_resolution((3024, 1964), 1.0, 8192), (3024, 1964));
+        assert_eq!(export_resolution((3026, 1965), 1.5, 8192), (4540, 2948));
+    }
+
+    /// A pinch over the notice zooms the image only in the normal editor and
+    /// only where the notice sits over the preview: crop mode's canvas does
+    /// not zoom, and a side panel is not the image.
+    #[test]
+    fn a_notice_pinch_reaches_the_image_only_over_the_preview_outside_crop() {
+        let preview = Some(Bounds {
+            origin: gpui::point(px(250.), px(110.)),
+            size: gpui::size(px(550.), px(400.)),
+        });
+        let over = gpui::point(px(400.), px(140.));
+        assert!(notice_pinch_reaches_image(false, preview, over));
+        assert!(
+            !notice_pinch_reaches_image(true, preview, over),
+            "crop mode"
+        );
+        assert!(
+            !notice_pinch_reaches_image(false, preview, gpui::point(px(230.), px(140.))),
+            "over the side panel"
+        );
+        assert!(
+            !notice_pinch_reaches_image(false, None, over),
+            "no preview drawn"
+        );
+    }
+
     #[test]
     fn only_an_unstyled_still_shows_its_source_before_the_first_render() {
         // What a new capture saves (`screenshot.rs`): defaults, a clear
@@ -5960,6 +6054,62 @@ mod tests {
                 });
                 drop(project);
             }
+        }
+
+        /// The notice over the image keeps presses off the image, so a
+        /// click on it or its close button never draws or pans there, while
+        /// scrolls and pinches over it still pan and zoom the image.
+        #[gpui::test]
+        fn the_notice_passes_scrolls_and_pinches_but_not_presses(cx: &mut gpui::TestAppContext) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().to_path_buf();
+            let (editor, cx) = cx.add_window_view(move |window, cx| {
+                ScreenshotEditorWindow::new(bundle.clone(), window, cx)
+            });
+            editor.update_in(cx, |editor, _, cx| {
+                editor.ready = true;
+                editor.show_notice("notice", cx);
+            });
+            draw(cx);
+            // The notice hangs 12 pt below the top of the stage, centred.
+            let stage = editor
+                .read_with(cx, |editor, _| editor.preview_area.get())
+                .expect("the preview was drawn");
+            let over = point(stage.center().x, stage.origin.y + px(24.));
+
+            let pan = editor.read_with(cx, |editor, _| editor.pan);
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: over,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_ne!(editor.pan, pan, "a scroll over the notice pans");
+            });
+
+            let zoom = editor.read_with(cx, |editor, _| editor.zoom);
+            cx.simulate_event(gpui::PinchEvent {
+                position: over,
+                delta: 0.2,
+                modifiers: Modifiers::default(),
+                phase: gpui::TouchPhase::Moved,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_ne!(editor.zoom, zoom, "a pinch over the notice zooms");
+            });
+
+            draw(cx);
+            cx.simulate_mouse_down(over, MouseButton::Left, Modifiers::default());
+            editor.read_with(cx, |editor, _| {
+                assert!(
+                    editor.panning.is_none(),
+                    "a press on the notice stays on it"
+                );
+                assert!(editor.notice.is_some());
+            });
+            cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
+            drop(project);
         }
     }
 }

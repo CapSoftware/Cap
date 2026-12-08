@@ -672,9 +672,18 @@ pub fn input_sound_events(
                     continue;
                 }
                 let edited = down - crate::configuration::held_time_before(&holds, down);
+                // A closing title starts at the clips' exclusive end and holds
+                // their last instant, as `get_frame_mapping` has it.
                 let Some(window) = windows
                     .iter()
                     .find(|window| window.edited_start <= edited && edited < window.edited_end)
+                    .or_else(|| {
+                        windows.last().filter(|last| {
+                            crate::configuration::active_hold_window(&holds, down).is_some()
+                                && (edited - last.edited_end).abs()
+                                    <= crate::configuration::CLOSING_HOLD_TOLERANCE
+                        })
+                    })
                 else {
                     continue;
                 };

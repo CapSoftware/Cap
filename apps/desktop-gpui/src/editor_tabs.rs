@@ -295,7 +295,6 @@ pub struct CaptionPreset {
     pub fade_duration: f32,
 }
 
-/// Writes a caption preset's styling into `settings`.
 pub(crate) fn apply_caption_preset_settings(
     settings: &mut CaptionSettings,
     preset: &CaptionPreset,

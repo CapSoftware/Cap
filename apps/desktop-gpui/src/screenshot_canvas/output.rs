@@ -129,6 +129,15 @@ pub struct OutputState {
     /// upload, a save's close. In order; one that starts another export
     /// leaves the rest for when that one ends.
     after_export: std::collections::VecDeque<AfterExport>,
+    /// Done or a close is saving the edit: if that write fails, the window
+    /// still closes once the error has been shown.
+    closing: bool,
+    /// The edit whose write of `edited.png` last failed. Closing on that same
+    /// edit closes at once instead of trying the write again (the edit stays
+    /// in the capture's project and canvas files, and `original.png` is
+    /// untouched); a newer edit is written as usual.
+    failed_edit: Option<u64>,
+    close_task: Option<gpui::Task<()>>,
 }
 
 type AfterExport =
@@ -690,6 +699,7 @@ impl ScreenshotEditorWindow {
     /// editable project), the card is told, and the window closes in the
     /// click's frame. Nothing goes to the export location.
     pub(crate) fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas.output.closing = true;
         self.commit_edit(true, window, cx, |this, _, window, cx| {
             // An export still running finishes before the window goes.
             this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
@@ -790,6 +800,7 @@ impl ScreenshotEditorWindow {
                     this.canvas.output.writing = false;
                     match written {
                         Ok(path) => {
+                            this.canvas.output.failed_edit = None;
                             this.written_edit = edit;
                             // A new edit is saved: what the notice warned
                             // about is in the capture again.
@@ -810,6 +821,7 @@ impl ScreenshotEditorWindow {
                                 native.set(1.);
                             }
                             this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
+                            this.edit_write_failed(edit, window, cx);
                         }
                     }
                     this.drain_queued_writes(window, cx);
@@ -817,7 +829,38 @@ impl ScreenshotEditorWindow {
                 .ok();
             })
             .detach();
-        }, |this, _, _| this.canvas.output.writing = false);
+        }, move |this, window, cx| {
+            this.canvas.output.writing = false;
+            this.edit_write_failed(edit, window, cx);
+        });
+    }
+
+    /// A write of the edit failed (its render or the file). The error toast
+    /// is already up; a close waiting on the write still happens once the
+    /// toast has been seen, so a render that cannot succeed never keeps the
+    /// window open.
+    fn edit_write_failed(
+        &mut self,
+        edit: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let output = &mut self.canvas.output;
+        output.failed_edit = edit;
+        // A newer write is queued behind this one: it reports for itself.
+        if !output.queued_writes.is_empty()
+            || output.close_task.is_some()
+            || !std::mem::take(&mut output.closing)
+        {
+            return;
+        }
+        output.close_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::screenshot_editor::TOAST_DURATION)
+                .await;
+            this.update_in(cx, |this, window, cx| this.close_editor(window, cx))
+                .ok();
+        }));
     }
 
     pub(crate) fn commit_save_as_menu(
@@ -1198,7 +1241,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "print", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "print")
                     })
                     .await;
                 let ns = this
@@ -1233,7 +1276,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "share", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "share")
                     })
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
@@ -1274,7 +1317,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "drag", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "drag")
                     })
                     .await;
                 this.update(cx, |this, cx| {
@@ -1377,6 +1420,18 @@ impl ScreenshotEditorWindow {
         (self.canvas_has_changes() || self.write_pending())
             && self.export_tx.is_some()
             && !self.canvas.reloading
+            && !self.retrying_failed_edit()
+    }
+
+    /// The edit on screen is the one whose write just failed.
+    fn retrying_failed_edit(&self) -> bool {
+        let failed = self.canvas.output.failed_edit;
+        failed.is_some()
+            && failed
+                == edit_key(
+                    &self.project,
+                    self.canvas.info.as_ref().map(|info| &info.edit),
+                )
     }
 
     /// A write of `edited.png` on its way or waiting to start.
@@ -1387,8 +1442,8 @@ impl ScreenshotEditorWindow {
     /// Whether closing goes through [`Self::close_saving_edits`] rather than
     /// closing at once.
     pub(crate) fn closing_saves_edits(&self) -> bool {
-        self.can_save_edits_now()
-            || (self.canvas.reloading && self.canvas_has_changes())
+        (!self.retrying_failed_edit()
+            && (self.can_save_edits_now() || (self.canvas.reloading && self.canvas_has_changes())))
             || self.project_copy_pending()
     }
 }
@@ -1437,20 +1492,30 @@ async fn save_with_panel(
         .map(|()| true)
 }
 
+/// Each capture writes into its own folder, so two captures with the same
+/// name never share a file; the file keeps the capture's name, which is what
+/// a drop or a share shows.
 fn write_temp_png(
     image: &RgbaImage,
+    bundle: &Path,
     name: &str,
     purpose: &str,
-    meta: &ImageMeta,
 ) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("cap-screenshot-output").join(purpose);
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    let dir = std::env::temp_dir()
+        .join("cap-screenshot-output")
+        .join(purpose)
+        .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let meta = file_meta(bundle);
     let safe: String = name
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
         .collect();
     let path = dir.join(format!("{safe}.png"));
-    write_image(image, SaveFormat::Png, &path, meta)?;
+    write_image(image, SaveFormat::Png, &path, &meta)?;
     Ok(path)
 }
 
@@ -1504,6 +1569,16 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         hold_first: bool,
     ) -> (SaveFixture, &mut gpui::VisualTestContext) {
+        save_fixture_answering(cx, hold_first, false)
+    }
+
+    /// [`save_fixture`]; with `fail`, every render answers with the error a
+    /// GPU readback gives when the device refused the frame.
+    fn save_fixture_answering(
+        cx: &mut gpui::TestAppContext,
+        hold_first: bool,
+        fail: bool,
+    ) -> (SaveFixture, &mut gpui::VisualTestContext) {
         use gpui::AppContext as _;
 
         let store = tempfile::tempdir().unwrap();
@@ -1541,6 +1616,10 @@ mod tests {
                         .spawn(async move {
                             if hold_first && number == 1 {
                                 let _ = held.recv_async().await;
+                            }
+                            if fail {
+                                let _ = reply.send(Err("Failed to wait for buffer mapping".into()));
+                                return;
                             }
                             let _ = reply.send(Ok(crate::screenshot_export::RawFrame {
                                 rgba: pixels,
@@ -1761,6 +1840,80 @@ mod tests {
 
         assert!(harness.is_file(), "the export's file is written");
         assert!(cx.windows().is_empty(), "then the window closes");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// The window closing with an edit whose render fails (a GPU error): the
+    /// error shows, then the window closes anyway, and a close asked for in
+    /// the meantime is not held back by another try. The capture stays.
+    #[gpui::test]
+    fn a_close_whose_save_fails_still_closes(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, true);
+        let original = std::fs::read(fixture.bundle.join("original.png")).unwrap();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.history.record(&editor.project);
+            assert!(
+                editor.closing_saves_edits(),
+                "the close saves the edit first"
+            );
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        assert!(
+            !edited_path(&fixture.bundle).is_file(),
+            "nothing was written"
+        );
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.error_toasts() > 0, "the error shows");
+            assert!(
+                !editor.closing_saves_edits(),
+                "a second close closes at once"
+            );
+        });
+        assert_eq!(
+            cx.windows().len(),
+            1,
+            "the window stays while the error shows"
+        );
+
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "then it closes");
+        assert_eq!(fixture.renders(), 1, "without trying the render again");
+        assert_eq!(
+            std::fs::read(fixture.bundle.join("original.png")).unwrap(),
+            original
+        );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A write that failed without closing: closing on that same edit does
+    /// not try it again, but an edit made after it is written on close.
+    #[gpui::test]
+    fn an_edit_after_a_failed_write_is_still_saved_on_close(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, true);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        fixture.editor.update_in(cx, |editor, _, _| {
+            assert!(
+                !editor.closing_saves_edits(),
+                "the failed edit is not retried"
+            );
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.history.record(&editor.project);
+            assert!(
+                editor.closing_saves_edits(),
+                "a newer edit is saved on close"
+            );
+        });
+        assert_eq!(cx.windows().len(), 1, "a failed write alone never closes");
         crate::store::set_test_tauri_store_path(None);
     }
 
@@ -2365,6 +2518,27 @@ mod tests {
         assert_eq!(first.file_name().unwrap(), "Shot.png");
         std::fs::write(&first, b"").unwrap();
         assert_eq!(unique_path(dir.path(), "Shot", "png").file_name().unwrap(), "Shot 2.png");
+    }
+
+    #[test]
+    fn same_named_captures_never_share_a_temporary_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (
+            dir.path().join("a").join("Shot.cap"),
+            dir.path().join("b").join("Shot.cap"),
+        );
+        let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]));
+        let first_file = write_temp_png(&red, &first, "Shot", "drag").unwrap();
+        let second_file = write_temp_png(&blue, &second, "Shot", "drag").unwrap();
+        assert_ne!(first_file, second_file);
+        assert_eq!(
+            first_file.file_name().unwrap(),
+            "Shot.png",
+            "the drop keeps the capture's name"
+        );
+        assert_eq!(image::open(&first_file).unwrap().to_rgba8(), red);
+        assert_eq!(image::open(&second_file).unwrap().to_rgba8(), blue);
     }
 
     #[test]

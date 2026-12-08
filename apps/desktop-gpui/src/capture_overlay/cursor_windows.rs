@@ -311,7 +311,18 @@ fn unmix(black: [u8; 3], white: [u8; 3]) -> [u8; 4] {
     ]
 }
 
+fn pixel_bytes(width: i32, height: i32) -> Option<usize> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)
+}
+
 fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec<u8>> {
+    let len = pixel_bytes(width, height)?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -328,7 +339,6 @@ fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec
         },
         bmiColors: [unsafe { std::mem::zeroed() }],
     };
-    let len = (width * height * 4) as usize;
     // SAFETY: a memory DC and a DIB section owned and freed here; `bits`
     // points at `len` bytes while the section lives.
     unsafe {
@@ -373,7 +383,15 @@ fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{stretched, unmix};
+    use super::{pixel_bytes, stretched, unmix};
+
+    #[test]
+    fn a_pointer_bitmap_is_sized_only_for_positive_dimensions() {
+        assert_eq!(pixel_bytes(32, 32), Some(4096));
+        assert_eq!(pixel_bytes(0, 32), None);
+        assert_eq!(pixel_bytes(32, -1), None);
+        assert_eq!(pixel_bytes(65_536, 65_536), Some(1 << 34));
+    }
 
     #[test]
     fn a_system_dpi_cursor_grows_by_the_displays_share_of_it() {

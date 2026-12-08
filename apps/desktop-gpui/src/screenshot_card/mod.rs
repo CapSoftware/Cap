@@ -54,7 +54,11 @@ const TRASHED_VISIBLE: Duration = Duration::from_secs(5);
 /// Thumbnails are drawn at this many times the largest card width, so they
 /// stay sharp on Retina screens.
 const THUMBNAIL_SCALE: f32 = 2.;
+/// The folded tab's frost, in thumbnail pixels.
 const BLUR_SIGMA: f32 = 6.;
+/// The frost is blurred at this fraction of the thumbnail's size: drawn at
+/// the tab's size it looks the same, for a small part of the work.
+const FROST_SHRINK: u32 = 4;
 
 /// What the capture itself asked for, on top of the settings: one type with
 /// the capture overlay's (⌃ copies, ⇧ skips the background preset).
@@ -129,6 +133,7 @@ pub(crate) struct Card {
     /// with "Show card" turned off; it goes away when that finishes.
     pub visible: bool,
     pub sharp: Option<PathBuf>,
+    /// The frosted copy the folded tab shows for the newest card.
     pub blurred: Option<PathBuf>,
     /// The capture's saved link shows an earlier version (see
     /// [`link_shows_earlier`]), until Get link updates it.
@@ -154,7 +159,8 @@ pub(crate) struct Card {
     pub swipe_dx: f32,
     pub swipe_dy: f32,
     pub swiping: bool,
-    /// Pointer over it: blur, dim and the controls ease in and out together.
+    /// Pointer over it: the action strip and the corner controls ease in and
+    /// out together.
     pub hover: anim::Toggle,
     /// Sliding out after a close: when it started and the x offset it
     /// started from.
@@ -2329,7 +2335,7 @@ fn level_for(under: u8) -> isize {
     if !cfg!(target_os = "macos") {
         platform::recording_area_level()
     } else if under != 0 {
-        platform::target_overlay_level() - 1
+        platform::under_picker_level()
     } else {
         POP_UP_MENU_LEVEL + 2
     }
@@ -4692,9 +4698,9 @@ struct Thumbnails {
     aspect: f32,
 }
 
-/// A small sharp copy and a blurred one for the hover state, and a copy of
-/// the capture as `drag_name` (the name Save would give it), which is what a
-/// drag hands to other apps instead of `original.png`.
+/// A small sharp copy for the card, a frosted one for the folded tab, and a
+/// copy of the capture as `drag_name` (the name Save would give it), which is
+/// what a drag hands to other apps instead of `original.png`.
 fn write_thumbnails(
     png: &Path,
     dir: &Path,
@@ -4709,7 +4715,12 @@ fn write_thumbnails(
     // The width is in the name: gpui caches a decoded image by its path.
     let sharp = dir.join(format!("sharp-{width}.png"));
     small.save(&sharp).map_err(|error| error.to_string())?;
-    let blurred_image = small.blur(BLUR_SIGMA);
+    let blurred_image = small
+        .thumbnail(
+            (small.width() / FROST_SHRINK).max(1),
+            (small.height() / FROST_SHRINK).max(1),
+        )
+        .blur(BLUR_SIGMA / FROST_SHRINK as f32);
     let blurred = dir.join(format!("blurred-{width}.png"));
     blurred_image
         .save(&blurred)
@@ -4850,6 +4861,7 @@ mod level_tests {
         {
             assert_eq!(free, POP_UP_MENU_LEVEL + 2);
             assert!(level_for(UNDER_HISTORY) < platform::target_overlay_level());
+            assert!(level_for(UNDER_PICKER) < POP_UP_MENU_LEVEL);
         }
     }
 }
@@ -4894,6 +4906,12 @@ mod thumbnail_tests {
         let sharp = image::open(&made.sharp).unwrap();
         assert!(sharp.width() <= width, "{}", sharp.width());
         assert!(sharp.width() < 1920 / 2);
+        let frost = image::open(&made.blurred).unwrap();
+        assert!(
+            frost.width().abs_diff(sharp.width() / FROST_SHRINK) <= 1,
+            "{}",
+            frost.width()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
