@@ -1676,9 +1676,12 @@ impl ZoomTransformTimeline {
                 state.center_sim.set_velocity(XY::new(0.0, 0.0));
             }
             state.center_sim.run(STEP_MS as f32);
-            if speed != state.last_speed {
-                // Keep the real-time velocity when the speed changes, so the
-                // zoom moves on without a kink.
+            if speed > state.last_speed {
+                // A faster spring takes over at the real-time velocity, so the
+                // zoom moves on without a kink. A slower one keeps the
+                // spring's own velocity: the real-time velocity is several
+                // times what it would hold there and would carry the zoom
+                // past its amount.
                 let rescale = state.last_speed / speed;
                 state.aux_sim.velocity = XY::new(
                     state.aux_sim.velocity.x * rescale,
