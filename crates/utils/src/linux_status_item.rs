@@ -29,6 +29,9 @@ const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/StatusNotifierItem/Menu";
 const MENU_ROOT: i32 = 0;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
+/// A panel busy at login can take seconds to answer a registration.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
+const REGISTER_TRIES: u32 = 3;
 
 /// One icon size as a StatusNotifier pixmap: ARGB32 in network byte order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -871,31 +874,31 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
     let mut hosts = hosts.map(|stream| stream.boxed());
 
     // Registers and says what came of it; a failed registration is "no
-    // watcher" only when the watcher's name has no owner.
+    // watcher" only when the watcher's name has no owner. A registration
+    // that times out is tried again: the watcher may well have taken it.
     let attempt = |connection: Connection| {
         let dbus = dbus.clone();
         async move {
-            match tokio::time::timeout(OPERATION_TIMEOUT, register(&connection)).await {
-                Ok(Ok(true)) => TrayHost::Shown,
-                Ok(Ok(false)) => TrayHost::NoHost,
-                Ok(Err(error)) => {
-                    tracing::info!("no StatusNotifier watcher yet: {error}");
-                    let watched = zbus::names::BusName::try_from(WATCHER)
-                        .ok()
-                        .map(|name| dbus.name_has_owner(name));
-                    match watched {
-                        Some(owned) => match owned.await {
-                            Ok(true) => TrayHost::NoHost,
-                            _ => TrayHost::NoWatcher,
-                        },
-                        None => TrayHost::NoWatcher,
+            for _ in 0..REGISTER_TRIES {
+                match tokio::time::timeout(REGISTER_TIMEOUT, register(&connection)).await {
+                    Ok(Ok(true)) => return TrayHost::Shown,
+                    Ok(Ok(false)) => return TrayHost::NoHost,
+                    Ok(Err(error)) => {
+                        tracing::info!("no StatusNotifier watcher yet: {error}");
+                        let owned = match zbus::names::BusName::try_from(WATCHER) {
+                            Ok(name) => dbus.name_has_owner(name).await.unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        return if owned {
+                            TrayHost::NoHost
+                        } else {
+                            TrayHost::NoWatcher
+                        };
                     }
-                }
-                Err(_) => {
-                    tracing::warn!("registering the tray timed out");
-                    TrayHost::NoHost
+                    Err(_) => tracing::warn!("registering the tray timed out; trying again"),
                 }
             }
+            TrayHost::NoHost
         }
     };
     report(attempt(connection.clone()).await);
