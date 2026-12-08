@@ -121,10 +121,10 @@ pub(crate) fn hold_for_recording(cx: &mut App) -> RecordingHold {
                 shortcuts.generation + 1,
                 state_before,
                 dismissed_before,
-                shortcuts.worker.take(),
+                shortcuts.worker.take().or_else(take_closing_session),
             )
         } else {
-            (1, None, false, None)
+            (1, None, false, take_closing_session())
         };
     let requested = requests(&store::hotkeys_raw());
     let screenshots = if bound_with_stop(dismissed_before) {
@@ -273,6 +273,25 @@ pub fn ask_again(cx: &mut App) {
     start(requests(&store::hotkeys_raw()), cx);
 }
 
+/// A screenshot session that was still closing when the recording waiting
+/// on it was cancelled or gave up. The next screenshot session waits for it,
+/// so two sessions never hold the same shortcuts.
+static CLOSING_SESSION: std::sync::Mutex<Option<tokio::task::JoinHandle<bool>>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn hand_back_closing_session(session: tokio::task::JoinHandle<bool>) {
+    if let Ok(mut closing) = CLOSING_SESSION.lock() {
+        *closing = Some(session);
+    }
+}
+
+pub(crate) fn take_closing_session() -> Option<tokio::task::JoinHandle<bool>> {
+    CLOSING_SESSION
+        .lock()
+        .ok()
+        .and_then(|mut closing| closing.take())
+}
+
 fn start(requested: Vec<Request>, cx: &mut App) {
     let generation = cx
         .try_global::<WaylandShortcuts>()
@@ -300,7 +319,12 @@ fn start(requested: Vec<Request>, cx: &mut App) {
         count = requested.len(),
         "registering screenshot shortcuts with the desktop"
     );
-    let worker = gpui_tokio::Tokio::handle(cx).spawn(run(requested.clone(), cancelled, events));
+    let worker = gpui_tokio::Tokio::handle(cx).spawn(run(
+        requested.clone(),
+        take_closing_session(),
+        cancelled,
+        events,
+    ));
     cx.set_global(WaylandShortcuts {
         generation,
         state: Some(State::Pending),
@@ -493,9 +517,13 @@ fn granted<'a>(requested: &[Request], ids: impl IntoIterator<Item = &'a str>) ->
 /// recording waits for before it binds the same shortcuts.
 async fn run(
     requested: Vec<Request>,
+    closing: Option<tokio::task::JoinHandle<bool>>,
     cancel: flume::Receiver<()>,
     events: flume::Sender<Event>,
 ) -> bool {
+    if let Some(closing) = closing {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(8), closing).await;
+    }
     let (outcome, closed) = bind(&requested, &cancel, &events).await;
     if let Err(error) = outcome {
         let _ = events.send(Event::Unavailable(format!("{error:#}")));

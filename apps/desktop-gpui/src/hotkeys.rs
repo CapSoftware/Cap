@@ -776,14 +776,26 @@ async fn run_wayland_stop(
     // Two Cap sessions binding the same shortcuts must not overlap: without a
     // confirmed close of the screenshot session, use the tray instead.
     // Nothing is opened before that close, so a cancel while waiting has
-    // nothing to clean up.
+    // nothing to clean up. A session still closing is handed back, so the
+    // next screenshot session waits for it instead of overlapping it.
     let idle_closed = match hold.idle_session {
-        Some(idle_session) => tokio::select! {
-            _ = cancel.recv_async() => return Ok(()),
-            closed = tokio::time::timeout(std::time::Duration::from_secs(8), idle_session) => {
-                matches!(closed, Ok(Ok(true)))
+        Some(mut idle_session) => {
+            let waited = tokio::select! {
+                _ = cancel.recv_async() => None,
+                closed = tokio::time::timeout(std::time::Duration::from_secs(8), &mut idle_session) => Some(closed),
+            };
+            match waited {
+                None => {
+                    crate::wayland_shortcuts::hand_back_closing_session(idle_session);
+                    return Ok(());
+                }
+                Some(Ok(closed)) => matches!(closed, Ok(true)),
+                Some(Err(_)) => {
+                    crate::wayland_shortcuts::hand_back_closing_session(idle_session);
+                    false
+                }
             }
-        },
+        }
         None => true,
     };
     let result = if idle_closed {
@@ -1815,6 +1827,10 @@ mod tests {
         )
         .await;
         assert_eq!(ended, Ok(Ok(())));
+        // The still-closing session is handed back for the next screenshot
+        // session to wait on.
+        let closing = crate::wayland_shortcuts::take_closing_session();
+        assert!(closing.is_some_and(|session| !session.is_finished()));
     }
 
     #[cfg(target_os = "linux")]
