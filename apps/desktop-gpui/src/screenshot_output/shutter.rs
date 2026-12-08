@@ -272,14 +272,44 @@ mod sound_theme {
     /// A theme chain longer than this is broken.
     const MAX_THEMES: usize = 16;
 
+    /// The sound last found, with the theme it was looked up for.
+    static SYSTEM: std::sync::Mutex<Option<(Option<String>, Option<Clip>)>> =
+        std::sync::Mutex::new(None);
+
+    /// The sound the last lookup found, looking it up if none has run.
     pub fn system_shutter() -> Option<Clip> {
-        static SYSTEM: std::sync::OnceLock<Option<Clip>> = std::sync::OnceLock::new();
-        SYSTEM
-            .get_or_init(|| load(&data_dirs(), desktop_theme().as_deref()))
-            .clone()
+        let looked_up = SYSTEM
+            .lock()
+            .ok()
+            .and_then(|cached| cached.as_ref().map(|(_, clip)| clip.clone()));
+        match looked_up {
+            Some(clip) => clip,
+            None => refresh(),
+        }
     }
 
-    /// The first candidate that decodes to sound.
+    /// Looks the sound up again when the desktop's theme changed since the
+    /// last lookup, or when that found none (a theme installed meanwhile).
+    /// A picker opening calls it on the sound thread, so a screenshot plays
+    /// the theme the person has now without reading it on the shutter.
+    pub fn refresh() -> Option<Clip> {
+        refresh_in(&data_dirs(), desktop_theme())
+    }
+
+    pub(super) fn refresh_in(dirs: &[PathBuf], theme: Option<String>) -> Option<Clip> {
+        let mut cached = SYSTEM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((seen, Some(clip))) = cached.as_ref()
+            && *seen == theme
+        {
+            return Some(clip.clone());
+        }
+        let clip = load(dirs, theme.as_deref());
+        *cached = Some((theme, clip.clone()));
+        clip
+    }
+
     pub(super) fn load(dirs: &[PathBuf], theme: Option<&str>) -> Option<Clip> {
         candidates(dirs, theme).into_iter().find_map(|path| {
             let clip = std::fs::read(&path)
@@ -320,7 +350,6 @@ mod sound_theme {
         found
     }
 
-    /// `theme`, the themes it inherits in order, then the fallback.
     pub(super) fn chain(dirs: &[PathBuf], theme: Option<&str>) -> Vec<String> {
         let mut chain: Vec<String> = Vec::new();
         let mut pending: std::collections::VecDeque<String> = theme
@@ -341,12 +370,10 @@ mod sound_theme {
         chain
     }
 
-    /// A theme name is one folder name.
     fn valid(name: &str) -> bool {
         !name.is_empty() && name != "." && name != ".." && !name.contains('/')
     }
 
-    /// The `Inherits` of the first `index.theme` found for `theme`.
     fn inherits(dirs: &[PathBuf], theme: &str) -> Vec<String> {
         dirs.iter()
             .find_map(|dir| {
@@ -583,7 +610,7 @@ fn run_output(generation: u64, cues: std::sync::mpsc::Receiver<Cue>) {
     #[cfg(target_os = "macos")]
     let _ = system_shutter();
     #[cfg(target_os = "linux")]
-    let _ = sound_theme::system_shutter();
+    let _ = sound_theme::refresh();
     tracing::info!("screenshot sound output open");
     let opened_at = std::time::Instant::now();
     let mut playing_until = opened_at;
@@ -913,6 +940,31 @@ mod tests {
         assert!(clip.channels > 0 && clip.rate > 0);
         assert!(clip.samples.iter().any(|sample| sample.abs() > 0.01));
         assert_ne!(clip.samples, cue().unwrap().samples);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_system_default_follows_theme_changes_while_cap_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = [dir.path().to_owned()];
+        let start = include_bytes!("../../assets/sounds/start-recording.ogg");
+        let stop = include_bytes!("../../assets/sounds/stop-recording.ogg");
+        // Nothing found yet: looked up again on the next refresh.
+        assert!(sound_theme::refresh_in(&dirs, Some("mine".into())).is_none());
+        theme_file(dir.path(), "mine/stereo/screen-capture.oga", start);
+        let first = sound_theme::refresh_in(&dirs, Some("mine".into())).unwrap();
+        assert_eq!(
+            sound_theme::system_shutter().unwrap().samples,
+            first.samples
+        );
+        // Another theme chosen: its sound replaces the cached one.
+        theme_file(dir.path(), "other/stereo/screen-capture.oga", stop);
+        let second = sound_theme::refresh_in(&dirs, Some("other".into())).unwrap();
+        assert_ne!(first.samples, second.samples);
+        assert_eq!(
+            sound_theme::system_shutter().unwrap().samples,
+            second.samples
+        );
     }
 
     #[cfg(target_os = "linux")]
