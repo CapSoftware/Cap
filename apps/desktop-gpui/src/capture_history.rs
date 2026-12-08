@@ -1830,7 +1830,14 @@ impl HistoryView {
             .as_ref()
             .is_some_and(|(asked, settling, _)| *asked == path && (settle || !*settling));
         let failed = settle && self.preview_failed.as_ref() == Some(&path);
-        if ready || pending || failed {
+        // One decode at a time: a fling with the preview up would otherwise
+        // decode every card it passes at once. The running one starts the
+        // selection's when it lands.
+        let busy = self
+            .preview_decode
+            .as_ref()
+            .is_some_and(|(asked, settling, _)| *asked != path && !*settling);
+        if ready || pending || failed || busy {
             return;
         }
         let display = self.display;
@@ -1838,6 +1845,12 @@ impl HistoryView {
         let task = cx.spawn(async move |this, cx| {
             if settle {
                 cx.background_executor().timer(PREVIEW_SETTLE).await;
+                this.update(cx, |view, _| {
+                    if let Some((_, settling, _)) = view.preview_decode.as_mut() {
+                        *settling = false;
+                    }
+                })
+                .ok();
             }
             let decoded = source.clone();
             let image = cx
@@ -1847,6 +1860,8 @@ impl HistoryView {
             this.update(cx, |view, cx| {
                 view.preview_decode = None;
                 if view.selected_item().and_then(|item| item.thumbnail) != Some(source.clone()) {
+                    let settle = !view.preview;
+                    view.prepare_preview(settle, cx);
                     return;
                 }
                 match image {
