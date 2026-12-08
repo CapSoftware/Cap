@@ -1536,6 +1536,20 @@ async fn real_app_automation_keeps_the_recording_when_the_copy_is_not_safe() {
         || last.exists(),
     )
     .await;
+    // Each rule's outcome is logged only after every rule has run, so the
+    // last rule's file can appear before the refusals reach the log.
+    wait_for_app(
+        &sandbox,
+        &app,
+        "both refusals in the log",
+        Duration::from_secs(30),
+        || {
+            let log = without_ansi(&sandbox.log("unsafe"));
+            log.contains("inside the folder that would be deleted")
+                && log.contains("export did not succeed")
+        },
+    )
+    .await;
     kill(app);
     let log = without_ansi(&sandbox.log("unsafe"));
     let projects = sandbox.projects();
