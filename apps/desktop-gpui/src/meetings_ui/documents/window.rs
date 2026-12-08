@@ -83,6 +83,7 @@ pub struct DocumentsWindow {
     sidebar_open: bool,
     sidebar_choice: Option<bool>,
     narrow: bool,
+    naming_folder: bool,
     toast: Option<Toast>,
     notice: Option<Notice>,
     toast_serial: u64,
@@ -115,6 +116,12 @@ fn saved_sidebar_choice() -> Option<bool> {
 /// sticks. A window too narrow for it still hides it (see `sidebar_open`).
 pub fn sidebar_default(saved: Option<bool>) -> bool {
     saved.unwrap_or(true)
+}
+
+/// A narrow window hides the sidebar, except while a folder is being named:
+/// the name field is in the sidebar.
+pub fn too_narrow_for_sidebar(width: f32, naming_folder: bool) -> bool {
+    width < NARROW_WIDTH && !naming_folder
 }
 
 fn on_screen(bounds: Bounds<Pixels>, cx: &App) -> bool {
@@ -422,6 +429,13 @@ impl DocumentsWindow {
         let subscriptions = vec![
             keyboard_nav,
             cx.subscribe_in(&sidebar, window, Self::on_sidebar_event),
+            cx.observe(&sidebar, |this, sidebar, cx| {
+                let naming = sidebar.read(cx).naming();
+                if this.naming_folder != naming {
+                    this.naming_folder = naming;
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&home, window, Self::on_home_event),
             cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
                 match event {
@@ -490,6 +504,7 @@ impl DocumentsWindow {
             sidebar_open,
             sidebar_choice,
             narrow: false,
+            naming_folder: false,
             toast: None,
             notice: None,
             toast_serial: 0,
@@ -573,16 +588,23 @@ impl DocumentsWindow {
                     pane.start_recording(crate::meetings::StartSource::Event(event_id), cx)
                 });
             }
-            HomeEvent::NewFolderWith(ids) => {
-                if !self.sidebar_open() {
-                    self.toggle_sidebar(&ToggleSidebar, window, cx);
-                }
-                let ids = ids.clone();
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.start_new_folder(ids, window, cx));
-            }
+            HomeEvent::NewFolderWith(ids) => self.new_folder_with(ids.clone(), window, cx),
             HomeEvent::Start(choice) => self.start(*choice, window, cx),
         }
+    }
+
+    /// Names a new folder in the sidebar, then moves `ids` into it.
+    pub fn new_folder_with(
+        &mut self,
+        ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sidebar_open() {
+            self.toggle_sidebar(&ToggleSidebar, window, cx);
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.start_new_folder(ids, window, cx));
     }
 
     pub fn show_home(&mut self, scope: Option<Scope>, window: &mut Window, cx: &mut Context<Self>) {
@@ -980,7 +1002,8 @@ impl Render for DocumentsWindow {
             .theme
             .settings_window_radius()
             .min(style::MATERIAL_RADIUS as f32);
-        let narrow = f32::from(window.viewport_size().width) < NARROW_WIDTH;
+        let narrow =
+            too_narrow_for_sidebar(f32::from(window.viewport_size().width), self.naming_folder);
         if narrow != self.narrow {
             self.narrow = narrow;
             let visible = self.sidebar_open();

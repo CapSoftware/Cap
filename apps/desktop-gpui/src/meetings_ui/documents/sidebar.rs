@@ -289,6 +289,11 @@ impl Sidebar {
         self.start_editing(Editing::NewFolder { move_ids }, "", window, cx);
     }
 
+    /// A folder is being named or renamed in the list.
+    pub fn naming(&self) -> bool {
+        self.editing.is_some()
+    }
+
     fn start_editing(
         &mut self,
         editing: Editing,

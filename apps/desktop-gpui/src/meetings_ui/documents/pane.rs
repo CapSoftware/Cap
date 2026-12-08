@@ -7,7 +7,7 @@ use std::{
 };
 
 use cap_meetings::{
-    library::{DocKind, DocMeta},
+    library::{DocKind, DocMeta, Folder},
     settings::{Language, Microphone},
     templates::{self, Template},
 };
@@ -125,6 +125,7 @@ enum PaneAction {
     Restore,
     DeleteForever,
     Folder(Option<String>),
+    NewFolder,
     Template(String),
     Regenerate,
     RegenerateWith(String),
@@ -2936,26 +2937,50 @@ impl Pane {
         let Some(meta) = self.doc.as_ref() else {
             return;
         };
-        let store = self.store.read(cx);
-        let mut entries = vec![
-            Entry::new(tr::documents::menu::no_folder(), PaneAction::Folder(None))
-                .checked(meta.folder_id.is_none()),
-        ];
-        for folder in &store.snapshot.folders {
-            entries.push(
-                Entry::new(
-                    folder.name.clone(),
-                    PaneAction::Folder(Some(folder.id.clone())),
-                )
-                .checked(meta.folder_id.as_ref() == Some(&folder.id)),
-            );
-        }
+        let entries = Self::folder_menu(
+            &self.store.read(cx).snapshot.folders,
+            meta.folder_id.as_deref(),
+        );
         self.menu = Some(OpenMenu {
             id: "documents-folder-chip-menu",
             position,
             entries,
         });
         cx.notify();
+    }
+
+    /// The last entry makes a folder, so the menu leads somewhere even
+    /// before the first one exists.
+    fn folder_menu(folders: &[Folder], current: Option<&str>) -> Vec<Entry<PaneAction>> {
+        let mut entries = vec![
+            Entry::new(tr::documents::menu::no_folder(), PaneAction::Folder(None))
+                .checked(current.is_none()),
+        ];
+        for folder in folders {
+            entries.push(
+                Entry::new(
+                    folder.name.clone(),
+                    PaneAction::Folder(Some(folder.id.clone())),
+                )
+                .checked(current == Some(folder.id.as_str())),
+            );
+        }
+        entries.push(Entry::new(
+            tr::documents::menu::new_folder_with(),
+            PaneAction::NewFolder,
+        ));
+        entries
+    }
+
+    #[cfg(test)]
+    pub(super) fn folder_menu_labels(
+        folders: &[Folder],
+        current: Option<&str>,
+    ) -> Vec<(String, bool)> {
+        Self::folder_menu(folders, current)
+            .into_iter()
+            .map(|entry| (entry.label.to_string(), entry.checked))
+            .collect()
     }
 
     fn current_template_id(&self, cx: &App) -> String {
@@ -3070,6 +3095,15 @@ impl Pane {
             PaneAction::Folder(folder) => self
                 .store
                 .update(cx, |store, cx| store.move_to_folder(vec![id], folder, cx)),
+            PaneAction::NewFolder => {
+                // Deferred: the window may open its sidebar for the name, and
+                // that reaches back into this pane.
+                let root = self.root.clone();
+                window.defer(cx, move |window, cx| {
+                    root.update(cx, |root, cx| root.new_folder_with(vec![id], window, cx))
+                        .ok();
+                });
+            }
             PaneAction::Template(template) => {
                 self.store.update(cx, |store, cx| {
                     store.update_meta(
