@@ -522,9 +522,7 @@ unsafe impl Sync for RetainedImageBuf {}
 /// Each native reader owns one of these and its frames only point at it, so
 /// an import keeps its IOSurface alive exactly as long as that reader: frames
 /// that outlive a reset (holds, the first frame) fall back to a one-off
-/// import rather than pinning the old reader's whole set. A surface is kept
-/// from its second frame on: after a seek most are drawn once and then
-/// dropped with the reader.
+/// import rather than pinning the old reader's whole set.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub struct IOSurfaceImports {
@@ -535,13 +533,7 @@ pub struct IOSurfaceImports {
 #[derive(Default)]
 struct IOSurfaceImportsInner {
     entries: Vec<IOSurfaceImport>,
-    /// Addresses of surfaces drawn once and not kept. Nothing is retained
-    /// through them; an address that comes back for another surface only
-    /// has that surface kept a frame early.
-    seen_once: Vec<usize>,
     uses: u64,
-    #[cfg(test)]
-    imported: u64,
 }
 
 #[cfg(target_os = "macos")]
@@ -579,14 +571,6 @@ impl IOSurfaceImports {
             .len()
     }
 
-    #[cfg(test)]
-    fn imported(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .imported
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn bind_group(
         &self,
@@ -614,25 +598,6 @@ impl IOSurfaceImports {
             None => {
                 let (y_view, uv_view) =
                     import_nv12_planes(device, cache, io_surface, width, height)?;
-                #[cfg(test)]
-                {
-                    inner.imported += 1;
-                }
-                let address = std::ptr::from_ref(io_surface).addr();
-                let Some(seen) = inner.seen_once.iter().position(|&seen| seen == address) else {
-                    if inner.seen_once.len() >= IOSURFACE_IMPORT_CAPACITY {
-                        inner.seen_once.remove(0);
-                    }
-                    inner.seen_once.push(address);
-                    return Ok(nv12_iosurface_bind_group(
-                        device,
-                        layout,
-                        &y_view,
-                        &uv_view,
-                        output_view,
-                    ));
-                };
-                inner.seen_once.swap_remove(seen);
                 if inner.entries.len() >= IOSURFACE_IMPORT_CAPACITY
                     && let Some(oldest) = inner
                         .entries
@@ -2378,65 +2343,6 @@ mod iosurface_import_tests {
             .create_view(&Default::default())
     }
 
-    /// A seek resets the reader and its imports, and most surfaces decoded
-    /// after it are drawn once: those are imported as they would be without
-    /// the cache, and only a surface that comes round again is kept.
-    #[test]
-    fn a_surface_is_kept_from_its_second_frame_on() {
-        let instance = crate::create_wgpu_instance_sync();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-            eprintln!("no GPU adapter available, skipping");
-            return;
-        };
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
-        let converter = YuvToRgbaConverter::new(&device);
-        let pool = pool();
-        let buffers = (0..4)
-            .map(|_| pool.pixel_buf().unwrap())
-            .collect::<Vec<_>>();
-        let view = output_view(&device);
-        let convert = |imports: &IOSurfaceImports, buffer: &cv::PixelBuf| {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let _source = converter
-                .convert_nv12_from_iosurface_into(
-                    &device,
-                    &mut encoder,
-                    buffer,
-                    &view,
-                    Some(imports),
-                )
-                .unwrap();
-        };
-
-        // The frames after a seek, then the reset the next seek makes.
-        let after_a_seek = IOSurfaceImports::default();
-        for buffer in &buffers {
-            convert(&after_a_seek, buffer);
-        }
-        assert_eq!(after_a_seek.len(), 0);
-        assert_eq!(after_a_seek.imported(), 4);
-
-        // Playback after the reset: the reader's surfaces come round again.
-        let playing = IOSurfaceImports::default();
-        for buffer in &buffers {
-            convert(&playing, buffer);
-        }
-        assert_eq!(playing.len(), 0);
-        for buffer in &buffers {
-            convert(&playing, buffer);
-        }
-        assert_eq!(playing.len(), 4);
-        assert_eq!(playing.imported(), 8);
-        for _ in 0..3 {
-            for buffer in &buffers {
-                convert(&playing, buffer);
-            }
-        }
-        assert_eq!(playing.len(), 4);
-        assert_eq!(playing.imported(), 8);
-    }
-
     #[test]
     fn imports_are_reused_per_surface_and_bounded() {
         let instance = crate::create_wgpu_instance_sync();
@@ -2483,7 +2389,6 @@ mod iosurface_import_tests {
         }
 
         for buffer in &buffers {
-            convert(buffer, &views[0]);
             convert(buffer, &views[0]);
         }
         assert_eq!(imports.len(), IOSURFACE_IMPORT_CAPACITY);
