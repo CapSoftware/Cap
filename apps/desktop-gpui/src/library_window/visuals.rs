@@ -116,6 +116,10 @@ pub fn meeting_job(
         .map(|parts| {
             parts
                 .iter()
+                .filter(|part| {
+                    part.get("source").and_then(|s| s.as_str())
+                        != Some(crate::meetings::backup_mic::PART_SOURCE)
+                })
                 .filter_map(|part| {
                     let file = part.get("file")?.as_str()?;
                     let offset = part.get("offsetMs").and_then(|o| o.as_u64()).unwrap_or(0);

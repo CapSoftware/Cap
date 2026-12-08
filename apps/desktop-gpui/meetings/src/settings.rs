@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::detect::{BrowserPolicy, DetectConfig};
 use crate::dictionary::{self, Entry};
 use crate::prompt::{AutoRecord, PromptConfig};
-use crate::serde_util::lenient;
+use crate::serde_util::{lenient, lenient_option};
 use crate::session::SessionConfig;
 
 #[cfg(test)]
@@ -12,6 +12,7 @@ mod tests;
 pub const MAX_LEAD_SECS: u32 = 900;
 pub const MAX_VOCABULARY: usize = 200;
 pub const MAX_VOCABULARY_TERM_CHARS: usize = 64;
+pub const MAX_HEARD_INPUTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,9 +109,19 @@ pub struct RecordingSettings {
     pub audio_retention_days: Option<u32>,
     #[serde(deserialize_with = "lenient")]
     pub microphone: Microphone,
+    /// Recorded beside the microphone and used for the note while that one
+    /// fails. Off (`None`) by default.
+    #[serde(
+        deserialize_with = "lenient_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_microphone: Option<String>,
     pub show_indicator: bool,
     pub sounds: bool,
     pub pause_media_on_join: bool,
+    /// The inputs a note has heard a second of loud sound from, by name,
+    /// oldest first: a closed lid's move to another microphone prefers them.
+    pub heard_inputs: Vec<String>,
 }
 
 impl Default for RecordingSettings {
@@ -121,9 +132,11 @@ impl Default for RecordingSettings {
             keep_audio: true,
             audio_retention_days: None,
             microphone: Microphone::Auto,
+            backup_microphone: None,
             show_indicator: true,
             sounds: true,
             pause_media_on_join: false,
+            heard_inputs: Vec::new(),
         }
     }
 }
@@ -392,6 +405,9 @@ impl MeetingSettings {
         {
             r.microphone = Microphone::Auto;
         }
+        dedupe(&mut r.heard_inputs);
+        let extra = r.heard_inputs.len().saturating_sub(MAX_HEARD_INPUTS);
+        r.heard_inputs.drain(..extra);
 
         let t = &mut self.transcription;
         if t.local_model.trim().is_empty() {

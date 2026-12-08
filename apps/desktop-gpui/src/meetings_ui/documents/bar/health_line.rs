@@ -17,8 +17,12 @@ impl Concern {
         match self {
             Concern::SystemPermission => tr::documents::health::system_permission().into(),
             Concern::NoMicrophone => tr::documents::health::no_microphone().into(),
+            Concern::LidClosed => tr::documents::health::lid_closed().into(),
             Concern::MicPermission => tr::documents::health::mic_permission().into(),
             Concern::MicNotWorking => tr::documents::health::mic_not_working().into(),
+            Concern::OnBackup => tr::documents::health::on_backup().into(),
+            Concern::BackupLidClosed => tr::documents::health::backup_lid_closed().into(),
+            Concern::BackupNotWorking => tr::documents::health::backup_not_working().into(),
             Concern::MicSilent => tr::documents::health::mic_silent().into(),
             Concern::TapUnsupported => tr::documents::health::tap_unsupported().into(),
             Concern::NotHearingApp(Some(app)) => tr::documents::health::not_hearing_app(app),
