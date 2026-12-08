@@ -1,8 +1,7 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -864,6 +864,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
-     fn fullscreen_on_preferred_output(&self) -> bool {
+@@ -859,6 +859,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          false
      }
  
@@ -13,14 +12,14 @@ diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
 +        None
 +    }
 +
-     /// Requests that the operating system draw attention to this window.
-     fn request_attention(&self) {}
+     /// Asks again for a fullscreen window to fill the output it was opened
+     /// for. False where there is no such window or request.
+     fn fullscreen_on_preferred_output(&self) -> bool {
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -5968,5 +5968,10 @@ impl Window {
-     pub fn fullscreen_on_preferred_output(&self) -> bool {
-         self.platform_window.fullscreen_on_preferred_output()
+@@ -5964,6 +5964,11 @@ impl Window {
+             .set_layer_shell_margin(top, right, bottom, left)
      }
  
 +    /// See [`PlatformWindow::entered_displays`].
@@ -28,11 +27,13 @@ diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 +        self.platform_window.entered_displays()
 +    }
 +
-     /// Requests that the operating system draw attention to this window.
+     /// See [`PlatformWindow::fullscreen_on_preferred_output`].
+     pub fn fullscreen_on_preferred_output(&self) -> bool {
+         self.platform_window.fullscreen_on_preferred_output()
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -2195,6 +2195,16 @@ impl PlatformWindow for WaylandWindow {
+@@ -2173,6 +2173,16 @@ impl PlatformWindow for WaylandWindow {
          true
      }
  
@@ -46,6 +47,6 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +        )
 +    }
 +
-     fn request_attention(&self) {}
- 
-     fn is_active(&self) -> bool {
+     fn fullscreen_on_preferred_output(&self) -> bool {
+         let state = self.borrow();
+         if !state.fullscreen {
