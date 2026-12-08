@@ -49,6 +49,7 @@ const LIST_FIELDS = [
 	"id",
 	"name",
 	"state",
+	"test",
 ];
 
 const DETAIL_FIELDS = [

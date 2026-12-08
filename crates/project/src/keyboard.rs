@@ -99,7 +99,6 @@ const SPECIAL_KEY_SYMBOLS: &[(&str, &str)] = &[
 /// with this prefix so regenerating from a recording keeps them.
 pub const MANUAL_KEYBOARD_PREFIX: &str = "kb-manual-";
 
-/// Whether `segment` was made by hand rather than recorded.
 pub fn is_manual_keyboard_segment(segment: &KeyboardTrackSegment) -> bool {
     segment.id.starts_with(MANUAL_KEYBOARD_PREFIX)
 }
@@ -193,9 +192,7 @@ pub fn manual_key_runs(text: &str, split: &str) -> Vec<ManualKeyRun> {
     // Long enough to read before the next word types in over it.
     const WORD_HOLD: f64 = 0.55;
     const KEY_HOLD: f64 = 0.16;
-    // Any modifier makes a shortcut, Shift too: `shift+tab` is struck
-    // together, never split into keys of its own.
-    let shortcut = text.chars().any(|c| matches!(c, '⌘' | '⌥' | '⌃' | '⇧'));
+    let shortcut = is_manual_shortcut_text(text);
     let pieces: Vec<String> = match split {
         _ if shortcut => vec![text.to_string()],
         "keys" => typed_characters(text)
@@ -234,6 +231,18 @@ pub fn manual_key_runs(text: &str, split: &str) -> Vec<ManualKeyRun> {
             run
         })
         .collect()
+}
+
+/// Any modifier makes hand-made text a shortcut, Shift too: `shift+tab` is
+/// struck together, never split into keys of its own.
+fn is_manual_shortcut_text(text: &str) -> bool {
+    text.contains(['⌘', '⌥', '⌃', '⇧'])
+}
+
+/// Whether `segment` is a shortcut made by hand. Recorded text is never read
+/// this way: there Shift before a letter is a capital typed.
+pub fn is_manual_shortcut_segment(segment: &KeyboardTrackSegment) -> bool {
+    is_manual_keyboard_segment(segment) && is_manual_shortcut_text(&segment.display_text)
 }
 
 /// `text` as the characters a reader sees, so an accent, a skin tone, a flag
@@ -303,7 +312,7 @@ pub fn manual_key_presses(display_text: &str) -> Vec<KeyPressDisplay> {
                 .unwrap_or_else(|| other.to_uppercase().collect()),
         }
     };
-    let shortcut = display_text.chars().any(|c| matches!(c, '⌘' | '⌥' | '⌃'));
+    let shortcut = is_manual_shortcut_text(display_text);
     let chars: Vec<char> = display_text.chars().filter(|c| !c.is_control()).collect();
     // A shortcut's key after its modifiers is one key even when its name
     // takes several characters, as F5 does, and strikes once.
@@ -461,8 +470,7 @@ impl KeyboardTrackSegment {
         // A shortcut added by hand is one combination, not typed text: a cut
         // through some of its presses keeps its label, and it goes only when
         // no key besides its modifiers is left.
-        let manual_shortcut =
-            is_manual_keyboard_segment(self) && self.display_text.contains(['⌘', '⌥', '⌃']);
+        let manual_shortcut = is_manual_shortcut_segment(self);
         if removes_keys && manual_shortcut {
             let key_left = self
                 .keys
@@ -1419,13 +1427,14 @@ const SOLO_SHORTCUT_KEYS: &[&str] = &[
 const SHIFT_TYPING_MS: f64 = 1000.0;
 
 /// Key presses as shortcuts only, the way a demo shows them: every press
-/// with a modifier, unless Shift is held and typing carries on within a
-/// second (a capital, a word in capitals); and, on their own, the
-/// moving, deleting and function keys. With `show_single_keys`, every other
-/// lone key shows too, except characters struck within a second of each
-/// other, which are typing. Pressing the same shortcut again within two
-/// seconds extends its label rather than starting a new one; each press is
-/// kept so the overlay can strike the key again.
+/// with a modifier, unless Shift alone is held on a character or space and
+/// typing carries on within a second (a capital, a word in capitals); and,
+/// on their own, the moving, deleting and function keys. With
+/// `show_single_keys`, every other lone key shows too, except characters
+/// struck within a second of each other, which are typing. Pressing the
+/// same shortcut again within two seconds extends its label rather than
+/// starting a new one; each press is kept so the overlay can strike the key
+/// again.
 pub fn group_shortcuts(
     events: &KeyboardEvents,
     linger_duration_ms: f64,
@@ -1466,12 +1475,15 @@ pub fn group_shortcuts(
     let mut presses: Vec<Press> = Vec::new();
     let mut plain: Vec<(usize, f64)> = Vec::new();
     for (index, (event, held)) in strokes.iter().enumerate() {
-        // Only Shift on its own can be typing; Cmd or Ctrl with Shift is a
-        // shortcut even when typing follows (a command palette, then a query).
+        let character = is_single_character(&event.key);
+        // Only Shift on its own, on a character or space, can be typing; Cmd
+        // or Ctrl with Shift is a shortcut even when typing follows (a command
+        // palette, then a query), and so is Shift on a named key (Shift+Tab).
         let shift = !held.is_empty()
             && held
                 .iter()
-                .all(|key| matches!(key.as_str(), "LShift" | "RShift"));
+                .all(|key| matches!(key.as_str(), "LShift" | "RShift"))
+            && (character || event.key == "Space");
         // Typing carries on when the next key comes within a second with
         // nothing held, or with Shift still held on a character or space
         // (a word in capitals, a question mark and a space).
@@ -1486,7 +1498,6 @@ pub fn group_shortcuts(
         if shift && typing_on {
             continue;
         }
-        let character = is_single_character(&event.key);
         let display_key = display_char_for_key(&event.key).unwrap_or_else(|| event.key.clone());
         if !held.is_empty() {
             presses.push(Press {
@@ -1652,6 +1663,19 @@ mod tests {
         let texts: Vec<&str> = segments.iter().map(|s| s.display_text.as_str()).collect();
         assert_eq!(texts, ["⇧⇥"]);
         assert_eq!(segments[0].keys.len(), 2);
+    }
+
+    #[test]
+    fn shift_on_a_named_key_stays_a_shortcut_when_typing_follows() {
+        let mut presses = Vec::new();
+        presses.extend(shortcut(&["LShift"], "Tab", 1000.0));
+        presses.extend([key_down("h", 1300.0), key_down("i", 1400.0)]);
+        presses.extend(shortcut(&["RShift"], "Left", 5000.0));
+        presses.extend(shortcut(&["RShift"], "a", 5300.0));
+        presses.push(key_down("b", 5500.0));
+        let segments = group_shortcuts(&KeyboardEvents { presses }, 1500.0, false);
+        let texts: Vec<&str> = segments.iter().map(|s| s.display_text.as_str()).collect();
+        assert_eq!(texts, ["⇧⇥", "⇧←"]);
     }
 
     /// Cmd or Ctrl with Shift stays a shortcut when typing follows at once,
@@ -2916,6 +2940,30 @@ mod timing_tests {
     }
 
     #[test]
+    fn a_cut_through_a_hand_made_shift_shortcut_keeps_its_label() {
+        let shortcut = |typed: &str| {
+            let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+                "id": format!("{MANUAL_KEYBOARD_PREFIX}1"),
+                "start": 2.0,
+                "end": 3.0,
+                "displayText": manual_key_text(typed),
+                "keys": []
+            }))
+            .unwrap();
+            segment.keys = manual_key_presses(&segment.display_text);
+            segment
+        };
+        for (typed, label, key) in [("shift+tab", "⇧⇥", "Tab"), ("shift+f5", "⇧F5", "F5")] {
+            let mut segment = shortcut(typed);
+            assert!(segment.ripple_delete(2.0, 2.05, 0.05), "{typed}");
+            assert_eq!(segment.display_text, label);
+            let keys: Vec<&str> = segment.keys.iter().map(|key| key.key.as_str()).collect();
+            assert_eq!(keys, [key]);
+            assert!(!shortcut(typed).ripple_delete(2.06, 2.1, 0.04), "{typed}");
+        }
+    }
+
+    #[test]
     fn has_recorded_keyboard_events_detects_non_empty_keyboard_bin() {
         let directory = tempfile::tempdir().unwrap();
         KeyboardEvents::default()
@@ -3076,6 +3124,15 @@ mod manual_key_tests {
                 ("LShift".into(), 0.0),
                 ("F12".into(), 70.0)
             ]
+        );
+        assert_eq!(manual_key_text("shift+f5"), "⇧F5");
+        assert_eq!(
+            keys("⇧F5"),
+            vec![("LShift".into(), 0.0), ("F5".into(), 70.0)]
+        );
+        assert_eq!(
+            keys("⇧⇥"),
+            vec![("LShift".into(), 0.0), ("Tab".into(), 70.0)]
         );
         // Not a function key: each character is still its own key.
         assert_eq!(keys("⌘F25").len(), 4);
