@@ -761,6 +761,13 @@ fn link_now_current(bundle: &Path, cx: &mut App) {
     }
 }
 
+thread_local! {
+    /// Captures whose open editor has just written what it shows, while the
+    /// hand-out that asked for it runs.
+    static EDITS_TAKEN: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::default();
+}
+
 /// How often a card asks an open editor to write its edits before giving up,
 /// while a render or export holds the editor's output.
 const OPEN_EDIT_TRIES: usize = 10;
@@ -1446,7 +1453,6 @@ pub fn save_all(cx: &mut App) {
         let ids: Vec<u64> = stack
             .visible_cards()
             .filter(|card| card.leaving.is_none() && !card.saving)
-            .filter(|card| !card.saved_to.as_ref().is_some_and(|saved| saved.exists()))
             .map(|card| card.id)
             .collect();
         for id in ids {
@@ -2959,13 +2965,7 @@ impl Stack {
             .collect();
         // Bottom first, so each one's place is worked out before the next.
         for id in dropped {
-            let saved = self
-                .card(id)
-                .and_then(|card| card.saved_to.as_ref())
-                .is_some_and(|saved| saved.exists());
-            if !saved {
-                self.save_quietly(id, cx);
-            }
+            self.save_quietly(id, cx);
             self.close(id, cx);
         }
         cx.notify();
@@ -3764,17 +3764,36 @@ impl Stack {
         if let Some(card) = self.card_mut(id) {
             card.saving = true;
         }
-        // Through the output settings: export location, file name, format.
-        let write = crate::screenshot_output::save_bundle(bundle, cx);
         cx.spawn(async move |this, cx| {
-            let result = write.await;
+            let written = crate::screenshot_output::take_open_edits(&bundle, cx).await;
+            // Already there from After Capture, and no edit written since
+            // (one clears `saved_to`): nothing to write twice.
+            let saved = written.is_ok()
+                && this
+                    .update(cx, |stack, _| {
+                        stack
+                            .card(id)
+                            .and_then(|card| card.saved_to.as_ref())
+                            .is_some_and(|saved| saved.exists())
+                    })
+                    .unwrap_or(false);
+            let result = match written {
+                Ok(()) if saved => Ok(None),
+                // Through the output settings: export location, file name,
+                // format.
+                Ok(()) => {
+                    cx.update(|cx| crate::screenshot_output::save_bundle(bundle, cx))
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             this.update(cx, |stack, cx| {
                 if let Some(card) = stack.card_mut(id) {
                     card.saving = false;
                 }
                 match result {
                     Ok(Some(destination)) => stack.after_capture_saved(id, Ok(destination), cx),
-                    // The name prompt was cancelled.
+                    // Already saved, or the name prompt was cancelled.
                     Ok(None) => stack.drop_if_spent(id, cx),
                     Err(error) => stack.after_capture_saved(id, Err(error), cx),
                 }
@@ -4137,6 +4156,9 @@ impl Stack {
     }
 
     pub fn reveal(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.wait_on_stack(id, cx, move |stack, cx| stack.reveal(id, cx)) {
+            return;
+        }
         if let Some(card) = self.card(id) {
             let path = card.saved_to.clone().filter(|path| path.exists()).unwrap_or_else(|| card.content().to_path_buf());
             crate::library::reveal_path(&path, cx);
@@ -4369,10 +4391,35 @@ impl Stack {
         let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return false;
         };
-        if !crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+        let stale = crate::screenshot_canvas::stale_edit::is_stale(&bundle);
+        // An editor open on the capture writes what it shows first too; the
+        // retry that follows that write goes on without asking again.
+        let open = crate::screenshot_output::editor_open(&bundle, cx);
+        if !stale && (!open || EDITS_TAKEN.with(|taken| taken.borrow().contains(&bundle))) {
             return false;
         }
-        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, retry);
+        cx.spawn(async move |cx| {
+            if open
+                && let Err(error) = crate::screenshot_output::take_open_edits(&bundle, cx).await
+            {
+                crate::screenshot_canvas::stale_edit::refused(&bundle, &error);
+                return;
+            }
+            if crate::screenshot_canvas::stale_edit::ensure(&bundle, cx)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            cx.update(|cx| {
+                let fresh = EDITS_TAKEN.with(|all| all.borrow_mut().insert(bundle.clone()));
+                retry(cx);
+                if fresh {
+                    EDITS_TAKEN.with(|all| all.borrow_mut().remove(&bundle));
+                }
+            });
+        })
+        .detach();
         true
     }
 
@@ -5265,6 +5312,140 @@ mod editor_done_tests {
         stack.read_with(cx, |stack, _| {
             assert_eq!(stack.cards[0].ready_content(), Some(edited_png.clone()));
         });
+    }
+
+    #[gpui::test]
+    fn a_card_hand_off_waits_for_an_open_editor(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack {
+                next_id: 4_069_000,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let (id, bundle) = stack.read_with(cx, |stack, _| {
+            (stack.cards[0].id, stack.cards[0].bundle.clone())
+        });
+
+        let ran = Rc::new(Cell::new(0));
+        let looped = Rc::new(Cell::new(false));
+        let hand_off = |cx: &mut gpui::TestAppContext| {
+            let (ran, looped, again) = (ran.clone(), looped.clone(), stack.clone());
+            cx.update(|cx| {
+                stack.update(cx, |stack, cx| {
+                    stack.wait_for_edit(id, cx, move |cx| {
+                        let waits = again.update(cx, |stack, cx| {
+                            stack.wait_for_edit(id, cx, move |_| looped.set(true))
+                        });
+                        if !waits {
+                            ran.set(ran.get() + 1);
+                        }
+                    })
+                })
+            })
+        };
+        let editor = |answer: Option<Result<(), String>>| {
+            crate::screenshot_canvas::stale_edit::editor_open(&bundle, answer.is_some());
+            crate::screenshot_output::TEST_EDITORS.with(|editors| match answer {
+                Some(answer) => editors
+                    .borrow_mut()
+                    .insert(bundle.clone(), std::rc::Rc::new(move |_| answer.clone())),
+                None => editors.borrow_mut().remove(&bundle),
+            });
+        };
+        assert!(!hand_off(cx), "no editor open: at once");
+
+        editor(Some(Err("busy".to_string())));
+        assert!(hand_off(cx));
+        cx.run_until_parked();
+        assert_eq!(ran.get(), 0, "an editor that cannot write holds the hand-out");
+
+        editor(Some(Ok(())));
+        assert!(hand_off(cx));
+        assert_eq!(ran.get(), 0, "not before the editor has written");
+        cx.run_until_parked();
+        editor(None);
+        assert_eq!(ran.get(), 1, "once, after the write");
+        assert!(!looped.get());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn save_all_saves_a_card_again_once_its_open_editor_writes(cx: &mut gpui::TestAppContext) {
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let exported = store.path().join("After capture.png");
+        std::fs::write(&exported, b"exported").unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack {
+                next_id: 4_070_000,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let (id, bundle) = stack.read_with(cx, |stack, _| {
+            (stack.cards[0].id, stack.cards[0].bundle.clone())
+        });
+        stack.update(cx, |stack, _| {
+            stack.card_mut(id).unwrap().saved_to = Some(exported.clone());
+        });
+
+        let write_redaction = {
+            let (bundle, original) = (bundle.clone(), original.clone());
+            move |cx: &mut App| {
+                let redacted = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+                let edited = crate::screenshot_canvas::output::write_edit(&redacted, &bundle)?;
+                super::edited(&original, &edited, cx);
+                Ok(())
+            }
+        };
+        crate::screenshot_canvas::stale_edit::editor_open(&bundle, true);
+        crate::screenshot_output::TEST_EDITORS.with(|editors| {
+            editors
+                .borrow_mut()
+                .insert(bundle.clone(), std::rc::Rc::new(write_redaction))
+        });
+        crate::screenshot_output::TEST_SAVES.with(|saves| *saves.borrow_mut() = Some(Vec::new()));
+
+        cx.update(save_all);
+        cx.run_until_parked();
+
+        let saved = crate::screenshot_output::TEST_SAVES.with(|saves| saves.borrow_mut().take());
+        crate::screenshot_output::TEST_EDITORS.with(|editors| editors.borrow_mut().remove(&bundle));
+        crate::screenshot_canvas::stale_edit::editor_open(&bundle, false);
+        crate::store::set_test_tauri_store_path(None);
+        assert_eq!(saved, Some(vec![bundle]));
     }
 
     /// A card made before its edit existed makes its thumbnails and drag

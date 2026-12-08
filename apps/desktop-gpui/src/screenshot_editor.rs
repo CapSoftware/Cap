@@ -2531,6 +2531,25 @@ impl ScreenshotEditorWindow {
         });
     }
 
+    /// What the rules after an upload hand out: the edit as shown, written
+    /// first (a change made while the upload ran included). `None` when it
+    /// could not be written.
+    pub(crate) fn shown_for_rules(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Option<PathBuf>> {
+        let written = self.save_edits_in_place(window, cx);
+        let bundle = self.bundle.clone();
+        cx.background_executor().spawn(async move {
+            if written.await == Ok(true) {
+                crate::screenshot_canvas::output::display_image(&bundle)
+            } else {
+                None
+            }
+        })
+    }
+
     fn share_bundle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.exporting {
             return;
@@ -2558,7 +2577,19 @@ impl ScreenshotEditorWindow {
             let shared =
                 crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
             if let Ok(Some(_)) = &shared {
-                crate::automation::upload_completed(&bundle, Some(shown), None);
+                let shown = this
+                    .update_in(cx, |this, window, cx| this.shown_for_rules(window, cx))
+                    .ok();
+                let image = match shown {
+                    Some(shown) => shown.await,
+                    None => crate::screenshot_canvas::output::display_image(&bundle),
+                };
+                match image {
+                    Some(image) => {
+                        crate::automation::upload_completed(&bundle, Some(image), None);
+                    }
+                    None => tracing::warn!("upload rules skipped: the editor's edits were not written"),
+                }
             }
             this.update_in(cx, |this, window, cx| match shared {
                 Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
