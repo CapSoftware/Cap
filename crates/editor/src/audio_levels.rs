@@ -30,7 +30,7 @@ pub fn compute_audio_levels(
         .flat_map(|segment| [segment.mic.as_ref(), segment.usable_system_audio()])
         .map(|audio| audio.map(|audio| recording.path(&audio.path)))
         .collect();
-    let mut peaks = all_track_peaks(&tracks, cancel)?.into_iter();
+    let mut peaks = all_track_peaks(&tracks, cancel, track_peaks)?.into_iter();
     let mut mic = Vec::with_capacity(inner.segments.len());
     let mut system = Vec::with_capacity(inner.segments.len());
     while let (Some(mic_peaks), Some(system_peaks)) = (peaks.next(), peaks.next()) {
@@ -43,42 +43,61 @@ pub fn compute_audio_levels(
 fn all_track_peaks(
     tracks: &[Option<PathBuf>],
     cancel: &AtomicBool,
+    peaks: impl Fn(&Path, &dyn Fn() -> bool) -> Result<Vec<f32>, String> + Sync,
 ) -> Result<Vec<Vec<f32>>, String> {
     let results: Vec<OnceLock<Result<Vec<f32>, String>>> =
         tracks.iter().map(|_| OnceLock::new()).collect();
     let next = AtomicUsize::new(0);
+    let first_error = AtomicUsize::new(usize::MAX);
     let workers = thread::available_parallelism()
         .map_or(1, NonZero::get)
         .min(tracks.iter().flatten().count());
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                loop {
+                while !cancel.load(Ordering::Relaxed) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(track) = tracks.get(index) else {
+                    if index >= tracks.len() || index > first_error.load(Ordering::Relaxed) {
                         break;
-                    };
-                    if let Some(path) = track {
-                        let _ = results[index].set(track_peaks(path, cancel));
                     }
+                    let Some(path) = &tracks[index] else {
+                        continue;
+                    };
+                    let stop = || {
+                        cancel.load(Ordering::Relaxed)
+                            || first_error.load(Ordering::Relaxed) < index
+                    };
+                    let result = peaks(path, &stop);
+                    if result.is_err() {
+                        first_error.fetch_min(index, Ordering::Relaxed);
+                    }
+                    let _ = results[index].set(result);
                 }
             });
         }
     });
-    results
-        .into_iter()
-        .map(|result| result.into_inner().unwrap_or_else(|| Ok(Vec::new())))
-        .collect()
+    let mut all = Vec::with_capacity(tracks.len());
+    for (track, result) in tracks.iter().zip(results) {
+        all.push(match (track, result.into_inner()) {
+            (None, _) => Vec::new(),
+            (Some(_), Some(result)) => result?,
+            (Some(_), None) => return Err("Cancelled".into()),
+        });
+    }
+    Ok(all)
 }
 
-fn track_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+fn track_peaks(path: &Path, stop: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
+    if stop() {
+        return Err("Cancelled".into());
+    }
     let read_error =
         |error: AudioStreamError| format!("Could not read {}: {error}", path.display());
     let mut stream =
         AudioStream::open(path, Arc::new(AtomicBool::new(false))).map_err(read_error)?;
     let mut peaks = Vec::new();
     loop {
-        if cancel.load(Ordering::Relaxed) {
+        if stop() {
             return Err("Cancelled".into());
         }
         match stream.read_chunk(CHUNK_FRAMES).map_err(read_error)? {
@@ -97,12 +116,24 @@ mod tests {
 
     fn encode(dir: &Path, name: &str, source: &str, codec: &[&str]) -> Option<PathBuf> {
         let path = dir.join(name);
-        let status = std::process::Command::new("ffmpeg")
+        let output = match std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-filter_complex", source])
             .args(codec)
             .arg(&path)
-            .status();
-        status.is_ok_and(|status| status.success()).then_some(path)
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("could not run ffmpeg: {error}"),
+        };
+        if output.status.success() {
+            return Some(path);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("Unknown encoder") {
+            return None;
+        }
+        panic!("ffmpeg could not make {name}: {stderr}");
     }
 
     fn fixtures(dir: &Path) -> Option<Vec<PathBuf>> {
@@ -163,7 +194,7 @@ mod tests {
             let expected = full_decode_peaks(&path);
             assert!(!expected.is_empty(), "{}", path.display());
             assert_eq!(
-                bits(&track_peaks(&path, &AtomicBool::new(false)).unwrap()),
+                bits(&track_peaks(&path, &|| false).unwrap()),
                 bits(&expected),
                 "{}",
                 path.display()
@@ -214,5 +245,63 @@ mod tests {
         std::fs::remove_file(&files[3]).unwrap();
         let missing = compute_audio_levels(&recording, &studio, &AtomicBool::new(false));
         assert!(missing.unwrap_err().contains(name(3)));
+    }
+
+    #[test]
+    fn a_cancelled_computation_opens_nothing() {
+        let missing = PathBuf::from("/nonexistent/audio-input.ogg");
+        assert_eq!(
+            track_peaks(&missing, &|| true),
+            Err("Cancelled".to_string())
+        );
+        let display = serde_json::json!({ "path": "display.mp4", "fps": 30 });
+        let studio: StudioRecordingMeta = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "display": display, "mic": { "path": "mic.ogg" }, "system_audio": { "path": "system.ogg" } },
+                { "display": display, "mic": { "path": "mic-1.ogg" } },
+            ]
+        }))
+        .unwrap();
+        let recording = RecordingMeta {
+            platform: None,
+            project_path: PathBuf::from("/nonexistent"),
+            pretty_name: "Audio levels".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Studio(Box::new(studio.clone())),
+            upload: None,
+        };
+        assert_eq!(
+            compute_audio_levels(&recording, &studio, &AtomicBool::new(true)),
+            Err("Cancelled".to_string())
+        );
+    }
+
+    #[test]
+    fn the_earliest_failing_track_stops_the_rest() {
+        let workers = thread::available_parallelism().map_or(1, NonZero::get);
+        let mut tracks = vec![
+            Some(PathBuf::from("ok")),
+            None,
+            Some(PathBuf::from("fail-first")),
+            Some(PathBuf::from("fail-second")),
+        ];
+        tracks.extend((0..workers * 4).map(|index| Some(PathBuf::from(format!("wait-{index}")))));
+        let started = std::sync::Mutex::new(Vec::new());
+        let result = all_track_peaks(&tracks, &AtomicBool::new(false), |path, stop| {
+            let name = path.to_str().unwrap();
+            if name == "ok" {
+                return Ok(vec![0.0]);
+            }
+            if name.starts_with("fail") {
+                return Err(name.to_string());
+            }
+            started.lock().unwrap().push(name.to_string());
+            while !stop() {
+                std::hint::spin_loop();
+            }
+            Err("Cancelled".into())
+        });
+        assert_eq!(result, Err("fail-first".to_string()));
+        assert!(started.into_inner().unwrap().len() < workers.max(2));
     }
 }
