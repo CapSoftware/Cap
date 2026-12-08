@@ -26,7 +26,7 @@ use cap_project::{
     AudioTrackSegment, Camera3DBlur, Camera3DBlurMode, Camera3DKeyframe, Camera3DProperties,
     Camera3DSegment, CaptionTrackSegment, KeyboardTrackSegment, MaskKind, MaskSegment, SceneMode,
     SceneSegment, SplitLayout, TextAlign, TextAnimation, TextBackgroundStyle, TextLayout,
-    TextSegment, TimelineConfiguration, XY, ZoomMode, ZoomSegment, mask_effect_contract,
+    TextSegment, TimelineConfiguration, XY, ZoomMode, ZoomSegment, ZoomSide, mask_effect_contract,
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -160,11 +160,14 @@ pub const ZOOM_SPEEDS: [(ZoomSpeed, fn() -> &'static str); 4] = [
 
 impl ZoomSpeed {
     /// `None` for a speed set outside the panel (no preset matches).
-    pub fn of(segment: &ZoomSegment) -> Option<Self> {
-        if segment.instant_animation {
+    pub fn of(segment: &ZoomSegment, side: ZoomSide) -> Option<Self> {
+        if segment.cuts(side) {
             return Some(Self::Instant);
         }
-        let speed = segment.transition_speed;
+        let speed = match side {
+            ZoomSide::In => segment.in_speed,
+            ZoomSide::Out => segment.out_speed,
+        };
         [Self::Slow, Self::Normal, Self::Fast]
             .into_iter()
             .find(|choice| choice.transition_speed() == Some(speed))
@@ -179,16 +182,16 @@ impl ZoomSpeed {
         }
     }
 
-    pub fn apply(self, segment: &mut ZoomSegment) -> bool {
-        if Self::of(segment) == Some(self) {
+    pub fn apply(self, segment: &mut ZoomSegment, side: ZoomSide) -> bool {
+        if Self::of(segment, side) == Some(self) {
             return false;
         }
         match self.transition_speed() {
             Some(speed) => {
-                segment.instant_animation = false;
-                segment.transition_speed = speed;
+                segment.set_cut(side, false);
+                segment.set_transition_speed(side, speed);
             }
-            None => segment.instant_animation = true,
+            None => segment.set_cut(side, true),
         }
         true
     }
@@ -4588,13 +4591,26 @@ impl EditorWindow {
 
     fn zoom_speed_field(&self, indices: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        ui::Field::section(&theme, tr::editor::panel::zoom::speed())
+            .child(self.zoom_speed_row(ZoomSide::In, indices.clone(), cx))
+            .child(self.zoom_speed_row(ZoomSide::Out, indices, cx))
+            .into_any_element()
+    }
+
+    fn zoom_speed_row(
+        &self,
+        side: ZoomSide,
+        indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
         let speeds: Vec<Option<ZoomSpeed>> = self
             .timeline()
             .map(|timeline| {
                 indices
                     .iter()
                     .filter_map(|index| timeline.zoom_segments.get(*index))
-                    .map(ZoomSpeed::of)
+                    .map(|segment| ZoomSpeed::of(segment, side))
                     .collect()
             })
             .unwrap_or_default();
@@ -4604,11 +4620,19 @@ impl EditorWindow {
             .flatten()
             .filter(|first| speeds.iter().all(|speed| *speed == Some(*first)));
         let mixed = speeds.len() > 1 && shared.is_none();
-        let id = match indices.as_slice() {
-            [index] => SharedString::from(format!("zoom-speed-{index}")),
-            _ => SharedString::from("zoom-speed-all"),
+        let (label, name, reason) = match side {
+            ZoomSide::In => (tr::editor::panel::zoom::speed_in(), "in", "zoom-speed-in"),
+            ZoomSide::Out => (
+                tr::editor::panel::zoom::speed_out(),
+                "out",
+                "zoom-speed-out",
+            ),
         };
-        let mut field = ui::Field::section(&theme, tr::editor::panel::zoom::speed()).child(
+        let id = match indices.as_slice() {
+            [index] => SharedString::from(format!("zoom-speed-{name}-{index}")),
+            _ => SharedString::from(format!("zoom-speed-{name}-all")),
+        };
+        let mut field = ui::Field::stacked(&theme, label).child(
             ui::SegmentedControl::editor(
                 &theme,
                 id,
@@ -4624,17 +4648,11 @@ impl EditorWindow {
                 };
                 let speed = *speed;
                 let indices = indices.clone();
-                this.edit_project("zoom-speed", window, cx, move |project| {
+                this.edit_project(reason, window, cx, move |project| {
                     let Some(timeline) = project.timeline.as_mut() else {
                         return false;
                     };
-                    let mut changed = false;
-                    for index in &indices {
-                        if let Some(segment) = timeline.zoom_segments.get_mut(*index) {
-                            changed |= speed.apply(segment);
-                        }
-                    }
-                    changed
+                    apply_zoom_speed(timeline, &indices, side, speed)
                 });
             })),
         );
@@ -10155,6 +10173,22 @@ impl EditorWindow {
     }
 }
 
+/// One choice on one side for every selected zoom, as a single edit.
+fn apply_zoom_speed(
+    timeline: &mut TimelineConfiguration,
+    indices: &[usize],
+    side: ZoomSide,
+    speed: ZoomSpeed,
+) -> bool {
+    let mut changed = false;
+    for index in indices {
+        if let Some(segment) = timeline.zoom_segments.get_mut(*index) {
+            changed |= speed.apply(segment, side);
+        }
+    }
+    changed
+}
+
 fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
     div()
         .px(px(6.))
@@ -10172,6 +10206,8 @@ fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
 mod zoom_speed_tests {
     use super::*;
 
+    const SIDES: [ZoomSide; 2] = [ZoomSide::In, ZoomSide::Out];
+
     fn segment() -> ZoomSegment {
         serde_json::from_value(serde_json::json!({
             "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
@@ -10179,37 +10215,165 @@ mod zoom_speed_tests {
         .unwrap()
     }
 
-    #[test]
-    fn saved_segments_read_as_normal_and_each_choice_round_trips() {
-        let mut zoom = segment();
-        assert_eq!(ZoomSpeed::of(&zoom), Some(ZoomSpeed::Normal));
-        assert!(!ZoomSpeed::Normal.apply(&mut zoom));
-        for (choice, _) in ZOOM_SPEEDS {
-            let mut zoom = segment();
-            assert_eq!(choice.apply(&mut zoom), choice != ZoomSpeed::Normal);
-            assert_eq!(ZoomSpeed::of(&zoom), Some(choice));
-            assert!(!choice.apply(&mut zoom));
+    fn other(side: ZoomSide) -> ZoomSide {
+        match side {
+            ZoomSide::In => ZoomSide::Out,
+            ZoomSide::Out => ZoomSide::In,
         }
     }
 
     #[test]
-    fn instant_only_sets_the_flag_and_a_preset_clears_it() {
+    fn saved_segments_read_as_normal_and_each_choice_round_trips_on_each_side() {
+        for side in SIDES {
+            let mut zoom = segment();
+            assert_eq!(ZoomSpeed::of(&zoom, side), Some(ZoomSpeed::Normal));
+            assert!(!ZoomSpeed::Normal.apply(&mut zoom, side));
+            for (choice, _) in ZOOM_SPEEDS {
+                for (kept, _) in ZOOM_SPEEDS {
+                    let mut zoom = segment();
+                    kept.apply(&mut zoom, other(side));
+                    assert_eq!(
+                        choice.apply(&mut zoom, side),
+                        choice != ZoomSpeed::Normal,
+                        "{choice:?} on {side:?}"
+                    );
+                    assert_eq!(ZoomSpeed::of(&zoom, side), Some(choice));
+                    assert_eq!(
+                        ZoomSpeed::of(&zoom, other(side)),
+                        Some(kept),
+                        "{choice:?} on {side:?} moved the other side off {kept:?}"
+                    );
+                    assert!(!choice.apply(&mut zoom, side));
+
+                    let saved = serde_json::to_value(&zoom).unwrap();
+                    let reopened: ZoomSegment = serde_json::from_value(saved).unwrap();
+                    assert_eq!(reopened, zoom);
+                    assert_eq!(ZoomSpeed::of(&reopened, side), Some(choice));
+                    assert_eq!(ZoomSpeed::of(&reopened, other(side)), Some(kept));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn instant_on_both_sides_is_the_flag_released_versions_read() {
         let mut zoom = segment();
-        ZoomSpeed::Slow.apply(&mut zoom);
-        ZoomSpeed::Instant.apply(&mut zoom);
-        assert!(zoom.instant_animation);
-        assert_eq!(zoom.transition_speed, ZoomSegment::TRANSITION_SPEED_SLOW);
-        ZoomSpeed::Fast.apply(&mut zoom);
-        assert!(!zoom.instant_animation);
-        assert_eq!(zoom.transition_speed, ZoomSegment::TRANSITION_SPEED_FAST);
+        ZoomSpeed::Slow.apply(&mut zoom, ZoomSide::In);
+        ZoomSpeed::Instant.apply(&mut zoom, ZoomSide::In);
+        assert!(zoom.instant_in && !zoom.instant_animation);
+        assert_eq!(zoom.in_speed, ZoomSegment::TRANSITION_SPEED_SLOW);
+        ZoomSpeed::Instant.apply(&mut zoom, ZoomSide::Out);
+        assert!(zoom.instant_animation && !zoom.instant_in && !zoom.instant_out);
+
+        ZoomSpeed::Fast.apply(&mut zoom, ZoomSide::In);
+        assert!(!zoom.instant_animation && zoom.instant_out && !zoom.instant_in);
+        assert_eq!(zoom.in_speed, ZoomSegment::TRANSITION_SPEED_FAST);
+        assert_eq!(
+            ZoomSpeed::of(&zoom, ZoomSide::Out),
+            Some(ZoomSpeed::Instant)
+        );
+    }
+
+    #[test]
+    fn a_released_instant_zoom_reads_instant_on_both_sides() {
+        let mut zoom = segment();
+        zoom.instant_animation = true;
+        for side in SIDES {
+            assert_eq!(ZoomSpeed::of(&zoom, side), Some(ZoomSpeed::Instant));
+            assert!(!ZoomSpeed::Instant.apply(&mut zoom.clone(), side));
+        }
     }
 
     #[test]
     fn a_speed_set_elsewhere_matches_no_choice() {
+        for side in SIDES {
+            let mut zoom = segment();
+            zoom.set_transition_speed(side, 1.3);
+            assert_eq!(ZoomSpeed::of(&zoom, side), None);
+            assert_eq!(ZoomSpeed::of(&zoom, other(side)), Some(ZoomSpeed::Normal));
+            assert!(ZoomSpeed::Normal.apply(&mut zoom, side));
+            assert_eq!(zoom, segment());
+        }
+    }
+
+    fn timeline_with(zooms: Vec<ZoomSegment>) -> TimelineConfiguration {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "start": 0.0, "end": 20.0, "timescale": 1.0 }],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        timeline.zoom_segments = zooms;
+        timeline
+    }
+
+    #[test]
+    fn one_choice_writes_every_selected_zoom_and_leaves_the_rest() {
+        let mut second = segment();
+        second.start = 5.0;
+        second.end = 7.0;
+        ZoomSpeed::Slow.apply(&mut second, ZoomSide::Out);
+        let mut third = segment();
+        third.start = 9.0;
+        third.end = 11.0;
+        let mut timeline = timeline_with(vec![segment(), second, third.clone()]);
+
+        assert!(apply_zoom_speed(
+            &mut timeline,
+            &[0, 1, 7],
+            ZoomSide::In,
+            ZoomSpeed::Fast
+        ));
+        for zoom in &timeline.zoom_segments[..2] {
+            assert_eq!(ZoomSpeed::of(zoom, ZoomSide::In), Some(ZoomSpeed::Fast));
+        }
+        assert_eq!(
+            ZoomSpeed::of(&timeline.zoom_segments[0], ZoomSide::Out),
+            Some(ZoomSpeed::Normal)
+        );
+        assert_eq!(
+            ZoomSpeed::of(&timeline.zoom_segments[1], ZoomSide::Out),
+            Some(ZoomSpeed::Slow)
+        );
+        assert_eq!(timeline.zoom_segments[2], third);
+        assert!(!apply_zoom_speed(
+            &mut timeline,
+            &[0, 1],
+            ZoomSide::In,
+            ZoomSpeed::Fast
+        ));
+    }
+
+    #[test]
+    fn splitting_a_zoom_keeps_both_speeds_on_both_halves() {
         let mut zoom = segment();
-        zoom.transition_speed = 1.3;
-        assert_eq!(ZoomSpeed::of(&zoom), None);
-        assert!(ZoomSpeed::Normal.apply(&mut zoom));
-        assert_eq!(zoom.transition_speed, 1.0);
+        ZoomSpeed::Fast.apply(&mut zoom, ZoomSide::In);
+        ZoomSpeed::Slow.apply(&mut zoom, ZoomSide::Out);
+        let mut cut = segment();
+        cut.start = 5.0;
+        cut.end = 9.0;
+        ZoomSpeed::Instant.apply(&mut cut, ZoomSide::In);
+        let mut timeline = timeline_with(vec![zoom, cut]);
+
+        assert!(crate::editor_edits::split_segment(
+            &mut timeline,
+            TrackKind::Zoom,
+            1,
+            2.0
+        ));
+        assert!(crate::editor_edits::split_segment(
+            &mut timeline,
+            TrackKind::Zoom,
+            0,
+            1.0
+        ));
+        assert_eq!(timeline.zoom_segments.len(), 4);
+        for half in &timeline.zoom_segments[..2] {
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::In), Some(ZoomSpeed::Fast));
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::Out), Some(ZoomSpeed::Slow));
+        }
+        for half in &timeline.zoom_segments[2..] {
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::In), Some(ZoomSpeed::Instant));
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::Out), Some(ZoomSpeed::Normal));
+        }
     }
 }
