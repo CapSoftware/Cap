@@ -42,7 +42,7 @@ fn saved_capture_settings_read_back_and_bad_values_fall_back() {
     assert_eq!(settings.timer_seconds, 12);
     assert_eq!(settings.magnifier_enabled(), magnifier_supported());
     assert_eq!(settings.freeze_enabled(), freeze_supported());
-    assert_eq!(settings.cursor_enabled(), CURSOR_SUPPORTED);
+    assert_eq!(settings.cursor_enabled(), cursor_supported());
 
     let bad = CaptureSettings::from_section(&section(json!({
         "crosshairMode": "sometimes",
@@ -766,13 +766,13 @@ fn the_cursor_goes_in_full_display_and_timer_captures_only() {
     let display = ScreenCaptureTarget::Display { id: "1".parse().unwrap() };
     let region = area(0., 0., 10., 10.);
     let plain = CaptureOptions::default();
-    assert_eq!(plain.draws_cursor(&display, &on), CURSOR_SUPPORTED);
+    assert_eq!(plain.draws_cursor(&display, &on), cursor_supported());
     assert!(!plain.draws_cursor(&region, &on));
     let timer = CaptureOptions {
         cursor: Some(true),
         ..CaptureOptions::default()
     };
-    assert_eq!(timer.draws_cursor(&region, &on), CURSOR_SUPPORTED);
+    assert_eq!(timer.draws_cursor(&region, &on), cursor_supported());
     assert!(!timer.draws_cursor(&region, &CaptureSettings::default()));
 }
 
