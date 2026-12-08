@@ -122,7 +122,7 @@ public static class WinLibProbe {
             int newWinH = targetClientH + borderH;
             MoveWindow(hWnd, posX, posY, newWinW, newWinH, true);
             SetWindowPos(hWnd, IntPtr.Zero, posX, posY, newWinW, newWinH, 0x0040);
-            Thread.Sleep(350);
+            System.Threading.Thread.Sleep(350);
             GetClientRect(hWnd, out cr);
             if ((cr.Right - cr.Left) == targetClientW && (cr.Bottom - cr.Top) == targetClientH) {
                 break;
@@ -141,7 +141,7 @@ public static class WinLibProbe {
     public static string CaptureAndMeasure(IntPtr hWnd, string outPng) {
         SetForegroundWindow(hWnd);
         BringWindowToTop(hWnd);
-        Thread.Sleep(400);
+        System.Threading.Thread.Sleep(400);
 
         RECT wr, cr;
         GetWindowRect(hWnd, out wr);
