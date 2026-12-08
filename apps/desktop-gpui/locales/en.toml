@@ -3732,6 +3732,8 @@ camera_preview_waiting = "Wait for the selected camera preview before recording"
 controls_still_open = "Close the previous recording controls before starting a clean capture."
 no_system_audio_source = "Cap couldn't find a sound output to record system audio from. Turn off system audio, or check your sound settings, then try again."
 pactl_missing = { text = "Linux system audio capture needs `pactl` to discover monitor sources, but it was not found on PATH. Install it with `apt install pulseaudio-utils`, `dnf install pulseaudio-utils`, or `pacman -S libpulse`, then try again. Available input devices: {devices}.", context = "{devices} is a list of device names. Text in backticks is a command or program name; keep it as written." }
+resume_screen_changed = "The recorded screen changed while the recording was paused, so it cannot resume"
+resume_sharing_ended = "Screen sharing ended while the recording was paused, so it cannot resume"
 shortcut_removed = "The recording shortcut was removed. Recording has stopped."
 shortcut_reserved = "A recording shortcut is already reserved."
 shortcuts_unavailable = "Global shortcuts are unavailable. Recording has not started."

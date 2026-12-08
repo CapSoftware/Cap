@@ -167,6 +167,14 @@ const EXACT: &[(&str, fn() -> &'static str)] = &[
         tr::message::linux::system_audio_unreachable,
     ),
     (
+        "Screen sharing ended while the recording was paused, so it cannot resume",
+        tr::message::linux::resume_sharing_ended,
+    ),
+    (
+        "The recorded screen changed while the recording was paused, so it cannot resume",
+        tr::message::linux::resume_screen_changed,
+    ),
+    (
         "Another app is using Ctrl+Shift+F9, so recording has not started. Close that app or change its shortcut, then try again.",
         tr::message::linux::stop_key_taken,
     ),
@@ -361,6 +369,8 @@ const MAX_DEPTH: u8 = 4;
 /// through as before.
 const LINUX_CAUSES: &[&str] = &[
     "Select the same display in the screen-sharing dialog as the recording area",
+    "Screen sharing ended while the recording was paused, so it cannot resume",
+    "The recorded screen changed while the recording was paused, so it cannot resume",
     "Linux system audio capture needs `pactl` to discover monitor sources, ",
 ];
 

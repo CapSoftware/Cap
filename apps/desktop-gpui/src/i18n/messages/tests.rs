@@ -239,6 +239,23 @@ fn messages_follow_the_language() {
             tr::message::linux::no_system_audio_source()
         ))
     );
+    // A Wayland resume that cannot continue, as the paused session shows it.
+    assert_eq!(
+        localize(
+            "Screen sharing ended while the recording was paused, so it cannot resume. Use Stop if recording cannot continue safely."
+        ),
+        tr::message::recording::then_use_stop_if_unsafe(
+            "Die Bildschirmfreigabe wurde während der Pause beendet, daher kann die Aufnahme nicht fortgesetzt werden"
+        )
+    );
+    assert_eq!(
+        localize(
+            "segment pipeline: The recorded screen changed while the recording was paused, so it cannot resume. Use your recording Stop control to stop recording."
+        ),
+        tr::message::recording::then_use_stop_control(
+            "segment pipeline: Der aufgenommene Bildschirm hat sich während der Pause geändert, daher kann die Aufnahme nicht fortgesetzt werden"
+        )
+    );
     // Only a Linux capture cause opens a chain; any other chain stays as the
     // engine wrote it.
     let other_chain = "studio recording actor: Recording startup cancelled; local files preserved";
