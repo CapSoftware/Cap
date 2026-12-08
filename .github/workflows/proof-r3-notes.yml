@@ -1,0 +1,239 @@
+name: Real-App Proof R3 Notes (#5248 #5249 #5257)
+
+on:
+  push:
+    branches: [shots064-probe/proof-r3-notes]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-mac:
+    if: contains(github.event.head_commit.message, '[build]')
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build 54e7511f57, e2d44231af, a6d86c72a6
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/r3-mac-stage"
+          mkdir -p "$stage"
+          git fetch origin 54e7511f57dc3e858607556cf7299006403c737c e2d44231afbb34bfb74535e70335d35ce0e86058 a6d86c72a6ab8d72e3f97ffcff706d561b066064 || true
+          for pair in "b54e7:54e7511f57dc3e858607556cf7299006403c737c" "ae2d4:e2d44231afbb34bfb74535e70335d35ce0e86058" "ca6d8:a6d86c72a6ab8d72e3f97ffcff706d561b066064"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js > /dev/null
+            ./scripts/prepare-gpui-dependency.sh > /dev/null
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            mkdir -p "$stage/$k"
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$stage/$k/cap-gpui"
+            {
+              echo "build=$k host=$(hostname) runner=${RUNNER_NAME:-} os=macos-$(sw_vers -productVersion)"
+              echo "HEAD=$(git rev-parse HEAD)"
+              echo "porcelain_lines=$(git status --porcelain | wc -l | tr -d ' ')"
+              git status --porcelain | head -10
+              echo "sha256=$(shasum -a 256 "$stage/$k/cap-gpui" | cut -d' ' -f1)"
+            } | tee "$stage/$k/header.txt"
+          done
+          tar -C target -czf "$stage/frameworks.tgz" Frameworks
+          ls -la "$stage" "$stage"/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r3-mac-bins
+          path: ${{ runner.temp }}/r3-mac-stage
+          retention-days: 3
+
+  build-win:
+    if: contains(github.event.head_commit.message, '[build]')
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build 54e7511f57, 7a04e7f4a8, e2d44231af, a6d86c72a6 and stage for windows-2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/r3-win-stage"
+          mkdir -p "$stage/gpui-windows-shaders"
+          git fetch origin 54e7511f57dc3e858607556cf7299006403c737c 7a04e7f4a8be69f75f5df723916820479820aace e2d44231afbb34bfb74535e70335d35ce0e86058 a6d86c72a6ab8d72e3f97ffcff706d561b066064 || true
+          for pair in "b54e7:54e7511f57dc3e858607556cf7299006403c737c" "d7a04:7a04e7f4a8be69f75f5df723916820479820aace" "ae2d4:e2d44231afbb34bfb74535e70335d35ce0e86058" "ca6d8:a6d86c72a6ab8d72e3f97ffcff706d561b066064"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js > /dev/null
+            ./scripts/prepare-gpui-dependency.sh > /dev/null
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-$k.exe"
+            {
+              echo "build=$k host=$(hostname) runner=${RUNNER_NAME:-} os=windows"
+              echo "HEAD=$(git rev-parse HEAD)"
+              echo "porcelain_lines=$(git status --porcelain | wc -l | tr -d ' ')"
+              git status --porcelain | head -10
+              echo "sha256=$(sha256sum "$stage/cap-$k.exe" | cut -d' ' -f1)"
+            } | tee "$stage/header-$k.txt"
+          done
+          zed="$(cd ../zed-cap && pwd -W)"
+          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          printf '%s' "$zed" > "$stage/build-zed.txt"
+          ls -la "$stage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r3-win-bins
+          path: ${{ runner.temp }}/r3-win-stage
+          retention-days: 3
+
+  run-mac:
+    if: contains(github.event.head_commit.message, '[probe]')
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download mac binaries from the build run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id=$(cat scripts/proof-r3-notes/BUILD_RUN_ID)
+          mkdir -p "$RUNNER_TEMP/bins"
+          gh run download "$run_id" -n r3-mac-bins -D "$RUNNER_TEMP/bins"
+          mkdir -p "$RUNNER_TEMP/fw"
+          tar -C "$RUNNER_TEMP/fw" -xzf "$RUNNER_TEMP/bins/frameworks.tgz"
+          for k in b54e7 ae2d4 ca6d8; do
+            chmod +x "$RUNNER_TEMP/bins/$k/cap-gpui"
+            ln -sfn "$RUNNER_TEMP/fw/Frameworks" "$RUNNER_TEMP/bins/$k/Frameworks"
+            echo "$k $(shasum -a 256 "$RUNNER_TEMP/bins/$k/cap-gpui" | cut -d' ' -f1)"
+          done
+      - name: Ensure Pillow
+        shell: bash
+        run: |
+          if python3 -c "import PIL" 2>/dev/null; then
+            echo "PYTHON_BIN=python3" >> "$GITHUB_ENV"
+          else
+            python3 -m venv "$RUNNER_TEMP/pyvenv"
+            "$RUNNER_TEMP/pyvenv/bin/pip" install --quiet pillow
+            echo "PYTHON_BIN=$RUNNER_TEMP/pyvenv/bin/python" >> "$GITHUB_ENV"
+          fi
+      - name: Seed TCC permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          caffeinate -u -t 2 || true
+          now=$(date +%s)
+          sys_db="/Library/Application Support/com.apple.TCC/TCC.db"
+          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/b54e7/cap-gpui" "$RUNNER_TEMP/bins/ae2d4/cap-gpui" "$RUNNER_TEMP/bins/ca6d8/cap-gpui" "$RUNNER_TEMP/macdrv"; do
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+              sudo sqlite3 "$sys_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);" 2>/dev/null || true
+              if [ -f "$user_db" ]; then
+                sqlite3 "$user_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now);" 2>/dev/null || true
+              fi
+            done
+          done
+          sudo killall tccd 2>/dev/null || true
+          sleep 2
+      - name: Run A1 + A2 macOS probe
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/out-mac"
+          bash scripts/proof-r3-notes/probe-mac.sh "$RUNNER_TEMP/bins" "$RUNNER_TEMP/fw/Frameworks" "$RUNNER_TEMP/out-mac"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-r3-mac
+          path: ${{ runner.temp }}/out-mac
+          retention-days: 5
+
+  run-win:
+    if: contains(github.event.head_commit.message, '[probe]')
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Windows binaries from the build run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $runId = (Get-Content scripts\proof-r3-notes\BUILD_RUN_ID -Raw).Trim()
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\r3-win-stage" | Out-Null
+          gh run download $runId -n r3-win-bins -D "$env:RUNNER_TEMP\r3-win-stage"
+          Get-ChildItem "$env:RUNNER_TEMP\r3-win-stage"
+      - name: Restore build paths and shaders on windows-2022
+        shell: pwsh
+        run: |
+          $app = "$env:RUNNER_TEMP\r3-win-stage"
+          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
+          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
+          New-Item -ItemType Directory -Force $shaders | Out-Null
+          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+          Get-ChildItem $shaders
+      - name: Stage native DLLs (DXC, FFmpeg, ONNX, vcruntime)
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          set -euo pipefail
+          node scripts/setup.js > /dev/null
+          for k in b54e7 d7a04 ae2d4 ca6d8; do
+            mkdir -p "$RUNNER_TEMP/winbin-$k"
+            cp "$RUNNER_TEMP/r3-win-stage/cap-$k.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
+            cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-$k/"
+            cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+          done
+          ls -la "$RUNNER_TEMP/winbin-ca6d8/"
+      - name: Run D1 + A1 + A2 Windows probe on windows-2022
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-win" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\r3-win-stage\header-*.txt" "$env:RUNNER_TEMP\out-win\"
+          pwsh -NoProfile -File "scripts\proof-r3-notes\probe-win.ps1" -BinRoot "$env:RUNNER_TEMP" -OutDir "$env:RUNNER_TEMP\out-win"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-r3-win
+          path: ${{ runner.temp }}\out-win
+          retention-days: 5
