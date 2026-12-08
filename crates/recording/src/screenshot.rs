@@ -1308,13 +1308,36 @@ async fn capture_wayland_layout_display(
 #[cfg(target_os = "linux")]
 pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>>
 {
+    cut_wayland_displays(take_wayland_desktop_screenshot()).await
+}
+
+/// Every display from KWin's ScreenShot2 alone, never through the portal:
+/// Plasma answers it with no question, no flash and no file, so the display
+/// picker can keep its thumbnails live from it. An error outside Plasma, with
+/// `CAP_KWIN_SCREENSHOTS=off`, and once KWin has refused a screenshot.
+#[cfg(target_os = "linux")]
+pub async fn capture_kwin_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
+    anyhow::ensure!(kwin_screenshots_wanted(), "KWin screenshots are not in use");
+    cut_wayland_displays(async {
+        tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot())
+            .await
+            .map_err(|_| anyhow!("KWin did not answer a screenshot"))?
+    })
+    .await
+}
+
+/// Each display's part of one screenshot of the whole desktop.
+#[cfg(target_os = "linux")]
+async fn cut_wayland_displays(
+    screenshot: impl std::future::Future<Output = anyhow::Result<RgbImage>>,
+) -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
     let displays = scap_targets::Display::list();
     anyhow::ensure!(!displays.is_empty(), "No Wayland displays to capture");
     let outputs = displays
         .iter()
         .map(wayland_output_layout)
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let image = take_wayland_desktop_screenshot().await?;
+    let image = screenshot.await?;
     let crops = (0..outputs.len())
         .map(|selected| {
             wayland_layout_crop(&outputs, selected, image.width(), image.height(), None)
@@ -1575,8 +1598,7 @@ fn wayland_layout_crop(
 /// `CAP_KWIN_SCREENSHOTS=off` keeps Cap on the portal.
 #[cfg(target_os = "linux")]
 async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
-    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-    static KWIN_REFUSED: AtomicBool = AtomicBool::new(false);
+    use std::sync::atomic::{AtomicU8, Ordering};
     static LAST_PATH: AtomicU8 = AtomicU8::new(0);
     let log_path = |path: u8, name: &str| {
         if LAST_PATH.swap(path, Ordering::Relaxed) != path {
@@ -1584,10 +1606,7 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
         }
     };
 
-    if is_kde_session()
-        && !KWIN_REFUSED.load(Ordering::Relaxed)
-        && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
-    {
+    if kwin_screenshots_wanted() {
         match tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot()).await {
             Ok(Ok(image)) => {
                 log_path(1, "KWin");
@@ -1612,6 +1631,17 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
 /// gives its whole grab 1.5 s) time for the portal.
 #[cfg(target_os = "linux")]
 const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Set once KWin refused or stalled a screenshot: later ones go to the portal.
+#[cfg(target_os = "linux")]
+static KWIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+fn kwin_screenshots_wanted() -> bool {
+    is_kde_session()
+        && !KWIN_REFUSED.load(std::sync::atomic::Ordering::Relaxed)
+        && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
+}
 
 #[cfg(target_os = "linux")]
 fn is_kde_session() -> bool {
