@@ -794,7 +794,9 @@ async fn wait_unlisted(name: &str) {
 
 /// Waits, at most a second, until no item the watcher lists has the
 /// StatusNotifierItem Id `id`, or no watcher answers. Closing an item's
-/// connection returns before the watcher drops it.
+/// connection returns before the watcher drops it, and an item that has left
+/// the bus no longer answers for its Id, so an entry that does not answer
+/// counts as still listed.
 pub async fn wait_until_unlisted(id: &str) {
     let _ = tokio::time::timeout(UNLIST_TIMEOUT, async {
         let Ok(connection) = Connection::session().await else {
@@ -812,9 +814,12 @@ pub async fn wait_until_unlisted(id: &str) {
             };
             let mut listed = false;
             for item in &items {
-                if listed_item_id(&connection, item).await.as_deref() == Some(id) {
-                    listed = true;
-                    break;
+                match listed_item_id(&connection, item).await.as_deref() {
+                    Some(listed_id) if listed_id != id => {}
+                    _ => {
+                        listed = true;
+                        break;
+                    }
                 }
             }
             if !listed {
