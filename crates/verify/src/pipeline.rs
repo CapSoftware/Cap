@@ -600,6 +600,11 @@ pub struct Emitted {
     /// wait on a full pipeline queue.
     #[serde(default)]
     pub screen_ready: Vec<(u32, f64)>,
+    /// (planned, actual) arm time of the start gate, when the case has one.
+    /// The gate opens only once both pipelines are built, so a slow start-up
+    /// arms it late.
+    #[serde(default)]
+    pub gate: Option<(f64, f64)>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
@@ -786,6 +791,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     if let (Some(gate), Some(arm_at)) = (&gate, spec.arm_at) {
         tokio::time::sleep_until((base + Duration::from_secs_f64(arm_at)).into()).await;
         gate.arm();
+        emitted.gate = Some((arm_at, base.elapsed().as_secs_f64()));
     }
     (emitted.screen_ready, emitted.screen_sent) = video_emit.await.context("video emit")?;
     let mut held = Vec::new();
@@ -835,11 +841,13 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     meta.save_for_project()
         .map_err(|e| anyhow!("save instant meta: {e:?}"))?;
     if let Some(arm_at) = spec.arm_at {
-        // Frames and markers within a frame of the arm instant may land on
-        // either side of it.
+        // The gate admits only what was stamped after it actually opened;
+        // how late that was is checked on its own. Frames and markers within
+        // a frame of the arm instant may land on either side of it.
+        let armed = emitted.gate.map_or(arm_at, |(_, armed)| armed.max(arm_at));
         let margin = 0.05;
-        emitted.screen.retain(|e| e.1 >= arm_at + margin);
-        emitted.audio.retain(|e| e.2 >= arm_at + margin);
+        emitted.screen.retain(|e| e.1 >= armed + margin);
+        emitted.audio.retain(|e| e.2 >= armed + margin);
     }
     std::fs::write(
         dir.join("verify-emitted.json"),
