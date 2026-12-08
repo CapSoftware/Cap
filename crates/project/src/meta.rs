@@ -793,6 +793,13 @@ fn known_cursor_shape<'de, D: serde::Deserializer<'de>>(
     Ok(shape.and_then(|shape| serde_json::from_value(serde_json::Value::String(shape)).ok()))
 }
 
+/// A cursor image path from the file, as it reads once loaded.
+fn loaded_image_path(path: Option<&serde_json::Value>) -> Option<RelativePathBuf> {
+    let mut path = RelativePathBuf::from(path?.as_str()?);
+    normalize_relative_path(&mut path);
+    Some(path)
+}
+
 /// Puts back, in `saved`, each cursor shape that `on_disk` holds for the same
 /// cursor image and that this version cannot read. Whether any was put back.
 fn keep_unknown_cursor_shapes(saved: &mut serde_json::Value, on_disk: &serde_json::Value) -> bool {
@@ -801,8 +808,8 @@ fn keep_unknown_cursor_shapes(saved: &mut serde_json::Value, on_disk: &serde_jso
         (Value::Object(saved), Value::Object(on_disk)) => {
             let mut kept = false;
             if saved.get("shape").is_some_and(Value::is_null)
-                && saved.contains_key("imagePath")
-                && saved.get("imagePath") == on_disk.get("imagePath")
+                && let Some(image) = loaded_image_path(saved.get("imagePath"))
+                && loaded_image_path(on_disk.get("imagePath")).as_ref() == Some(&image)
                 && let Some(shape @ Value::String(_)) = on_disk.get("shape")
                 && serde_json::from_value::<cap_cursor_info::CursorShape>(shape.clone()).is_err()
             {
@@ -2197,6 +2204,13 @@ mod cursor_shape_version_tests {
         let other_image = serde_json::json!({"cursors": {"0": {
             "imagePath": "content/cursors/cursor_9.png", "shape": "MacOS|SomeLaterCursor"}}});
         assert!(!keep_unknown_cursor_shapes(&mut saved, &other_image));
+        assert!(saved["cursors"]["0"]["shape"].is_null());
+
+        let unclean_path = serde_json::json!({"cursors": {"0": {
+            "imagePath": "C:\\Users\\a\\Later.cap\\content\\cursors\\cursor_0.png",
+            "shape": "MacOS|SomeLaterCursor"}}});
+        assert!(keep_unknown_cursor_shapes(&mut saved, &unclean_path));
+        assert_eq!(saved["cursors"]["0"]["shape"], "MacOS|SomeLaterCursor");
     }
 
     #[test]
