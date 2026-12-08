@@ -369,16 +369,20 @@ pub struct NotesState {
 const NOTES_RETRY_SECS: [u64; 5] = [2, 5, 10, 30, 60];
 const NOTES_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
 
+/// What an answer that held no summary fails with.
+const EMPTY_SUMMARY: &str = "the summary was empty";
+
 /// Failures worth trying again: the network or the server, never a
-/// refusal that would only repeat.
+/// refusal that would only repeat, nor an answer that held no summary
+/// (that one is not asked for again by itself).
 pub fn notes_retryable(error: &NotesError) -> bool {
-    matches!(
-        error,
-        NotesError::Offline(_)
-            | NotesError::Interrupted(_)
-            | NotesError::Failed(_)
-            | NotesError::RateLimited { .. }
-    )
+    match error {
+        NotesError::Failed(reason) => reason != EMPTY_SUMMARY,
+        NotesError::Offline(_) | NotesError::Interrupted(_) | NotesError::RateLimited { .. } => {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A wait on the network, not on Cap: only then is it the connection.
@@ -7013,10 +7017,8 @@ impl Meetings {
         let state = self.notes.entry(doc_id.to_string()).or_default();
         state.running = false;
         let outcome = result.and_then(|()| {
-            // An answer that held no summary would be the same answer again:
-            // it is not asked for again by itself.
             if state.markdown.trim().is_empty() {
-                return Err(NotesError::NothingToSummarize);
+                return Err(NotesError::Failed(EMPTY_SUMMARY.into()));
             }
             Ok((state.markdown.clone(), state.title.clone()))
         });
