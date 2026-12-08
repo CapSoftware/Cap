@@ -70,20 +70,18 @@ const HEADER_TOOLTIP_SLIDE: f32 = 4.;
 const HEADER_TOOLTIP_MARGIN: f32 = 6.;
 /// Help first, then the right-hand actions in order. Slots index the label
 /// tooltip's state.
-const HEADER_SLOTS: [(&str, &str); 5] = [
+const HEADER_SLOTS: [(&str, &str); 4] = [
     ("help", "icons/circle-help.svg"),
-    ("teleprompter", "icons/scan-text.svg"),
-    ("library", "icons/header-library.svg"),
     ("editor", "icons/header-editor.svg"),
+    ("library", "icons/header-library.svg"),
     ("settings", "icons/settings.svg"),
 ];
 
 fn header_label(slot: usize) -> &'static str {
     match slot {
         0 => tr::main::header::help(),
-        1 => tr::main::header::teleprompter(),
+        1 => tr::main::header::editor(),
         2 => tr::main::header::library(),
-        3 => tr::main::header::editor(),
         _ => tr::main::header::settings(),
     }
 }
@@ -1523,12 +1521,12 @@ pub struct MainWindow {
     focus: gpui::FocusHandle,
     header_label: ui::hover_label::HoverLabel,
     header_frame: Option<ui::hover_label::Frame>,
-    header_geometry: [ui::hover_label::Geometry; 5],
+    header_geometry: [ui::hover_label::Geometry; 4],
     header_pointer: Option<usize>,
     header_reduce_motion: bool,
-    header_focus: [gpui::FocusHandle; 5],
+    header_focus: [gpui::FocusHandle; 4],
     header_label_widths: std::collections::HashMap<&'static str, f32>,
-    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 5],
+    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 4],
     window_width: f32,
     pub(crate) mode_info_focused: Option<Mode>,
     /// Live filter text for the device and target panels -- a mirror of
@@ -1961,7 +1959,7 @@ impl MainWindow {
             header_geometry: [ui::hover_label::Geometry {
                 center: 0.,
                 width: 0.,
-            }; 5],
+            }; 4],
             header_pointer: None,
             header_reduce_motion: false,
             header_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -4858,9 +4856,9 @@ impl MainWindow {
                         .items_center()
                         .gap(px(HEADER_BUTTON_GAP))
                         .flex_shrink_0()
-                        .child(self.header_button(1, false, cx).on_click(
-                            cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
-                        ))
+                        .child(self.header_button(1, false, cx).on_click(cx.listener(
+                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                        )))
                         .child(
                             self.header_button(2, library_open, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -4873,9 +4871,6 @@ impl MainWindow {
                                 })),
                         )
                         .child(self.header_button(3, false, cx).on_click(cx.listener(
-                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
-                        )))
-                        .child(self.header_button(4, false, cx).on_click(cx.listener(
                             |_, _, _window, cx| {
                                 cx.defer(|cx: &mut gpui::App| {
                                     app_windows::open_settings(
@@ -4996,8 +4991,8 @@ impl MainWindow {
         )
     }
 
-    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 5] {
-        let widths: [f32; 5] =
+    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 4] {
+        let widths: [f32; 4] =
             std::array::from_fn(|slot| self.header_label_width(header_label(slot), window));
         std::array::from_fn(|slot| ui::hover_label::Geometry {
             center: self.header_button_bounds[slot]
@@ -9296,6 +9291,24 @@ impl MainWindow {
                             .line_height(px(14.))
                             .text_color(self.theme.gray_11)
                             .child(tr::main::device::heading()),
+                    )
+                    .child(
+                        div()
+                            .id("open-teleprompter")
+                            .role(gpui::Role::Button)
+                            .rounded(px(4.))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(self.theme.blue_11)
+                            .hover(|style| style.opacity(0.8))
+                            .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                            .child(tr::main::device::open_teleprompter())
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.defer(app_windows::open_teleprompter);
+                            })),
                     ),
             )
             .child(
@@ -10633,5 +10646,15 @@ mod after_screenshot_tests {
         #[cfg(target_os = "macos")]
         assert_eq!(chip, "\u{2325}\u{21e7}4");
         assert!(chip.ends_with('4'));
+    }
+
+    #[test]
+    fn header_slots_place_library_beside_settings_without_teleprompter() {
+        let ids = HEADER_SLOTS.map(|(id, _)| id);
+        assert_eq!(ids, ["help", "editor", "library", "settings"]);
+        assert_eq!(header_label(0), tr::main::header::help());
+        assert_eq!(header_label(1), tr::main::header::editor());
+        assert_eq!(header_label(2), tr::main::header::library());
+        assert_eq!(header_label(3), tr::main::header::settings());
     }
 }

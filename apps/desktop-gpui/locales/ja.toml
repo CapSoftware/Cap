@@ -1039,7 +1039,7 @@ record_new = "新しいクリップを録画"
 [main.device]
 camera = "カメラ"
 fallback_camera = "カメラ"
-heading = "カメラとマイクを選択"
+heading = "録画の設定を選択"
 microphone = "マイク"
 no_camera = "カメラなし"
 no_cameras = "カメラが見つかりません"
@@ -1047,6 +1047,7 @@ no_matching_cameras = "一致するカメラはありません"
 no_matching_microphones = "一致するマイクはありません"
 no_microphone = "マイクなし"
 no_microphones = "マイクが見つかりません"
+open_teleprompter = "テレプロンプターを開く"
 
 [main.device.picture]
 label = "画像"
@@ -1101,7 +1102,6 @@ notes = "メモ"
 recordings = "録画"
 screenshots = "スクリーンショット"
 settings = "設定"
-teleprompter = "テレプロンプター"
 
 [main.library]
 clips = { other = "{count}クリップ" }

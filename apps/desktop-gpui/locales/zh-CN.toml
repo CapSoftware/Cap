@@ -1039,7 +1039,7 @@ record_new = "录制新片段"
 [main.device]
 camera = "摄像头"
 fallback_camera = "摄像头"
-heading = "选择摄像头和麦克风"
+heading = "选择录制设置"
 microphone = "麦克风"
 no_camera = "无摄像头"
 no_cameras = "未找到摄像头"
@@ -1047,6 +1047,7 @@ no_matching_cameras = "没有匹配的摄像头"
 no_matching_microphones = "没有匹配的麦克风"
 no_microphone = "无麦克风"
 no_microphones = "未找到麦克风"
+open_teleprompter = "打开提词器"
 
 [main.device.picture]
 label = "图片"
@@ -1101,7 +1102,6 @@ notes = "笔记"
 recordings = "录制"
 screenshots = "截图"
 settings = "设置"
-teleprompter = "提词器"
 
 [main.library]
 clips = { other = "{count} 个片段" }
