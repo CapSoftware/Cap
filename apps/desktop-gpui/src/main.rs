@@ -1081,14 +1081,9 @@ fn main() {
     // can still be using after a quit, which crashed the process on the way out.
     // Every quit step has already run, so end the process without them.
     #[cfg(target_os = "linux")]
-    {
-        use std::io::Write as _;
-        std::io::stdout().flush().ok();
-        std::io::stderr().flush().ok();
-        unsafe {
-            libc::fflush(std::ptr::null_mut());
-            libc::_exit(0);
-        }
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+        libc::_exit(0);
     }
 }
 
