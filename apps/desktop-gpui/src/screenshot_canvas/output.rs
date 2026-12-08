@@ -1960,9 +1960,10 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
-    /// The older edit's replaced mark cannot be written (a read-only
-    /// capture): it is still never handed out this run, and the window stays
-    /// open with the newer edit instead of closing on it.
+    /// A read-only capture: neither the image nor the project saves, and the
+    /// replaced mark goes to Cap's data folder. The older edit is never handed
+    /// out or drawn again from the older project, and the window stays open
+    /// with the newer edit instead of closing on it.
     #[cfg(unix)]
     #[gpui::test]
     fn a_failed_save_whose_mark_cannot_be_written_keeps_the_window(cx: &mut gpui::TestAppContext) {

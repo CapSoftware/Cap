@@ -72,12 +72,64 @@ fn set_here(bundle: &Path, state: Here) {
         .insert(bundle.to_path_buf(), state);
 }
 
+/// The mark's content when the project on disk is older than the edit that
+/// failed to save: nothing is drawn again from it.
+const UNSAVED: &[u8] = b"unsaved";
+
+/// Where the mark goes when the capture's own folder cannot take it: Cap's
+/// data folder, one file per capture, named by a stable hash of its path.
+fn data_mark(bundle: &Path) -> PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bundle.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    crate::store::app_data_dir()
+        .join("replaced-edits")
+        .join(format!("{hash:016x}"))
+}
+
+/// Whether Cap's data folder may hold marks: it did at launch, or one was
+/// written since. Most runs never write one, so a list drawn every frame
+/// does not look there for each capture.
+fn data_marks_exist() -> &'static std::sync::atomic::AtomicBool {
+    static EXIST: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+    EXIST.get_or_init(|| {
+        let dir = crate::store::app_data_dir().join("replaced-edits");
+        std::sync::atomic::AtomicBool::new(dir.is_dir())
+    })
+}
+
+fn write_data_mark(bundle: &Path, content: &[u8]) -> std::io::Result<()> {
+    let path = data_mark(bundle);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    data_marks_exist().store(true, std::sync::atomic::Ordering::Relaxed);
+    std::fs::write(path, content)
+}
+
+/// The mark on disk, from the capture's folder or Cap's data folder: `None`
+/// when there is none, else whether its project is known not to be saved.
+fn mark_on_disk(bundle: &Path) -> Option<bool> {
+    std::fs::read(bundle.join(SUPERSEDED))
+        .ok()
+        .or_else(|| {
+            data_marks_exist()
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .then(|| std::fs::read(data_mark(bundle)).ok())
+                .flatten()
+        })
+        .map(|content| content == UNSAVED)
+}
+
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
 /// disk but is never handed out as current. It is drawn again from the
 /// project first, or refused; `project_saved` is whether the project on disk
-/// is the one the editor showed, and without it nothing is drawn from it
-/// this run. The next edit the editor writes clears this. `false` when the
-/// mark could not be written to disk, so it holds only until Cap quits.
+/// is the one the editor showed, and without it nothing is drawn from it.
+/// The mark goes in the capture's folder, else in Cap's data folder, so it
+/// outlives this run; `false` when neither could take it. The next edit the
+/// editor writes clears it.
 pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     if super::output::edited_image(bundle).is_none() {
         return true;
@@ -88,7 +140,12 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
             redraw: project_saved,
         },
     );
-    match std::fs::write(bundle.join(SUPERSEDED), b"") {
+    let content: &[u8] = if project_saved { b"" } else { UNSAVED };
+    let written = std::fs::write(bundle.join(SUPERSEDED), content).or_else(|error| {
+        tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
+        write_data_mark(bundle, content)
+    });
+    match written {
         Ok(()) => true,
         Err(error) => {
             tracing::error!(bundle = %bundle.display(), %error, "could not mark the older edit as replaced");
@@ -100,11 +157,16 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
 /// An edit was written: what it replaced is current again.
 pub fn clear_superseded(bundle: &Path) {
     set_here(bundle, Here::Cleared);
-    match std::fs::remove_file(bundle.join(SUPERSEDED)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            tracing::error!(bundle = %bundle.display(), %error, "could not clear the replaced-edit mark");
+    let data = data_marks_exist()
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then(|| data_mark(bundle));
+    for path in std::iter::once(bundle.join(SUPERSEDED)).chain(data) {
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                tracing::error!(path = %path.display(), %error, "could not clear the replaced-edit mark");
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -112,7 +174,7 @@ fn superseded(bundle: &Path) -> bool {
     match here(bundle) {
         Some(Here::Replaced { .. }) => true,
         Some(Here::Cleared) => false,
-        None => bundle.join(SUPERSEDED).is_file(),
+        None => mark_on_disk(bundle).is_some(),
     }
 }
 
@@ -123,8 +185,11 @@ fn superseded(bundle: &Path) -> bool {
 /// knows that project is older than the edit that failed to save.
 pub(crate) fn can_redraw(bundle: &Path) -> bool {
     if superseded(bundle) {
-        !matches!(here(bundle), Some(Here::Replaced { redraw: false }))
-            && ProjectConfiguration::load(bundle).is_ok()
+        let unsaved = match here(bundle) {
+            Some(Here::Replaced { redraw }) => !redraw,
+            _ => mark_on_disk(bundle) == Some(true),
+        };
+        !unsaved && ProjectConfiguration::load(bundle).is_ok()
     } else {
         has_redaction(bundle) == Some(true)
     }
@@ -635,6 +700,57 @@ mod tests {
         let none = tempfile::tempdir().unwrap();
         supersede(none.path(), true);
         assert!(!none.path().join(SUPERSEDED).exists(), "nothing to replace");
+    }
+
+    /// What a later run of Cap knows: only what is on disk.
+    fn forget_here(bundle: &Path) {
+        superseded_here()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(bundle);
+    }
+
+    /// The mark outlives a quit: in the capture's folder, or in Cap's data
+    /// folder when the capture's folder is read-only, with whether the
+    /// project saved.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_edit_stays_stale_after_cap_restarts() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let saved = tempfile::tempdir().unwrap();
+        bundle_with(saved.path(), Some(cap_project::RedactStyle::BlackOut), true);
+        assert!(supersede(saved.path(), true));
+        forget_here(saved.path());
+        assert!(is_stale(saved.path()));
+        assert!(can_redraw(saved.path()), "its project saved");
+
+        let locked = tempfile::tempdir().unwrap();
+        bundle_with(
+            locked.path(),
+            Some(cap_project::RedactStyle::BlackOut),
+            true,
+        );
+        let writable = std::fs::metadata(locked.path()).unwrap().permissions();
+        std::fs::set_permissions(locked.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let written = supersede(locked.path(), false);
+        let in_bundle = locked.path().join(SUPERSEDED).is_file();
+        forget_here(locked.path());
+        let stale = is_stale(locked.path());
+        let redraw = can_redraw(locked.path());
+        let in_data = data_mark(locked.path()).is_file();
+        std::fs::set_permissions(locked.path(), writable).unwrap();
+        assert!(written);
+        assert!(stale, "stale after a restart");
+        assert!(!redraw, "its project did not save");
+        if !in_bundle {
+            assert!(in_data, "kept in Cap's data folder");
+        }
+
+        clear_superseded(locked.path());
+        forget_here(locked.path());
+        assert!(!data_mark(locked.path()).exists());
+        assert!(!is_stale(locked.path()), "a written edit clears both");
     }
 
     /// A replaced edit whose project did not save is not drawn again from the
