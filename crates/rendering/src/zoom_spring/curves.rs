@@ -2473,6 +2473,281 @@ fn a_short_zoom_that_asks_for_slow_still_paces_the_project() {
     }
 }
 
+// Frozen copy of a3874fbe289163a8965bc0c583e4990c8c8589fd:crates/rendering/src/zoom_spring.rs
+// lines 1096-1116 (the transition struct), 2013-2116 (the function working out
+// each segment's moves) and 2121-2141 (its landing helper), copied as they are
+// with only their names changed. Never edit it to follow a change to the
+// timeline: it is what touching, overlapping and nested zooms must keep.
+
+/// How the camera moves into and out of one zoom segment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SegmentTransitionBeforeGapShapes {
+    /// Time multiplier of the move into the segment, from the full frame or
+    /// from another segment.
+    into: f32,
+    /// Time multiplier once the segment has ended, until another is aimed at.
+    after: f32,
+    /// From this time on, a slower zoom about to start takes the gap over at
+    /// `yield_rate`; never, when the next zoom is no slower.
+    yield_secs: f64,
+    yield_rate: f32,
+    cut_in: bool,
+    cut_out: bool,
+    /// How far ahead of its start an early zoom begins moving; negative for a
+    /// segment that never starts early.
+    lead_secs: f64,
+    /// When the segment itself begins: before it, the segment can only be
+    /// aimed at by an early zoom.
+    start: f64,
+}
+
+/// Works out each segment's moves in and out.
+///
+/// A slowed move in that has no room to land by the end of its segment
+/// speeds back up just enough to land inside it, never past normal. An early
+/// start counts as room, as far back as the zoom before it leaves free. A
+/// segment that cuts on both sides plays as released versions play it and has
+/// no speeds of its own.
+///
+/// A zoom-out that a slower zoom catches before it could land runs at that
+/// zoom's speed from the start: the faster speed would only pull the picture
+/// most of the way out for the slower one to crawl back in. The share blends
+/// back to the segment's own out speed as the gap grows to twice the landing
+/// time, so moving a segment never flips the motion at a threshold. Whatever
+/// speed is left over then eases down to the slower zoom's just before it
+/// starts: a zoom that began while the gap still ran faster would lurch in
+/// at that speed before settling to its own.
+fn segment_transitions_before_gap_shapes(
+    zoom_segments: &[ZoomSegment],
+    spring: ScreenMovementSpring,
+    lead_in_secs: f64,
+) -> Vec<SegmentTransitionBeforeGapShapes> {
+    let mut normal_landing_secs = None;
+    let mut landing_secs = || {
+        *normal_landing_secs.get_or_insert_with(|| spring_landing_secs_before_gap_shapes(spring))
+    };
+
+    let mut free_from = 0.0f64;
+    let mut transitions: Vec<SegmentTransitionBeforeGapShapes> = zoom_segments
+        .iter()
+        .map(|segment| {
+            let cut_in = segment.cuts(ZoomSide::In);
+            let cut_out = segment.cuts(ZoomSide::Out);
+            let length = segment.end - segment.start;
+            let room_before = if lead_in_secs > 0.0 {
+                (segment.start - free_from).max(0.0)
+            } else {
+                0.0
+            };
+            // A zoom that cuts on both sides holds off early starts until its
+            // snap window has passed.
+            free_from = free_from.max(if segment.cuts_both_sides() {
+                segment.end + INSTANT_SNAP_WINDOW_SECS
+            } else {
+                segment.end
+            });
+            let into = match segment.transition_speed(ZoomSide::In) {
+                _ if cut_in => 1.0,
+                speed if speed < 1.0 && length.is_finite() && length > 0.0 => {
+                    let landing = landing_secs();
+                    let with_full_lead = (landing - lead_in_secs).max(0.0) / length;
+                    let with_room_before = landing / (length + room_before);
+                    speed.max(with_full_lead.max(with_room_before).min(1.0))
+                }
+                speed => speed,
+            };
+            let after = if cut_out {
+                1.0
+            } else {
+                segment.transition_speed(ZoomSide::Out)
+            };
+            let released_cut = segment.cuts_both_sides();
+            let (into, after) = (into as f32, after as f32);
+            SegmentTransitionBeforeGapShapes {
+                into,
+                after,
+                yield_secs: f64::INFINITY,
+                yield_rate: into,
+                cut_in: cut_in && !released_cut,
+                cut_out: cut_out && !released_cut,
+                lead_secs: if lead_in_secs > 0.0 && !cut_in {
+                    lead_in_secs / f64::from(into)
+                } else {
+                    -1.0
+                },
+                start: segment.start,
+            }
+        })
+        .collect();
+
+    let omega = f64::from((spring.stiffness / spring.mass.max(0.001)).sqrt());
+    let mut next: Option<(&ZoomSegment, SegmentTransitionBeforeGapShapes)> = None;
+    for (segment, transition) in zoom_segments.iter().zip(transitions.iter_mut()).rev() {
+        if let Some((next_segment, next_transition)) = next
+            && !segment.cuts(ZoomSide::Out)
+            && !next_segment.cuts(ZoomSide::In)
+            && next_transition.into < transition.after
+        {
+            let slower = f64::from(next_transition.into);
+            let moves_from = next_segment.start - next_transition.lead_secs.max(0.0);
+            let settle = landing_secs() / f64::from(transition.after);
+            let own_share = ((moves_from - segment.end) / settle - 1.0).clamp(0.0, 1.0);
+            if !own_share.is_nan() {
+                let ratio = f64::from(transition.after) / slower;
+                transition.after = (slower * ratio.powf(own_share)) as f32;
+                let easing_secs = (f64::from(transition.after) / slower).ln() / omega;
+                if easing_secs.is_finite() && easing_secs > 0.0 {
+                    transition.yield_secs = moves_from - easing_secs - STEP_MS / 1000.0;
+                    transition.yield_rate = next_transition.into;
+                }
+            }
+        }
+        next = Some((segment, *transition));
+    }
+    transitions
+}
+
+/// Seconds the project's zoom spring takes, at normal speed, to cover
+/// [`LANDING_FRACTION`] of a step from rest, measured on the same 8 ms steps
+/// the timeline integrates with.
+fn spring_landing_secs_before_gap_shapes(spring: ScreenMovementSpring) -> f64 {
+    const MAX_STEPS: usize = 2_000;
+    let mut sim = SpringMassDamperSimulation::new(SpringMassDamperSimulationConfig {
+        tension: spring.stiffness,
+        mass: spring.mass,
+        friction: spring.damping,
+    });
+    sim.set_position(XY::new(0.0, 0.0));
+    sim.set_velocity(XY::new(0.0, 0.0));
+    sim.set_target_position(XY::new(1.0, 0.0));
+    for step in 1..=MAX_STEPS {
+        sim.run(STEP_MS as f32);
+        if sim.position.x >= LANDING_FRACTION {
+            return step as f64 * STEP_MS / 1000.0;
+        }
+    }
+    MAX_STEPS as f64 * STEP_MS / 1000.0
+}
+
+/// Zooms that touch, overlap, or start while an earlier zoom is still on
+/// screen have no gap between them, and keep the moves they had before gaps
+/// were given their shapes, whatever their speeds: nothing is joined, capped
+/// or held.
+#[test]
+fn zooms_without_a_gap_keep_the_moves_from_before_gap_shapes() {
+    let layouts: [(&str, [(f64, f64); 3]); 5] = [
+        (
+            "one inside another, then one overlapping the outer",
+            [(1.0, 4.5), (2.0, 3.2), (3.8, 4.7)],
+        ),
+        (
+            "three overlapping in a row",
+            [(1.0, 3.0), (2.5, 4.5), (4.0, 6.0)],
+        ),
+        ("three touching", [(1.0, 3.0), (3.0, 5.0), (5.0, 7.0)]),
+        ("two inside one", [(1.0, 6.0), (2.0, 3.0), (3.5, 4.5)]),
+        (
+            "one inside another, then one touching the outer",
+            [(1.0, 4.0), (1.5, 2.5), (4.0, 5.5)],
+        ),
+    ];
+    let speeds: [Option<f64>; 5] = [Some(0.25), Some(0.5), Some(1.0), Some(2.0), None];
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (layout, spans) in layouts {
+        let mut reach = f64::NEG_INFINITY;
+        for pair in spans.windows(2) {
+            reach = reach.max(pair[0].1);
+            assert!(pair[1].0 <= reach, "{layout}: has a gap");
+        }
+        for (name, spring) in SPRINGS {
+            for early in [false, true] {
+                let lead_in_secs = if early {
+                    ScreenMovementSpring::EARLY_START_SECS
+                } else {
+                    0.0
+                };
+                for choice in 0..speeds.len().pow(6) {
+                    let pick = |side: usize| {
+                        speeds[(choice / speeds.len().pow(side as u32)) % speeds.len()]
+                    };
+                    let segments: Vec<ZoomSegment> = spans
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (start, end))| {
+                            let mut zoom = segment(Shot {
+                                start: *start,
+                                end: *end,
+                                amount: 2.0 + index as f64 * 0.25,
+                                spot: SPOTS[1].0,
+                                into: Speed::Normal,
+                                out: Speed::Normal,
+                            });
+                            for (offset, side) in
+                                [ZoomSide::In, ZoomSide::Out].into_iter().enumerate()
+                            {
+                                match pick(index * 2 + offset) {
+                                    Some(speed) => zoom.set_transition_speed(side, speed),
+                                    None => zoom.set_cut(side, true),
+                                }
+                            }
+                            zoom
+                        })
+                        .collect();
+                    let expected =
+                        segment_transitions_before_gap_shapes(&segments, spring, lead_in_secs);
+                    let (transitions, _) = segment_transitions(&segments, spring, lead_in_secs);
+                    let fields = |into: f32,
+                                  after: f32,
+                                  yield_secs: f64,
+                                  yield_rate: f32,
+                                  cuts: (bool, bool),
+                                  lead_secs: f64,
+                                  start: f64| {
+                        (into, after, yield_secs, yield_rate, cuts, lead_secs, start)
+                    };
+                    let got: Vec<_> = transitions
+                        .iter()
+                        .map(|t| {
+                            fields(
+                                t.into,
+                                t.after,
+                                t.yield_secs,
+                                t.yield_rate,
+                                (t.cut_in, t.cut_out),
+                                t.lead_secs,
+                                t.start,
+                            )
+                        })
+                        .collect();
+                    let expected: Vec<_> = expected
+                        .iter()
+                        .map(|t| {
+                            fields(
+                                t.into,
+                                t.after,
+                                t.yield_secs,
+                                t.yield_rate,
+                                (t.cut_in, t.cut_out),
+                                t.lead_secs,
+                                t.start,
+                            )
+                        })
+                        .collect();
+                    checked += 1;
+                    if got != expected || transitions.iter().any(|t| t.hold_secs != -1.0) {
+                        failures.push(format!(
+                            "{layout}, {name}, early {early}, speeds {:?}: {got:?} against {expected:?}",
+                            (0..6).map(pick).collect::<Vec<_>>()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    report(failures, checked);
+}
+
 /// The speed bound has to see what it is there for: a move that stops dead
 /// for one step fails it at every speed and travel, wherever the move is
 /// fast enough for the stop to show, and the same move left alone passes.

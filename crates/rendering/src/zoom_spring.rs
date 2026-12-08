@@ -1943,8 +1943,8 @@ impl ZoomTransformTimeline {
     /// pointer still working there out of the picture, so the first zoom's
     /// framing is kept until the pointer leaves it, and at the latest until
     /// the second zoom starts. Without the pointer's path through the gap,
-    /// because the recording has none or a cut between clips falls inside
-    /// it, the move starts as the first zoom ends.
+    /// because the recording has none or a split or a transition between
+    /// clips falls inside it, the move starts as the first zoom ends.
     fn wait_for_the_pointer(
         &mut self,
         cursor_events: &CursorEvents,
@@ -2147,8 +2147,9 @@ impl ZoomTransformTimeline {
 /// frame and rest there, it does, and the next zoom starts from the full
 /// frame. With less, the picture would go part of the way out and turn
 /// round, so the next zoom is led into from the moment this one ends and the
-/// camera makes one move from one framing to the other; zooms that touch or
-/// overlap are not a gap and keep what they did before. Where the recording
+/// camera makes one move from one framing to the other; a zoom that touches
+/// the one before it or starts while an earlier zoom is still on screen has
+/// no gap before it and keeps what it did before. Where the recording
 /// has the pointer, that move waits until the pointer leaves the first
 /// zoom's picture. A zoom-out slower
 /// than normal is not given more than a normal one to do it in: in a gap a
@@ -2240,17 +2241,37 @@ fn segment_transitions(
         });
     let mut settled_secs = None;
     let omega = f64::from((spring.stiffness / spring.mass.max(0.001)).sqrt());
+    // The latest end of any zoom so far; a bound that is not a number is
+    // passed over.
+    let mut reach = f64::NEG_INFINITY;
     for index in 1..transitions.len() {
         let (before, after) = (&zoom_segments[index - 1], &zoom_segments[index]);
+        reach = reach.max(before.end);
         if before.cuts(ZoomSide::Out) || after.cuts(ZoomSide::In) {
             continue;
         }
-        if after.start - before.end <= 0.0 {
-            // Zooms that touch or overlap keep the hand-over they had before
-            // zoom speeds: a zoom-out the next zoom catches runs at that
-            // zoom's speed when it is slower.
-            if transitions[index].into < transitions[index - 1].after {
-                transitions[index - 1].after = transitions[index].into;
+        if after.start - reach <= 0.0 {
+            // A zoom that touches the zoom before it, or starts while an
+            // earlier zoom is still on screen, has no gap before it. The pair
+            // keeps the hand-over it had before gaps were given their shapes:
+            // a zoom-out a slower zoom catches runs at that zoom's speed,
+            // blending back to its own as the room grows.
+            let (out, next) = (transitions[index - 1].after, transitions[index]);
+            if next.into < out {
+                let slower = f64::from(next.into);
+                let moves_from = after.start - next.lead_secs.max(0.0);
+                let settle = landing_secs() / f64::from(out);
+                let own_share = ((moves_from - before.end) / settle - 1.0).clamp(0.0, 1.0);
+                if !own_share.is_nan() {
+                    let blended = (slower * (f64::from(out) / slower).powf(own_share)) as f32;
+                    transitions[index - 1].after = blended;
+                    let easing_secs = (f64::from(blended) / slower).ln() / omega;
+                    if easing_secs.is_finite() && easing_secs > 0.0 {
+                        transitions[index - 1].yield_secs =
+                            moves_from - easing_secs - STEP_MS / 1000.0;
+                        transitions[index - 1].yield_rate = next.into;
+                    }
+                }
             }
             continue;
         }
