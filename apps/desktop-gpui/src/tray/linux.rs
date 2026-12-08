@@ -543,20 +543,11 @@ fn row(
                 None => tray.id_for(format!("text{place}:{title}")),
             };
             let enabled = *enabled && item.is_some();
-            let (label, toggle) = match item {
-                Some(TrayItem::ModeStudio | TrayItem::ModeInstant | TrayItem::ModeScreenshot) => {
-                    let current = title.starts_with('\u{2713}');
-                    (
-                        title.trim_start_matches('\u{2713}').trim_start().to_owned(),
-                        Some(MenuToggle::Radio(current)),
-                    )
-                }
-                Some(TrayItem::StreamingMode) => (
-                    title.clone(),
-                    Some(MenuToggle::Checkmark(crate::streaming_mode::enabled())),
-                ),
-                _ => (title.clone(), None),
-            };
+            // The mode rows keep their "✓ " text, as on Windows: GNOME's
+            // AppIndicator draws a radio toggle as nothing at all.
+            let toggle = (*item == Some(TrayItem::StreamingMode))
+                .then(|| MenuToggle::Checkmark(crate::streaming_mode::enabled()));
+            let label = title.clone();
             if enabled && let Some(item) = item {
                 actions.insert(id, Action::Tray(item.clone()));
             }
