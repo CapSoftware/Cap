@@ -1,0 +1,178 @@
+name: Richie R1-R10 Hosted Mac Real-App Proofs
+on:
+  push:
+    branches: [shots064-probe/audit-run-proofs-richie]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof-r2-r3-r5-r7:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Grant TCC and download binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for k in base-54e7 pr-a pr-b pr-c; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+          done
+          for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-a/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-b/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-c/MacOS/cap-gpui"; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 2
+      - name: Run R2, R3, R5, R7 stills
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r2-r3-r5-r7.sh             "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui"             "$RUNNER_TEMP/bins/pr-a/MacOS/cap-gpui"             "$RUNNER_TEMP/bins/pr-b/MacOS/cap-gpui"             "$RUNNER_TEMP/bins/pr-c/MacOS/cap-gpui"             "$RUNNER_TEMP/out"
+          echo "RC=$?"
+          cat "$RUNNER_TEMP/out/manifest.txt" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-r2-r3-r5-r7
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-r9-scrolling:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Grant TCC and download binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for k in base-54e7 pr-e; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+          done
+          for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui"; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 2
+      - name: Run R9 scrolling rows
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r9-scrolling.sh             "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui"             "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui"             "$RUNNER_TEMP/out"
+          echo "RC=$?"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-r9-scrolling
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-r10-settings:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Grant TCC and download binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          mkdir -p "$RUNNER_TEMP/bins/pr-f/MacOS"
+          gh run download 48071636470 -n "cap-mac-pr-f" -D "$RUNNER_TEMP/bins/pr-f"
+          mv "$RUNNER_TEMP/bins/pr-f/cap-gpui" "$RUNNER_TEMP/bins/pr-f/MacOS/cap-gpui"
+          chmod +x "$RUNNER_TEMP/bins/pr-f/MacOS/cap-gpui"
+          for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/pr-f/MacOS/cap-gpui"; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 2
+      - name: Run R10 settings jump stills
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r10-settings.sh             "$RUNNER_TEMP/bins/pr-f/MacOS/cap-gpui"             "$RUNNER_TEMP/out"
+          echo "RC=$?"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-r10-settings
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-r4-blank-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Grant TCC and download binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for k in base-54e7 pr-d; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+          done
+          for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-d/MacOS/cap-gpui"; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 2
+      - name: Run R4 blank project rows
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r4-blank-mac.sh             "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui"             "$RUNNER_TEMP/bins/pr-d/MacOS/cap-gpui"             "$RUNNER_TEMP/out"
+          echo "RC=$?"
+          cat "$RUNNER_TEMP/out/r4-table.txt" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-r4-blank-mac
+          path: ${{ runner.temp }}/out
+          retention-days: 3
