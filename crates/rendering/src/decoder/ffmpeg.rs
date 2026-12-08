@@ -579,6 +579,21 @@ impl DecoderInput {
     }
 }
 
+/// The hardware decoder a Linux host asks for: NVDEC only when opted in
+/// (render farm workers), else VA-API when an Intel or AMD GPU has a render
+/// node. Without either the decoder runs in software.
+#[cfg(target_os = "linux")]
+fn linux_hw_device_type(
+    hw_decode_env: Option<&str>,
+    vaapi_available: bool,
+) -> Option<ffmpeg::sys::AVHWDeviceType> {
+    match hw_decode_env {
+        Some("cuda") => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA),
+        _ if vaapi_available => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI),
+        _ => None,
+    }
+}
+
 fn managed_error(control: &ManagedVideoControl, error: ManagedVideoError) -> ManagedVideoError {
     if control.is_cancelled() {
         ManagedVideoError::Cancelled
@@ -761,13 +776,16 @@ impl FfmpegDecoder {
             {
                 Some(AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
             }
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            #[cfg(target_os = "linux")]
             {
-                // Opt-in NVDEC for Linux GPU hosts (render farm workers).
-                match std::env::var("CAP_LINUX_HW_DECODE").as_deref() {
-                    Ok("cuda") => Some(ffmpeg::sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA),
-                    _ => None,
-                }
+                linux_hw_device_type(
+                    std::env::var("CAP_LINUX_HW_DECODE").ok().as_deref(),
+                    !cap_enc_ffmpeg::vaapi_render_nodes().is_empty(),
+                )
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+            {
+                None
             }
         } else {
             None

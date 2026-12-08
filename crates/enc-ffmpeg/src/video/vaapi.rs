@@ -108,8 +108,9 @@ impl Drop for VaapiFrames {
 }
 
 /// Render nodes whose kernel driver has a VA-API driver: not NVIDIA (whose
-/// encoder is NVENC), and not the virtual vgem and vkms devices.
-pub(crate) fn render_nodes() -> Vec<PathBuf> {
+/// encoder is NVENC), and not the virtual vgem and vkms devices. Encoders
+/// and decoders both pick their VA-API device from this list.
+pub fn render_nodes() -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir("/dev/dri") else {
         return Vec::new();
     };
