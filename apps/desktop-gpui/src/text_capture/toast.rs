@@ -202,6 +202,11 @@ impl Kind {
     }
 
     fn interactive(&self) -> bool {
+        // Linux: the Tesseract hint's Copy button takes the click.
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::NeedsTesseract { command: Some(_) }) {
+            return true;
+        }
         matches!(
             self,
             Self::Copied(_) | Self::CopiedLink { .. } | Self::FoundLink { .. } | Self::Link(_)
@@ -853,5 +858,24 @@ pub(super) fn close(cx: &mut App) {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tesseract_hint_tests {
+    use super::Kind;
+
+    #[test]
+    fn the_hint_with_a_command_takes_clicks() {
+        // Its Copy button needs the click; without a command it has no
+        // control and stays click-through like the other notices.
+        assert!(
+            Kind::NeedsTesseract {
+                command: Some("sudo apt install tesseract-ocr".into())
+            }
+            .interactive()
+        );
+        assert!(!Kind::NeedsTesseract { command: None }.interactive());
+        assert!(!Kind::Failed.interactive());
     }
 }
