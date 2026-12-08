@@ -2630,6 +2630,44 @@ fn ask_leaves_out_a_summary_and_answers_older_than_the_choice(cx: &mut gpui::Tes
     ));
 }
 
+#[gpui::test]
+fn an_empty_summary_is_not_asked_for_again(cx: &mut gpui::TestAppContext) {
+    let (meetings, doc, _dir) = voice_choice_meeting(cx);
+    let library = meetings.read_with(cx, |m, _| m.library.clone().unwrap());
+    let title = library.load(&doc).unwrap().title;
+
+    meetings.update(cx, |m, _| m.remember_unwritten(vec![doc.clone()]));
+    assert!(
+        super::access::unwritten_ids().contains(&doc),
+        "it waits for its notes"
+    );
+
+    let outcome = meetings.update(cx, |m, cx| {
+        let state = m.notes.entry(doc.clone()).or_default();
+        state.title = Some("A title with no summary under it".into());
+        state.markdown = " \n".into();
+        m.finish_notes(&doc, Ok(()), true, "default".into(), String::new(), cx)
+    });
+
+    assert!(
+        !super::access::unwritten_ids().contains(&doc),
+        "nothing resumes it at the next launch"
+    );
+    let error = outcome.unwrap_err();
+    assert!(matches!(error, NotesError::Failed(_)), "{error:?}");
+    assert!(!super::notes_retryable(&error));
+    assert!(
+        super::notes_retryable(&NotesError::Failed("HTTP 500".into())),
+        "any other failure still is"
+    );
+    let meta = library.load(&doc).unwrap();
+    assert!(!meta.meeting.as_ref().unwrap().has_enhanced);
+    assert_eq!(meta.title, title, "a title alone is not taken");
+    let shown = meetings.read_with(cx, |m, _| m.notes.get(&doc).cloned().unwrap());
+    assert!(!shown.running);
+    assert_eq!(shown.error, Some(error));
+}
+
 /// Nemotron's after-Stop labels land on the latest names, on the documents
 /// writer: a rename made while it ran stays, and a voice choice made after
 /// builds on its labels instead of undoing them.
