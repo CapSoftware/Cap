@@ -31,7 +31,6 @@ pub const BLUR: f32 = 7.;
 pub const OFFSET_Y: f32 = 2.;
 /// Rings in the stack: each one a step of under 1 % black.
 const LEVELS: usize = 24;
-/// The faintest level drawn.
 const FLOOR: f32 = 0.002;
 
 /// The margin pins get in this session, decided once: none on X11 without a
@@ -57,7 +56,6 @@ pub fn margin_for(see_through: bool) -> f32 {
     if see_through { MARGIN } else { 0. }
 }
 
-/// The window around an image at `image`.
 pub fn outset(image: Bounds<Pixels>, margin: f32) -> Bounds<Pixels> {
     Bounds {
         origin: point(image.origin.x - px(margin), image.origin.y - px(margin)),
@@ -68,7 +66,6 @@ pub fn outset(image: Bounds<Pixels>, margin: f32) -> Bounds<Pixels> {
     }
 }
 
-/// The image inside a window at `window`.
 pub fn inset(window: Bounds<Pixels>, margin: f32) -> Bounds<Pixels> {
     Bounds {
         origin: point(window.origin.x + px(margin), window.origin.y + px(margin)),
@@ -76,7 +73,6 @@ pub fn inset(window: Bounds<Pixels>, margin: f32) -> Bounds<Pixels> {
     }
 }
 
-/// The image's size inside a window of `window` size.
 pub fn image_size(window: Size<Pixels>, margin: f32) -> Size<Pixels> {
     size(
         (window.width - px(2. * margin)).max(px(0.)),
@@ -84,7 +80,6 @@ pub fn image_size(window: Size<Pixels>, margin: f32) -> Size<Pixels> {
     )
 }
 
-/// The image of `image` size in its window's own points.
 pub fn image_rect(image: Size<Pixels>, margin: f32) -> Bounds<Pixels> {
     Bounds {
         origin: point(px(margin), px(margin)),
@@ -92,7 +87,6 @@ pub fn image_rect(image: Size<Pixels>, margin: f32) -> Bounds<Pixels> {
     }
 }
 
-/// Which way a piece of the shadow faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Top,
@@ -378,7 +372,6 @@ pub fn set_x11_input(window: &Window, rect: Bounds<Pixels>) -> bool {
         .is_ok()
 }
 
-/// `rect` in device pixels for an X request.
 pub fn device_rect(rect: Bounds<Pixels>, scale: f32) -> (i16, i16, u16, u16) {
     let to = |value: Pixels| (f32::from(value) * scale).round();
     (

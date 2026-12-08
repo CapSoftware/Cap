@@ -2090,7 +2090,6 @@ impl PinView {
         // turn, below.
         #[cfg(target_os = "linux")]
         let native: Option<platform::NativeWindow> = {
-            // The window, with its shadow's margin, around the image's frame.
             let outer = linux_shadow::outset(self.frame, linux_shadow::margin());
             let (left, top) = (f32::from(outer.origin.x), f32::from(outer.origin.y));
             let outer_size = outer.size;
@@ -3651,7 +3650,6 @@ impl Render for PinView {
                 self.drive(cx);
             }
         }
-        // Linux: the stage sits inside the shadow's margin.
         #[cfg(target_os = "linux")]
         let stage = (stage.0 + margin, stage.1 + margin, stage.2, stage.3);
         let theme = self.theme;
