@@ -129,6 +129,42 @@ describe("hosted MCP transport", () => {
 		expect((await POST(oversized)).status).toBe(413);
 	});
 
+	it.each<[Record<string, string>, number]>([
+		[{ Host: "cap.so" }, 401],
+		[{ Host: "cap.so:443" }, 401],
+		[{ Host: "web:3000", "X-Forwarded-Host": "cap.so, proxy.internal" }, 401],
+		[{ Host: "attacker.example" }, 421],
+		[{ Host: "cap.so:3000" }, 421],
+		[{ Host: "cap.so", "X-Forwarded-Host": "attacker.example" }, 421],
+		[{ Host: "0.0.0.0:3000" }, 421],
+		[{ Host: "cap.so:port" }, 421],
+		[{}, 421],
+	])("checks the public host: %j", async (headers, status) => {
+		const response = await POST(
+			new Request("https://0.0.0.0:3000/api/mcp", {
+				method: "POST",
+				headers,
+				body: "{}",
+			}),
+		);
+		expect(response.status).toBe(status);
+	});
+
+	it("rejects a rebound page that forges the forwarded host", async () => {
+		const response = await POST(
+			new Request("https://0.0.0.0:3000/api/mcp", {
+				method: "POST",
+				headers: {
+					Host: "attacker.example",
+					Origin: "http://attacker.example",
+					"X-Forwarded-Host": "cap.so",
+				},
+				body: "{}",
+			}),
+		);
+		expect(response.status).toBe(403);
+	});
+
 	it("initializes, lists three read-only tools, and reads a recording", async () => {
 		const initialized = await POST(
 			request({

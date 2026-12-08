@@ -27,6 +27,24 @@ const allowedOrigins = () =>
 		"https://grok.com",
 	]);
 
+// A self-hosted Next server builds request.url from the address it listens on,
+// such as https://0.0.0.0:3000. Only the headers hold the host the client used.
+const isIssuerHost = (request: Request) => {
+	const issuer = new URL(mcpIssuer());
+	const host = (
+		request.headers.get("x-forwarded-host") ??
+		request.headers.get("host") ??
+		new URL(request.url).host
+	)
+		.split(",")[0]
+		?.trim();
+	try {
+		return new URL(`${issuer.protocol}//${host}`).host === issuer.host;
+	} catch {
+		return false;
+	}
+};
+
 const corsHeaders = (request: Request) => {
 	const origin = request.headers.get("origin");
 	if (!origin || !allowedOrigins().has(origin)) return new Headers();
@@ -73,8 +91,7 @@ async function handlePost(request: Request) {
 	const origin = request.headers.get("origin");
 	if (origin && !allowedOrigins().has(origin))
 		return new Response(null, { status: 403 });
-	if (new URL(request.url).origin !== mcpIssuer())
-		return new Response(null, { status: 421 });
+	if (!isIssuerHost(request)) return new Response(null, { status: 421 });
 	const authorization = request.headers.get("authorization");
 	const principal = await authenticateMcpBearer(authorization);
 	if (!principal) return challenge(request);
