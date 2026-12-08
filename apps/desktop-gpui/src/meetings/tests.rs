@@ -2472,8 +2472,6 @@ fn ask_leaves_out_a_summary_and_answers_older_than_the_choice(cx: &mut gpui::Tes
     ));
 }
 
-/// An answer that held no summary is shown as any failure is, and is not
-/// kept to ask for again at the next launch.
 #[gpui::test]
 fn an_empty_summary_is_not_asked_for_again(cx: &mut gpui::TestAppContext) {
     let (meetings, doc, _dir) = voice_choice_meeting(cx);

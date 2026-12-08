@@ -369,7 +369,6 @@ pub struct NotesState {
 const NOTES_RETRY_SECS: [u64; 5] = [2, 5, 10, 30, 60];
 const NOTES_RETRY_FOR: Duration = Duration::from_secs(30 * 60);
 
-/// What an answer that held no summary fails with.
 const EMPTY_SUMMARY: &str = "the summary was empty";
 
 /// Failures worth trying again: the network or the server, never a
