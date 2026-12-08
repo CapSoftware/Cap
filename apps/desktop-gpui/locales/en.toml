@@ -2822,7 +2822,7 @@ mic_volume = "Microphone volume"
 mute = "Mute audio"
 stereo_mode = "Microphone stereo mode"
 studio_sound_description = "Reduces background noise and balances your voice level."
-studio_sound_save_failed = "Could not save the Studio sound default"
+studio_sound_save_failed = "Could not save the Studio Sound default"
 system_volume = "System audio volume"
 title = "Audio controls"
 use_for_new = "Use for new recordings"
@@ -3380,8 +3380,8 @@ how_many = "How many shots?"
 prompt = "Add cinematic 3D shots to your recording"
 
 [editor.window.clip_menu]
-audio = { text = "Audio", context = "Section heading in the clip menu, written in capitals." }
-cursor = { text = "Cursor", context = "Section heading in the clip menu, written in capitals." }
+audio = { text = "Audio", context = "Section heading in the clip menu." }
+cursor = { text = "Cursor", context = "Section heading in the clip menu." }
 delete = "Delete clip"
 delete_only_clip = "Can't delete the only clip"
 hide_cursor = "Hide cursor"
@@ -3394,11 +3394,11 @@ mute = "Mute"
 mute_clip = "Mute clip"
 mute_clip_description = "Silence this clip's audio"
 rename = "Rename clip"
-speed = { text = "Speed", context = "Section heading in the clip menu, written in capitals." }
+speed = { text = "Speed", context = "Section heading in the clip menu." }
 split = "Split at playhead"
 split_hint = "Move the playhead into this clip"
 volume = "Volume"
-transition = { text = "Transition", context = "Section heading in the clip menu, written in capitals." }
+transition = { text = "Transition", context = "Section heading in the clip menu." }
 transition_none = { text = "None", context = "Transition chip: no transition before this clip." }
 transition_seconds = { text = "{seconds}s", context = "Transition length chip; {seconds} is a number such as 0.5." }
 voice_eq = "Voice EQ"

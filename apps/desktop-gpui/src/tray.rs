@@ -2671,7 +2671,7 @@ mod tests {
             "Take a screenshot",
             "Library\u{2026}",
             "-",
-            "Import Media\u{2026}",
+            "Import media\u{2026}",
             "Settings\u{2026}",
             "Streaming mode",
             "Upload logs",
@@ -2989,7 +2989,7 @@ mod tests {
         let after = titles(&menu);
         let import = after
             .iter()
-            .position(|title| title == "Import Media\u{2026}")
+            .position(|title| title == "Import media\u{2026}")
             .unwrap();
         assert_eq!(
             &after[import - 6..import],

@@ -833,10 +833,10 @@ mod tests {
                 "Copy text from screen",
                 "Screenshot with timer",
                 "Same area again",
-                "Pin an Image\u{2026}",
-                "Edit an Image\u{2026}",
+                "Pin an image\u{2026}",
+                "Edit an image\u{2026}",
                 "Hide desktop icons",
-                "Recent Captures\u{2026}",
+                "Recent captures\u{2026}",
             ]
         );
         assert_eq!(

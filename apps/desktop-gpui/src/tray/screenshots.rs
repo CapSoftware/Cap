@@ -385,9 +385,9 @@ mod tests {
     }
 
     fn more() -> String {
-        let mut rows = vec!["Screenshot with Timer", "Edit an Image\u{2026}"];
+        let mut rows = vec!["Screenshot with timer", "Edit an image\u{2026}"];
         if cfg!(any(target_os = "macos", target_os = "windows")) {
-            rows.extend(["-", "Hide Desktop Icons"]);
+            rows.extend(["-", "Hide desktop icons"]);
         }
         format!("More > {}", rows.join(" | "))
     }
@@ -418,19 +418,19 @@ mod tests {
                 "Window".into(),
                 "Display".into(),
                 "Scrolling".into(),
-                "Copy Text from Screen".into(),
+                "Copy text from screen".into(),
                 more(),
                 "[Record]".into(),
                 "Area".into(),
                 "Window".into(),
                 "Display".into(),
                 "[Pins]".into(),
-                "Pin an Image\u{2026}".into(),
+                "Pin an image\u{2026}".into(),
                 "-".into(),
                 "[Recent]".into(),
                 recent_title(&recent[0].item, Local::now()),
                 recent_title(&recent[1].item, Local::now()),
-                "Recent Captures\u{2026}".into(),
+                "Recent captures\u{2026}".into(),
             ]
         );
     }
@@ -541,10 +541,10 @@ mod tests {
         menu.desktop_icons_hidden = true;
         let titles = titles(&entries(&menu, &[])).join("\n");
         assert_eq!(
-            titles.contains("Show Desktop Icons"),
+            titles.contains("Show desktop icons"),
             cfg!(any(target_os = "macos", target_os = "windows"))
         );
-        assert!(!titles.contains("Hide Desktop Icons"));
+        assert!(!titles.contains("Hide desktop icons"));
     }
 
     fn mode_rows(entries: &[Entry]) -> Vec<TrayItem> {
@@ -578,7 +578,7 @@ mod tests {
                 "{mode:?}"
             );
             assert!(!titles.iter().any(|title| title.starts_with("Screenshot ")));
-            assert!(!titles.iter().any(|title| title == "Take a Screenshot"));
+            assert!(!titles.iter().any(|title| title == "Take a screenshot"));
             let quick = titles
                 .iter()
                 .position(|title| title == "Quick Capture")
@@ -588,7 +588,7 @@ mod tests {
                 .iter()
                 .position(|title| title == "Library\u{2026}")
                 .unwrap();
-            assert_eq!(titles[library - 1], "Recent Captures\u{2026}");
+            assert_eq!(titles[library - 1], "Recent captures\u{2026}");
             assert_eq!(titles[library + 1], "-");
             assert!(titles.iter().any(|title| title == "Settings\u{2026}"));
         }
