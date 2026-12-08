@@ -239,7 +239,10 @@ impl Device {
         let media_source = self
             .media_source()
             .map_err(StartCapturingError::ActivateDevice)?;
-        let callback = Arc::new(Mutex::new(callback));
+        // Shared with the capture engine's COM callback, which MF may release
+        // on its own thread while a sharing-mode retry still holds a clone.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let callback: SampleCallback = Arc::new(Mutex::new(callback));
 
         match Self::start_engine(media_source, Some(requested_format), callback.clone(), None) {
             Err(StartCapturingError::StartPreview(error)) if camera_in_use(error.code()) => {
@@ -283,7 +286,7 @@ impl Device {
     fn start_engine(
         media_source: &IMFMediaSource,
         requested_format: Option<&IMFMediaType>,
-        callback: Arc<Mutex<Box<dyn FnMut(CallbackData)>>>,
+        callback: SampleCallback,
         shared_source: Option<IMFMediaSource>,
     ) -> Result<CaptureHandle, StartCapturingError> {
         unsafe {
@@ -704,6 +707,8 @@ fn get_device_model_id(device_id: &str) -> Option<String> {
     Some(format!("{id_vendor}:{id_product}"))
 }
 
+type SampleCallback = Arc<Mutex<Box<dyn FnMut(CallbackData)>>>;
+
 pub struct CallbackData {
     pub sample: IMFSample,
     pub media_type: IMFMediaType,
@@ -714,7 +719,7 @@ pub struct CallbackData {
 #[implement(IMFCaptureEngineOnSampleCallback, IMFCaptureEngineOnEventCallback)]
 struct VideoCallback {
     event_tx: Sender<CaptureEngineEvent>,
-    sample_callback: Arc<Mutex<Box<dyn FnMut(CallbackData)>>>,
+    sample_callback: SampleCallback,
     media_type: Mutex<Option<IMFMediaType>>,
     delivered: Arc<AtomicBool>,
 }
