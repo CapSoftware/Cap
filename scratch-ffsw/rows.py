@@ -36,6 +36,7 @@ ap.add_argument("--out", required=True)
 ap.add_argument("--ocr", default="")
 ap.add_argument("--click-offset", default="")
 ap.add_argument("--exports", type=int, default=1)
+ap.add_argument("--steps", default="stills,click,defaults,frames,exports")
 ap.add_argument("--settle", type=float, default=12.0)
 ap.add_argument("--timeout", type=float, default=120.0)
 A = ap.parse_args()
@@ -708,6 +709,102 @@ def luma_compare(a, b):
     return out
 
 
+def press_frame_to_image(app):
+    """Ctrl+Shift+E in the editor: frame to image, saved as a capture (frame_image::Action::Edit)."""
+    w = app.editor()
+    if not w:
+        return False
+    raise_window(w["hwnd"])
+    user32.SetCursorPos(int(w["x"] + w["w"] // 2), int(w["y"] + 14))
+    time.sleep(0.8)
+    for vk in (0x11, 0x10):
+        user32.keybd_event(vk, 0, 0, 0)
+        time.sleep(0.05)
+    user32.keybd_event(0x45, 0, 0, 0)
+    time.sleep(0.08)
+    user32.keybd_event(0x45, 0, 2, 0)
+    for vk in (0x10, 0x11):
+        time.sleep(0.05)
+        user32.keybd_event(vk, 0, 2, 0)
+    return True
+
+
+def luma(path):
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=30)
+    w, h = (int(v) for v in probe.stdout.strip().split(","))
+    run = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                         capture_output=True, timeout=60)
+    return w, h, run.stdout
+
+
+def saved_capture(app):
+    text = read_log(app.log_path)
+    m = re.search(r'frame saved as a capture.*?path=("?)(.+?\.png)\1', text)
+    if m:
+        return "saved", Path(m.group(2))
+    if "frame to image failed" in text or "saving the frame failed" in text:
+        return "failed", None
+    return None, None
+
+
+def row_frames(dirs, project):
+    RESULTS["frames"] = []
+    got = {}
+    for on in (False, True):
+        name = f"frame-head-{'on' if on else 'off'}"
+        root = profile(name, "light")
+        (root / "gpui-state.json").write_text(json.dumps({"export": {**OLD_SHAPE, "force_ffmpeg_decoder": on}}, indent=2))
+        app = App(name, dirs["head"], root, project, {})
+        entry = {"name": name, "preference": on, "state_before_launch": state_of(root, f"{name}-before")}
+        if not app.wait_editor():
+            entry["outcome"] = "no editor window"
+        else:
+            time.sleep(A.settle)
+            entry["pressed"] = press_frame_to_image(app)
+            end = time.monotonic() + 120
+            state, saved = None, None
+            for _ in range(240):
+                state, saved = saved_capture(app)
+                if state or time.monotonic() > end or app.proc.poll() is not None:
+                    break
+                time.sleep(0.5)
+            time.sleep(1.5)
+            entry["log"] = app.lines(r"frame to image|frame saved as a capture|saving the frame failed|using .* decoder|MediaFoundation failed", 10, 400)
+            if saved and saved.exists():
+                dest = EXPORTS / f"{name}.png"
+                shutil.copy2(saved, dest)
+                got[on] = dest
+                entry["outcome"] = "saved"
+                entry["file"] = dest.name
+                entry["bytes"] = dest.stat().st_size
+            else:
+                entry["outcome"] = f"NOT SAVED ({state})"
+        app.close()
+        RESULTS["frames"].append(entry)
+        save()
+        log(name, "|", entry.get("outcome"), "|", entry.get("log", [])[:4])
+        time.sleep(1.5)
+    if False in got and True in got:
+        cmp = {}
+        wa, ha, ya = luma(got[False])
+        wb, hb, yb = luma(got[True])
+        cmp["size_off"], cmp["size_on"] = [wa, ha], [wb, hb]
+        for label, y in (("off", ya), ("on", yb)):
+            n = len(y) or 1
+            cmp[f"{label}_black_pct"] = round(100 * sum(1 for v in y if v < 20) / n, 2)
+            cmp[f"{label}_white_pct"] = round(100 * sum(1 for v in y if v > 240) / n, 2)
+            cmp[f"{label}_mean_luma"] = round(sum(y) / n, 2)
+        if len(ya) == len(yb) and ya:
+            diffs = [abs(a - b) for a, b in zip(ya, yb)]
+            cmp["luma_diff_max"] = max(diffs)
+            cmp["luma_diff_mean"] = round(sum(diffs) / len(diffs), 4)
+            cmp["luma_pixels_over_4"] = sum(1 for d in diffs if d > 4)
+            cmp["identical"] = ya == yb
+        RESULTS["frames_compare"] = cmp
+        save()
+
+
 def summary():
     s = ["# Export page rows, hosted Windows", "", f"started {RESULTS['started']}", ""]
     for n in RESULTS["notes"]:
@@ -729,6 +826,12 @@ def summary():
         s.append(f"- {e['name']}: before launch {e['state_before_launch'].get('file')} field {e['state_before_launch'].get('force_ffmpeg_decoder')}; "
                  f"after open {e['state_after_open'].get('file')} field {e['state_after_open'].get('force_ffmpeg_decoder')}; switch colour {e.get('switch_colour')}; "
                  f"left/right of the switch {e.get('switch_left_vs_right')}; located {e.get('located')}")
+    s += ["", "## F frame to image (Ctrl+Shift+E, head app, playhead at 0)", ""]
+    for e in RESULTS.get("frames") or []:
+        s.append(f"- {e['name']}: preference {e['preference']}, {e.get('outcome')}, {e.get('bytes')} bytes")
+        for l in e.get("log") or []:
+            s.append(f"    - {l}")
+    s.append(f"- compare: {RESULTS.get('frames_compare')}")
     s += ["", "## D exports (runner's software adapter)", ""]
     for e in RESULTS["exports"]:
         s.append(f"- {e['name']}: preference {e['preference']}, {e['outcome']}, {e['seconds_request_to_completed']} s, output {json.dumps(e.get('output'))[:260]}")
@@ -755,9 +858,9 @@ def main():
     if not project:
         RESULTS["notes"].append("no project to open")
         return 3
-    steps = [("stills", None), ("click", None), ("defaults", None), ("exports", None)]
+    steps = [s.strip() for s in A.steps.split(",") if s.strip()]
     kept = {}
-    for step, _ in steps:
+    for step in steps:
         try:
             if step == "stills":
                 kept = row_stills(dirs, project)
@@ -765,6 +868,8 @@ def main():
                 row_click(dirs, project, kept)
             elif step == "defaults":
                 row_defaults(dirs, project, RESULTS["click"].get("point"))
+            elif step == "frames":
+                row_frames(dirs, project)
             elif step == "exports" and A.exports:
                 row_exports(dirs, project)
         except Exception:  # noqa: BLE001
