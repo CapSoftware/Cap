@@ -623,6 +623,90 @@ struct Rescan {
     check_members: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LibraryKeyAction {
+    None,
+    CloseMenu,
+    CloseEditor,
+    BlurSearch,
+    SelectSection(Section),
+    StepSidebar(isize),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LibraryKeyContext {
+    menu_open: bool,
+    editor_open: bool,
+    editor_saving: bool,
+    search_focused: bool,
+    macos: bool,
+}
+
+fn library_key_action(keystroke: &gpui::Keystroke, ctx: LibraryKeyContext) -> LibraryKeyAction {
+    let key = keystroke.key.as_str();
+    if key == "escape" {
+        if ctx.menu_open {
+            return LibraryKeyAction::CloseMenu;
+        }
+        if ctx.editor_open {
+            return if ctx.editor_saving {
+                LibraryKeyAction::None
+            } else {
+                LibraryKeyAction::CloseEditor
+            };
+        }
+        if ctx.search_focused {
+            return LibraryKeyAction::BlurSearch;
+        }
+        return LibraryKeyAction::None;
+    }
+    if ctx.menu_open || ctx.editor_open {
+        return LibraryKeyAction::None;
+    }
+    let primary_mod = if ctx.macos {
+        keystroke.modifiers.platform && !keystroke.modifiers.control
+    } else {
+        keystroke.modifiers.control && !keystroke.modifiers.platform
+    };
+    if primary_mod && !keystroke.modifiers.alt && !keystroke.modifiers.shift {
+        let section = match key {
+            "1" => Some(Section::Home),
+            "2" => Some(Section::Kind(KindView::Recordings)),
+            "3" => Some(Section::Kind(KindView::Screenshots)),
+            "4" => Some(Section::Kind(KindView::Notes)),
+            _ => None,
+        };
+        if let Some(section) = section {
+            return LibraryKeyAction::SelectSection(section);
+        }
+    }
+    if !ctx.search_focused
+        && !keystroke.modifiers.platform
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.shift
+    {
+        match key {
+            "up" => return LibraryKeyAction::StepSidebar(-1),
+            "down" => return LibraryKeyAction::StepSidebar(1),
+            _ => {}
+        }
+    }
+    LibraryKeyAction::None
+}
+
+fn step_nav_section(sections: &[Section], current: &Section, delta: isize) -> Option<Section> {
+    if sections.is_empty() || delta == 0 {
+        return None;
+    }
+    let index = sections
+        .iter()
+        .position(|section| section == current)
+        .unwrap_or(0);
+    let next = index.saturating_add_signed(delta).min(sections.len() - 1);
+    (next != index).then(|| sections[next].clone())
+}
+
 fn rescan_plan(same_scan: bool, evaluated_on: Option<NaiveDate>, today: NaiveDate) -> Rescan {
     Rescan {
         take_scan: !same_scan,
@@ -652,12 +736,20 @@ impl LibraryWindow {
             })
         });
         let subscriptions = vec![
-            cx.subscribe(&search, |this, input, event: &TextInputEvent, cx| {
-                if matches!(event, TextInputEvent::Changed) {
-                    this.query = text::fold(input.read(cx).text());
-                    this.refilter(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, input, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Changed => {
+                        this.query = text::fold(input.read(cx).text());
+                        this.refilter(cx);
+                    }
+                    TextInputEvent::Cancelled => {
+                        window.focus(&this.focus, cx);
+                    }
+                    _ => {}
+                },
+            ),
             cx.on_release(|_, cx| {
                 let hid_main = cx
                     .try_global::<LibraryMainRestore>()
@@ -3984,17 +4076,40 @@ impl Render for LibraryWindow {
             .child(main)
             .children(editor)
             .children(menu)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                if this.menu.is_some() {
-                    this.close_menu(cx);
-                    cx.stop_propagation();
-                } else if this.editor.as_ref().is_some_and(|editor| !editor.saving) {
-                    this.editor = None;
-                    cx.notify();
-                    cx.stop_propagation();
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let ctx = LibraryKeyContext {
+                    menu_open: this.menu.is_some(),
+                    editor_open: this.editor.is_some(),
+                    editor_saving: this.editor.as_ref().is_some_and(|editor| editor.saving),
+                    search_focused: this.search.read(cx).is_focused(window),
+                    macos: cfg!(target_os = "macos"),
+                };
+                match library_key_action(&event.keystroke, ctx) {
+                    LibraryKeyAction::None => {}
+                    LibraryKeyAction::CloseMenu => {
+                        this.close_menu(cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::CloseEditor => {
+                        this.editor = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::BlurSearch => {
+                        window.focus(&this.focus, cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::SelectSection(section) => {
+                        this.show(section, cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::StepSidebar(delta) => {
+                        let sections = this.sidebar.read(cx).nav_sections();
+                        if let Some(next) = step_nav_section(&sections, &this.section, delta) {
+                            this.show(next, cx);
+                        }
+                        cx.stop_propagation();
+                    }
                 }
             }))
     }
@@ -4281,5 +4396,215 @@ mod save_tests {
         assert!(!should_clear_library_hid_main(true, false, true));
         assert!(!should_clear_library_hid_main(false, true, true));
         assert!(should_clear_library_hid_main(false, false, true));
+    }
+
+    fn key(spec: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(spec).unwrap()
+    }
+
+    #[test]
+    fn cmd_or_ctrl_digits_jump_to_primary_sections() {
+        let mac = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        let other = LibraryKeyContext {
+            macos: false,
+            ..Default::default()
+        };
+        let expected = [
+            ("1", Section::Home),
+            ("2", Section::Kind(KindView::Recordings)),
+            ("3", Section::Kind(KindView::Screenshots)),
+            ("4", Section::Kind(KindView::Notes)),
+        ];
+        for (digit, section) in expected {
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-{digit}")), mac),
+                LibraryKeyAction::SelectSection(section.clone())
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("ctrl-{digit}")), mac),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("ctrl-{digit}")), other),
+                LibraryKeyAction::SelectSection(section.clone())
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-{digit}")), other),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-shift-{digit}")), mac),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(
+                    &key(&format!("cmd-{digit}")),
+                    LibraryKeyContext {
+                        search_focused: true,
+                        ..mac
+                    }
+                ),
+                LibraryKeyAction::SelectSection(section)
+            );
+        }
+        assert_eq!(library_key_action(&key("cmd-5"), mac), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(
+                &key("cmd-1"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..mac
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("cmd-1"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..mac
+                }
+            ),
+            LibraryKeyAction::None
+        );
+    }
+
+    #[test]
+    fn bare_digit_keys_never_switch_sections() {
+        for macos in [true, false] {
+            let ctx = LibraryKeyContext {
+                macos,
+                ..Default::default()
+            };
+            for digit in ["1", "2", "3", "4"] {
+                assert_eq!(
+                    library_key_action(&key(digit), ctx),
+                    LibraryKeyAction::None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_and_down_step_sidebar_only_when_idle_and_unfocused() {
+        let idle = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(&key("down"), idle),
+            LibraryKeyAction::StepSidebar(1)
+        );
+        assert_eq!(
+            library_key_action(&key("up"), idle),
+            LibraryKeyAction::StepSidebar(-1)
+        );
+        assert_eq!(
+            library_key_action(
+                &key("down"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("up"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("down"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(&key("shift-down"), idle),
+            LibraryKeyAction::None
+        );
+
+        let sections = vec![
+            Section::Home,
+            Section::Kind(KindView::Recordings),
+            Section::Kind(KindView::Screenshots),
+            Section::Trash,
+        ];
+        assert_eq!(step_nav_section(&sections, &Section::Home, -1), None);
+        assert_eq!(
+            step_nav_section(&sections, &Section::Home, 1),
+            Some(Section::Kind(KindView::Recordings))
+        );
+        assert_eq!(
+            step_nav_section(&sections, &Section::Kind(KindView::Screenshots), -1),
+            Some(Section::Kind(KindView::Recordings))
+        );
+        assert_eq!(step_nav_section(&sections, &Section::Trash, 1), None);
+    }
+
+    #[test]
+    fn escape_blurs_search_and_respects_menu_and_editor_priority() {
+        let base = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::BlurSearch
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    search_focused: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::CloseMenu
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    editor_saving: false,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::CloseEditor
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    editor_saving: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(library_key_action(&key("escape"), base), LibraryKeyAction::None);
     }
 }

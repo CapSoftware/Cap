@@ -62,6 +62,17 @@ impl SidebarView {
         true
     }
 
+    pub fn nav_sections(&self) -> Vec<Section> {
+        self.model
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Nav { section, .. } => Some(section.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn label(&self, text: &'static str) -> gpui::Div {
         div()
             .mt(px(16.))
