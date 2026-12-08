@@ -199,37 +199,29 @@ describe("first view Slack message", () => {
 		expect(mocks.sendEmail).not.toHaveBeenCalled();
 	});
 
-	it.each([
-		{
-			viewer: "anonymous",
-			pauses: { pauseAnonViews: true },
-			view: anonymousView,
-		},
-		{ viewer: "signed-in", pauses: { pauseViews: true }, view: signedInView },
-	])(
-		"follows the email for $viewer viewers until Slack is set on its own",
-		async ({ pauses, view }) => {
-			storeVideo(pauses);
-
-			await view();
-
-			expect(mocks.sendSlack).not.toHaveBeenCalled();
-			expect(mocks.sendEmail).not.toHaveBeenCalled();
-		},
-	);
-
 	it.each(
 		SLACK_RULE_CASES.flatMap((rule) => [
-			{ ...rule, viewer: "anonymous", view: anonymousView },
-			{ ...rule, viewer: "signed-in", view: signedInView },
+			{
+				...rule,
+				viewer: "anonymous",
+				view: anonymousView,
+				emailOn: !rule.pauseAnonViews,
+			},
+			{
+				...rule,
+				viewer: "signed-in",
+				view: signedInView,
+				emailOn: !rule.pauseViews,
+			},
 		]),
 	)(
-		"Slack is $slackOn for a $viewer first view with slack=$pauseSlackFirstView views=$pauseViews anon=$pauseAnonViews",
+		"Slack $slackOn, email $emailOn for a $viewer first view with slack=$pauseSlackFirstView views=$pauseViews anon=$pauseAnonViews",
 		async ({
 			pauseSlackFirstView,
 			pauseViews,
 			pauseAnonViews,
 			slackOn,
+			emailOn,
 			view,
 		}) => {
 			storeVideo({ pauseSlackFirstView, pauseViews, pauseAnonViews });
@@ -237,6 +229,7 @@ describe("first view Slack message", () => {
 			await view();
 
 			expect(mocks.sendSlack).toHaveBeenCalledTimes(slackOn ? 1 : 0);
+			expect(mocks.sendEmail).toHaveBeenCalledTimes(emailOn ? 1 : 0);
 		},
 	);
 

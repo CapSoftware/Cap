@@ -91,14 +91,6 @@ describe("First view in Slack setting", () => {
 		expect(toggle("Views")).not.toBeNull();
 	});
 
-	it("follows the view alerts until it is changed", async () => {
-		await render(true);
-
-		expect(toggle("First view in Slack")?.getAttribute("aria-checked")).toBe(
-			"false",
-		);
-	});
-
 	it("shows off while either view alert is paused, and turns on in one click", async () => {
 		mocks.notifications = { ...mocks.notifications, pauseAnonViews: false };
 		await render(true);

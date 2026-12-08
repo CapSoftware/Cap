@@ -61,7 +61,7 @@ const NOTIFICATION_TYPES: {
 		key: "pauseSlackFirstView",
 		title: "First view in Slack",
 		description:
-			"Slack message when one of your Caps gets its first view. Starts off if you have paused a view alert.",
+			"Slack message when one of your Caps gets its first view. Off while a view alert is paused, until you change it.",
 	},
 	{
 		key: "pauseReactions",
