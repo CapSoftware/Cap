@@ -1722,6 +1722,8 @@ impl EditorWindow {
                 }
             }
         }
+        self.preview_placeholder
+            .set(crate::asset_library::apply_preview_placeholder(&mut config));
         instance.project_config.0.send(config).ok();
         crate::editor_window::request_frame(
             instance,

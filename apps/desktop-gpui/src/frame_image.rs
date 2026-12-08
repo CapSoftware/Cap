@@ -123,6 +123,9 @@ pub fn render(
             resolution_base,
             force_ffmpeg_decoder,
         } = settings;
+        crate::asset_library::ensure_for_project(&project, None)
+            .await
+            .map_err(anyhow::Error::msg)?;
         let base = ExporterBase::builder(project_path)
             .with_config(project)
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder)

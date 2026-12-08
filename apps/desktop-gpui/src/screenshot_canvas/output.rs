@@ -1562,6 +1562,7 @@ pub(super) async fn render_output(
     config: cap_project::ProjectConfiguration,
     cx: &mut AsyncWindowContext,
 ) -> Result<RgbaImage, String> {
+    crate::asset_library::ensure_for_project(&config, None).await?;
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
     let request = ExportRequest::Render {
         config: config.clone(),

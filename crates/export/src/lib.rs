@@ -65,6 +65,11 @@ pub enum ExporterBuildError {
     IO(PathBuf, std::io::Error),
     #[error("There is nothing to export: the timeline is empty")]
     NothingToExport,
+    #[error(
+        "This project's wallpaper is not on this computer yet ({}). Open the project in Cap to download it, then export again.",
+        .0.join(", ")
+    )]
+    MissingWallpaper(Vec<String>),
 }
 
 pub struct ExporterBuilder {
@@ -145,6 +150,10 @@ impl ExporterBuilder {
             cap_editor::release_playback_audio_caches();
         }
         let mut project_config = self.load_project_config()?;
+        let missing = cap_rendering::asset_paths::missing_catalogue_wallpapers(&project_config);
+        if !missing.is_empty() {
+            return Err(Error::MissingWallpaper(missing));
+        }
         if let Some(enhance) = self.screen_enhancement {
             project_config.screen_enhancement = if enhance {
                 cap_project::ScreenEnhancement::on()
