@@ -504,15 +504,39 @@ pub fn auto_open_from_env(cx: &mut App) {
         .ok();
 }
 
+fn placement(cx: &App) -> (gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
+    let preferred = size(px(style::DEFAULT_WIDTH), px(style::DEFAULT_HEIGHT));
+    let target = scap_targets::Display::get_containing_cursor();
+    let display_id = crate::app_windows::gpui_display_id(target.as_ref(), cx);
+    let bounds = match crate::app_windows::display_work_area(target.as_ref(), cx) {
+        Some(available) => {
+            let inset = px(16.);
+            let width = preferred
+                .width
+                .min((available.size.width - inset * 2.).max(px(1.)));
+            let height = preferred
+                .height
+                .min((available.size.height - inset * 2.).max(px(1.)));
+            let fitted = size(
+                width.max(px(style::MIN_WIDTH)).min(available.size.width),
+                height.max(px(style::MIN_HEIGHT)).min(available.size.height),
+            );
+            gpui::Bounds::centered_at(available.center(), fitted)
+        }
+        None => gpui::Bounds::centered(display_id, preferred, cx),
+    };
+    (bounds, display_id)
+}
+
 fn open_new(cx: &mut App) -> bool {
     let opened_at = Instant::now();
-    let preferred = size(px(style::DEFAULT_WIDTH), px(style::DEFAULT_HEIGHT));
-    let bounds = gpui::Bounds::centered(None, preferred, cx);
+    let (bounds, display_id) = placement(cx);
     let handle = cx.open_window(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(TITLE.into()),
                 appears_transparent: true,
@@ -523,7 +547,10 @@ fn open_new(cx: &mut App) -> bool {
             show: true,
             is_resizable: true,
             is_minimizable: true,
-            window_min_size: Some(size(px(style::MIN_WIDTH), px(style::MIN_HEIGHT))),
+            window_min_size: Some(size(
+                px(style::MIN_WIDTH).min(bounds.size.width),
+                px(style::MIN_HEIGHT).min(bounds.size.height),
+            )),
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
