@@ -47,6 +47,10 @@ set LIM=--limit 900
 if "%1"=="ng" set SW=--sw-encoder
 if "%1"=="ng" set LIM=--limit 1800
 
+rem Windows' own crash dumps must be off, as in the first gate: the three LocalDumps keys printed into the job's log
+powershell -NoProfile -Command "$b = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'; foreach ($n in 'cap.exe', 'cap-cli.exe', 'cap-gpui.exe') { 'WER LocalDumps ' + $n + ': ' + $(if (Test-Path (Join-Path $b $n)) { 'PRESENT' } else { 'absent' }) }" > %O%\wer-keys.txt 2>&1
+type %O%\wer-keys.txt
+findstr /C:"PRESENT" %O%\wer-keys.txt >nul && (echo WER LocalDumps key PRESENT: rows not run %TIME% & echo wer keys present > %O%\all.done & exit /b 5)
 echo PW start %TIME%
 python -I C:\rig\x\ptrin.py wake > %O%\wake.txt 2>&1
 set PWRC=%ERRORLEVEL%

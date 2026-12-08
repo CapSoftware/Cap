@@ -167,6 +167,16 @@ jobs:
           type C:\rig\out\calls-r0fail.txt
           echo ---- job t4
           type C:\rig\out\job-t4.txt
+          echo ---- wer keys read-back in the job log, then the same with a key present
+          findstr /C:"WER LocalDumps" C:\rig\out\job-t4.txt
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\cap.exe" /f >nul
+          set STUB_LOG=C:\rig\out\calls-wer.txt
+          rmdir /s /q C:\rig\out\g070 2>nul
+          cmd /c C:\rig\x\g070.cmd t4 > C:\rig\out\job-wer.txt 2>&1
+          echo wer exit %ERRORLEVEL% (5 expected: a key is present)
+          type C:\rig\out\job-wer.txt
+          type C:\rig\out\g070\all.done
+          reg delete "HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\cap.exe" /f >nul
       - name: Pack text results
         if: always()
         shell: bash
