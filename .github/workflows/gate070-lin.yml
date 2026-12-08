@@ -1,8 +1,10 @@
 name: gate070 Linux export rows (lavapipe, 0.6.3 against head)
 
 # Two arms, both release-profile CLIs taken from artifacts named in gate070/lin.env:
-# the 0.6.3 tag and the head. Rows: plain, old-style zoom, each build's own
-# new-recording settings (1080p60 and 4K). Scratch workflow, lives only on its branch.
+# the 0.6.3 tag and the head. Rows: plain, decorated, three old-project fixtures recorded with a moving pointer
+# (blur as saved + one held click; blur off + one held click; blur off + no click), each build's own
+# new-recording settings (1080p60, 8 exports per build, and 4K). Every row states what its fixture holds.
+# Scratch workflow, lives only on its branch.
 
 on:
   push:
@@ -42,7 +44,7 @@ jobs:
       - name: Install Linux desktop dependencies
         uses: ./src/.github/actions/install-desktop-deps
       - name: Rig packages
-        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers
+        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy binutils
       - uses: actions/download-artifact@v4
         with:
           name: ${{ steps.in.outputs.V063_ARTIFACT }}
@@ -109,41 +111,68 @@ jobs:
             cat out/versions.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Record the motion fixture with the 0.6.3 CLI (cursor sweep + clicks, moving test pattern)
+      - name: Record the two pointer fixtures with the 0.6.3 CLI (moving pointer by injected input; one held click, no click)
         run: |
-          set -euo pipefail
+          set +e
           export DISPLAY=:99
           Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
           sleep 2; openbox >/tmp/openbox.log 2>&1 &
           sleep 1
           ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
           sleep 3
-          ( for i in $(seq 1 700); do x=$(( 960 + 700 * (i % 40 - 20) / 20 )); y=$(( 540 + 380 * ((i / 3) % 20 - 10) / 10 )); xdotool mousemove $x $y; [ $((i % 45)) -eq 0 ] && xdotool click 1; sleep 0.033; done ) &
-          sid=$(bins/v063/cap.sh targets screens --format json | python3 -c 'import json,sys; t=sys.stdin.read(); a=json.loads(t[t.index("["):]); print(([s for s in a if s.get("primary")] or a)[0]["id"])')
           mkdir -p proj
-          bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path proj/motion.cap --format json | tail -3
-          ls proj/motion.cap/content/segments/segment-0/
-      - name: Build projects (plain, old-style zoom, each build's new-recording settings)
+          python3 gate070/ptrin.py wake | tee out/wake.txt
+          python3 gate070/mkptr.py record "$PWD/bins/v063/cap.sh" proj/motion.cap one 2>&1 | tee out/fixtures.txt
+          echo "motion exit ${PIPESTATUS[0]}" | tee -a out/fixtures.txt
+          python3 gate070/mkptr.py record "$PWD/bins/v063/cap.sh" proj/noclick.cap none 2>&1 | tee -a out/fixtures.txt
+          echo "noclick exit ${PIPESTATUS[0]}" | tee -a out/fixtures.txt
+          cp proj/motion.cap.fixture.json out/motion.fixture.json
+          cp proj/noclick.cap.fixture.json out/noclick.fixture.json
+          ls proj/motion.cap/content/segments/segment-0/ proj/noclick.cap/content/segments/segment-0/
+          true
+      - name: Build projects (plain, decorated, three old-project fixtures, each build's new-recording settings)
         run: |
-          set -euo pipefail
+          set +e
+          # mkmotion.py finds proj/motion.cap (the one-click base) and only derives: new-v063, new-head, old (blur as
+          # saved), oldnb (blur off). oldnbn = the no-click base with the same zooms, blur off.
           python3 gate070/mkmotion.py proj/motion.cap /none gate070 proj v063 head | tee out/mkmotion.txt
+          python3 gate070/mkptr.py derive proj/noclick.cap proj/oldnbn.cap --blur-off | tee -a out/fixtures.txt
           cp -a proj/motion.cap proj/plain.cap
-      - name: One head export at debug level (adapter, decoder lines)
+          python3 gate070/mkdeco.py proj/plain.cap proj/deco.cap | tee out/deco.txt
+          ls proj
+      - name: One head export at debug level (adapter, decoder and encoder lines), library hashes
         run: |
-          set -euo pipefail
+          set +e
           cp -a proj/plain.cap /tmp/dbg.cap
           bins/head/cap.sh --log-level debug export /tmp/dbg.cap --output /tmp/dbg.mp4 > out/head-debug-export.log 2>&1 || echo "debug export exit $?" | tee -a out/versions.txt
-          grep -a -i -E "adapter|decoder" out/head-debug-export.log | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-260 | head -12 | tee out/head-debug-lines.txt
+          grep -a -i -E "adapter|decoder|encoder" out/head-debug-export.log | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-260 | head -24 | tee out/head-debug-lines.txt
+          {
+            for s in v063 head; do
+              for f in bins/$s/lib/libav*.so* bins/$s/bin/libav*.so*; do [ -f "$f" ] && echo "$s $(basename "$f") $(sha256sum "$f" | cut -c1-16)"; done
+            done
+            echo "encoder of the debug export: $(ffprobe -v error -show_entries format_tags=encoder:stream_tags=encoder:stream=codec_name,profile,pix_fmt -of default=nw=1 /tmp/dbg.mp4 | tr '\n' ' ')"
+            echo "x264 settings in the file: $(strings -n 20 /tmp/dbg.mp4 | grep -m1 'x264 - core' | cut -c1-400)"
+          } | tee out/encoder.txt
+          true
       - name: Export rows
         env:
           REPS: ${{ steps.in.outputs.REPS }}
         run: |
-          set -euo pipefail
+          set +e
           B=$PWD/bins
           A="--arm v063=$B/v063/cap.sh --arm head=$B/head/cap.sh"
-          python3 gate070/exptime7.py out/plain $A --proj plain=proj/plain.cap --kinds p1080 --reps "$REPS" --ff /usr/bin
-          python3 gate070/exptime7.py out/oldzoom $A --proj old=proj/old.cap --kinds p1080 --reps "$REPS" --ff /usr/bin
-          python3 gate070/exptime7.py out/a3new $A --proj new=proj/new-{side}.cap --kinds p1080,p4k --reps "$REPS" --ff /usr/bin
+          F="--ff /usr/bin --sw-encoder --limit 900"
+          python3 gate070/exptime7.py out/plain $A --proj plain=proj/plain.cap --kinds p1080 --reps "$REPS" $F
+          python3 gate070/exptime7.py out/deco $A --proj deco=proj/deco.cap --kinds p1080 --reps 2 $F --claim deco=deco
+          python3 gate070/exptime7.py out/oldzoom $A --proj old=proj/old.cap --kinds p1080 --reps "$REPS" $F --claim old=pointer+click+zoom
+          python3 gate070/exptime7.py out/oldnbx $A --proj oldnb=proj/oldnb.cap --proj oldnbn=proj/oldnbn.cap --kinds p1080 --reps 2 $F --claim oldnb=pointer+oneclick+zoom --claim oldnbn=pointer+noclick+zoom
+          # the 1080p new-recording row: 8 exports per build (the first gate's 4 put its two statistics on both sides of 5%)
+          python3 gate070/exptime7.py out/a3new $A --proj new=proj/new-{side}.cap --kinds p1080 --reps 8 $F --claim new=pointer+zoom
+          python3 gate070/exptime7.py out/a3new4k $A --proj new=proj/new-{side}.cap --kinds p4k --reps "$REPS" $F --claim new=pointer+zoom
+          mkdir -p keep
+          for d in plain deco oldzoom oldnbx; do cp out/$d/keep/*-0.mp4 keep/ 2>/dev/null; done
+          ls -l keep
+          true
       - name: Summary table
         if: always()
         run: |
@@ -155,10 +184,17 @@ jobs:
         if: always()
         run: |
           mkdir -p res
-          find out -type f \( -name '*.json' -o -name '*.txt' -o -name '*.md' -o -name '*.log' \) -size -20M -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+          find out -type f \( -name '*.json' -o -name '*.txt' -o -name '*.md' -o -name '*.log' -o -name '*.png' \) -size -20M -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: lin-results
           path: res
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lin-exports
+          path: keep
+          compression-level: 0
+          retention-days: 5

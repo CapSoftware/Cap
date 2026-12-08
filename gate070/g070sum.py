@@ -95,13 +95,13 @@ def pick_ref(names):
     return None
 
 
-found = {"runs": {}, "exp": {}, "r0": None, "exits": None, "judge": None, "stop": None}
+found = {"runs": {}, "exp": {}, "fx": {}, "r0": None, "exits": None, "judge": None, "stop": None}
 markers = set()
 for top in a.dirs:
     for dp, dn, fn in os.walk(top):
         dn.sort()
         row = os.path.basename(dp)
-        markers.update(x for x in fn if x in ("r0.done", "r1.done", "r1b.done", "r2.done", "r3.done", "r4.done", "r6.done", "all.done"))
+        markers.update(x for x in fn if x in ("r0.done", "r1.done", "r1b.done", "r2.done", "r3.done", "r4.done", "r6.done", "all.done", "p0.done", "p1.done", "p3.done"))
         if "runs.jsonl" in fn:
             rows = [json.loads(l) for l in open(os.path.join(dp, "runs.jsonl"), encoding="utf-8", errors="replace") if l.strip()]
             if len(rows) > len(found["runs"].get(row, [])):
@@ -116,6 +116,11 @@ for top in a.dirs:
             old = found["exp"].get(row)
             if old is None or len(rows) > len(old[0]) or (len(rows) == len(old[0]) and cmp and not old[1]):
                 found["exp"][row] = (rows, cmp)
+                fxf = os.path.join(dp, "fixture.json")
+                try:
+                    found["fx"][row] = json.load(open(fxf, encoding="utf-8", errors="replace")) if os.path.exists(fxf) else None
+                except ValueError:
+                    found["fx"][row] = None
         for name, key in (("r0.txt", "r0"), ("exits.txt", "exits"), ("judge.txt", "judge")):
             if name in fn and (key == "r0" or row == "past"):
                 found[key] = os.path.join(dp, name)
@@ -125,8 +130,12 @@ for top in a.dirs:
 # On a box pull the row markers say what is finished: a row whose marker is not there yet is still running, and
 # an arm missing from it is not a failure yet.
 RUNNING = {"R1": bool(markers) and "r1.done" not in markers, "R2": bool(markers) and "r2.done" not in markers}
+if "p0.done" in markers:
+    # the pointer rehearsal's own markers (g070ptr.cmd): p1 = recordings done, p3 = exports done
+    RUNNING = {"R1": "p1.done" not in markers, "R2": "p3.done" not in markers}
 out = []
-fails, watches, checks = [], [], []
+fails, watches, checks, notrun, torule = [], [], [], [], []
+PICTURES = []  # (row case, picture against 0.6.3 in a few words) for the lines under the table
 EXIT_FAULTS = {"0.6.3": [0, 0], "head": [0, 0]}
 EXIT_ROWS = []
 out.append("| row | case | n 0.6.3 / head | 0.6.3 | head | change | exit codes 0.6.3 / head | detail | result |")
@@ -141,7 +150,8 @@ for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER els
         ref = pick_ref(recs)
         case = f"{row} {scene} {fps}"
         if ref is None or HEAD not in recs:
-            if RUNNING["R1"]:
+            # R1b (instmic) has its own marker: until r1b.done is there its second arm is simply not recorded yet
+            if RUNNING["R1"] or (row == "instmic" and bool(markers) and "r1b.done" not in markers):
                 out.append(f"| R1 rec | {case} | - | - | - | - | - | arms so far: {', '.join(sorted(recs))} | RUNNING |")
                 continue
             out.append(f"| R1 rec | {case} | - | - | - | - | - | arms present: {', '.join(sorted(recs))} | MISSING ARM |")
@@ -159,6 +169,31 @@ for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER els
                     "rc": sorted({str(g(r, "recorder_result", "rc")) for r in rs}),
                     "val": sorted({str(g(r, "validate", "rc")) for r in rs if r.get("validate")})}
 
+        # Pointer rows (XB_POINTER=1: the bench moved the pointer in every take and stored the take's cursor file
+        # counts): a take whose cursor file has no moves is NOT RUN and is left out of the figures.
+        ptr_note = ""
+        if any(g(r, "recorder_result", "pointer") for r in recs[ref] + recs[HEAD]):
+            def ptxt(rs):
+                c = [g(r, "recorder_result", "pointer") or {} for r in rs]
+                mv = [x.get("moves") or 0 for x in c]
+                one = lambda k: ",".join(str(v) for v in sorted({str(x.get(k)) for x in c}))  # noqa: E731
+                return (f"moves {min(mv)} to {max(mv)} (median {st.median(mv):.0f}), click events {one('click_events')}, held clicks {one('held_clicks')}, "
+                        f"shapes {one('shapes')}, takes with moves {sum(1 for m in mv if m > 0)} of {len(rs)}")
+            ptr_note = f"; fixture, the pointer in each take's cursor file: 0.6.3 {ptxt(recs[ref])} / head {ptxt(recs[HEAD])}"
+            # an Instant recording keeps no cursor file at all: its takes are counted, and the row says so
+            nofile = all(not (g(r, "recorder_result", "pointer") or {}).get("cursor_files") for r in recs[ref] + recs[HEAD])
+            if nofile:
+                ptr_note += "; no cursor file is kept by this recording mode, so the pointer is not asserted from data here"
+            keep = lambda rs: [r for r in rs if nofile or (g(r, "recorder_result", "pointer") or {}).get("moves")]  # noqa: E731
+            ka, kb = keep(recs[ref]), keep(recs[HEAD])
+            if len(ka) < len(recs[ref]) or len(kb) < len(recs[HEAD]):
+                ptr_note += f"; takes NOT RUN for lack of pointer moves: {len(recs[ref]) - len(ka)} / {len(recs[HEAD]) - len(kb)}"
+            if not ka or not kb:
+                out.append(f"| R1 rec | {case} | {len(recs[ref])} / {len(recs[HEAD])} | - | - | - | - | {ptr_note[2:]} | NOT RUN: no take holds pointer moves on {'0.6.3' if not ka else 'head'} |")
+                notrun.append(f"R1 {case}: no take with pointer moves")
+                continue
+            recs = dict(recs)
+            recs[ref], recs[HEAD] = ka, kb
         A, B = figs(recs[ref]), figs(recs[HEAD])
         d = pct(B["ufps"], A["ufps"])
         why = []
@@ -181,16 +216,32 @@ for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER els
         detail = (f"CPU ms per unique frame {f(pfa, 2)} / {f(pfb, 2)} ({fp(pct(pfb, pfa))}); "
                   f"missed {f(A['missed'], 0)} / {f(B['missed'], 0)}; CPU s/s {f(A['cpu'], 3)} / {f(B['cpu'], 3)} ({fp(pct(B['cpu'], A['cpu']))}); "
                   f"memory MB {f(A['mem'], 0)} / {f(B['mem'], 0)}; stop ms {f(A['stop'], 0)} / {f(B['stop'], 0)}"
-                  + (f"; {av_text(A['av'], B['av'])}" if A["av"] or B["av"] else ""))
+                  + (f"; {av_text(A['av'], B['av'])}" if A["av"] or B["av"] else "")) + ptr_note
         res = "FAIL: " + "; ".join(why) if why else ("WATCH: " + "; ".join(watch) if watch else "PASS")
-        if why:
+        # The fixture assert for sound rows (a row recorded with --audio claims sound against picture): a take holds
+        # its subject when it has at least one audio track and the beep was found in every track.
+        lack = None
+        if any(r.get("audio") for r in recs[ref] + recs[HEAD]):
+            def sound(rs):
+                ok = [r for r in rs if ((r.get("av") or {}).get("tracks")) and all((t.get("matched") or 0) > 0 for t in r["av"]["tracks"])]
+                tr = sorted({t.get("track") for r in rs for t in ((r.get("av") or {}).get("tracks") or [])})
+                return len(ok), len(rs), tr
+            oa, na_, tra = sound(recs[ref])
+            ob, nb_, trb = sound(recs[HEAD])
+            detail += f"; fixture: takes with an audio track and the beep found in every track {oa} of {na_} / {ob} of {nb_} (tracks {', '.join(tra) or 'none'} / {', '.join(trb) or 'none'})"
+            if oa == 0 or ob == 0:
+                lack = f"no take with sound found on {'0.6.3' if oa == 0 else ''}{' and ' if oa == 0 and ob == 0 else ''}{'head' if ob == 0 else ''}"
+        if lack:
+            notrun.append(f"R1 {case}: {lack}" + (f" (as recorded without its subject: {res})" if res != "PASS" else ""))
+            res = "NOT RUN: the recordings lack the row's subject, " + lack
+        elif why:
             fails.append(f"R1 {case}: {'; '.join(why)}")
         elif watch:
             watches.append(f"R1 {case}: {'; '.join(watch)}")
         codes = f"{','.join(A['rc'])} val {','.join(A['val']) or 'n/a'} / {','.join(B['rc'])} val {','.join(B['val']) or 'n/a'}"
         out.append(f"| R1 rec | {case} | {A['n']} / {B['n']} | {f(A['ufps'], 2, ' fps')} | {f(B['ufps'], 2, ' fps')} | {fp(d)} | {codes} | {detail} | {res} |")
 
-EORDER = ["plain", "exp10", "exp60", "deco", "a4", "oldzoom", "a3new", "a3new4k"]
+EORDER = ["plain", "exp10", "exp60", "deco", "a4", "oldzoom", "oldnbx", "a3new", "a3new4k"]
 for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER else 99, r)):
     rows, cmp = found["exp"][row]
     groups = {}
@@ -213,6 +264,18 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         ratios = [r["s"] / amap[r["rep"]] - 1 for r in rb if r["rc"] == 0 and r["rep"] in amap]
         d = st.median(ratios) if ratios else None
         ca, cb = [str(r["rc"]) for r in ra], [str(r["rc"]) for r in rb]
+
+        def mpf(r):
+            """Milliseconds per megapixel-frame of output: seconds / (width x height x frames / 1e6) x 1000."""
+            o = r.get("out") or {}
+            try:
+                return r["s"] / (int(o["w"]) * int(o["h"]) * int(o["frames"]) / 1e6) * 1000
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                return None
+        ma, mb = med([mpf(r) for r in ra if r["rc"] == 0]), med([mpf(r) for r in rb if r["rc"] == 0])
+        mmap = {r["rep"]: mpf(r) for r in ra if r["rc"] == 0}
+        mr = [mpf(r) / mmap[r["rep"]] - 1 for r in rb if r["rc"] == 0 and mmap.get(r["rep"]) and mpf(r)]
+        d2 = st.median(mr) if mr else None
         if row == "r6":
             # R6, the exit-fault count (no-GPU rig): per build, exits with 0xC0000005 over the runs, any other
             # non-zero exit, and whether every output file was whole (frame count equal to the 0.6.3 reference in
@@ -262,12 +325,14 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
             return sorted({f"{x.get('w')}x{x.get('h')} {x.get('frames')} frames" for x in o})
 
         pic = "no compare.json"
+        short = None
         if cmp is not None:
             c = [x for x in cmp if x["project"] == proj and x["kind"] == kind and {x["a"], x["b"]} == {ref, HEAD}]
             if not c:
                 pic = "not compared (an output is missing)"
             elif c[0]["bytes_identical"]:
                 pic = "bytes identical"
+                short = "identical"
             else:
                 c = c[0]
                 fr = c.get("frames") or ["?", "?"]
@@ -275,28 +340,97 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
                 bb = c.get("diff_bbox_frames")
                 if nd == 0:
                     pic = f"frame hashes equal ({fr[0]} frames), container bytes differ"
+                    short = "identical pictures (container bytes differ)"
                 else:
-                    box = (c.get("diff_bbox_samples") or [""])[len(c.get("diff_bbox_samples") or [""]) // 2].split(" crop=")[0]
-                    pic = f"frame hashes differ on {nd} of {fr[0]}/{fr[1]} frames; picture bounds differ on {bb} frames" + (f" ({box})" if bb else "")
+                    def _area(s):
+                        m = re.search(r"w:(\d+) h:(\d+)", s)
+                        return int(m.group(1)) * int(m.group(2)) if m else 0
+                    samples = c.get("diff_bbox_samples") or [""]
+                    box = max(samples, key=_area).split(" crop=")[0]
+                    pic = f"frame hashes differ on {nd} of {fr[0]}/{fr[1]} frames; picture bounds differ on {bb} frames" + (f" (largest of {len(samples)} sampled boxes: {box})" if bb else "")
+                    lu = c.get("luma") or {}
+                    if c.get("luma_text"):
+                        pic += "; " + c["luma_text"]
+                        short = c["luma_text"]
+                    elif lu.get("note"):
+                        pic += "; " + lu["note"]
+                        short = lu["note"]
+                    else:
+                        short = f"frame hashes differ on {nd} of {fr[0]} frames (no luma compare in this run)"
         shapes = f"{'; '.join(shape(ra))} / {'; '.join(shape(rb))}"
         why = []
         damaged = proj.startswith("dmg")
-        if set(cb) != {"0"} and set(ca) == {"0"}:
+        own = proj == "new"
+        hung = lambda rs: [r for r in rs if r.get("hang") and r["hang"].get("file_complete")]  # noqa: E731
+        if hung(rb) or hung(ra):
+            why.append(f"HANG AT EXIT (output file complete, process still alive at the limit and ended by the script): head {len(hung(rb))} of {len(rb)}, 0.6.3 {len(hung(ra))} of {len(ra)}"
+                       + "".join(f"; dump {r['hang'].get('dump')}" for r in hung(rb) + hung(ra) if r["hang"].get("dump")))
+        elif set(cb) != {"0"} and set(ca) == {"0"}:
             why.append("head exit " + ",".join(sorted(set(cb))))
         slow_watch = None
-        if d is not None and d > EXPORT_BAR:
+        # Two statistics of the time change: the median of the paired per-repeat ratios (the judged one) and the
+        # ratio of the two medians. When one is over the bar (and over the seconds floor) and the other is not, the
+        # row is TO RULE: not PASS, not FAIL. The same pair is printed for the per-megapixel-frame figure.
+        dm = pct(sb, sa)
+        d2m = pct(mb, ma)
+        floor_ok = sa is not None and sb is not None and sb - sa > EXPORT_ABS_S
+        over = lambda v: v is not None and v > EXPORT_BAR and floor_ok  # noqa: E731
+        to_rule = []
+        if over(d) != over(dm):
+            to_rule.append(f"seconds: paired {fp(d)}, by medians {fp(dm)} ({sb - sa:+.2f} s)")
+        if over(d2) != over(d2m) and (proj == "new" or shape(ra) != shape(rb)):
+            to_rule.append(f"per megapixel-frame: paired {fp(d2)}, by medians {fp(d2m)}")
+        if d is not None and d > EXPORT_BAR and not to_rule:
             if sb - sa > EXPORT_ABS_S:
                 why.append(f"time {fp(d)} ({sb - sa:+.2f} s)")
             else:
                 slow_watch = f"time {fp(d)} but only {sb - sa:+.2f} s"
-        own = proj == "new"
         if shape(ra) != shape(rb) and not damaged and not own:
             why.append("output size or frame count differs")
         crash_after = [r for r in rb if r["rc"] == 3221225477 and (r.get("out") or {}).get("frames")]
         if crash_after and len(crash_after) == len([r for r in rb if r["rc"] != 0]) and len({(r.get("out") or {}).get("frames") for r in rb}) == 1:
             why = [w for w in why if not w.startswith("head exit")]
             checks.append(f"R2 {case}: head exit 0xC0000005 after a complete file on {len(crash_after)} of {len(rb)} (known at process exit on GPU-less boxes; judge by the file)")
-        if damaged:
+        fxl = [x for x in (found["fx"].get(row) or []) if x.get("project") == proj and x.get("side") in (None, ref, HEAD)]
+        lacks = sorted({l for x in fxl for l in (x.get("lacks") or [])})
+        claims = sorted({l for x in fxl for l in (x.get("claims") or [])})
+        fxtext = ""
+        if fxl:
+            fxtext = ("; fixture claims " + ("+".join(claims) or "nothing") + ": "
+                      + " | ".join((f"{x['side']}: " if x.get("side") else "") + str(x.get("counts")) for x in fxl))
+        if short is not None and not damaged:
+            PICTURES.append((case, proj, short + ("; each build's own settings" if own else "")))
+        cc = [x for x in (cmp or []) if x["project"] == proj and x["kind"] == kind and {x["a"], x["b"]} == {ref, HEAD}]
+        lum = (cc[0].get("luma") or {}) if cc else {}
+        if "noclick" in claims and not lacks and short is not None:
+            # the no-click fixture is JUDGED: every frame and every keyframe identical to 0.6.3
+            same_pic = short.startswith("identical") or (lum.get("frames_differing") == 0 and lum.get("frames_a") == lum.get("frames_b"))
+            if not same_pic:
+                why.append("the no-click fixture's picture differs from 0.6.3: " + short)
+        if "oneclick" in claims and not lacks and lum:
+            # The one-click fixture (the named click change), judged on keyframes OUTSIDE the click window.
+            # Software export encoder (no-GPU rig, hosted Linux; its keyframes are not bit-exact once two encodes
+            # have diverged): a keyframe whose largest luma difference is 60 or more is a FAIL; 31 to 59 is TO READ
+            # with its crop; the bit-exact count is printed. Hardware encoder (T4): the bit-exact count is the figure.
+            kout, kall = lum.get("keyframes_differing_outside_click_windows"), lum.get("keyframes_outside_click_windows")
+            big, mid = lum.get("keyframes_outside_window_60_or_more"), lum.get("keyframes_outside_window_31_to_59")
+            if cc[0].get("encoder_judge") == "software":
+                if big is None:
+                    checks.append(f"R2 {case}: software encoder, but the keyframe sizes were not measured (no numpy): bit-exact count {kout} of {kall}")
+                elif big:
+                    why.append(f"keyframes outside the click window with a luma difference of 60 or more: {len(big)} (frames {[x[0] for x in big][:8]})")
+                if mid:
+                    checks.append(f"R2 {case}: keyframes outside the click window with a largest luma difference of 31 to 59: {len(mid)} {mid[:8]}, crops {lum.get('keyframe_crops')}")
+                pic += f"; JUDGED (software encoder): keyframes outside the click window at 60 or more: {len(big) if big is not None else '?'}; bit for bit {kout} of {kall} differ"
+            else:
+                pic += f"; JUDGED (bit for bit): keyframes outside the click window that differ: {kout} of {kall}"
+                if kout:
+                    checks.append(f"R2 {case}: keyframes differing OUTSIDE the click window {kout} of {kall} (largest luma difference among them {lum.get('keyframes_outside_window_largest')}; a number to read, not a fail)")
+        if lacks and not damaged:
+            asrun = "FAIL: " + "; ".join(why) if why else ("WATCH: " + slow_watch if slow_watch else "PASS")
+            res = "NOT RUN: the fixture lacks " + "+".join(lacks) + f" (the exports ran on a project without that subject and are not counted; as run: {asrun})"
+            notrun.append(f"R2 {case}: fixture lacks {'+'.join(lacks)}" + (f"; as run without it: {asrun}" if asrun != "PASS" else ""))
+        elif damaged:
             res = "CHECK: damaged input, read the exit codes and frames"
             checks.append(f"R2 {case}: exit {','.join(ca)} / {','.join(cb)}, {shapes}")
         elif set(ca) != {"0"} and set(cb) != {"0"}:
@@ -305,6 +439,9 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         elif why:
             res = "FAIL: " + "; ".join(why)
             fails.append(f"R2 {case}: {'; '.join(why)}")
+        elif to_rule:
+            res = "TO RULE: statistics disagree across 5%: " + "; ".join(to_rule)
+            torule.append(f"R2 {case}: statistics disagree across 5%: {'; '.join(to_rule)}")
         elif slow_watch:
             res = "WATCH: " + slow_watch
             watches.append(f"R2 {case}: {slow_watch}")
@@ -312,7 +449,13 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
             res = "PASS"
         if own:
             pic += "; each build's own new-recording settings, so size and picture differ on purpose"
-        out.append(f"| R2 exp | {case} | {len(ra)} / {len(rb)} | {f(sa, 2, ' s')} | {f(sb, 2, ' s')} | {fp(d)} | {','.join(ca)} / {','.join(cb)} | {shapes}; {pic} | {res} |")
+        if own or shape(ra) != shape(rb):
+            # the two builds write different amounts of picture: the time is also given per megapixel-frame of output,
+            # and the over-5% test is printed for both (the row's result still follows the seconds, as ruled)
+            yn = lambda v: "-" if v is None else ("YES" if v > EXPORT_BAR else "no")  # noqa: E731
+            pic += (f"; per megapixel-frame of output {f(ma, 3)} / {f(mb, 3)} ms (paired {fp(d2)}, by medians {fp(d2m)}); over +{EXPORT_BAR * 100:.0f}%: in seconds {yn(d)}, per megapixel-frame {yn(d2)}")
+        pic += f"; time change: paired {fp(d)}, by medians {fp(dm)}"
+        out.append(f"| R2 exp | {case} | {len(ra)} / {len(rb)} | {f(sa, 2, ' s')} | {f(sb, 2, ' s')} | {fp(d)} | {','.join(ca)} / {','.join(cb)} | {shapes}; {pic}{fxtext} | {res} |")
 
 if found["exits"]:
     ex = {}
@@ -438,9 +581,16 @@ print(f"Rules: recordings FAIL on a head exit code or validate failure or unique
       f"exits 0, or time over +{EXPORT_BAR * 100:.0f}% AND more than {EXPORT_ABS_S} s (median of paired reps; over the percentage but within {EXPORT_ABS_S} s = WATCH); pictures are reported, not judged.")
 print()
 still = [r for r in ("R1", "R2") if RUNNING[r]]
-print(f"VERDICT: {'FAIL' if fails else 'PASS'} ({len(fails)} failing, {len(watches)} watch, {len(checks)} to read)"
+if PICTURES:
+    print("Pictures against 0.6.3, per export row (first kept export of each build; luma plane as coded):")
+    for case, proj, text in PICTURES:
+        print(f"- {case}: {text}")
+    print()
+print("Fixture rule: a row is counted only when its fixture holds what the row claims to exercise (counts in the detail column); "
+      "a row whose fixture lacks its subject is NOT RUN, whatever its timings.")
+print(f"VERDICT: {'FAIL' if fails else 'PASS'} ({len(fails)} failing, {len(watches)} watch, {len(checks)} to read, {len(notrun)} not run, {len(torule)} to rule)"
       + (f"; NOT FINAL, still running: {', '.join(still)}" if still else ""))
-for title, items in (("failing", fails), ("watch", watches), ("to read", checks)):
+for title, items in (("failing", fails), ("watch", watches), ("to read", checks), ("NOT RUN", notrun), ("TO RULE", torule)):
     for x in items:
         print(f"- {title}: {x}")
 sys.exit(0)
