@@ -264,9 +264,27 @@ fn step_aside((aside, done): AsideRequest, cx: &mut App) {
     if aside {
         close_with(done, cx);
     } else if tray.visible {
-        open(cx);
+        // Back only once the tray has dropped the Stop item, so it never
+        // lists both.
+        let gone = gpui_tokio::Tokio::spawn(
+            cx,
+            cap_utils::linux_status_item::wait_until_unlisted(STOP_ITEM_ID),
+        );
+        cx.spawn(async move |cx| {
+            let _ = gone.await;
+            cx.update(|cx| {
+                let tray = cx.global::<Tray>();
+                if tray.visible && !tray.aside {
+                    open(cx);
+                }
+            });
+        })
+        .detach();
     }
 }
+
+/// The Id `cap_utils::linux_recording_stop` gives the recording Stop item.
+const STOP_ITEM_ID: &str = "cap-recording-stop";
 
 /// Whether a tray host shows Cap's icon: Some(false) on a desktop with no
 /// tray (plain GNOME), None before the bus has answered or with the icon off.
