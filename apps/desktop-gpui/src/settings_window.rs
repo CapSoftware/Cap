@@ -1650,7 +1650,7 @@ impl SettingsWindow {
 
     fn save_screenshot(
         &mut self,
-        src: PathBuf,
+        bundle: PathBuf,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1664,8 +1664,17 @@ impl SettingsWindow {
             let Some(dest) = dest else {
                 return;
             };
-            if let Err(error) = library::copy_file_to_path(&src, &dest) {
+            let Ok(saved) = this.update_in(cx, |_, _, cx| {
+                crate::screenshot_output::save_bundle_to(bundle, dest, cx)
+            }) else {
+                return;
+            };
+            if let Err(error) = saved.await {
                 tracing::error!("saving screenshot failed: {error}");
+                crate::platform::alert_dialog(
+                    tr::recordings_overlay::progress::save_failed(),
+                    &error,
+                );
             }
         })
         .detach();
@@ -2962,7 +2971,6 @@ impl SettingsWindow {
     ) -> impl IntoElement {
         let theme = self.theme;
         let item = &row.item;
-        let png = item.path.clone();
         let name = item.pretty_name.clone();
         let bundle = item.bundle.clone();
 
@@ -3041,8 +3049,11 @@ impl SettingsWindow {
                 tr::settings::screenshots::save_as(),
                 false,
                 cx,
-                move |this, window, cx| {
-                    this.save_screenshot(png.clone(), name.clone(), window, cx);
+                {
+                    let bundle = bundle.clone();
+                    move |this, window, cx| {
+                        this.save_screenshot(bundle.clone(), name.clone(), window, cx);
+                    }
                 },
             ))
             .child(self.row_button(

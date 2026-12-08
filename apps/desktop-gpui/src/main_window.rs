@@ -6571,7 +6571,6 @@ impl MainWindow {
         item: &ScreenshotItem,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let png = item.path.clone();
         let name = item.pretty_name.clone();
         let bundle = item.bundle.clone();
         div()
@@ -6605,8 +6604,11 @@ impl MainWindow {
                 "lib-ss-save",
                 "icons/download.svg",
                 tr::settings::screenshots::save_as(),
-                cx.listener(move |this, _, window, cx| {
-                    this.save_screenshot(png.clone(), name.clone(), window, cx);
+                cx.listener({
+                    let bundle = bundle.clone();
+                    move |this, _, window, cx| {
+                        this.save_screenshot(bundle.clone(), name.clone(), window, cx);
+                    }
                 }),
             ))
             .child(self.library_action(
@@ -6784,7 +6786,7 @@ impl MainWindow {
 
     fn save_screenshot(
         &mut self,
-        src: std::path::PathBuf,
+        bundle: std::path::PathBuf,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -6798,8 +6800,17 @@ impl MainWindow {
             let Some(dest) = dest else {
                 return;
             };
-            if let Err(error) = library::copy_file_to_path(&src, &dest) {
+            let Ok(saved) = this.update_in(cx, |_, _, cx| {
+                crate::screenshot_output::save_bundle_to(bundle, dest, cx)
+            }) else {
+                return;
+            };
+            if let Err(error) = saved.await {
                 tracing::error!("saving screenshot failed: {error}");
+                crate::platform::alert_dialog(
+                    tr::recordings_overlay::progress::save_failed(),
+                    &error,
+                );
             }
         })
         .detach();
