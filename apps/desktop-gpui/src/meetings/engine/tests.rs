@@ -1595,3 +1595,47 @@ fn a_long_tail_is_read_in_fixed_pieces_and_finds_the_same_speech() {
     let reads = reads.lock().unwrap();
     assert!(reads.iter().all(|len| *len <= SWEEP_READ_SAMPLES), "{reads:?}");
 }
+
+#[test]
+fn quitting_waits_for_an_engine_thread_left_running() {
+    let ended = Arc::new(AtomicBool::new(false));
+    let mut abandoned = Abandoned::default();
+    abandoned.keep(std::thread::spawn({
+        let ended = ended.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(200));
+            ended.store(true, Ordering::Release);
+        }
+    }));
+    assert!(abandoned.join(Instant::now() + Duration::from_secs(10)));
+    assert!(
+        ended.load(Ordering::Acquire),
+        "the thread was still running when the wait returned"
+    );
+}
+
+#[test]
+fn quitting_does_not_wait_past_its_bound_for_an_engine_thread() {
+    let (release, held) = flume::bounded::<()>(1);
+    let mut abandoned = Abandoned::default();
+    abandoned.keep(std::thread::spawn(move || {
+        let _ = held.recv();
+    }));
+    assert!(abandoned.running());
+    let asked = Instant::now();
+    assert!(!abandoned.join(Instant::now() + Duration::from_millis(100)));
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    drop(release);
+}
+
+#[test]
+fn an_engine_thread_that_already_ended_is_not_kept() {
+    let thread = std::thread::spawn(|| {});
+    while !thread.is_finished() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut abandoned = Abandoned::default();
+    abandoned.keep(thread);
+    assert!(abandoned.0.is_empty());
+    assert!(!abandoned.running());
+}
