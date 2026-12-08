@@ -3195,3 +3195,152 @@ fn closing_pane_mid_generation_clears_running_and_preserves_auto_notes(cx: &mut 
         meetings.read(cx).forget_unwritten_for_tests(&doc_b);
     });
 }
+
+#[gpui::test]
+fn settle_and_load_enhanced_do_not_cancel_notes_load(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+        .unwrap();
+    meta.title = "Quarterly review".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    library.save(&meta).unwrap();
+    library
+        .write_notes(
+            &meta.id,
+            &Document::from_markdown("My important meeting notes").to_json(),
+        )
+        .unwrap();
+    let mut summary = Document::from_markdown("### Summary\n\nShip on Friday\n");
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+
+    pane.update(cx, |p, cx| p.trigger_settle_enhanced_for_tests(cx));
+    cx.run_until_parked();
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Ship on Friday")
+        }),
+        "settle_enhanced loads the summary"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()),
+        "settle_enhanced must clear read_only on enhanced"
+    );
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "settle_enhanced must not cancel loading My Notes"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must become editable after open finishes"
+    );
+
+    store.update(cx, |s, cx| s.open(None, cx));
+    after_queued_saves(cx);
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+
+    pane.update(cx, |p, cx| p.trigger_load_enhanced_for_tests(cx));
+    cx.run_until_parked();
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "load_enhanced must not cancel loading My Notes"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must become editable after load_enhanced runs concurrently"
+    );
+
+    let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
+    enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Also "), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.has_pending_enhanced_save()));
+
+    let _task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .update(cx, |m, cx| m.start_running_notes_for_tests(&id, false, cx))
+    });
+    cx.run_until_parked();
+    assert!(
+        !pane.read_with(cx, |p, _| p.has_pending_enhanced_save()),
+        "NotesStage::Started must cancel pending enhanced saves"
+    );
+
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .forget_unwritten_for_tests(&id);
+    });
+}
