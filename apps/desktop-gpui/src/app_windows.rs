@@ -5530,7 +5530,12 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     } else {
         Vec::new()
     };
-    let preferred = display_in_use(wayland, &outputs, cx);
+    // GNOME keeps the controls only on its primary display (see below).
+    let preferred = if desktop == Desktop::Placed {
+        Some(scap_targets::Display::primary().id())
+    } else {
+        display_in_use(wayland, &outputs, cx)
+    };
     let recorded = display.id();
     let Some(place) = controls_place(&Request {
         desktop,
@@ -5557,6 +5562,12 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     } else {
         Some(linux_capture_bounds(&config.target).ok()?)
     };
+    // GNOME puts a window that leaves full screen back on its primary
+    // display, so only the primary display can hold the controls there.
+    if desktop == Desktop::Placed && place.screen() != &scap_targets::Display::primary().id() {
+        tracing::info!(?place, "GNOME keeps the controls on its primary display only; Cap hides while it records");
+        return None;
+    }
     // The window has to be one Cap can open where it decided.
     controls_window_for(desktop, &place, CONTROLS_HEIGHT, cx)?;
     tracing::info!(?desktop, ?place, "recording with the controls on screen, outside the capture");
@@ -5803,6 +5814,38 @@ pub(crate) fn start_with_cap_hidden(config: StartConfig, cx: &mut App) {
     end_visible_capture(cx);
     cx.global_mut::<AppWindows>().hide_next_capture = true;
     begin_recording(config, cx);
+}
+
+/// Where the recording controls stay on screen during a display or area
+/// recording that keeps them out of the video. `None` when no such recording
+/// runs: Cap is hidden for it, or the recording is of a window, the camera or
+/// audio, where the controls open as on any platform.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) struct VisibleControls {
+    pub desktop: crate::linux_controls_place::Desktop,
+    /// The display the controls are on.
+    pub display: scap_targets::DisplayId,
+    /// The controls' window origin in global points, where Cap placed it
+    /// (X11, layer-shell). `None` on GNOME, which places it.
+    pub origin: Option<(f64, f64)>,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // For the drawing tools, which place themselves by the controls.
+pub(crate) fn visible_controls(cx: &App) -> Option<VisibleControls> {
+    use crate::linux_controls_place::Place;
+    let visible = cx.try_global::<AppWindows>()?.visible_capture.as_ref()?;
+    cx.global::<AppWindows>().controls?;
+    Some(VisibleControls {
+        desktop: visible.desktop,
+        display: visible.place.screen().clone(),
+        origin: match &visible.place {
+            Place::At { origin, .. } => Some(*origin),
+            Place::OnScreen { .. } => None,
+        },
+    })
 }
 
 /// GNOME moves the controls for a drag, so Cap could not keep them off the
