@@ -39,26 +39,55 @@ fn head_text(edited: &Path, keyword: &str) -> Option<String> {
     image_meta::read_text(&head, keyword)
 }
 
-/// Replaced edits this run, so one whose mark could not be written is still
-/// never handed out while Cap runs.
-fn superseded_here() -> &'static Mutex<std::collections::HashSet<PathBuf>> {
-    static HERE: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+#[derive(Clone, Copy)]
+enum Here {
+    /// Replaced; `redraw` when the project on disk is the one the editor
+    /// showed, so drawing from it gives the edit that failed to save.
+    Replaced { redraw: bool },
+    /// Written again since.
+    Cleared,
+}
+
+/// What this run decided per capture. It outranks the file, so a mark that
+/// could not be written still holds while Cap runs, and one that could not
+/// be removed after a new edit was written does not make every hand-out
+/// draw it again.
+fn superseded_here() -> &'static Mutex<HashMap<PathBuf, Here>> {
+    static HERE: OnceLock<Mutex<HashMap<PathBuf, Here>>> = OnceLock::new();
     HERE.get_or_init(Default::default)
+}
+
+fn here(bundle: &Path) -> Option<Here> {
+    superseded_here()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(bundle)
+        .copied()
+}
+
+fn set_here(bundle: &Path, state: Here) {
+    superseded_here()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(bundle.to_path_buf(), state);
 }
 
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
 /// disk but is never handed out as current. It is drawn again from the
-/// project first, or refused. The next written edit clears this. `false`
-/// when the mark could not be written to disk, so it holds only until Cap
-/// quits.
-pub fn supersede(bundle: &Path) -> bool {
+/// project first, or refused; `project_saved` is whether the project on disk
+/// is the one the editor showed, and without it nothing is drawn from it
+/// this run. The next edit the editor writes clears this. `false` when the
+/// mark could not be written to disk, so it holds only until Cap quits.
+pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     if super::output::edited_image(bundle).is_none() {
         return true;
     }
-    superseded_here()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(bundle.to_path_buf());
+    set_here(
+        bundle,
+        Here::Replaced {
+            redraw: project_saved,
+        },
+    );
     match std::fs::write(bundle.join(SUPERSEDED), b"") {
         Ok(()) => true,
         Err(error) => {
@@ -70,10 +99,7 @@ pub fn supersede(bundle: &Path) -> bool {
 
 /// An edit was written: what it replaced is current again.
 pub fn clear_superseded(bundle: &Path) {
-    superseded_here()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(bundle);
+    set_here(bundle, Here::Cleared);
     match std::fs::remove_file(bundle.join(SUPERSEDED)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             tracing::error!(bundle = %bundle.display(), %error, "could not clear the replaced-edit mark");
@@ -83,11 +109,25 @@ pub fn clear_superseded(bundle: &Path) {
 }
 
 fn superseded(bundle: &Path) -> bool {
-    superseded_here()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(bundle)
-        || bundle.join(SUPERSEDED).is_file()
+    match here(bundle) {
+        Some(Here::Replaced { .. }) => true,
+        Some(Here::Cleared) => false,
+        None => bundle.join(SUPERSEDED).is_file(),
+    }
+}
+
+/// Whether a stale edit may be drawn again from the project on disk. Only
+/// from a project that reads: without it the render would be the capture
+/// itself, redactions and all left out. A replaced edit is drawn from any
+/// project that reads (what it misses may be any edit), unless this run
+/// knows that project is older than the edit that failed to save.
+pub(crate) fn can_redraw(bundle: &Path) -> bool {
+    if superseded(bundle) {
+        !matches!(here(bundle), Some(Here::Replaced { redraw: false }))
+            && ProjectConfiguration::load(bundle).is_ok()
+    } else {
+        has_redaction(bundle) == Some(true)
+    }
 }
 
 fn marked(edited: &Path) -> bool {
@@ -250,19 +290,10 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
     let Some(before) = before else {
         return Ok(false);
     };
-    // Drawn only from a project that reads: without it the render would be
-    // the capture itself, redactions and all left out. A replaced edit is
-    // drawn from any project that reads: what it misses may be any edit.
     let readable = bundle.to_path_buf();
-    if !tokio::task::spawn_blocking(move || {
-        if superseded(&readable) {
-            ProjectConfiguration::load(&readable).is_ok()
-        } else {
-            has_redaction(&readable) == Some(true)
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    if !tokio::task::spawn_blocking(move || can_redraw(&readable))
+        .await
+        .map_err(|error| error.to_string())?
     {
         return Err("The capture's project cannot be read".into());
     }
@@ -592,8 +623,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             bundle_with(dir.path(), redaction, true);
             assert!(!is_stale(dir.path()), "{redaction:?}");
-            supersede(dir.path());
+            supersede(dir.path(), true);
             assert!(is_stale(dir.path()), "{redaction:?} replaced");
+            assert!(can_redraw(dir.path()), "drawn from the saved project");
             assert!(super::super::output::display_image(dir.path()).is_none());
             assert!(redacted_edit(dir.path()).is_none());
 
@@ -601,8 +633,42 @@ mod tests {
             assert!(!is_stale(dir.path()), "{redaction:?} written again");
         }
         let none = tempfile::tempdir().unwrap();
-        supersede(none.path());
+        supersede(none.path(), true);
         assert!(!none.path().join(SUPERSEDED).exists(), "nothing to replace");
+    }
+
+    /// A replaced edit whose project did not save is not drawn again from the
+    /// older project this run: it stays stale and every hand-out refuses it.
+    #[test]
+    fn a_replaced_edit_over_an_unsaved_project_is_not_drawn_again() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::BlackOut), true);
+        supersede(dir.path(), false);
+        assert!(is_stale(dir.path()));
+        assert!(!can_redraw(dir.path()), "the project on disk is older");
+    }
+
+    /// A mark whose file cannot be removed after a new edit was written does
+    /// not keep the edit stale this run (each hand-out would draw it again).
+    #[cfg(unix)]
+    #[test]
+    fn a_mark_that_cannot_be_removed_does_not_keep_the_edit_stale() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), true);
+        assert!(supersede(dir.path(), true));
+        let writable = std::fs::metadata(dir.path()).unwrap().permissions();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        clear_superseded(dir.path());
+        let left = dir.path().join(SUPERSEDED).is_file();
+        let stale = is_stale(dir.path());
+        std::fs::set_permissions(dir.path(), writable).unwrap();
+        if !left {
+            // Running as root: the mark could be removed after all.
+            return;
+        }
+        assert!(!stale, "cleared this run although the file stays");
     }
 
     #[test]
