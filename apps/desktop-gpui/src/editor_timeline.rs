@@ -2919,27 +2919,9 @@ pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<O
             .map(|&later| (later, &segments[later]))
             .take_while(|(_, later)| later.start < segment.end)
             .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
-        // Presses that start together are painted one over the other in the
-        // track's order, so each ends a few pixels short of the shortest
-        // one drawn under it: every one keeps a strip to be seen and grabbed
-        // by, however many there are.
-        let step = order[..position]
-            .iter()
-            .rev()
-            .take_while(|&&earlier| segments[earlier].start >= segment.start)
-            .filter(|&&earlier| earlier < index)
-            .map(|&earlier| ends[earlier].unwrap_or(segments[earlier].end))
-            .reduce(f64::min)
-            .map(|under| under - 6.0 * secs_per_pixel)
-            .filter(|step| *step < segment.end);
-        let ended_at = ending
-            .map(|(_, later)| later.start - 2.0 * secs_per_pixel)
-            .into_iter()
-            .chain(step)
-            .reduce(f64::min);
-        if let Some(ended_at) = ended_at {
+        if let Some((_, later)) = ending {
             ends[index] = Some(
-                ended_at
+                (later.start - 2.0 * secs_per_pixel)
                     .max(segment.start + 6.0 * secs_per_pixel)
                     .min(segment.end),
             );
@@ -5285,8 +5267,7 @@ mod tests {
         assert_eq!(drawn[0].end, 3.);
         assert!((drawn[1].end - 0.98).abs() < 1e-9);
         assert_eq!(drawn[2].end, 6.);
-        // Of two presses starting together the shorter is the later one
-        // here, painted on top: neither clips the other.
+        // Two presses starting together don't clip each other.
         assert_eq!(drawn[3].end, 1.5);
         assert!(matches!(
             drawn_segments(TrackKind::Zoom, &segments, 0.01),
@@ -5339,91 +5320,6 @@ mod tests {
         let drawn = drawn_segments(TrackKind::Keyboard, &dragged_inside, 0.01);
         assert_eq!(drawn[0].end, 2.);
         assert!((drawn[1].end - 1.48).abs() < 1e-9);
-    }
-
-    /// Two presses starting together, the shorter one earlier in the track's
-    /// order: the longer one is painted over it, so it ends a few pixels
-    /// short of it and the shorter one stays in view and in reach.
-    #[test]
-    fn a_key_press_makes_way_for_a_shorter_one_starting_with_it() {
-        use crate::editor_edits::{Hit, hit_test};
-        let press = |start: f64, end: f64| Segment {
-            start,
-            end,
-            lane: 0,
-            detail: SegmentDetail::Keyboard {
-                text: SharedString::new_static("a"),
-                typed: true,
-                keys: Arc::from(Vec::new()),
-            },
-        };
-        let shorter_under = [press(1., 1.5), press(1., 3.)];
-        let drawn = drawn_segments(TrackKind::Keyboard, &shorter_under, 0.01);
-        assert_eq!(drawn[0].end, 1.5);
-        assert!((drawn[1].end - 1.44).abs() < 1e-9, "{}", drawn[1].end);
-        assert_eq!(hit_test(&drawn, 0, 20., 1., 0.01), Hit::Body { index: 1 });
-        assert_eq!(
-            hit_test(&drawn, 0, 47., 1., 0.01),
-            Hit::Handle {
-                index: 0,
-                start: false
-            }
-        );
-
-        let same_length_under = [press(1., 3.), press(1., 3.)];
-        let drawn = drawn_segments(TrackKind::Keyboard, &same_length_under, 0.01);
-        assert_eq!(drawn[0].end, 3.);
-        assert!((drawn[1].end - 2.94).abs() < 1e-9, "{}", drawn[1].end);
-
-        let shorter_on_top = [press(1., 3.), press(1., 1.5)];
-        let drawn = drawn_segments(TrackKind::Keyboard, &shorter_on_top, 0.01);
-        assert_eq!(drawn[0].end, 3.);
-        assert_eq!(drawn[1].end, 1.5);
-
-        let shorter_than_its_pixels = [press(1., 1.02), press(1., 1.04)];
-        let drawn = drawn_segments(TrackKind::Keyboard, &shorter_than_its_pixels, 0.01);
-        assert_eq!(drawn[1].end, 1.04);
-    }
-
-    /// However many presses start together, each ends short of every one
-    /// under it, so none is hidden: here the middle one, which the last would
-    /// otherwise cover.
-    #[test]
-    fn key_presses_starting_together_each_keep_a_strip_in_reach() {
-        use crate::editor_edits::{Hit, hit_test};
-        let press = |start: f64, end: f64| Segment {
-            start,
-            end,
-            lane: 0,
-            detail: SegmentDetail::Keyboard {
-                text: SharedString::new_static("a"),
-                typed: true,
-                keys: Arc::from(Vec::new()),
-            },
-        };
-        let together = [press(1., 1.5), press(1., 3.), press(1., 2.)];
-        let drawn = drawn_segments(TrackKind::Keyboard, &together, 0.01);
-        assert_eq!(drawn[0].end, 1.5);
-        assert!((drawn[1].end - 1.44).abs() < 1e-9, "{}", drawn[1].end);
-        assert!((drawn[2].end - 1.38).abs() < 1e-9, "{}", drawn[2].end);
-        assert_eq!(hit_test(&drawn, 0, 20., 1., 0.01), Hit::Body { index: 2 });
-        for (x, index) in [(41., 1), (47., 0)] {
-            assert_eq!(
-                hit_test(&drawn, 0, x, 1., 0.01),
-                Hit::Handle {
-                    index,
-                    start: false
-                }
-            );
-        }
-
-        // A later press that outlasts them all still ends each of them, and
-        // they keep their steps before it.
-        let then_outlasted = [press(1., 1.5), press(1., 3.), press(1.2, 4.)];
-        let drawn = drawn_segments(TrackKind::Keyboard, &then_outlasted, 0.01);
-        assert!((drawn[0].end - 1.18).abs() < 1e-9, "{}", drawn[0].end);
-        assert!((drawn[1].end - 1.12).abs() < 1e-9, "{}", drawn[1].end);
-        assert_eq!(drawn[2].end, 4.);
     }
 
     /// The few pixels a cut-short press keeps never reach past its own end,
