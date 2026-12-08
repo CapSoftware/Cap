@@ -8024,6 +8024,99 @@ mod tests {
         let _ = screen.stop().await;
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "records the real screen"]
+    async fn tail_probe() {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .try_init()
+            .ok();
+        ::ffmpeg::init().unwrap();
+        let shape = std::env::var("TAIL_SHAPE").unwrap();
+        let dir = std::path::PathBuf::from(std::env::var("TAIL_OUT").unwrap());
+        let limit = Duration::from_secs(40);
+        let ms = |since: Instant| since.elapsed().as_secs_f64() * 1000.0;
+        let content: SendableShareableContent = cidre::sc::ShareableContent::current()
+            .await
+            .expect("Screen Recording permission is required")
+            .into();
+        let target = screen_capture::ScreenCaptureTarget::Display {
+            id: scap_targets::Display::primary().id(),
+        };
+        let mut line = format!(
+            "TAILPROBE shape={shape} seam={}",
+            std::env::var("TAIL_SEAM").is_ok()
+        );
+        if shape == "instant" {
+            let handle = crate::instant_recording::Actor::builder(dir.clone(), target)
+                .with_system_audio(true)
+                .build(Some(content))
+                .await
+                .unwrap();
+            let started = Instant::now();
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            line += &format!(" part0_ms={:.0}", ms(started));
+            tracing::info!("tail probe: stop requested");
+            let asked = Instant::now();
+            let stopped = tokio::time::timeout(limit, handle.stop()).await;
+            line += &format!(" stop_ms={:.0}", ms(asked));
+            match &stopped {
+                Ok(Ok(completed)) => line += &format!(" stop=ok status={:?}", completed.meta).replace(", ", ","),
+                Ok(Err(error)) => line += &format!(" stop=ERR[{error:#}]"),
+                Err(_) => line += " stop=DID_NOT_RETURN_IN_40S",
+            }
+            println!("{line}");
+            return;
+        }
+        let handle = Actor::builder(dir.clone(), target)
+            .with_system_audio(true)
+            .with_max_fps(30)
+            .with_keyboard_capture(false)
+            .build(Some(content))
+            .await
+            .unwrap();
+        let started = Instant::now();
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        if shape == "pause" {
+            let part = ms(started);
+            tracing::info!("tail probe: stop requested");
+            let asked = Instant::now();
+            let paused = tokio::time::timeout(limit, handle.pause()).await;
+            line += &format!(
+                " part0_ms={part:.0} pause_ok={} pause_ms={:.0}",
+                matches!(paused, Ok(Ok(()))),
+                ms(asked)
+            );
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let asked = Instant::now();
+            let resumed = tokio::time::timeout(limit, handle.resume()).await;
+            line += &format!(
+                " resume_ok={} resume_ms={:.0}",
+                matches!(resumed, Ok(Ok(()))),
+                ms(asked)
+            );
+            let resumed_at = Instant::now();
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            line += &format!(" part1_ms={:.0}", ms(resumed_at));
+        } else {
+            line += &format!(" part0_ms={:.0}", ms(started));
+        }
+        tracing::info!("tail probe: stop requested");
+        let asked = Instant::now();
+        let stopped = tokio::time::timeout(limit, handle.stop()).await;
+        line += &format!(" stop_ms={:.0}", ms(asked));
+        match &stopped {
+            Ok(Ok(completed)) => {
+                line += &format!(" stop=ok status={:?}", completed.meta.status());
+            }
+            Ok(Err(error)) => line += &format!(" stop=ERR[{error:#}]"),
+            Err(_) => line += " stop=DID_NOT_RETURN_IN_40S",
+        }
+        println!("{line}");
+    }
+
     fn test_video_info() -> VideoInfo {
         VideoInfo::from_raw(cap_media_info::RawVideoFormat::Bgra, 16, 16, 30)
     }
