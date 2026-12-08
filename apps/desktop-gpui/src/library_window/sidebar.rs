@@ -18,6 +18,7 @@ pub enum Row {
         icon: &'static str,
         label: SharedString,
         count: Option<usize>,
+        shortcut: Option<&'static str>,
         section: Section,
     },
     /// The Folders title with its "new smart folder" button.
@@ -62,6 +63,17 @@ impl SidebarView {
         true
     }
 
+    pub fn nav_sections(&self) -> Vec<Section> {
+        self.model
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Nav { section, .. } => Some(section.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn label(&self, text: &'static str) -> gpui::Div {
         div()
             .mt(px(16.))
@@ -97,9 +109,34 @@ impl Render for SidebarView {
                     icon,
                     label,
                     count,
+                    shortcut,
                     section,
                 } => {
                     let active = self.model.selected == section;
+                    let visible_count = count.filter(|c| *c > 0);
+                    let trailing = (visible_count.is_some() || shortcut.is_some()).then(|| {
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .children(visible_count.map(|c| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .text_color(p.faint)
+                                    .child(c.to_string())
+                            }))
+                            .children(shortcut.map(|keys| {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(p.faint)
+                                    .opacity(0.75)
+                                    .child(keys)
+                            }))
+                    });
                     col.child(
                         div()
                             .id(id)
@@ -128,13 +165,7 @@ impl Render for SidebarView {
                                     .text_color(p.muted),
                             )
                             .child(div().flex_1().min_w_0().truncate().child(label))
-                            .children(count.filter(|c| *c > 0).map(|c| {
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(11.5))
-                                    .text_color(p.faint)
-                                    .child(c.to_string())
-                            }))
+                            .children(trailing)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SidebarEvent::Show(section.clone()))
                             })),
