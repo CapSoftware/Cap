@@ -467,6 +467,9 @@ pub struct AppWindows {
     /// closed rather than bringing back a window the user put away; the tray,
     /// the dock and the shortcuts still reach it.
     main_closed_by_user: bool,
+    /// Whether the main window was on screen when Settings took its place.
+    /// Closing Settings over a video editor brings it back only when it was.
+    main_showing_before_settings: bool,
     /// `hiddenForPicker` in the editor's record modal
     /// (`ClipsSidebar.tsx:311-341, 413-426`): the editor window that hid
     /// itself for an editor-owned target picker ("Record a new clip"). A
@@ -749,6 +752,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         main_visible_before_picker: false,
         main_hidden_by_app: false,
         main_closed_by_user: false,
+        main_showing_before_settings: false,
         editor_hidden_for_picker: None,
         camera_park: CameraPark::default(),
         camera_preview_hidden: false,
@@ -1637,6 +1641,17 @@ pub fn open_settings(page: Page, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    // A window brought back from the Dock leaves `main_hidden_by_app` set,
+    // so the window system is asked as well. Only macOS reads the answer.
+    let on_screen = cfg!(target_os = "macos") && main_on_screen(cx);
+    let windows = cx.global_mut::<AppWindows>();
+    windows.main_showing_before_settings = main_showing_as_settings_opens(
+        windows.main_showing_before_settings,
+        windows.settings.is_some(),
+        windows.main_hidden_by_app,
+        windows.main_closed_by_user,
+        on_screen,
+    );
     if let Some(handle) = cx.global::<AppWindows>().settings {
         // `ShowCapWindow::show` reuses a live window: show, focus, and let
         // the page argument re-target it.
@@ -1982,18 +1997,65 @@ fn restore_after_settings(cx: &mut App) {
     let notes_open = cx
         .try_global::<crate::meetings_ui::MeetingWindows>()
         .is_some_and(|windows| windows.documents.is_some());
-    // Not while recording: the main window is deliberately hidden then, and
-    // the session observer brings it back when the recording ends.
-    if !notes_open
-        && RecordingSession::global(cx).read(cx).phase == Phase::Idle
-        && !cx.global::<AppWindows>().main_closed_by_user
-    {
+    let windows = cx.global::<AppWindows>();
+    let reveal = reveal_main_after_settings_close(
+        notes_open,
+        RecordingSession::global(cx).read(cx).phase == Phase::Idle,
+        windows.main_closed_by_user,
+        windows.main_showing_before_settings,
+        windows.editors.len(),
+        windows.screenshot_editors.len(),
+    );
+    if reveal {
         show_main_window(cx);
         return;
     }
     // `sync_macos_dock_visibility` still has to run: a dock-activating window
     // just went away and nothing else scheduled the sync.
     crate::menus::schedule_dock_sync(cx);
+}
+
+/// Whether the main window counts as on screen for the Settings window that
+/// is opening: the app did not put it away, or the window system shows it.
+/// A Settings window that is already open has hidden it, so its first answer
+/// stands unless the main window was brought back since.
+fn main_showing_as_settings_opens(
+    noted: bool,
+    settings_open: bool,
+    main_hidden_by_app: bool,
+    main_closed_by_user: bool,
+    on_screen: bool,
+) -> bool {
+    let showing = on_screen || (!main_hidden_by_app && !main_closed_by_user);
+    if settings_open && !showing {
+        noted
+    } else {
+        showing
+    }
+}
+
+/// Closing Settings brings the main window back, so the gear flow never ends
+/// with no window at all. Not while recording: the main window is
+/// deliberately hidden then, and the session observer brings it back when
+/// the recording ends. Not over a video editor it was not covering when
+/// Settings opened: it floats above the editor, and the editor's own close
+/// brings it back. With a screenshot editor open the old answer stands,
+/// since nothing else brings the camera preview back beside it. Only macOS
+/// takes the editor rule so far: it is the one platform it was checked on.
+fn reveal_main_after_settings_close(
+    notes_open: bool,
+    idle: bool,
+    main_closed_by_user: bool,
+    main_showing_before_settings: bool,
+    video_editors: usize,
+    screenshot_editors: usize,
+) -> bool {
+    let wanted = !notes_open && idle && !main_closed_by_user;
+    if cfg!(target_os = "macos") {
+        wanted && (main_showing_before_settings || video_editors == 0 || screenshot_editors > 0)
+    } else {
+        wanted
+    }
 }
 
 // -- Mode select ------------------------------------------------------------
@@ -4113,6 +4175,7 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
         main_visible_before_picker: _,
         main_hidden_by_app: _,
         main_closed_by_user: _,
+        main_showing_before_settings: _,
         editor_hidden_for_picker: _,
         camera_park: _,
         camera_preview_hidden: _,
@@ -10128,6 +10191,7 @@ mod tests {
             main_visible_before_picker: false,
             main_hidden_by_app: false,
             main_closed_by_user: false,
+            main_showing_before_settings: false,
             editor_hidden_for_picker: None,
             camera_park: CameraPark::default(),
             camera_preview_hidden: false,
@@ -11140,6 +11204,126 @@ mod tests {
         assert!(!show_cap_after_notes(true, true, true, false, true));
         assert!(!show_cap_after_notes(true, true, false, true, true));
         assert!(!show_cap_after_notes(true, true, false, false, false));
+    }
+
+    /// Settings opened from a video editor closes back onto it: the main
+    /// window was hidden by the editor, so it stays away. Opened from the
+    /// main window, with no video editor open, or with a screenshot editor
+    /// open, it comes back as before.
+    #[test]
+    fn settings_closing_leaves_a_video_editor_in_front() {
+        let over_an_editor = !cfg!(target_os = "macos");
+        assert_eq!(
+            reveal_main_after_settings_close(false, true, false, false, 1, 0),
+            over_an_editor
+        );
+        assert_eq!(
+            reveal_main_after_settings_close(false, true, false, false, 3, 0),
+            over_an_editor
+        );
+        assert!(reveal_main_after_settings_close(
+            false, true, false, true, 1, 0
+        ));
+        assert!(reveal_main_after_settings_close(
+            false, true, false, true, 0, 0
+        ));
+        assert!(reveal_main_after_settings_close(
+            false, true, false, false, 0, 0
+        ));
+        assert!(reveal_main_after_settings_close(
+            false, true, false, false, 0, 1
+        ));
+        assert!(reveal_main_after_settings_close(
+            false, true, false, false, 1, 1
+        ));
+        for video_editors in [0, 1] {
+            for screenshot_editors in [0, 1] {
+                for showing in [false, true] {
+                    assert!(!reveal_main_after_settings_close(
+                        true,
+                        true,
+                        false,
+                        showing,
+                        video_editors,
+                        screenshot_editors
+                    ));
+                    assert!(!reveal_main_after_settings_close(
+                        false,
+                        false,
+                        false,
+                        showing,
+                        video_editors,
+                        screenshot_editors
+                    ));
+                    assert!(!reveal_main_after_settings_close(
+                        false,
+                        true,
+                        true,
+                        showing,
+                        video_editors,
+                        screenshot_editors
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Off macOS an open editor changes nothing about what closing Settings
+    /// does.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn settings_closing_is_unchanged_off_macos() {
+        for bits in 0..64u8 {
+            let [notes_open, idle, closed_by_user, showing, video, screenshot] =
+                [0, 1, 2, 3, 4, 5].map(|bit| bits & (1 << bit) != 0);
+            assert_eq!(
+                reveal_main_after_settings_close(
+                    notes_open,
+                    idle,
+                    closed_by_user,
+                    showing,
+                    usize::from(video),
+                    usize::from(screenshot)
+                ),
+                !notes_open && idle && !closed_by_user,
+                "{bits:06b}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_notes_whether_the_main_window_was_showing() {
+        assert!(main_showing_as_settings_opens(
+            false, false, false, false, false
+        ));
+        assert!(!main_showing_as_settings_opens(
+            true, false, true, false, false
+        ));
+        assert!(!main_showing_as_settings_opens(
+            true, false, false, true, false
+        ));
+        // Brought back from the Dock: the app still has it down as hidden.
+        assert!(main_showing_as_settings_opens(
+            false, false, true, false, true
+        ));
+        // Settings already open: it hid the main window itself.
+        assert!(main_showing_as_settings_opens(
+            true, true, true, false, false
+        ));
+        assert!(!main_showing_as_settings_opens(
+            false, true, true, false, false
+        ));
+        // Brought back over Settings since, then Settings asked for again.
+        assert!(main_showing_as_settings_opens(
+            false, true, false, false, false
+        ));
+        assert!(main_showing_as_settings_opens(
+            false, true, true, false, true
+        ));
+        // On screen wins over a close the app still remembers.
+        assert!(main_showing_as_settings_opens(
+            false, false, false, true, true
+        ));
     }
 
     /// `restore_main_windows_if_no_editors` (`lib.rs:6242-6262`): the main
