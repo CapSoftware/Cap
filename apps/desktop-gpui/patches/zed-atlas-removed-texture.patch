@@ -1,0 +1,100 @@
+diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
+--- a/crates/gpui_wgpu/src/wgpu_atlas.rs
++++ b/crates/gpui_wgpu/src/wgpu_atlas.rs
+@@ -103,12 +103,22 @@
+         lock.flush_uploads();
+     }
+ 
+-    pub fn get_texture_info(&self, id: AtlasTextureId) -> WgpuTextureInfo {
++    /// The view of an atlas texture, or `None` once every tile on it has been
++    /// removed. A scene drawn before `Window::drop_image` freed one of its
++    /// textures can still be presented again, or replayed by a cached view;
++    /// its sprites on that texture are skipped, as a removed stream's are.
++    pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
++        if id.kind == AtlasTextureKind::Stream {
++            return None;
++        }
+         let lock = self.0.lock();
+-        let texture = &lock.storage[id];
+-        WgpuTextureInfo {
++        let texture = lock.storage[id.kind]
++            .textures
++            .get(id.index as usize)?
++            .as_ref()?;
++        Some(WgpuTextureInfo {
+             view: texture.view.clone(),
+-        }
++        })
+     }
+ 
+     /// The view of a streaming image's texture, or `None` once the stream has
+@@ -660,6 +670,32 @@
+         Ok(())
+     }
+ 
++    #[test]
++    fn texture_info_is_none_once_its_last_tile_is_removed() -> anyhow::Result<()> {
++        let (device, queue) = test_device_and_queue()?;
++        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
++        let key = AtlasKey::Image(RenderImageParams {
++            image_id: ImageId(1),
++            frame_index: 0,
++        });
++        let size = Size {
++            width: DevicePixels(1),
++            height: DevicePixels(1),
++        };
++        let tile = atlas
++            .get_or_insert_with(&key, &mut || {
++                Ok(Some((size, Cow::Owned(vec![0, 0, 0, 255]))))
++            })?
++            .expect("tile should be created");
++        assert!(atlas.get_texture_info(tile.texture_id).is_some());
++
++        // A scene drawn before the image was dropped still names the
++        // texture. Before the fix, looking it up panicked.
++        atlas.remove(&key);
++        assert!(atlas.get_texture_info(tile.texture_id).is_none());
++        Ok(())
++    }
++
+     #[test]
+     fn remove_deallocates_tile_space_for_reuse() -> anyhow::Result<()> {
+         let (device, queue) = test_device_and_queue()?;
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -1858,7 +1858,9 @@
+         instance_offset: &mut u64,
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> bool {
+-        let tex_info = self.atlas.get_texture_info(texture_id);
++        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            return true;
++        };
+         let data = unsafe { Self::instance_bytes(sprites) };
+         self.draw_instances_with_texture(
+             data,
+@@ -1877,7 +1879,9 @@
+         instance_offset: &mut u64,
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> bool {
+-        let tex_info = self.atlas.get_texture_info(texture_id);
++        let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            return true;
++        };
+         let data = unsafe { Self::instance_bytes(sprites) };
+         let resources = self.resources();
+         let pipeline = resources
+@@ -1908,7 +1912,10 @@
+             };
+             tex_info
+         } else {
+-            self.atlas.get_texture_info(texture_id)
++            let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++                return true;
++            };
++            tex_info
+         };
+         let data = unsafe { Self::instance_bytes(sprites) };
+         self.draw_instances_with_texture(
