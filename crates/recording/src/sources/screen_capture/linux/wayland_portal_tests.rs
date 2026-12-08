@@ -1,6 +1,6 @@
 use super::{
-    LinuxCaptureSource, WAYLAND_SHARING_ENDED, WaylandPortalCapture, WaylandPortalReuse,
-    open_wayland_portal, wayland_portal_for_segment,
+    LinuxCaptureSource, PipewireNodeInput, VideoInfo, WAYLAND_SHARING_ENDED, WaylandPortalCapture,
+    WaylandPortalReuse, open_wayland_portal, wayland_portal_for_segment,
 };
 use crate::output_pipeline::PipelineBuildScope;
 use ashpd::zbus::{
@@ -74,6 +74,9 @@ struct Portal {
     behavior: Behavior,
     started: Arc<tokio::sync::Notify>,
     closed: Arc<tokio::sync::Notify>,
+    node: u32,
+    /// A real PipeWire socket to hand out as the remote, for tests that capture.
+    pipewire: Option<std::path::PathBuf>,
 }
 
 fn request_path(header: &Header<'_>, token: &str, kind: &str) -> OwnedObjectPath {
@@ -168,7 +171,7 @@ impl Portal {
             self.closed.notified().await;
         }
         let streams = vec![(
-            42_u32,
+            self.node,
             HashMap::from([
                 ("size", Value::from((1920_i32, 1080_i32))),
                 ("position", Value::from((0_i32, 0_i32))),
@@ -194,6 +197,10 @@ impl Portal {
         }
         if self.behavior == Behavior::SharingEnds && !self.peers.lock().unwrap().is_empty() {
             return Err(zbus::fdo::Error::AccessDenied("Invalid session".into()));
+        }
+        if let Some(path) = &self.pipewire {
+            let socket = UnixStream::connect(path).unwrap();
+            return Ok(OwnedFd::from(socket).into());
         }
         let (fd, peer) = UnixStream::pair().unwrap();
         self.peers.lock().unwrap().push(peer);
@@ -239,6 +246,8 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 behavior,
                 started: started.clone(),
                 closed,
+                node: 42,
+                pipewire: None,
             },
         )?
         .build()
@@ -480,4 +489,138 @@ fn portal_sessions_end_with_capture() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// A resume at a new size (the screen's scale changed while paused) replaces
+/// the kept stream. If that resume is then discarded (Pause or Stop before it
+/// is built), its cleanup must not wait on the new stream, which belongs to the
+/// recording; and Stop's cleanup must still end it. Runs with a real PipeWire
+/// producer; the name extends the producer tests' filter so their job runs it.
+#[test]
+#[ignore = "needs a PipeWire daemon, a session bus and CAP_FAKE_NIRI_PRODUCER"]
+fn frames_from_a_producer_that_shares_only_dmabufs_are_captured_after_a_discarded_resize_resume() {
+    use std::io::BufRead;
+
+    let producer = std::env::var("CAP_FAKE_NIRI_PRODUCER")
+        .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
+    let mut child = Command::new(producer)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    struct Kill(std::process::Child);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let stdout = child.stdout.take().unwrap();
+    let _child = Kill(child);
+    let (node_tx, node_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Some(node) = line.strip_prefix("node ") {
+                let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
+            }
+        }
+    });
+    let node_id = node_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the producer announced no node");
+    let runtime_dir = std::env::var("PIPEWIRE_RUNTIME_DIR")
+        .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
+        .unwrap();
+    let socket = std::path::PathBuf::from(format!("{runtime_dir}/pipewire-0"));
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let closes = Arc::new(AtomicUsize::new(0));
+        let live = Arc::new(AtomicUsize::new(0));
+        let _connection = zbus::connection::Builder::session()
+            .unwrap()
+            .name("org.freedesktop.portal.Desktop")
+            .unwrap()
+            .serve_at(
+                "/org/freedesktop/portal/desktop",
+                Portal {
+                    closes: closes.clone(),
+                    live: live.clone(),
+                    peers: Arc::new(Mutex::new(Vec::new())),
+                    behavior: Behavior::Capture,
+                    started: Arc::new(tokio::sync::Notify::new()),
+                    closed: Arc::new(tokio::sync::Notify::new()),
+                    node: node_id,
+                    pipewire: Some(socket),
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let node = |fd| PipewireNodeInput {
+            fd,
+            node_id,
+            fps: 30,
+            crop_bounds: None,
+            video_crop_meta: false,
+        };
+        let size = |width, height| {
+            VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, width, height, 30)
+        };
+        let reuse = WaylandPortalReuse::default();
+        let root = PipelineBuildScope::new_lifetime();
+
+        // Segment 0 opens the session and keeps its stream.
+        let (first, kept) = root
+            .run(reuse.scope(
+                true,
+                wayland_portal_for_segment(&LinuxCaptureSource::Display, false),
+            ))
+            .await
+            .unwrap();
+        assert!(!kept);
+        let capture = root
+            .run(async { reuse.capture(size(640, 360), node(first.fd), &first.portal_session) })
+            .await
+            .unwrap();
+        drop(capture);
+        drop(first.portal_session);
+
+        // Resumed at a new size: a new stream replaces the kept one, inside the
+        // resume's own scope; then the resume is discarded.
+        let resume = root.child_transaction();
+        let (second, kept) = resume
+            .run(reuse.scope(
+                false,
+                wayland_portal_for_segment(&LinuxCaptureSource::Display, false),
+            ))
+            .await
+            .unwrap();
+        assert!(kept);
+        let replacement = resume
+            .run(async { reuse.capture(size(320, 180), node(second.fd), &second.portal_session) })
+            .await
+            .unwrap();
+        drop(replacement);
+        drop(second.portal_session);
+        tokio::time::timeout(Duration::from_secs(3), resume.cancel_and_join())
+            .await
+            .expect("a discarded resume's cleanup waited on the recording's kept stream")
+            .unwrap();
+
+        // Stop: the kept stream and the session end, and the join sees both.
+        reuse.release();
+        let report = tokio::time::timeout(Duration::from_secs(5), root.cancel_and_join_report())
+            .await
+            .expect("Stop's cleanup did not finish");
+        assert!(report.quiescent, "{:?}", report.error);
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+    });
 }
