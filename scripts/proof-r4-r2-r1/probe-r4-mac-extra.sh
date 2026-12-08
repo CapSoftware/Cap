@@ -466,7 +466,7 @@ for entry in "base|$BASE_BIN" "head|$HEAD_BIN"; do
 		sleep 0.25
 		"$PROBE" key 0 cmd
 		sleep 0.15
-		"$PROBE" type "Renamed Demo Project"
+		printf "Renamed Demo Project" | pbcopy; sleep 0.1; "$PROBE" key 9 cmd
 		sleep 0.2
 		"$PROBE" key 36
 		sleep 1.0
@@ -551,7 +551,7 @@ for entry in "base|$BASE_BIN" "head|$HEAD_BIN"; do
 			sleep 0.25
 			"$PROBE" key 0 cmd
 			sleep 0.15
-			"$PROBE" type "Second Kept Project"
+			printf "Second Kept Project" | pbcopy; sleep 0.1; "$PROBE" key 9 cmd
 			sleep 0.2
 			"$PROBE" key 36
 			sleep 1.0
