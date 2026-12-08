@@ -94,6 +94,11 @@ pid=$(bash "$here/launch-cap.sh" cap)
 found=$(host "wait 30")
 result item "$([[ $found == "wait found"* ]] && echo yes || echo no)"
 host rows >"$out/rows.txt"
+# Cap logs this once the watcher answers, a moment after the item appears.
+for _ in $(seq 20); do
+  [[ $(count "a tray host shows Cap's icon") -gt 0 ]] && break
+  sleep 0.25
+done
 result host_shown "$(count "a tray host shows Cap's icon")"
 [[ ${DESKTOP:-gnome} == gnome ]] && gdbus call --session --dest org.gnome.Shell \
   --object-path /org/gnome/Shell --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1
