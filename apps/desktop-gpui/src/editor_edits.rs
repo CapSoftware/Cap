@@ -3559,7 +3559,8 @@ mod tests {
     }
 
     /// The keys regenerated after a keyboard setting change join that
-    /// change's undo step, however long the history already is.
+    /// change's undo step, however long the history already is. Asked a
+    /// second time, the steps before it are left alone.
     #[test]
     fn a_step_folds_into_the_one_before_with_the_history_full() {
         for filled in [0, HISTORY_LIMIT + 5] {
@@ -3581,6 +3582,7 @@ mod tests {
 
     /// A step folds only into the one it was recorded straight onto: not
     /// once that one was undone, and not with another edit in between.
+    /// Undone and redone, that one is the newest again and the step folds.
     #[test]
     fn a_step_recorded_onto_another_entry_stays_its_own() {
         for filled in [0, HISTORY_LIMIT + 5] {

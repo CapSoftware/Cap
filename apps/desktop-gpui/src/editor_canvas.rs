@@ -2935,7 +2935,8 @@ mod tests {
     }
 
     /// A caption that has ended is still drawn while it fades out, so one
-    /// picked up there is the one that moves.
+    /// picked up there is the one that moves. Past the fade nothing is
+    /// drawn, and nothing changes.
     #[test]
     fn picking_up_a_fading_caption_switches_its_override_to_manual() {
         let drawn = NormRect {

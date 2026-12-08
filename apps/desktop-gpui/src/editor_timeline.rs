@@ -2658,8 +2658,8 @@ fn render_track_content(
         }
         // Key presses linger after the key goes up, so one often runs past
         // the next press; the overlay then shows the newer one. Each is drawn
-        // only until one that outlasts it begins, so the row reads like the
-        // video.
+        // only as far as `keyboard_visible_ends` puts it, so the row reads
+        // like the video.
         let clipped = visible_ends
             .get(index)
             .copied()
