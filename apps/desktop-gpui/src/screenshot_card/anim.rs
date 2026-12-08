@@ -77,7 +77,9 @@ pub const RESTORE: Bezier = Bezier::new(0.30, 0.59, 0.56, 1.17);
 pub const APPEAR: Duration = Duration::from_millis(280);
 pub const OUTLINE_IN: Duration = Duration::from_millis(210);
 pub const OUTLINE_HOLD: Duration = Duration::from_millis(1100);
-pub const OUTLINE_OUT: Duration = Duration::from_millis(2600);
+/// Short on purpose: every frame of the fade can hold the main thread in
+/// `nextDrawable`, which delays a global shortcut pressed meanwhile.
+pub const OUTLINE_OUT: Duration = Duration::from_millis(250);
 pub const HOVER_IN: Duration = Duration::from_millis(200);
 pub const HOVER_OUT: Duration = Duration::from_millis(190);
 /// How long Copy and Save show ✓ before the card leaves.
@@ -208,7 +210,7 @@ pub fn damped(elapsed: Duration, omega: f32, zeta: f32) -> f32 {
         * ((damped_omega * t).cos() + zeta * omega / damped_omega * (damped_omega * t).sin())
 }
 
-/// The newest card's outline: in, held, then a slow fade. Zero once done.
+/// The newest card's outline: in, held, then a quick fade. Zero once done.
 pub fn outline(elapsed: Duration) -> f32 {
     if elapsed < OUTLINE_IN {
         return EASE_OUT.at(elapsed.as_secs_f32() / OUTLINE_IN.as_secs_f32());
@@ -368,11 +370,11 @@ mod tests {
         assert!(outline(Duration::from_millis(105)) > 0.5);
         assert_eq!(outline(Duration::from_millis(210)), 1.);
         assert_eq!(outline(Duration::from_millis(1300)), 1.);
-        let mid = outline(Duration::from_millis(210 + 1100 + 1300));
+        let mid = outline(Duration::from_millis(210 + 1100 + 125));
         assert!((mid - 0.5).abs() < 0.01, "{mid}");
-        assert_eq!(outline(Duration::from_millis(3910)), 0.);
-        assert!(outline_done(Duration::from_millis(3910)));
-        assert!(!outline_done(Duration::from_millis(3900)));
+        assert_eq!(outline(Duration::from_millis(1560)), 0.);
+        assert!(outline_done(Duration::from_millis(1560)));
+        assert!(!outline_done(Duration::from_millis(1559)));
     }
 
     #[test]
