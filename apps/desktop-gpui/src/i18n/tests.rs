@@ -105,6 +105,8 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::screenshot_window(), "Screenshot window".into()),
         (tr::tray::select_mode(), "Select mode".into()),
         (tr::tray::settings(), "Settings…".into()),
+        (tr::tray::pause_recording(), "Pause recording".into()),
+        (tr::tray::resume_recording(), "Resume recording".into()),
         (tr::tray::status_paused(), "Paused".into()),
         (tr::tray::status_recording(), "Recording".into()),
         (tr::tray::take_screenshot(), "Take a screenshot".into()),
@@ -161,8 +163,22 @@ fn english_matches_the_literals_it_replaced() {
                 .into(),
         ),
         (
+            tr::settings::general::app::menu_bar_icon::description_linux(),
+            "Hide it to keep the panel tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::description_linux_no_tray(),
+            "Your desktop shows no tray icons. Open Cap from your apps to bring back the main window."
+                .into(),
+        ),
+        (
             tr::settings::general::app::menu_bar_icon::label(),
             "Show menu bar icon".into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label_linux(),
+            "Show tray icon".into(),
         ),
         (
             tr::settings::general::app::menu_bar_icon::label_windows(),
