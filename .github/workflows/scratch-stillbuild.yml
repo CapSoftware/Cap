@@ -1,0 +1,148 @@
+name: Scratch still tail probe binaries
+
+on:
+  push:
+    branches:
+      - "ci/stillbuild-*"
+
+permissions:
+  contents: read
+
+jobs:
+  example:
+    name: pause example, ${{ matrix.tree.name }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - name: base
+            sha: 54e7511f57dc3e858607556cf7299006403c737c
+          - name: head
+            sha: 830f4a457acc913f2c1002b4ee1145d0b2b25e48
+    env:
+      RUST_TARGET_TRIPLE: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: scratch
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.tree.sha }}
+          path: tree
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: aarch64-apple-darwin
+      - name: Tree and example
+        shell: bash
+        working-directory: tree
+        run: |
+          [ "$(git rev-parse HEAD)" = "${{ matrix.tree.sha }}" ]
+          cp ../scratch/scratch-stilltail/stoploop-pause.rs crates/recording/examples/stoploop-pause.rs
+          git status --short
+          grep -n "let was_cancelled" -A2 crates/recording/src/output_pipeline/core.rs | head -8
+      - name: Run setup
+        shell: bash
+        working-directory: tree
+        run: node scripts/setup.js
+      - name: Build the pause example, release
+        shell: bash
+        working-directory: tree
+        run: cargo build --locked --release -p cap-recording --example stoploop-pause
+      - name: Pack
+        shell: bash
+        working-directory: tree
+        run: |
+          otool -l target/release/examples/stoploop-pause | grep -A2 LC_RPATH || true
+          otool -L target/release/examples/stoploop-pause | head -40
+          ls -la target | head -30
+          mkdir -p ../out/x
+          cp target/release/examples/stoploop-pause ../out/x/stoploop-pause
+          echo "${{ matrix.tree.name }} ${{ matrix.tree.sha }}" > ../out/BUILT_FROM
+          shasum -a 256 ../out/x/stoploop-pause | tee -a ../out/BUILT_FROM
+          if [ -d target/Frameworks ]; then tar -C target -czf ../out/Frameworks.tgz Frameworks; fi
+          ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: example-${{ matrix.tree.name }}
+          path: out
+          retention-days: 3
+
+  seam:
+    name: seam test binary, ${{ matrix.tree.name }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - name: base
+            sha: 54e7511f57dc3e858607556cf7299006403c737c
+          - name: head
+            sha: 830f4a457acc913f2c1002b4ee1145d0b2b25e48
+    env:
+      RUST_TARGET_TRIPLE: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: scratch
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.tree.sha }}
+          path: tree
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: aarch64-apple-darwin
+      - name: Tree and seam
+        shell: bash
+        working-directory: tree
+        run: |
+          [ "$(git rev-parse HEAD)" = "${{ matrix.tree.sha }}" ]
+          python3 ../scratch/scratch-stilltail/tail_probe_patch2.py "$PWD"
+          git diff --stat
+          git diff > ../seam.diff
+      - name: Run setup
+        shell: bash
+        working-directory: tree
+        run: node scripts/setup.js
+      - name: Build the library tests
+        shell: bash
+        working-directory: tree
+        run: |
+          cargo test --locked -p cap-recording --lib --no-run --message-format=json > ../build.json
+          python3 - <<'PYEOF'
+          import json
+          exe = None
+          for line in open("../build.json"):
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m.get("target", {}).get("name") == "cap_recording":
+                  exe = m["executable"]
+          print("TEST BINARY", exe)
+          open("../exe.txt", "w").write(exe)
+          PYEOF
+      - name: Pack
+        shell: bash
+        working-directory: tree
+        run: |
+          exe=$(cat ../exe.txt)
+          otool -l "$exe" | grep -A2 LC_RPATH || true
+          mkdir -p ../out/x
+          cp "$exe" ../out/x/cap_recording_tests
+          cp ../seam.diff ../out/seam.diff
+          echo "${{ matrix.tree.name }} ${{ matrix.tree.sha }} + seam.diff" > ../out/BUILT_FROM
+          shasum -a 256 ../out/x/cap_recording_tests | tee -a ../out/BUILT_FROM
+          if [ -d target/Frameworks ]; then tar -C target -czf ../out/Frameworks.tgz Frameworks; fi
+          ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seam-${{ matrix.tree.name }}
+          path: out
+          retention-days: 3
