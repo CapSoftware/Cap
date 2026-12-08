@@ -311,6 +311,7 @@ fn write_edit_marked(
             let _ = std::fs::remove_file(&part);
             error.to_string()
         })?;
+    super::stale_edit::clear_superseded(bundle);
     Ok(path)
 }
 
@@ -808,6 +809,11 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The edit on screen is not on disk: the older `edited.png` must not
+        // stand for it once this window is gone.
+        if edit.is_none() || edit != self.written_edit {
+            super::stale_edit::supersede(&self.bundle);
+        }
         let output = &mut self.canvas.output;
         output.failed_edit = edit;
         // A newer write is queued behind this one: it reports for itself.
@@ -821,8 +827,11 @@ impl ScreenshotEditorWindow {
             cx.background_executor()
                 .timer(crate::screenshot_editor::TOAST_DURATION)
                 .await;
-            this.update_in(cx, |this, window, cx| this.close_editor(window, cx))
-                .ok();
+            // An export still running finishes first, as it does for Done.
+            this.update_in(cx, |this, window, cx| {
+                this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
+            })
+            .ok();
         }));
     }
 
@@ -1486,15 +1495,16 @@ mod tests {
         cx: &mut gpui::TestAppContext,
         hold_first: bool,
     ) -> (SaveFixture, &mut gpui::VisualTestContext) {
-        save_fixture_answering(cx, hold_first, false)
+        save_fixture_answering(cx, hold_first, None)
     }
 
-    /// [`save_fixture`]; with `fail`, every render answers with the error a
-    /// GPU readback gives when the device refused the frame.
+    /// [`save_fixture`]; from render `fail_from` on (1 is the first), every
+    /// render answers with the error a GPU readback gives when the device
+    /// refused the frame.
     fn save_fixture_answering(
         cx: &mut gpui::TestAppContext,
         hold_first: bool,
-        fail: bool,
+        fail_from: Option<usize>,
     ) -> (SaveFixture, &mut gpui::VisualTestContext) {
         use gpui::AppContext as _;
 
@@ -1534,7 +1544,7 @@ mod tests {
                             if hold_first && number == 1 {
                                 let _ = held.recv_async().await;
                             }
-                            if fail {
+                            if fail_from.is_some_and(|first| number >= first) {
                                 let _ = reply.send(Err("Failed to wait for buffer mapping".into()));
                                 return;
                             }
@@ -1765,7 +1775,7 @@ mod tests {
     /// the meantime is not held back by another try. The capture stays.
     #[gpui::test]
     fn a_close_whose_save_fails_still_closes(cx: &mut gpui::TestAppContext) {
-        let (fixture, cx) = save_fixture_answering(cx, false, true);
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
         let original = std::fs::read(fixture.bundle.join("original.png")).unwrap();
         fixture.editor.update_in(cx, |editor, window, cx| {
             editor.project.annotations.push(redaction("only", 40.));
@@ -1811,7 +1821,7 @@ mod tests {
     /// not try it again, but an edit made after it is written on close.
     #[gpui::test]
     fn an_edit_after_a_failed_write_is_still_saved_on_close(cx: &mut gpui::TestAppContext) {
-        let (fixture, cx) = save_fixture_answering(cx, false, true);
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
         fixture.editor.update_in(cx, |editor, window, cx| {
             editor.project.annotations.push(redaction("first", 10.));
             editor.history.record(&editor.project);
@@ -1831,6 +1841,71 @@ mod tests {
             );
         });
         assert_eq!(cx.windows().len(), 1, "a failed write alone never closes");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Saved once, then a second redaction whose save fails as the window
+    /// closes: the older edit (without it) stays on disk but no hand-out
+    /// treats it as current, and the window still closes.
+    #[gpui::test]
+    fn a_failed_save_never_leaves_the_older_edit_handed_out(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(2));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        let older = std::fs::read(edited_path(&fixture.bundle)).unwrap();
+        assert!(!super::super::stale_edit::is_stale(&fixture.bundle));
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.history.record(&editor.project);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "the window closed");
+        assert_eq!(fixture.renders(), 2);
+
+        assert_eq!(std::fs::read(edited_path(&fixture.bundle)).unwrap(), older);
+        assert!(super::super::stale_edit::is_stale(&fixture.bundle));
+        assert!(display_image(&fixture.bundle).is_none());
+        assert!(super::super::stale_edit::redacted_edit(&fixture.bundle).is_none());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A save that fails while an export runs: the window waits for the
+    /// export's file, as Done does, then closes.
+    #[gpui::test]
+    fn a_failed_save_during_an_export_closes_after_the_export(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, true, Some(2));
+        let harness = fixture.bundle.join("export.png");
+        let dest = harness.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.export_image(ExportDestination::Harness(dest), window, cx);
+        });
+        cx.run_until_parked();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.history.record(&editor.project);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "the export renders, the save fails");
+        assert!(!harness.is_file(), "the export is still running");
+        assert_eq!(cx.windows().len(), 1, "so the window stays");
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert!(harness.is_file(), "the export's file is written");
+        assert!(cx.windows().is_empty(), "then the window closes");
         crate::store::set_test_tauri_store_path(None);
     }
 
