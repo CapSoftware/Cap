@@ -209,7 +209,19 @@ impl WaylandPortalReuse {
             if capture.ended() {
                 bail!(WAYLAND_SHARING_ENDED);
             }
-            return Ok(capture.clone());
+            let kept_info = capture.0.video_info;
+            if (kept_info.width, kept_info.height, kept_info.pixel_format)
+                == (video_info.width, video_info.height, video_info.pixel_format)
+            {
+                return Ok(capture.clone());
+            }
+            // The screen's size or scale changed while paused: this resume
+            // reads the session through a new stream at the new size.
+            tracing::info!(
+                from = ?(kept_info.width, kept_info.height),
+                to = ?(video_info.width, video_info.height),
+                "the recorded screen changed size while paused; a new stream reads the kept session"
+            );
         }
         let capture = KeptCapture::start(video_info, node, session.clone())?;
         kept.capture = Some(capture.clone());
@@ -218,15 +230,16 @@ impl WaylandPortalReuse {
 }
 
 /// One PipeWire stream a Studio recording keeps from its first segment to
-/// Stop. A recording segment attaches to it; while paused nothing is attached
-/// and frames are handed straight back to the compositor. The capture stops
-/// when the last clone drops.
+/// Stop. A recording segment attaches to it; while paused nothing is attached,
+/// and each frame only replaces the kept newest one. The capture stops when
+/// the last clone drops.
 #[derive(Clone)]
 struct KeptCapture(Arc<KeptCaptureInner>);
 
 struct KeptCaptureInner {
     frames: Arc<KeptFrames>,
     stop: CancellationToken,
+    video_info: VideoInfo,
 }
 
 impl Drop for KeptCaptureInner {
@@ -238,8 +251,8 @@ impl Drop for KeptCaptureInner {
 #[derive(Default)]
 struct KeptFrames {
     sink: parking_lot::Mutex<Option<FrameSink>>,
-    /// The newest frame while nothing is attached, sent first on attach: a
-    /// kept stream sends nothing more until the screen changes.
+    /// The newest frame, sent first on attach: a kept stream sends nothing
+    /// more until the screen changes. Lock after `sink`.
     latest: parking_lot::Mutex<Option<ffmpeg::frame::Video>>,
     ended: parking_lot::Mutex<Option<String>>,
 }
@@ -248,9 +261,6 @@ struct FrameSink {
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
 }
-
-/// While paused, at most this often a frame is read and kept as the newest.
-const KEPT_PARKED_INTERVAL: Duration = Duration::from_millis(500);
 
 impl KeptCapture {
     /// `keep_alive` (the portal session) lives as long as the stream.
@@ -286,7 +296,11 @@ impl KeptCapture {
                 }
             })
             .context("start the Wayland screen capture thread")?;
-        Ok(Self(Arc::new(KeptCaptureInner { frames, stop })))
+        Ok(Self(Arc::new(KeptCaptureInner {
+            frames,
+            stop,
+            video_info,
+        })))
     }
 
     fn ended(&self) -> bool {
@@ -306,16 +320,21 @@ fn follow_kept_capture(
     if frames.ended.lock().is_some() {
         bail!(WAYLAND_SHARING_ENDED);
     }
-    if let Some(frame) = frames.latest.lock().take() {
-        let _ = video_tx.try_send(FFmpegVideoFrame {
-            inner: frame,
-            timestamp: Timestamp::Instant(Instant::now()),
+    {
+        // One critical section, so no frame falls between the newest one and
+        // the attach.
+        let mut sink = frames.sink.lock();
+        if let Some(frame) = frames.latest.lock().as_ref().and_then(share_frame) {
+            let _ = video_tx.try_send(FFmpegVideoFrame {
+                inner: frame,
+                timestamp: Timestamp::Instant(Instant::now()),
+            });
+        }
+        *sink = Some(FrameSink {
+            video_tx,
+            health_tx,
         });
     }
-    *frames.sink.lock() = Some(FrameSink {
-        video_tx,
-        health_tx,
-    });
     let result = loop {
         if stop_token.is_cancelled() {
             break Ok(());
@@ -338,10 +357,12 @@ enum FrameTarget {
     Kept(Arc<KeptFrames>),
 }
 
-impl FrameTarget {
-    fn parked(&self) -> bool {
-        matches!(self, Self::Kept(frames) if frames.sink.lock().is_none())
-    }
+/// A second reference to a frame's pixels, not a copy. Captured frames are
+/// never written after capture, so the kept stream can hold its newest frame
+/// while the same frame goes on to a segment.
+fn share_frame(frame: &ffmpeg::frame::Video) -> Option<ffmpeg::frame::Video> {
+    let shared = unsafe { ffmpeg::ffi::av_frame_clone(frame.as_ptr()) };
+    (!shared.is_null()).then(|| unsafe { ffmpeg::frame::Video::wrap(shared) })
 }
 
 /// Also returns whether the capture reads a kept session. A segment after the
@@ -362,7 +383,8 @@ async fn wayland_portal_for_segment(
         let proxy: Screencast<'static> = Screencast::new()
             .await
             .context("connect to XDG Desktop Portal ScreenCast")?;
-        // The portal ends a session the person stops sharing, then refuses it.
+        // A liveness check: the portal ends a session the person stops
+        // sharing, then refuses it. A kept stream does not use this remote.
         let fd = proxy
             .open_pipe_wire_remote(&portal_session.session)
             .await
@@ -625,8 +647,7 @@ struct PipewireCaptureState {
     crop_bounds: Option<CropBounds>,
     video_crop_meta: bool,
     target: FrameTarget,
-    last_parked: Option<Instant>,
-    /// Frames handed straight back while a kept stream had nothing attached.
+    /// Frames a kept stream kept as the newest while nothing was attached.
     parked: Arc<AtomicU64>,
     stop_requested: Arc<AtomicBool>,
     fatal_error: Arc<parking_lot::Mutex<Option<String>>>,
@@ -1003,7 +1024,6 @@ fn capture_pipewire_node(
         crop_bounds: input.crop_bounds,
         video_crop_meta: input.video_crop_meta,
         target,
-        last_parked: None,
         parked: parked.clone(),
         stop_requested: stop_requested.clone(),
         fatal_error: fatal_error.clone(),
@@ -1076,12 +1096,12 @@ fn capture_pipewire_node(
                 Ok(Some(StallSendOutcome::StalledAndDropped { .. })) => {
                     state.dropped.fetch_add(1, Ordering::Relaxed);
                 }
-                Ok(Some(StallSendOutcome::Disconnected)) => match &state.target {
-                    FrameTarget::Kept(frames) => drop(frames.sink.lock().take()),
-                    FrameTarget::Fixed { .. } => {
-                        state.stop_requested.store(true, Ordering::Relaxed)
+                Ok(Some(StallSendOutcome::Disconnected)) => {
+                    // A kept stream detached under its sink lock already.
+                    if matches!(state.target, FrameTarget::Fixed { .. }) {
+                        state.stop_requested.store(true, Ordering::Relaxed);
                     }
-                },
+                }
                 Ok(None) => {}
                 Err(error) => state.set_fatal_error(error.to_string()),
             }
@@ -1363,17 +1383,6 @@ fn process_pipewire_frame(
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
-    if state.target.parked() {
-        let now = Instant::now();
-        if state
-            .last_parked
-            .is_some_and(|at| now.saturating_duration_since(at) < KEPT_PARKED_INTERVAL)
-        {
-            state.parked.fetch_add(1, Ordering::Relaxed);
-            return Ok(None);
-        }
-        state.last_parked = Some(now);
-    }
     let crop_bounds = if state.video_crop_meta {
         buffer
             .find_meta::<spa::buffer::meta::MetaVideoCrop>()
@@ -1407,7 +1416,10 @@ fn process_pipewire_frame(
             .as_nanos(),
     )
     .unwrap_or(i64::MAX);
-    if !state.cadence_gate.admit(ticks) {
+    // While paused every frame replaces the kept newest one, so the frame sent
+    // on resume shows the screen as it is.
+    let parked = matches!(&state.target, FrameTarget::Kept(frames) if frames.sink.lock().is_none());
+    if !parked && !state.cadence_gate.admit(ticks) {
         state.rate_limited.fetch_add(1, Ordering::Relaxed);
         return Ok(None);
     }
@@ -1452,12 +1464,24 @@ fn process_pipewire_frame(
         FrameTarget::Kept(frames) => {
             let mut sink = frames.sink.lock();
             match sink.as_mut() {
-                Some(sink) => Ok(Some(send_with_stall_budget_futures(
-                    &mut sink.video_tx,
-                    frame,
-                    "linux-wayland-video",
-                    &sink.health_tx,
-                ))),
+                Some(attached) => {
+                    let newest = share_frame(&frame.inner);
+                    let outcome = send_with_stall_budget_futures(
+                        &mut attached.video_tx,
+                        frame,
+                        "linux-wayland-video",
+                        &attached.health_tx,
+                    );
+                    if let Some(newest) = newest {
+                        *frames.latest.lock() = Some(newest);
+                    }
+                    // Its segment is gone: detach under the same lock, so a
+                    // newer segment's sink is never the one removed.
+                    if matches!(outcome, StallSendOutcome::Disconnected) {
+                        *sink = None;
+                    }
+                    Ok(Some(outcome))
+                }
                 None => {
                     state.parked.fetch_add(1, Ordering::Relaxed);
                     *frames.latest.lock() = Some(frame.inner);
@@ -5626,6 +5650,112 @@ mod pipewire_frame_tests {
             Some("The screen capture stopped"),
             "the kept stream did not stop with its last holder"
         );
+        drop(child);
+    }
+
+    /// The screen changes several times while paused, faster than any rate
+    /// limit, then holds still: a kept stream sends nothing more, so the first
+    /// frame after resume must be the last change, not an older one.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured_through_a_kept_stream_after_a_still_pause()
+     {
+        use std::io::BufRead;
+        use std::time::{Duration, Instant};
+
+        const FRAMES: u64 = 20;
+        let producer = std::env::var("CAP_FAKE_NIRI_PRODUCER")
+            .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
+        let mut child = std::process::Command::new(producer)
+            .env("CAP_FAKE_PRODUCER_FRAMES", FRAMES.to_string())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let stdout = child.stdout.take().unwrap();
+        let child = Kill(child);
+        let (node_tx, node_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if let Some(node) = line.strip_prefix("node ") {
+                    let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
+                }
+            }
+        });
+        let node_id = node_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the producer announced no node");
+        let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
+            .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
+            .unwrap();
+        let socket =
+            std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
+        let capture = KeptCapture::start(
+            VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+            PipewireNodeInput {
+                fd: socket.into(),
+                node_id,
+                fps: 30,
+                crop_bounds: None,
+                video_crop_meta: false,
+            },
+            (),
+        )
+        .unwrap();
+
+        // A segment records for a second, then stops.
+        let segment = || {
+            let (video_tx, mut video_rx) = futures::channel::mpsc::channel(64);
+            let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+            let stop = tokio_util::sync::CancellationToken::new();
+            let follower = std::thread::spawn({
+                let capture = capture.clone();
+                let stop = stop.clone();
+                move || follow_kept_capture(capture, video_tx, health_tx, stop)
+            });
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let mut frames = Vec::new();
+            while Instant::now() < deadline {
+                match video_rx.try_next() {
+                    Ok(Some(frame)) => frames.push(frame.inner),
+                    Ok(None) => break,
+                    Err(_) => std::thread::park_timeout(Duration::from_millis(5)),
+                }
+            }
+            stop.cancel();
+            follower.join().unwrap().unwrap();
+            frames
+        };
+        let last_level = (16 + ((FRAMES - 1) * 8) % 224) as u8;
+
+        // Paused while every frame is produced (30 a second), then still.
+        std::thread::sleep(Duration::from_secs(3));
+        let resumed = segment();
+        let first = resumed
+            .first()
+            .expect("no frame after resume on a still screen");
+        assert_eq!(
+            first.data(0)[0],
+            last_level,
+            "the first frame after resume is not the last change"
+        );
+        // Paused and resumed again with the screen still: still a current frame.
+        std::thread::sleep(Duration::from_millis(500));
+        let again = segment();
+        let first = again
+            .first()
+            .expect("no frame after a second resume on a still screen");
+        assert_eq!(first.data(0)[0], last_level);
+        drop(capture);
         drop(child);
     }
 
