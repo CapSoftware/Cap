@@ -637,22 +637,13 @@ const probeMicrophone = async (
 	}
 };
 
-// The mix runs in a context with no output device. A context that renders to
-// the speakers stops producing samples when that device changes under it
-// (AirPods switching to their headset profile mid-recording), and the
-// recording then loses its audio while the video keeps going. It also means
-// nothing captured here can reach the speakers and feed back into the mic.
-const createRecordingAudioContext = () => {
-	const options: AudioContextOptions & { sinkId: { type: "none" } } = {
-		sinkId: { type: "none" },
-	};
-	try {
-		return new AudioContext(options);
-	} catch {
-		return new AudioContext();
-	}
-};
-
+// A single audio track goes to the recorder as captured, with no AudioContext:
+// it then depends on no output device either. Mixing two sources needs a
+// context, and that one renders on the default output device. A context with
+// no output device (sinkId "none") is clocked by a timer instead of the audio
+// device and falls behind real time on a busy machine: on Windows with the CPU
+// saturated it produced 269 s of audio over a 300 s recording, so the voice
+// ran ahead of the picture and long recordings drifted out of sync.
 const addAudioTracks = ({
 	output,
 	streams,
@@ -667,15 +658,21 @@ const addAudioTracks = ({
 	);
 	if (streamsWithAudio.length === 0) return undefined;
 
-	const audioContext = createRecordingAudioContext();
-	const destination = audioContext.createMediaStreamDestination();
-
-	for (const stream of streamsWithAudio) {
-		audioContext.createMediaStreamSource(stream).connect(destination);
-	}
-
-	for (const track of destination.stream.getAudioTracks()) {
-		output.addTrack(track);
+	const audioTracks = streamsWithAudio.flatMap((stream) =>
+		stream.getAudioTracks(),
+	);
+	let audioContext: AudioContext | undefined;
+	if (audioTracks.length === 1) {
+		output.addTrack(audioTracks[0]);
+	} else {
+		audioContext = new AudioContext();
+		const destination = audioContext.createMediaStreamDestination();
+		for (const stream of streamsWithAudio) {
+			audioContext.createMediaStreamSource(stream).connect(destination);
+		}
+		for (const track of destination.stream.getAudioTracks()) {
+			output.addTrack(track);
+		}
 	}
 
 	// Tab capture mutes the captured tab, so its own audio is played back here
@@ -1242,7 +1239,7 @@ const startRecording = async (request: StartRecordingRequest) => {
 			}
 			await cleanupActiveRecording(ownedRecording);
 		} else {
-			await ownedAudio?.audioContext.close().catch(() => undefined);
+			await ownedAudio?.audioContext?.close().catch(() => undefined);
 			await ownedAudio?.playbackAudioContext?.close().catch(() => undefined);
 		}
 		if (ownedSpool) {

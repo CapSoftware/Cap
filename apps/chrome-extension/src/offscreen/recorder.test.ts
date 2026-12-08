@@ -233,7 +233,13 @@ describe("recording microphone mute", () => {
 			expect(speakerStreams).toEqual(
 				mode === "tab" && systemAudio ? [main] : [],
 			);
-			expect(mixContextOptions).toEqual([{ sinkId: { type: "none" } }]);
+			const mixed = microphone && systemAudio;
+			expect(mixContextOptions).toEqual(mixed ? [undefined] : []);
+			if (!mixed) {
+				expect(capturedStream.getAudioTracks()).toEqual([
+					microphone ? mic : system,
+				]);
+			}
 
 			const muted = await send({ type: "toggle-microphone-mute", muted: true });
 			expect(muted).toMatchObject({ ok: true });
@@ -260,15 +266,17 @@ describe("recording microphone mute", () => {
 
 describe("recording source ending", () => {
 	let video: Track;
+	let systemAudio: Track;
 	let microphone: Track;
 
 	beforeEach(() => {
 		video = new Track("video");
+		systemAudio = new Track("audio");
 		microphone = new Track("audio");
 		vi.stubGlobal("navigator", {
 			userAgent: "Chrome/152.0.0.0",
 			mediaDevices: {
-				getDisplayMedia: async () => new Stream([video]),
+				getDisplayMedia: async () => new Stream([video, systemAudio]),
 				getUserMedia: async () => new Stream([microphone]),
 			},
 		});
