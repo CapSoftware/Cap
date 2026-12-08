@@ -2738,11 +2738,18 @@ fn hide_main_for_picker(cx: &mut App) -> bool {
         return false;
     }
     let main = cx.global::<AppWindows>().main;
-    // No visibility probe on Linux; keep revealing there as before.
-    let visible = cfg!(target_os = "linux")
-        || main
-            .update(cx, |_, window, _| platform::window_is_visible(window))
-            .unwrap_or(true);
+    #[cfg(target_os = "linux")]
+    let visible = main
+        .update(cx, |_, window, _| {
+            picker_main_visibility(window.retained_visibility(), || {
+                x11_window_visible(window).ok()
+            })
+        })
+        .unwrap_or(true);
+    #[cfg(not(target_os = "linux"))]
+    let visible = main
+        .update(cx, |_, window, _| platform::window_is_visible(window))
+        .unwrap_or(true);
     let windows = cx.global_mut::<AppWindows>();
     let already_hidden = windows.main_hidden_for_picker;
     windows.main_visible_before_picker = picker_start_visibility(
@@ -3223,6 +3230,14 @@ fn picker_start_visibility(
     } else {
         visible_now
     }
+}
+
+/// Linux: whether the main window was on screen as a picker opens, from the
+/// visibility the Wayland backend keeps or else the X11 map state. When
+/// neither answers it counts as on screen, so a cancel still brings it back.
+#[cfg(target_os = "linux")]
+fn picker_main_visibility(retained: Option<bool>, mapped: impl FnOnce() -> Option<bool>) -> bool {
+    retained.or_else(mapped).unwrap_or(true)
 }
 
 /// A screenshot picker puts the main window back as it found it: a closed
@@ -11680,6 +11695,29 @@ mod tests {
         assert!(!picker_start_visibility(false, true, false));
         assert!(picker_start_visibility(true, true, false));
         assert!(!picker_start_visibility(true, false, true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_picker_on_linux_reads_whether_the_main_window_was_open() {
+        // Wayland's kept visibility answers first, with no X11 call.
+        assert!(!picker_main_visibility(Some(false), || unreachable!()));
+        assert!(picker_main_visibility(Some(true), || unreachable!()));
+        // X11's map state next.
+        assert!(!picker_main_visibility(None, || Some(false)));
+        assert!(picker_main_visibility(None, || Some(true)));
+        // Neither answers: on screen, so a cancel still brings it back.
+        assert!(picker_main_visibility(None, || None));
+
+        // A main window closed before the picker stays closed after a
+        // screenshot cancel, and after a recording cancel under "Stay
+        // hidden", as on macOS. "Show Cap" still brings it back.
+        let closed = picker_main_visibility(Some(false), || None);
+        assert!(!reveal_main_after_picker_cancel(true, closed, true, false, true));
+        assert!(!reveal_main_after_picker_cancel(true, closed, true, true, false));
+        assert!(reveal_main_after_picker_cancel(true, closed, true, false, false));
+        let open = picker_main_visibility(Some(true), || None);
+        assert!(reveal_main_after_picker_cancel(true, open, true, true, true));
     }
 
     #[test]
