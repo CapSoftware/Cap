@@ -2687,6 +2687,7 @@ cursor_only_description = "पारदर्शी बैकग्राउं�
 custom_bitrate = "कस्टम बिटरेट इस्तेमाल हो रहा है"
 force_ffmpeg = "FFmpeg डिकोडर ज़बरदस्ती इस्तेमाल करें"
 force_ffmpeg_description = "हार्डवेयर डिकोडर छोड़ें (ऑटो-फ़ॉलबैक चालू)"
+force_ffmpeg_description_windows = "हार्डवेयर डिकोडर छोड़ें"
 title = "एडवांस्ड"
 transparent_mov = "पारदर्शी MOV के रूप में एक्सपोर्ट करता है। फ़ाइलें बड़ी होती हैं और कंपोज़िटिंग या एडिटिंग के लिए सबसे अच्छी हैं।"
 

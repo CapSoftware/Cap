@@ -2687,6 +2687,7 @@ cursor_only_description = "カーソルの動きとクリックはそのまま�
 custom_bitrate = "カスタムビットレートを使用中"
 force_ffmpeg = "FFmpegデコーダを強制"
 force_ffmpeg_description = "ハードウェアデコーダを使わない（自動フォールバック有効）"
+force_ffmpeg_description_windows = "ハードウェアデコーダを使わない"
 title = "詳細設定"
 transparent_mov = "透過MOVとして書き出します。ファイルサイズは大きくなりますが、合成や編集に最適です。"
 

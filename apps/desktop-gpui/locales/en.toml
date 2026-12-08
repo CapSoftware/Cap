@@ -2689,6 +2689,7 @@ cursor_only_description = "Keeps the same cursor motion and clicks on a transpar
 custom_bitrate = "Using a custom bitrate"
 force_ffmpeg = "Force FFmpeg decoder"
 force_ffmpeg_description = "Skip hardware decoder (auto-fallback enabled)"
+force_ffmpeg_description_windows = "Skip hardware decoder"
 title = "Advanced"
 transparent_mov = "Exports as a transparent MOV. Files are large and best for compositing or editing."
 

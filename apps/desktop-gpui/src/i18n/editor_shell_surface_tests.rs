@@ -211,6 +211,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::advanced::force_ffmpeg_description(),
             "Skip hardware decoder (auto-fallback enabled)",
         ),
+        (
+            tr::editor::export::advanced::force_ffmpeg_description_windows(),
+            "Skip hardware decoder",
+        ),
         (tr::editor::export::advanced::title(), "Advanced"),
         (
             tr::editor::export::advanced::transparent_mov(),

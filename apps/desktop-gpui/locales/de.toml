@@ -2687,6 +2687,7 @@ cursor_only_description = "Behält dieselbe Cursorbewegung und dieselben Klicks 
 custom_bitrate = "Benutzerdefinierte Bitrate aktiv"
 force_ffmpeg = "FFmpeg-Decoder erzwingen"
 force_ffmpeg_description = "Hardware-Decoder überspringen (automatischer Fallback aktiv)"
+force_ffmpeg_description_windows = "Hardware-Decoder überspringen"
 title = "Erweitert"
 transparent_mov = "Exportiert als transparente MOV-Datei. Die Dateien sind groß und eignen sich am besten zum Compositing oder Bearbeiten."
 
