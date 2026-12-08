@@ -125,6 +125,7 @@ jobs:
       - name: g070.cmd control flow with stand-in scripts (t4, ng, a failing R0, a forced R0)
         shell: cmd
         run: |
+          xcopy /E /I /Y /Q C:\rig\out\g070 C:\rig\out\real-g070 >nul
           for %%s in (setres mkproj xbench exptime7 mkdeco mkdamage mkmotion stoploop r0check r3past) do copy /Y gate070\stub\standin.py C:\rig\x\%%s.py >nul
           set STUB_LOG=C:\rig\out\calls-t4.txt
           rmdir /s /q C:\rig\out\g070 2>nul
@@ -166,7 +167,7 @@ jobs:
           mkdir -p res
           cp /c/rig/out/*.txt /c/rig/out/*.md res/ 2>/dev/null || true
           mkdir -p res/real
-          cp -r /c/rig/out/g070 res/real/ 2>/dev/null || true
+          cp -r /c/rig/out/real-g070 res/real/ 2>/dev/null || true
           find res -type f \( -name '*.mp4' -o -name '*.cap' \) -delete 2>/dev/null || true
           find res -type d -name work -prune -exec rm -r {} + 2>/dev/null || true
           {
