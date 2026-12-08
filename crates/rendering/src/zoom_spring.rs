@@ -2042,7 +2042,11 @@ impl ZoomTransformTimeline {
 /// frame and rest there, it does, and the next zoom starts from the full
 /// frame. With less, the picture would go part of the way out and turn
 /// round, so the next zoom is led into from the moment this one ends and the
-/// camera makes one move from one framing to the other. A zoom of no length
+/// camera makes one move from one framing to the other. A zoom-out slower
+/// than normal is not given more than a normal one to do it in: in a gap a
+/// normal zoom-out could land and rest in, it speeds up just enough to do the
+/// same, never past normal, so the camera never leaves for the next zoom
+/// earlier than it would after a normal zoom-out. A zoom of no length
 /// never plays, so nothing is handed to it or from it. Only a project that
 /// already has a speed or a one-sided cut somewhere gets this: one without
 /// keeps the motion it has always had.
@@ -2120,13 +2124,15 @@ fn segment_transitions(
         if before.cuts(ZoomSide::Out) || after.cuts(ZoomSide::In) {
             continue;
         }
-        let out_rate = f64::from(transitions[index - 1].after);
+        let mut out_rate = f64::from(transitions[index - 1].after);
         let moves_from = after.start - transitions[index].lead_secs.max(0.0);
         let free_secs = moves_from - before.end;
         if paced && can_play(before) && can_play(after) {
             let settled =
                 *settled_secs.get_or_insert_with(|| spring_secs_to_cover(spring, SETTLED_FRACTION));
-            if free_secs < settled / out_rate + REST_SECS {
+            let to_rest = settled / out_rate + REST_SECS;
+            let to_rest_at_normal = settled + REST_SECS;
+            if free_secs < to_rest.min(to_rest_at_normal) {
                 let across = after.start - before.end;
                 transitions[index].lead_secs = transitions[index].lead_secs.max(across);
                 // The move in starts as the zoom before ends, so that gap is
@@ -2140,6 +2146,12 @@ fn segment_transitions(
                     transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
                 }
                 continue;
+            }
+            if free_secs < to_rest {
+                // Room for a normal zoom-out to land and rest, but not for
+                // one this slow: it runs at the speed that just fits.
+                out_rate = settled / (free_secs - REST_SECS);
+                transitions[index - 1].after = out_rate as f32;
             }
         }
         let slower = f64::from(transitions[index].into);

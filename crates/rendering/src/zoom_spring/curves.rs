@@ -560,10 +560,12 @@ const SPOTS: [((f64, f64), (f64, f64)); 2] = [((0.5, 0.5), (0.5, 0.5)), ((0.2, 0
 const EASED: [Speed; 3] = [Speed::Slow, Speed::Normal, Speed::Fast];
 
 /// How the two zooms of a pairing meet, both eased where they meet: whether
-/// they are too close for the first to zoom out, settle and rest, so that the
-/// camera makes one move from one to the other, and the speed the first
-/// zooms out at when they are not. `None` for a cut on either side, and for
-/// a gap that is the threshold itself to within rounding.
+/// they are too close for a rest between them, so that the camera makes one
+/// move from one to the other, and the speed the first zooms out at when
+/// they are not. A zoom-out gets no more room than a normal one needs: under
+/// that the camera makes the one move, and from there up to what its own
+/// speed needs it runs at the speed that just fits. `None` for a cut on
+/// either side, and for a gap that is a threshold itself to within rounding.
 fn meeting(
     pairing: Pairing,
     spring: ScreenMovementSpring,
@@ -572,7 +574,17 @@ fn meeting(
     let (out, into) = (pairing.first.1.rate()?, pairing.second.0.rate()?);
     let room = pairing.gap - lead_secs(spring, into);
     let own = facts.settling / out + ROOM_TO_REST_SECS;
-    ((room - own).abs() > 1e-9).then_some((room < own, out))
+    let normal = facts.settling + ROOM_TO_REST_SECS;
+    if (room - own).abs() <= 1e-9 || (room - normal).abs() <= 1e-9 {
+        return None;
+    }
+    Some(if room < own.min(normal) {
+        (true, out)
+    } else if room < own {
+        (false, facts.settling / (room - ROOM_TO_REST_SECS))
+    } else {
+        (false, out)
+    })
 }
 
 /// How long before its start a zoom begins to move when zooms start early.
@@ -1489,7 +1501,9 @@ fn every_gap_length_stays_inside_what_the_spring_and_the_rate_can_do() {
 /// one spot and at two, under both follow rules and on the spring of every
 /// shipped look: below the room a rest needs the camera makes one move, from
 /// there on it rests at the full frame, and no gap gives anything between
-/// the two.
+/// the two. A zoom-out
+/// slower than normal gets no more room than a normal one: in a gap a normal
+/// zoom-out could rest in, it runs at the speed that just fits.
 #[test]
 fn two_zooms_meet_in_one_move_or_across_a_rest_and_nothing_between() {
     let cases = [
@@ -1770,6 +1784,97 @@ fn the_gap_a_short_slow_zoom_takes_over_across_is_room_to_land_in() {
         assert!(
             (at_end - 1.5).abs() <= 0.07,
             "{name}: reached {at_end} by the end of the short zoom"
+        );
+    }
+}
+
+/// A fast zoom-out with room to land and rest keeps both, also where a
+/// normal one would have to take over in one move: 0.6 s is more than a fast
+/// zoom-out needs and less than a normal one does.
+#[test]
+fn a_fast_zoom_out_six_tenths_before_the_next_zoom_still_rests() {
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            let facts = facts(spring);
+            for into in EASED {
+                let pairing = Pairing {
+                    first: (Speed::Normal, Speed::Fast),
+                    second: (into, Speed::Normal),
+                    gap: 0.6,
+                    amounts: (2.0, 1.5),
+                    spots: SPOTS[1],
+                };
+                assert!(
+                    0.6 < facts.settling + ROOM_TO_REST_SECS,
+                    "{name}: a normal zoom-out rests in 0.6 s, so this shows nothing"
+                );
+                let label = format!("{rule:?} {}", pairing.label(name));
+                let curve = curve_under(rule, &pairing.segments(), spring, pairing.duration());
+                let mut failures = Vec::new();
+                let one_move = check_meeting(&label, &curve, pairing, spring, facts, &mut failures);
+                assert_eq!(one_move, Some(false), "{label}");
+                assert!(failures.is_empty(), "{}", failures.join("\n"));
+                let lowest = curve.step_amounts[375..450]
+                    .iter()
+                    .copied()
+                    .fold(f64::MAX, f64::min);
+                assert!(lowest <= 1.002, "{label}: only went out to {lowest}");
+            }
+        }
+    }
+}
+
+/// A slow zoom-out in a gap a normal one could land and rest in does the
+/// same: it runs at the speed that just fits, never past normal, and never
+/// slower than chosen.
+#[test]
+fn a_slow_zoom_out_speeds_up_to_rest_before_the_next_zoom() {
+    for (name, spring) in SPRINGS {
+        let facts = facts(spring);
+        let normal = facts.settling + ROOM_TO_REST_SECS;
+        let own = facts.settling / 0.5 + ROOM_TO_REST_SECS;
+        let out_rate = |gap: f64| {
+            let segments = [
+                segment(Shot {
+                    start: 1.0,
+                    end: 3.0,
+                    amount: 2.0,
+                    spot: (0.5, 0.5),
+                    into: Speed::Normal,
+                    out: Speed::Slow,
+                }),
+                segment(Shot {
+                    start: 3.0 + gap,
+                    end: 6.0 + gap,
+                    amount: 1.5,
+                    spot: (0.5, 0.5),
+                    into: Speed::Normal,
+                    out: Speed::Normal,
+                }),
+            ];
+            f64::from(segment_transitions(&segments, spring, 0.0)[0].after)
+        };
+        assert_eq!(
+            out_rate(normal - 0.01),
+            0.5,
+            "{name}: joined, the out is not played"
+        );
+        assert!(
+            (out_rate(normal + 1e-6) - 1.0).abs() < 1e-4,
+            "{name}: {} at the gap a normal zoom-out needs",
+            out_rate(normal + 1e-6)
+        );
+        let halfway = (normal + own) / 2.0;
+        let fitted = facts.settling / (halfway - ROOM_TO_REST_SECS);
+        assert!(
+            (out_rate(halfway) - fitted).abs() < 1e-6 && fitted > 0.5 && fitted < 1.0,
+            "{name}: {} halfway, {fitted} fits",
+            out_rate(halfway)
+        );
+        assert_eq!(
+            out_rate(own + 0.01),
+            0.5,
+            "{name}: with room for a slow zoom-out"
         );
     }
 }
