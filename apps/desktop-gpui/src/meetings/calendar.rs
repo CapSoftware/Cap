@@ -105,8 +105,16 @@ pub struct SourceStatus {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub event_count: usize,
+    #[serde(deserialize_with = "lenient_error_kind")]
     pub error_kind: Option<SyncErrorKind>,
     pub calendars: Vec<SubCalendar>,
+}
+
+fn lenient_error_kind<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<SyncErrorKind>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,7 +152,7 @@ impl std::fmt::Display for CalendarError {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct SourcesFile {
-    sources: Vec<CalendarSource>,
+    sources: Vec<serde_json::Value>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -288,6 +296,9 @@ pub struct CalendarState {
     merged: Vec<CalendarEvent>,
     loaded: bool,
     dir: Option<PathBuf>,
+    // Saved by a newer version (a provider or kind this one does not know):
+    // written back unchanged so they are there again after an update.
+    unreadable_sources: Vec<serde_json::Value>,
 }
 
 impl CalendarState {
@@ -310,7 +321,16 @@ impl CalendarState {
         self.loaded = true;
         let dir = self.dir();
         if let Some(file) = persist::read_store::<SourcesFile>(&dir.join(CALENDARS_FILE)) {
-            self.sources = file.sources;
+            let mut sources = Vec::new();
+            let mut unreadable = Vec::new();
+            for value in file.sources {
+                match CalendarSource::deserialize(&value) {
+                    Ok(source) => sources.push(source),
+                    Err(_) => unreadable.push(value),
+                }
+            }
+            self.sources = sources;
+            self.unreadable_sources = unreadable;
         }
         if let Ok(bytes) = fs::read(dir.join(CALENDAR_CACHE_FILE))
             && let Ok(cache) = serde_json::from_slice::<CacheFile>(&bytes)
@@ -523,9 +543,16 @@ impl CalendarState {
     }
 
     fn save_sources(&self) {
-        let file = SourcesFile {
-            sources: self.sources.clone(),
+        let Ok(mut sources) = self
+            .sources
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return;
         };
+        sources.extend(self.unreadable_sources.iter().cloned());
+        let file = SourcesFile { sources };
         if let Ok(bytes) = serde_json::to_vec_pretty(&file)
             && let Err(error) =
                 persist::atomic_write_private(&self.dir().join(CALENDARS_FILE), &bytes)
