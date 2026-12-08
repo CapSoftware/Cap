@@ -8097,6 +8097,7 @@ mod sound_without_picture_tests {
                     status: Some(StudioRecordingStatus::InProgress),
                     cursor_shape_version: 0,
                     audio_only: false,
+                    blank: false,
                 },
             })),
         }
@@ -8463,6 +8464,7 @@ mod sound_without_picture_tests {
                     }),
                     cursor_shape_version: 0,
                     audio_only: false,
+                    blank: false,
                 },
             })),
         }
