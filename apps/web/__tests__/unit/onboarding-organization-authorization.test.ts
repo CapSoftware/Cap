@@ -428,9 +428,10 @@ describe("onboarding organization authorization", () => {
 
 	it.each([
 		["Jane", "Jane"],
-		[null, null],
+		[null, "Your name"],
+		["  ", "Your name"],
 	])(
-		"keeps the stored name %s when skipping before the welcome step",
+		"keeps a stored name (%s) when skipping before the welcome step",
 		async (name, expected) => {
 			const fixture = makeFixture({
 				user: { name, onboardingSteps: null },

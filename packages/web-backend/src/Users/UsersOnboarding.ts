@@ -280,6 +280,8 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 					);
 
 					const shouldUsePlaceholder = !user.onboardingSteps?.welcome;
+					// The dashboard requires a name, so only fill one in when none is stored.
+					const userName = user.name?.trim() ? user.name : "Your name";
 					const orgName = shouldUsePlaceholder
 						? "Your Organization"
 						: `${user.name}'s organization`;
@@ -289,6 +291,7 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 							await tx
 								.update(Db.users)
 								.set({
+									name: userName,
 									onboardingSteps: {
 										welcome: true,
 										organizationSetup: true,
