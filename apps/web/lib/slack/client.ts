@@ -12,10 +12,10 @@ export const SLACK_MESSAGE_SCOPES = [
 	"users:read.email",
 ] as const;
 
-export const SLACK_BOT_SCOPES = [
-	...SLACK_UNFURL_SCOPES,
-	...SLACK_MESSAGE_SCOPES,
-] as const;
+export const slackBotScopes = (): readonly string[] =>
+	serverEnv().SLACK_MESSAGES_ENABLED
+		? [...SLACK_UNFURL_SCOPES, ...SLACK_MESSAGE_SCOPES]
+		: SLACK_UNFURL_SCOPES;
 
 type SlackConfig = {
 	clientId: string;
@@ -98,7 +98,7 @@ export const buildSlackInstallUrl = ({
 }) => {
 	const url = new URL("https://slack.com/oauth/v2/authorize");
 	url.searchParams.set("client_id", config.clientId);
-	url.searchParams.set("scope", SLACK_BOT_SCOPES.join(","));
+	url.searchParams.set("scope", slackBotScopes().join(","));
 	url.searchParams.set("redirect_uri", config.redirectUrl);
 	url.searchParams.set("state", state);
 	return url.toString();

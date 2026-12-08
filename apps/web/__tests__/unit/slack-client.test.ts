@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const env = vi.hoisted(() => ({ SLACK_MESSAGES_ENABLED: false }));
+vi.mock("@cap/env", () => ({ serverEnv: () => env }));
+
 import {
 	buildSlackInstallUrl,
 	exchangeSlackOAuthCode,
 	findSlackUserIdByEmail,
 	postSlackMessage,
-	SLACK_BOT_SCOPES,
+	SLACK_MESSAGE_SCOPES,
 	SLACK_UNFURL_SCOPES,
 	type SlackUnfurlError,
 	sendSlackUnfurl,
@@ -17,7 +21,13 @@ const config = {
 	redirectUrl: "https://cap.so/api/integrations/slack/callback",
 };
 
-const slackResponse = (scope = SLACK_BOT_SCOPES.join(",")) =>
+const ALL_SCOPES = [...SLACK_UNFURL_SCOPES, ...SLACK_MESSAGE_SCOPES].join(",");
+
+afterEach(() => {
+	env.SLACK_MESSAGES_ENABLED = false;
+});
+
+const slackResponse = (scope = ALL_SCOPES) =>
 	new Response(
 		JSON.stringify({
 			ok: true,
@@ -45,7 +55,9 @@ describe("Slack API client", () => {
 		expect(url.origin).toBe("https://slack.com");
 		expect(url.pathname).toBe("/oauth/v2/authorize");
 		expect(url.searchParams.get("client_id")).toBe("client-id");
-		expect(url.searchParams.get("scope")).toBe(SLACK_BOT_SCOPES.join(","));
+		expect(url.searchParams.get("scope")).toBe(
+			"links:read,links:write,links.embed:write",
+		);
 		expect(url.searchParams.get("redirect_uri")).toBe(config.redirectUrl);
 		expect(url.searchParams.get("state")).toBe("signed-state");
 	});
@@ -60,7 +72,7 @@ describe("Slack API client", () => {
 
 		expect(result).toEqual({
 			accessToken: "xoxb-token",
-			scope: SLACK_BOT_SCOPES.join(","),
+			scope: ALL_SCOPES,
 			botUserId: "B123",
 			teamId: "T123",
 			teamName: "Cap",
@@ -204,6 +216,17 @@ describe("Slack messages", () => {
 			status,
 			headers: { "Content-Type": "application/json", ...headers },
 		});
+
+	it("asks for the message scopes only once they are enabled", () => {
+		env.SLACK_MESSAGES_ENABLED = true;
+		const url = new URL(
+			buildSlackInstallUrl({ config, state: "signed-state" }),
+		);
+
+		expect(url.searchParams.get("scope")).toBe(
+			"links:read,links:write,links.embed:write,chat:write,users:read,users:read.email",
+		);
+	});
 
 	it("keeps installs working when Slack grants only the unfurl scopes", async () => {
 		const fetchImpl = vi.fn(async () =>
