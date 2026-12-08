@@ -156,9 +156,7 @@ pub fn controls_place<Id: Clone + PartialEq>(request: &Request<'_, Id>) -> Optio
         // The desktop places the window on the display Cap names, where it
         // likes; only the display is Cap's to choose.
         Desktop::Placed => others
-            .filter(|screen| {
-                screen.bounds.width >= width && screen.bounds.height >= height
-            })
+            .filter(|screen| screen.bounds.width >= width && screen.bounds.height >= height)
             .map(|screen| Place::OnScreen {
                 screen: screen.id.clone(),
             })
@@ -435,8 +433,7 @@ mod tests {
     fn area_without_room_falls_back_to_another_display_or_none() {
         let full = Rect::new(10., 10., 1900., 1060.);
         let screens = screens();
-        let place =
-            controls_place(&request(Desktop::X11, &screens, &1, Some(full), None)).unwrap();
+        let place = controls_place(&request(Desktop::X11, &screens, &1, Some(full), None)).unwrap();
         assert_eq!(place.screen(), &2);
         assert_eq!(
             controls_place(&request(Desktop::X11, &screens[..1], &1, Some(full), None)),
@@ -448,11 +445,23 @@ mod tests {
     fn a_placed_desktop_never_shares_the_area_display() {
         let area = Rect::new(200., 100., 400., 300.);
         assert_eq!(
-            controls_place(&request(Desktop::Placed, &screens()[..1], &1, Some(area), Some(&1))),
+            controls_place(&request(
+                Desktop::Placed,
+                &screens()[..1],
+                &1,
+                Some(area),
+                Some(&1)
+            )),
             None
         );
         assert_eq!(
-            controls_place(&request(Desktop::Placed, &screens(), &1, Some(area), Some(&2))),
+            controls_place(&request(
+                Desktop::Placed,
+                &screens(),
+                &1,
+                Some(area),
+                Some(&2)
+            )),
             Some(Place::OnScreen { screen: 2 })
         );
     }
@@ -514,19 +523,31 @@ mod tests {
     #[test]
     fn the_share_is_matched_by_its_position() {
         let screens = screens();
-        assert_eq!(shared_screen(&screens, Some((1920, 0)), Some((1920, 1080))), Some(2));
+        assert_eq!(
+            shared_screen(&screens, Some((1920, 0)), Some((1920, 1080))),
+            Some(2)
+        );
         assert_eq!(shared_screen(&screens, Some((0, 0)), None), Some(1));
         assert_eq!(shared_screen(&screens, None, Some((1920, 1080))), None);
         assert_eq!(shared_screen(&screens, Some((5, 5)), None), None);
         assert_eq!(shared_screen(&screens[..1], None, None), Some(1));
         // Two displays at one position cannot be told apart.
-        let mirrored = vec![screens[0].clone(), Screen { id: 2, bounds: screens[0].bounds }];
+        let mirrored = vec![
+            screens[0].clone(),
+            Screen {
+                id: 2,
+                bounds: screens[0].bounds,
+            },
+        ];
         assert_eq!(shared_screen(&mirrored, Some((0, 0)), None), None);
     }
 
     #[test]
     fn controls_on_the_shared_display_are_not_clear() {
-        let other = Place::At { screen: 2, origin: (0., 0.) };
+        let other = Place::At {
+            screen: 2,
+            origin: (0., 0.),
+        };
         // Display recording, controls on display 2.
         assert!(controls_clear_of_share(&other, false, &1, Some(&1), &[2]));
         assert!(!controls_clear_of_share(&other, false, &1, Some(&2), &[2]));
@@ -535,10 +556,19 @@ mod tests {
         assert!(!controls_clear_of_share(&other, false, &1, Some(&1), &[]));
         // A desktop-placed window that spans both displays.
         let placed = Place::OnScreen { screen: 2 };
-        assert!(!controls_clear_of_share(&placed, false, &1, Some(&1), &[1, 2]));
+        assert!(!controls_clear_of_share(
+            &placed,
+            false,
+            &1,
+            Some(&1),
+            &[1, 2]
+        ));
         // Next to an area on its own display: clear only while the share is
         // that display and the controls are only there.
-        let beside = Place::At { screen: 1, origin: (0., 0.) };
+        let beside = Place::At {
+            screen: 1,
+            origin: (0., 0.),
+        };
         assert!(controls_clear_of_share(&beside, true, &1, Some(&1), &[1]));
         assert!(!controls_clear_of_share(&beside, false, &1, Some(&1), &[1]));
         assert!(!controls_clear_of_share(&placed, true, &1, Some(&1), &[1]));

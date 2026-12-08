@@ -475,7 +475,10 @@ fn record_wayland_share_place(place: WaylandSharePlace) {
 /// The place [`create_wayland_source_config`] last recorded, taken so a later
 /// start never reads an earlier share.
 pub fn take_wayland_share_place() -> Option<WaylandSharePlace> {
-    LAST_WAYLAND_SHARE.lock().ok().and_then(|mut last| last.take())
+    LAST_WAYLAND_SHARE
+        .lock()
+        .ok()
+        .and_then(|mut last| last.take())
 }
 
 async fn open_wayland_portal(
