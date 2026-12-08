@@ -7,7 +7,9 @@
 //! a fast spring starting between two frames reaches full speed within two
 //! of them and reads the same as a kick.
 
-use cap_project::{CursorMoveEvent, GlideDirection, TimelineSegment};
+use cap_project::{
+    ClipTransition, ClipTransitionType, CursorMoveEvent, GlideDirection, TimelineSegment,
+};
 
 use super::*;
 
@@ -2207,35 +2209,13 @@ fn an_auto_zoom_stays_as_it_ended_until_the_pointer_leaves() {
     }
 }
 
-/// A cut between two clips inside the gap leaves no one pointer path through
-/// it, so the camera makes its move as the first zoom ends.
+/// A split between two clips inside the gap leaves no one pointer path
+/// through it, so the camera makes its move as the first zoom ends.
 #[test]
-fn a_cut_between_clips_inside_the_gap_does_not_wait_for_the_pointer() {
+fn a_split_between_clips_inside_the_gap_does_not_wait_for_the_pointer() {
     let step = STEP_MS / 1000.0;
     let ends = (3.0 / step) as usize;
-    let clips = |pieces: &[(f64, f64)]| TimelineConfiguration {
-        segments: pieces
-            .iter()
-            .map(|(start, end)| TimelineSegment {
-                start: *start,
-                end: *end,
-                timescale: 1.0,
-                ..Default::default()
-            })
-            .collect(),
-        transitions: Vec::new(),
-        zoom_segments: Vec::new(),
-        scene_segments: Vec::new(),
-        style_segments: Vec::new(),
-        image_segments: Vec::new(),
-        shape_segments: Vec::new(),
-        mask_segments: Vec::new(),
-        text_segments: Vec::new(),
-        caption_segments: Vec::new(),
-        keyboard_segments: Vec::new(),
-        audio_segments: Vec::new(),
-        camera3d_segments: Vec::new(),
-    };
+    let clips = |pieces: &[(f64, f64)]| clips_with(pieces, Vec::new());
     let first = ZoomMode::Manual {
         x: FIRST_SPOT.0 as f32,
         y: FIRST_SPOT.1 as f32,
@@ -2263,6 +2243,193 @@ fn a_cut_between_clips_inside_the_gap_does_not_wait_for_the_pointer() {
                 (ends..=ends + 1).contains(&cut_in_the_gap),
                 "{rule:?} {name}: across a cut the move began at step {cut_in_the_gap}"
             );
+        }
+    }
+}
+
+fn clips_with(pieces: &[(f64, f64)], transitions: Vec<ClipTransition>) -> TimelineConfiguration {
+    TimelineConfiguration {
+        segments: pieces
+            .iter()
+            .map(|(start, end)| TimelineSegment {
+                start: *start,
+                end: *end,
+                timescale: 1.0,
+                ..Default::default()
+            })
+            .collect(),
+        transitions,
+        zoom_segments: Vec::new(),
+        scene_segments: Vec::new(),
+        style_segments: Vec::new(),
+        image_segments: Vec::new(),
+        shape_segments: Vec::new(),
+        mask_segments: Vec::new(),
+        text_segments: Vec::new(),
+        caption_segments: Vec::new(),
+        keyboard_segments: Vec::new(),
+        audio_segments: Vec::new(),
+        camera3d_segments: Vec::new(),
+    }
+}
+
+/// Inside a transition between two clips the picture blends two stretches
+/// of the recording, so the pointer has no one path through the gap: the
+/// camera makes its move as the first zoom ends, on both layers alike.
+#[test]
+fn a_transition_between_clips_inside_the_gap_does_not_wait_for_the_pointer() {
+    let step = STEP_MS / 1000.0;
+    let ends = (4.2 / step).round() as usize;
+    let moves = (0..1_800)
+        .map(|index| {
+            let secs = index as f64 * STEP_MS / 1000.0;
+            let spot = if secs < 8.0 { FIRST_SPOT } else { SECOND_SPOT };
+            CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "0".to_string(),
+                time_ms: index as f64 * STEP_MS,
+                x: spot.0,
+                y: spot.1,
+            }
+        })
+        .collect();
+    let pointer = CursorEvents {
+        moves,
+        clicks: Vec::new(),
+    };
+    let segments = [
+        segment(Shot {
+            start: 1.0,
+            end: 4.2,
+            amount: 2.0,
+            spot: FIRST_SPOT,
+            into: Speed::Fast,
+            out: Speed::Normal,
+        }),
+        segment(Shot {
+            start: 4.8,
+            end: 7.0,
+            amount: 2.0,
+            spot: SECOND_SPOT,
+            into: Speed::Normal,
+            out: Speed::Normal,
+        }),
+    ];
+    let clips = clips_with(
+        &[(0.0, 5.0), (8.0, 13.0)],
+        vec![ClipTransition {
+            segment_index: 1,
+            kind: ClipTransitionType::CrossFade,
+            duration: 0.5,
+        }],
+    );
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            let timeline = precomputed_with(&segments, spring, 9.0, rule, Some(&clips), &pointer);
+            let moves_on = aims(&timeline)
+                .iter()
+                .position(|aim| *aim == Some(1))
+                .unwrap();
+            assert!(
+                (ends..=ends + 1).contains(&moves_on),
+                "{rule:?} {name}: with a transition in the gap the move began at step {moves_on}"
+            );
+        }
+    }
+}
+
+/// A short slow zoom the camera reaches late, because the pointer stays in
+/// the zoom before it, still lands inside itself: its move speeds up from
+/// where it begins as far as it has to.
+#[test]
+fn a_short_slow_zoom_moved_to_late_still_lands_inside_itself() {
+    let step = STEP_MS / 1000.0;
+    let ends = (3.9 / step).round() as usize;
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            for early in [false, true] {
+                let spring = ScreenMovementSpring {
+                    start_zooms_early: early,
+                    ..spring
+                };
+                let segments = [
+                    segment(Shot {
+                        start: 1.0,
+                        end: 3.0,
+                        amount: 2.0,
+                        spot: FIRST_SPOT,
+                        into: Speed::Normal,
+                        out: Speed::Fast,
+                    }),
+                    segment(Shot {
+                        start: 3.5,
+                        end: 3.9,
+                        amount: 3.0,
+                        spot: SECOND_SPOT,
+                        into: Speed::Slow,
+                        out: Speed::Normal,
+                    }),
+                ];
+                let label = format!("{rule:?} {name} early {early}");
+                let pointer = pointer_leaving_at(100.0);
+                let timeline = precomputed_with(&segments, spring, 6.0, rule, None, &pointer);
+                let into = f64::from(timeline.transitions[1].into);
+                assert!(into > 0.5, "{label}: moved in at {into}");
+                let at_end = f64::from(timeline.samples[ends].amount);
+                assert!(
+                    at_end >= 2.85,
+                    "{label}: reached {at_end} of 3.0 by the end of the short zoom"
+                );
+            }
+        }
+    }
+}
+
+/// Zooms that touch or overlap have no gap between them, and keep the
+/// hand-over they had before zoom speeds: the zoom-out a slower zoom
+/// catches runs at that zoom's speed, nothing waits and nothing is led into.
+#[test]
+fn touching_and_nested_zooms_keep_the_hand_over_from_before_zoom_speeds() {
+    for (name, spring) in SPRINGS {
+        for early in [false, true] {
+            let lead_in_secs = if early {
+                ScreenMovementSpring::EARLY_START_SECS
+            } else {
+                0.0
+            };
+            for (inner_start, inner_end, outer_end) in [(2.0, 3.0, 5.0), (3.0, 6.0, 3.0)] {
+                let label = format!(
+                    "{name} early {early} {inner_start}..{inner_end} after one to {outer_end}"
+                );
+                let segments = [
+                    segment(Shot {
+                        start: 1.0,
+                        end: outer_end,
+                        amount: 2.0,
+                        spot: FIRST_SPOT,
+                        into: Speed::Normal,
+                        out: Speed::Fast,
+                    }),
+                    segment(Shot {
+                        start: inner_start,
+                        end: inner_end,
+                        amount: 1.5,
+                        spot: SECOND_SPOT,
+                        into: Speed::Slow,
+                        out: Speed::Normal,
+                    }),
+                ];
+                let (transitions, _) = segment_transitions(&segments, spring, lead_in_secs);
+                assert_eq!(transitions[1].into, 0.5, "{label}");
+                assert_eq!(
+                    transitions[0].after, 0.5,
+                    "{label}: the zoom-out was not caught"
+                );
+                assert!(transitions[0].yield_secs.is_infinite(), "{label}");
+                assert_eq!(transitions[1].hold_secs, -1.0, "{label}: something waits");
+                let early_lead = if early { lead_in_secs / 0.5 } else { -1.0 };
+                assert_eq!(transitions[1].lead_secs, early_lead, "{label}: led into");
+            }
         }
     }
 }
