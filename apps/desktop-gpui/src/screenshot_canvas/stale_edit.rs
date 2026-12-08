@@ -326,7 +326,6 @@ pub fn redacted_edit(bundle: &Path) -> Option<PathBuf> {
     masked.then_some(edited)
 }
 
-/// A file's modification time and size.
 type Stamp = Option<(SystemTime, u64)>;
 
 /// The project by content (`None` when there is none, `Some(None)` when it
@@ -334,7 +333,6 @@ type Stamp = Option<(SystemTime, u64)>;
 /// are.
 type Content = (Option<Option<String>>, Option<String>);
 
-/// The edit's and the project's stamps, and what they hold.
 type Seen = (Stamp, Stamp, Content);
 
 struct Verdict {
@@ -407,25 +405,23 @@ pub fn is_stale(bundle: &Path) -> bool {
     if stamps.0.is_some() && superseded(bundle) {
         return true;
     }
-    let remembered = |content: Option<&Content>| {
-        let seen = seen().lock().ok()?;
+    if let Some(stale) = seen().lock().ok().and_then(|seen| {
         let verdict = seen.get(&edited)?;
-        let same = (verdict.seen.0, verdict.seen.1) == stamps
-            && content.map_or(verdict.settled, |content| verdict.seen.2 == *content);
-        same.then_some(verdict.stale)
-    };
-    if let Some(stale) = remembered(None) {
+        (verdict.settled && (verdict.seen.0, verdict.seen.1) == stamps).then_some(verdict.stale)
+    }) {
         return stale;
     }
     let mut checked_at = SystemTime::now();
     let mut key = (stamps.0, stamps.1, content(&edited, &project));
-    if let Some(stale) = remembered(Some(&key.2)) {
-        if settled(stamps, checked_at)
-            && let Ok(mut seen) = seen().lock()
-            && let Some(verdict) = seen.get_mut(&edited)
-        {
-            verdict.settled = true;
-        }
+    // Matched and marked settled under one lock: a verdict put in meanwhile
+    // for newer files is never marked settled on this one's reading.
+    if let Some(stale) = seen().lock().ok().and_then(|mut seen| {
+        let verdict = seen
+            .get_mut(&edited)
+            .filter(|verdict| verdict.seen == key)?;
+        verdict.settled |= settled(stamps, checked_at);
+        Some(verdict.stale)
+    }) {
         return stale;
     }
     // Kept only when nothing changed while it was judged, so a verdict is
