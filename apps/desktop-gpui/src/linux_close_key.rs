@@ -5,60 +5,23 @@
 //! The global close binding (`cmd-w` in `crate::menus`) is Super+W on Linux,
 //! so Ctrl+W only did something where a window handled it itself. This
 //! watches the keystrokes no window used: a window, a text field or a binding
-//! that takes Ctrl+W keeps it. Anything not named in [`rule`] is left alone
-//! here, so the recording controls, the camera and the capture overlays never
-//! close on it.
+//! that takes Ctrl+W keeps it. Any window not named in [`Kind`] is left alone,
+//! so the recording controls, the camera and the capture overlays never close
+//! on it.
 
 use gpui::{AnyWindowHandle, App, KeystrokeEvent, Window};
 
 use crate::{
     editor_window::EditorWindow, library_window::LibraryWindow, main_window::MainWindow,
-    screenshot_editor::ScreenshotEditorWindow, settings_window::SettingsWindow,
+    screenshot_editor::ScreenshotEditorWindow,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+enum Kind {
     Main,
-    Settings,
     Editor,
     ScreenshotEditor,
     Library,
-    /// Cap Notes and the meeting setup, which close on Ctrl+W themselves.
-    Notes,
-    Onboarding,
-    ModeSelect,
-    Teleprompter,
-    RecordingControls,
-    Camera,
-    /// Target picker, area selection, countdown and the screenshot picker.
-    CaptureOverlay,
-    Pin,
-    ScreenshotCard,
-    /// Recent captures, menus, tooltips, toasts, prompts and the rest.
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Rule {
-    Close,
-    OwnHandler,
-    Never,
-}
-
-pub(crate) fn rule(kind: Kind) -> Rule {
-    match kind {
-        Kind::Main | Kind::Editor | Kind::ScreenshotEditor | Kind::Library => Rule::Close,
-        Kind::Settings | Kind::Notes => Rule::OwnHandler,
-        Kind::Onboarding
-        | Kind::ModeSelect
-        | Kind::Teleprompter
-        | Kind::RecordingControls
-        | Kind::Camera
-        | Kind::CaptureOverlay
-        | Kind::Pin
-        | Kind::ScreenshotCard
-        | Kind::Other => Rule::Never,
-    }
 }
 
 fn is_close_chord(event: &KeystrokeEvent) -> bool {
@@ -72,21 +35,17 @@ fn is_close_chord(event: &KeystrokeEvent) -> bool {
         && !modifiers.function
 }
 
-/// Only the kinds [`rule`] closes or must tell apart; the rest are
-/// [`Kind::Other`] and stay open.
-fn kind_of(window: &Window) -> Kind {
+fn kind_of(window: &Window) -> Option<Kind> {
     if window.root::<MainWindow>().flatten().is_some() {
-        Kind::Main
-    } else if window.root::<SettingsWindow>().flatten().is_some() {
-        Kind::Settings
+        Some(Kind::Main)
     } else if window.root::<EditorWindow>().flatten().is_some() {
-        Kind::Editor
+        Some(Kind::Editor)
     } else if window.root::<ScreenshotEditorWindow>().flatten().is_some() {
-        Kind::ScreenshotEditor
+        Some(Kind::ScreenshotEditor)
     } else if window.root::<LibraryWindow>().flatten().is_some() {
-        Kind::Library
+        Some(Kind::Library)
     } else {
-        Kind::Other
+        None
     }
 }
 
@@ -96,10 +55,9 @@ pub(crate) fn init(cx: &mut App) {
         if event.action.is_some() || !is_close_chord(event) {
             return;
         }
-        let kind = kind_of(window);
-        if rule(kind) != Rule::Close {
+        let Some(kind) = kind_of(window) else {
             return;
-        }
+        };
         tracing::info!(?kind, "ctrl+w: closing the focused window");
         let handle = window.window_handle();
         // Deferred: the keystroke's dispatch still holds this window.
@@ -110,7 +68,6 @@ pub(crate) fn init(cx: &mut App) {
 
 fn close(kind: Kind, handle: AnyWindowHandle, cx: &mut App) {
     match kind {
-        // The main window hides, as its close button and Super+W hide it.
         Kind::Main => crate::app_windows::request_close_main(cx),
         Kind::Editor => {
             if let Some(handle) = handle.downcast::<EditorWindow>() {
@@ -121,7 +78,6 @@ fn close(kind: Kind, handle: AnyWindowHandle, cx: &mut App) {
                     .ok();
             }
         }
-        // Saves the edits and closes, as Esc does.
         Kind::ScreenshotEditor => {
             if let Some(handle) = handle.downcast::<ScreenshotEditorWindow>() {
                 handle
@@ -136,7 +92,6 @@ fn close(kind: Kind, handle: AnyWindowHandle, cx: &mut App) {
                 .update(cx, |_, window, _| window.remove_window())
                 .ok();
         }
-        _ => {}
     }
 }
 
@@ -144,43 +99,23 @@ fn close(kind: Kind, handle: AnyWindowHandle, cx: &mut App) {
 mod tests {
     use super::*;
 
-    const ALL: [Kind; 15] = [
-        Kind::Main,
-        Kind::Settings,
-        Kind::Editor,
-        Kind::ScreenshotEditor,
-        Kind::Library,
-        Kind::Notes,
-        Kind::Onboarding,
-        Kind::ModeSelect,
-        Kind::Teleprompter,
-        Kind::RecordingControls,
-        Kind::Camera,
-        Kind::CaptureOverlay,
-        Kind::Pin,
-        Kind::ScreenshotCard,
-        Kind::Other,
-    ];
+    struct OtherWindow;
 
-    #[test]
-    fn ctrl_w_closes_only_windows_that_are_safe_to_close() {
-        for kind in ALL {
-            let expected = match kind {
-                Kind::Main | Kind::Editor | Kind::ScreenshotEditor | Kind::Library => Rule::Close,
-                Kind::Settings | Kind::Notes => Rule::OwnHandler,
-                _ => Rule::Never,
-            };
-            assert_eq!(rule(kind), expected, "{kind:?}");
+    impl gpui::Render for OtherWindow {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::Empty
         }
-        for kind in [
-            Kind::RecordingControls,
-            Kind::Camera,
-            Kind::CaptureOverlay,
-            Kind::Pin,
-            Kind::ScreenshotCard,
-        ] {
-            assert_eq!(rule(kind), Rule::Never, "{kind:?}");
-        }
+    }
+
+    #[gpui::test]
+    fn ctrl_w_leaves_every_other_window_alone(cx: &mut gpui::TestAppContext) {
+        let handle = cx.add_window(|_, _| OtherWindow);
+        let kind = handle.update(cx, |_, window, _| kind_of(window)).unwrap();
+        assert_eq!(kind, None);
     }
 
     #[test]
