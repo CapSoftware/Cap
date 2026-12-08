@@ -214,7 +214,7 @@ function Capture-Window {
 }
 
 $Report = Join-Path $Out "win-5167-report.txt"
-Set-Content -Path $Report -Value "PR #5167 Windows Real-App Proof`nhead=bc27bfd57175887b15b5b016f488fcd8a1959d5f`n| capture | metrics | file |`n|---|---|---|" -Encoding UTF8
+Set-Content -Path $Report -Value "PR #5167 Windows Real-App Proof`nhead=f1dd91034eab5d0dcc56f028a2a66989a473a328`n| capture | metrics | file |`n|---|---|---|" -Encoding UTF8
 
 function Capture-WinRecordings {
     param([string]$Layout, [string]$OutPng, [string]$Tag)
