@@ -6970,19 +6970,26 @@ impl OverlayWindow {
             cx.notify();
             return;
         }
-        if let Some(frozen) = self.frozen_frame(cx) {
-            let size = frozen.size(0);
-            options.frozen = crate::capture_overlay::pixel_rect(
-                region,
-                self.display_size,
-                (size.width.0 as u32, size.height.0 as u32),
-            )
-            .map(|rect| crate::capture_overlay::FrozenCrop {
-                image: frozen,
-                rect,
-            });
-        }
+        options.frozen = self.frozen_crop(&target, cx);
         cx.defer(move |cx: &mut App| crate::screenshot::take_screenshot_with(target, options, cx));
+    }
+
+    pub(super) fn frozen_crop(
+        &self,
+        target: &ScreenCaptureTarget,
+        cx: &App,
+    ) -> Option<crate::capture_overlay::FrozenCrop> {
+        let frozen = self.frozen_frame(cx)?;
+        let size = frozen.size(0);
+        crate::capture_overlay::pixel_rect(
+            self.capture_region(target, cx),
+            self.display_size,
+            (size.width.0 as u32, size.height.0 as u32),
+        )
+        .map(|rect| crate::capture_overlay::FrozenCrop {
+            image: frozen,
+            rect,
+        })
     }
 }
 

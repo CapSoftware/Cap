@@ -283,7 +283,12 @@ impl Found {
     }
 }
 
-pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut App) {
+pub fn capture(
+    target: ScreenCaptureTarget,
+    line_breaks: LineBreaks,
+    frozen: Option<crate::capture_overlay::FrozenCrop>,
+    cx: &mut App,
+) {
     // Wayland lets only a focused app set the clipboard, and Cap is focused
     // through its picker: the picker stays up, drawing nothing, until the text
     // is on the clipboard.
@@ -293,12 +298,46 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
     {
         cx.spawn(async move |cx| {
             emptied.await;
-            cx.update(|cx| recognise(target, line_breaks, true, cx));
+            cx.update(|cx| recognise(target, line_breaks, frozen, true, cx));
         })
         .detach();
         return;
     }
-    recognise(target, line_breaks, false, cx);
+    recognise(target, line_breaks, frozen, false, cx);
+}
+
+fn usable_frozen(
+    target: &ScreenCaptureTarget,
+    frozen: Option<crate::capture_overlay::FrozenCrop>,
+) -> Option<crate::capture_overlay::FrozenCrop> {
+    if matches!(target, ScreenCaptureTarget::Window { .. }) {
+        None
+    } else {
+        frozen
+    }
+}
+
+fn should_settle(chrome_was_up: bool, has_frozen: bool) -> bool {
+    chrome_was_up && !has_frozen
+}
+
+async fn grab_image<F, Fut>(
+    frozen: Option<crate::capture_overlay::FrozenCrop>,
+    live: F,
+) -> anyhow::Result<image::DynamicImage>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<image::DynamicImage>>,
+{
+    match frozen {
+        Some(crop) => {
+            tokio::task::spawn_blocking(move || crate::capture_overlay::crop_frozen(&crop))
+                .await
+                .map_err(|error| anyhow::anyhow!("the frozen crop task died: {error}"))?
+                .ok_or_else(|| anyhow::anyhow!("cutting the selection from the frozen screen"))
+        }
+        None => live().await,
+    }
 }
 
 /// `picker_held`: the picker is still up (emptied) and closes once the text
@@ -306,6 +345,7 @@ pub fn capture(target: ScreenCaptureTarget, line_breaks: LineBreaks, cx: &mut Ap
 fn recognise(
     target: ScreenCaptureTarget,
     line_breaks: LineBreaks,
+    frozen: Option<crate::capture_overlay::FrozenCrop>,
     picker_held: bool,
     cx: &mut App,
 ) {
@@ -324,11 +364,13 @@ fn recognise(
     };
     #[cfg(not(target_os = "linux"))]
     let held_picker: Vec<gpui::AnyWindowHandle> = Vec::new();
+    let frozen = usable_frozen(&target, frozen);
     // A held picker has drawn its empty frame already; the pause stays for
     // what the compositor draws around the cards that leave now.
-    let settle = (picker_held || app_windows::prepare_for_screenshot_capture(cx))
+    let chrome_was_up = (picker_held || app_windows::prepare_for_screenshot_capture(cx))
         | crate::pinned_screenshots::hide_chrome_for_capture(cx)
         | bar_hold.was_up;
+    let settle = should_settle(chrome_was_up, frozen.is_some());
     let settings = Settings::load();
     let keep_line_breaks = line_breaks.keep(&settings);
     let (started, started_receiver) = tokio::sync::oneshot::channel();
@@ -338,9 +380,12 @@ fn recognise(
             // leave the screen before the grab.
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
-        let image = crate::screenshot::capture_screen(target)
-            .await
-            .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))?;
+        let image = grab_image(frozen, || async move {
+            crate::screenshot::capture_screen(target)
+                .await
+                .map_err(|error| anyhow::anyhow!("capturing the selection: {error:#}"))
+        })
+        .await?;
         let _ = started.send(());
         let started = std::time::Instant::now();
         let found = tokio::task::spawn_blocking(move || {

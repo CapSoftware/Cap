@@ -645,12 +645,13 @@ pub fn store_ratio(ratio: Option<(u32, u32)>) {
 /// at once (no Start step, dim kept); Text takes the overlay down in one frame
 /// and puts the text on the clipboard with no toast.
 pub type CaptureHook = fn(ScreenCaptureTarget, &mut App);
+pub type TextHook = fn(ScreenCaptureTarget, Option<crate::capture_overlay::FrozenCrop>, &mut App);
 
 #[derive(Default)]
 struct Hooks {
     scrolling: Option<CaptureHook>,
     timer: Option<CaptureHook>,
-    text: Option<CaptureHook>,
+    text: Option<TextHook>,
 }
 
 impl Global for Hooks {}
@@ -661,7 +662,6 @@ pub fn register_hook(mode: HudMode, hook: CaptureHook, cx: &mut App) {
     match mode {
         HudMode::Scrolling => hooks.scrolling = Some(hook),
         HudMode::Timer => hooks.timer = Some(hook),
-        HudMode::Text => hooks.text = Some(hook),
         _ => tracing::warn!(?mode, "All-In-One mode has no hook slot"),
     }
 }
@@ -671,9 +671,16 @@ pub fn hook(mode: HudMode, cx: &App) -> Option<CaptureHook> {
     match mode {
         HudMode::Scrolling => hooks.scrolling,
         HudMode::Timer => hooks.timer,
-        HudMode::Text => hooks.text,
         _ => None,
     }
+}
+
+pub fn register_text_hook(hook: TextHook, cx: &mut App) {
+    cx.default_global::<Hooks>().text = Some(hook);
+}
+
+pub fn text_hook(cx: &App) -> Option<TextHook> {
+    cx.try_global::<Hooks>()?.text
 }
 
 /// How long an opening session waits for the overlays before it lapses, so
