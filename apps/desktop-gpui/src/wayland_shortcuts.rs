@@ -6,12 +6,13 @@
 //! approve them the first time and keeps the answer. Where there is no portal
 //! the X11 grabs stay the only ones, as before.
 //!
-//! GNOME keeps one approved set of shortcuts per app, and every approval
-//! replaces it with exactly the shortcuts that bind asked for. So Cap keeps one
-//! portal session open at a time: while a recording reserves its Stop
-//! shortcut, that session binds the screenshot shortcuts too
-//! ([`hold_for_recording`]), and afterwards the screenshot set is bound again
-//! on its own ([`release_from_recording`]), which GNOME grants without asking.
+//! GNOME keeps one stored set of shortcuts per app, and every bind replaces it
+//! with exactly the shortcuts that bind asked for, also a bind it grants
+//! without asking. So every Cap bind asks for the recording Stop shortcut and
+//! the screenshot shortcuts together ([`crate::hotkeys::portal_bind`]), and
+//! only one Cap session is open at a time: a recording's Stop session takes
+//! over the screenshot shortcuts ([`hold_for_recording`]) and hands them back
+//! when it ends ([`release_from_recording`]).
 
 use gpui::{App, Global};
 
@@ -451,6 +452,13 @@ fn xkb_key_name(code: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// How many of the screenshot shortcuts are among `ids`; Stop is not one.
+fn granted<'a>(requested: &[Request], ids: impl IntoIterator<Item = &'a str>) -> usize {
+    ids.into_iter()
+        .filter(|id| requested.iter().any(|request| request.id == *id))
+        .count()
+}
+
 async fn run(
     requested: Vec<Request>,
     cancel: flume::Receiver<()>,
@@ -486,11 +494,10 @@ async fn bind(
         let changed = portal.receive_shortcuts_changed().await?;
         let closed = session.receive_closed().await?;
         futures_util::pin_mut!(activated, changed, closed);
-        let shortcuts: Vec<NewShortcut> = requested
+        let shortcuts: Vec<NewShortcut> = crate::hotkeys::portal_bind(requested)
             .iter()
-            .map(|request| {
-                NewShortcut::new(request.id, request.description)
-                    .preferred_trigger(request.trigger.as_deref())
+            .map(|(id, description, trigger)| {
+                NewShortcut::new(*id, *description).preferred_trigger(*trigger)
             })
             .collect();
         // No time limit: the desktop's dialog waits on the user.
@@ -507,7 +514,10 @@ async fn bind(
                         "screenshot shortcut bound by the desktop"
                     );
                 }
-                events.send(Event::Ready(bound.shortcuts().len()))?
+                events.send(Event::Ready(granted(
+                    requested,
+                    bound.shortcuts().iter().map(|shortcut| shortcut.id()),
+                )))?
             }
             Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {
                 events.send(Event::Declined)?;
@@ -522,14 +532,19 @@ async fn bind(
                 _ = cancel.recv_async() => return Ok(()),
                 event = activated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Shortcut activation stream closed"))?;
-                    if event.session_handle().as_str() == session_path {
+                    if event.session_handle().as_str() == session_path
+                        && requested.iter().any(|request| request.id == event.shortcut_id())
+                    {
                         events.send(Event::Activated(event.shortcut_id().to_owned()))?;
                     }
                 }
                 event = changed.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Shortcut change stream closed"))?;
                     if event.session_handle().as_str() == session_path {
-                        events.send(Event::Ready(event.shortcuts().len()))?;
+                        events.send(Event::Ready(granted(
+                            requested,
+                            event.shortcuts().iter().map(|shortcut| shortcut.id()),
+                        )))?;
                     }
                 }
                 _ = closed.next() => anyhow::bail!("The desktop closed the shortcut session"),
@@ -619,19 +634,17 @@ mod tests {
         assert!(requests(stored.as_object().unwrap()).is_empty());
     }
 
-    /// GNOME keeps only the shortcuts of the last bind it approved. The
-    /// recording's bind must carry every screenshot shortcut with Stop, so
-    /// the screenshot set bound again afterwards is already stored and the
-    /// next recording's Stop is too.
+    /// GNOME keeps only the shortcuts of the last bind, so the screenshot
+    /// session and a recording's session must ask for the same whole set.
     #[test]
-    fn a_recording_binds_stop_with_every_screenshot_shortcut() {
+    fn every_bind_asks_for_stop_and_every_screenshot_shortcut() {
         let stored = serde_json::json!({
             "screenshotArea": {"code": "Digit4", "meta": false, "ctrl": true, "alt": false, "shift": true},
             "screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true},
             "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true}
         });
         let idle = requests(stored.as_object().unwrap());
-        let recording = crate::hotkeys::recording_bind(&idle);
+        let recording = crate::hotkeys::portal_bind(&idle);
         let ids: Vec<_> = recording.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(
             ids,
@@ -643,8 +656,25 @@ mod tests {
     }
 
     #[test]
-    fn with_no_screenshot_shortcut_a_recording_binds_only_stop() {
-        let recording = crate::hotkeys::recording_bind(&[]);
+    fn stop_does_not_count_as_an_approved_screenshot_shortcut() {
+        let stored = serde_json::json!({
+            "screenshotArea": {"code": "Digit4", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true}
+        });
+        let requested = requests(stored.as_object().unwrap());
+        assert_eq!(granted(&requested, ["cap-recording-stop", "screenshotArea"]), 1);
+        assert_eq!(
+            granted(
+                &requested,
+                ["cap-recording-stop", "screenshotArea", "screenshotDisplay"]
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn with_no_screenshot_shortcut_only_stop_is_bound() {
+        let recording = crate::hotkeys::portal_bind(&[]);
         let ids: Vec<_> = recording.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(ids, ["cap-recording-stop"]);
     }

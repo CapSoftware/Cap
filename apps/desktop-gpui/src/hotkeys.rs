@@ -639,12 +639,12 @@ fn shortcut_change<'a>(
 #[cfg(any(target_os = "linux", test))]
 const RECORDING_STOP_SHORTCUT_ID: &str = "cap-recording-stop";
 
-/// GNOME stores exactly the shortcuts of the last bind it approved, so a
-/// recording binds the screenshot shortcuts with Stop: the stored set then
-/// holds both, and the screenshot session bound again afterwards asks for a
-/// subset, which GNOME grants without a dialog.
+/// GNOME stores exactly the shortcuts of the last bind, approved in its dialog
+/// or granted without one (seen on GNOME 50: a screenshot-only bind after a
+/// recording dropped Stop, and the next recording asked again). So the
+/// screenshot session and a recording's session both bind this whole set.
 #[cfg(target_os = "linux")]
-pub(crate) fn recording_bind(
+pub(crate) fn portal_bind(
     screenshots: &[crate::wayland_shortcuts::Request],
 ) -> Vec<(&'static str, &'static str, Option<&str>)> {
     std::iter::once((
@@ -923,7 +923,7 @@ async fn run_portal_stop(
         let changed = portal.receive_shortcuts_changed().await?;
         let closed = session.receive_closed().await?;
         futures_util::pin_mut!(activated, deactivated, changed, closed);
-        let shortcuts: Vec<NewShortcut> = recording_bind(screenshots).iter().map(|(id, description, trigger)| NewShortcut::new(*id, *description).preferred_trigger(*trigger)).collect();
+        let shortcuts: Vec<NewShortcut> = portal_bind(screenshots).iter().map(|(id, description, trigger)| NewShortcut::new(*id, *description).preferred_trigger(*trigger)).collect();
         let bind = portal.bind_shortcuts(&session, &shortcuts, None);
         let response = tokio::select! {
             _ = cancel.recv_async() => return Ok(()),
