@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use gpui::{DragIcon, Window};
+use gpui::{DragIcon, DragIconSource, Window};
 
 use crate::x11_drag::Outcome;
 
@@ -17,7 +17,8 @@ const ICON_SIDE: f64 = 160.;
 
 /// Starts dragging `file` from the press being handled now. `picture` is the
 /// image drawn under the pointer on Wayland, at the given size in points or
-/// fitted in [`ICON_SIDE`]. False when no drag started.
+/// fitted in [`ICON_SIDE`]; gpui reads it off the main thread after the drag
+/// has started. False when no drag started.
 pub fn begin(
     window: &Window,
     file: &Path,
@@ -31,7 +32,10 @@ pub fn begin(
         return false;
     };
     let scale = window.scale_factor().ceil().max(1.) as u32;
-    let icon = picture.and_then(|(path, size)| icon(path, size, scale));
+    let icon = picture.map(|(path, size)| {
+        let path = path.to_path_buf();
+        Box::new(move || icon(&path, size, scale)) as DragIconSource
+    });
     let started = window.start_file_drag(&uri_list(&uri), icon, move |end| {
         let outcome = Outcome {
             dropped: end.dropped,
