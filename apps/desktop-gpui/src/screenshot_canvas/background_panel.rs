@@ -286,6 +286,8 @@ impl ScreenshotEditorWindow {
     }
 
     fn pick_none(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Centred in the same step, so the edit places the capture once.
+        self.canvas.panel.alignment = Alignment::CENTER;
         self.edit_project(
             |project| {
                 let background = &mut project.background;
@@ -303,7 +305,6 @@ impl ScreenshotEditorWindow {
             window,
             cx,
         );
-        self.canvas.panel.alignment = Alignment::CENTER;
     }
 
     /// Nothing shows around the image: no padding, and either no visible
@@ -456,7 +457,7 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
-    fn apply_preset(&mut self, preset: &BackgroundPreset, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_preset(&mut self, preset: &BackgroundPreset, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.reloading {
             return;
         }
@@ -588,6 +589,25 @@ impl ScreenshotEditorWindow {
             .unwrap_or((0., 0.))
     }
 
+    /// The panel's alignment places the capture for the project as it is
+    /// now; `edit_project` runs it in the step that changes the layout.
+    pub(crate) fn align_display(&mut self) {
+        let alignment = self.canvas.panel.alignment;
+        if alignment == Alignment::CENTER && self.project.background.display_position.is_none() {
+            return;
+        }
+        let Some((output, offset, _)) = self.centred_layout() else {
+            return;
+        };
+        self.project.background.display_position = alignment.display_position(output, offset);
+    }
+
+    pub(crate) fn sync_alignment(&mut self) {
+        self.canvas.panel.alignment =
+            Alignment::from_position(self.project.background.display_position.as_ref());
+        self.canvas.panel.align_state = None;
+    }
+
     pub(crate) fn realign_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((output, offset, content)) = self.centred_layout() else {
             return;
@@ -613,13 +633,13 @@ impl ScreenshotEditorWindow {
         if !moved && !position_changed {
             return;
         }
+        // `edit_project` moves the annotations with the capture.
         self.edit_project(
             move |project| {
-                project.background.display_position = position;
-                for annotation in &mut project.annotations {
-                    annotation.x += shift.0;
-                    annotation.y += shift.1;
+                if project.background.display_position == position {
+                    return false;
                 }
+                project.background.display_position = position;
                 true
             },
             window,
