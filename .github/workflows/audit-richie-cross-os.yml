@@ -1,0 +1,331 @@
+name: Richie R9 Mac Fixed + Cross-OS Real-App Proofs (R4 Win/Linux, R6 Linux, R9 Linux HiDPI)
+on:
+  push:
+    branches: [shots064-probe/audit-richie-cross-os]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof-r9-scrolling-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt base and pr-e Mac binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for k in base-54e7 pr-e; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -R CapSoftware/Cap -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins/$k" 2>/dev/null || true
+          done
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run fixed probe-r9-scrolling.sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r9-scrolling.sh \
+            "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/out" || true
+          cat "$RUNNER_TEMP/out/r9-table.txt" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r9-scrolling-mac-v2
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-r4-blank-win:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (#5114) and head (#5132)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin aa392bc848 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
+          git checkout --force aa392bc848
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-base.exe"
+          git checkout --force 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
+      - name: Run Windows R4 Blank Project real-app rows (base vs head)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $outDir = "$env:RUNNER_TEMP\out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class WinR4 {
+              [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+              [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+              [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+              [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+              [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+              public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+              public static IntPtr FindWindowByTitle(int pid, string substr) {
+                  IntPtr found = IntPtr.Zero;
+                  EnumWindows((hWnd, lParam) => {
+                      if (!IsWindowVisible(hWnd)) return true;
+                      uint wpid; GetWindowThreadProcessId(hWnd, out wpid);
+                      if ((int)wpid != pid) return true;
+                      var sb = new StringBuilder(256);
+                      GetWindowText(hWnd, sb, 256);
+                      string t = sb.ToString();
+                      if (substr == "" || t.Contains(substr)) {
+                          RECT r; GetWindowRect(hWnd, out r);
+                          if ((r.Right - r.Left) > 200 && (r.Bottom - r.Top) > 150) { found = hWnd; return false; }
+                      }
+                      return true;
+                  }, IntPtr.Zero);
+                  return found;
+              }
+              public static void CloseWindow(IntPtr hWnd) { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+              public static void Click(int x, int y) {
+                  SetCursorPos(x, y); System.Threading.Thread.Sleep(60);
+                  mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40);
+                  mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+              }
+          }
+          "@
+
+          $report = @("| build | row | open_count | after_close_count | names_after_close |", "|---|---|---|---|---|")
+          foreach ($pair in @(@("base", "$env:RUNNER_TEMP\cap-base.exe"), @("head", "$env:RUNNER_TEMP\cap-head.exe"))) {
+            $label = $pair[0]; $exe = $pair[1]
+            $prof = "$outDir\prof-$label"
+            New-Item -ItemType Directory -Force -Path "$prof\recordings", "$prof\logs" | Out-Null
+            Set-Content -Path "$prof\store" -Value '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}'
+
+            $env:CAP_GPUI_APP_DATA_DIR = $prof
+            $env:CAP_GPUI_RECORDINGS_DIR = "$prof\recordings"
+            $env:CAP_GPUI_LOG_DIR = "$prof\logs"
+            $env:CAP_GPUI_TAURI_STORE = "$prof\store"
+            $env:CAP_GPUI_AUTO_NO_MIC = "1"
+            $env:CAP_GPUI_NO_TRAY = "1"
+            $env:CAP_GPUI_LOCALE = "en"
+            $env:RUST_LOG = "cap_gpui=info"
+
+            $p = Start-Process -FilePath $exe -RedirectStandardOutput "$outDir\$label-out.log" -RedirectStandardError "$outDir\$label-err.log" -PassThru
+            $mainH = [IntPtr]::Zero
+            for ($i=0; $i -lt 120; $i++) {
+              $mainH = [WinR4]::FindWindowByTitle($p.Id, "")
+              if ($mainH -ne [IntPtr]::Zero) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            Start-Sleep -Milliseconds 800
+            $r = New-Object WinR4+RECT
+            [WinR4]::GetWindowRect($mainH, [ref]$r) | Out-Null
+            # Click Editor button in Main header (top right, 3rd from right on base/head: x = right - 98, y = top + 20)
+            [WinR4]::Click($r.Right - 98, $r.Top + 20)
+
+            $edH = [IntPtr]::Zero
+            for ($i=0; $i -lt 120; $i++) {
+              $edH = [WinR4]::FindWindowByTitle($p.Id, "Cap Editor")
+              if ($edH -ne [IntPtr]::Zero) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            Start-Sleep -Milliseconds 4500
+            $openCaps = @(Get-ChildItem "$prof\recordings" -Directory -Filter "*.cap" -ErrorAction SilentlyContinue)
+            $openCnt = $openCaps.Count
+            if ($edH -ne [IntPtr]::Zero) { [WinR4]::CloseWindow($edH) }
+            Start-Sleep -Milliseconds 3500
+            $afterCaps = @(Get-ChildItem "$prof\recordings" -Directory -Filter "*.cap" -ErrorAction SilentlyContinue)
+            $afterCnt = $afterCaps.Count
+            $afterNames = ($afterCaps | ForEach-Object { $_.Name }) -join ","
+            if (-not $afterNames) { $afterNames = "none" }
+            $line = "| $label | row1: open 5s -> close untouched | $openCnt | $afterCnt | $afterNames |"
+            Write-Host $line
+            $report += $line
+            if (-not $p.HasExited) { $p.Kill() }
+            Start-Sleep -Milliseconds 500
+          }
+          $report | Set-Content "$outDir\r4-win-table.txt"
+          Get-Content "$outDir\r4-win-table.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r4-blank-win
+          path: ${{ runner.temp }}\out
+          retention-days: 3
+
+  proof-linux-r4-r6-r9:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/install-desktop-deps
+      - name: Install xdotool and wmctrl
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xdotool wmctrl imagemagick openbox
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (54e7511f57), R4 (#5132), R6 (#5127), R9 (#5128)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin 54e7511f57dc3e858607556cf7299006403c737c 6d8842b27814b353627df4b0fd9ca3c3b913e8f3 6b98bcca93a028b15f191aed26121818db91937e c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+          git checkout --force 54e7511f57dc3e858607556cf7299006403c737c
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          for pair in "base:54e7511f57dc3e858607556cf7299006403c737c" "r4:6d8842b27814b353627df4b0fd9ca3c3b913e8f3" "r6:6b98bcca93a028b15f191aed26121818db91937e" "r9:c9e70ef85404828b185c8138e0a39cdbb9a7f00a"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/cap-$k"
+            chmod +x "$RUNNER_TEMP/cap-$k"
+          done
+      - name: Run Linux R4 + R6 restore + R9 HiDPI rows under xvfb + openbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          mkdir -p "$RUNNER_TEMP/out"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" bash -c '
+            set -u
+            openbox &
+            OB_PID=$!
+            sleep 1.0
+            OUT="$1"
+            REPORT="$OUT/linux-rows.txt"
+            echo "| row | build | result |" > "$REPORT"
+            echo "|---|---|---|" >> "$REPORT"
+
+            # R4 Linux: open blank editor, wait 4s, close with wmctrl -c, check recordings dir
+            for k in base r4; do
+              PROF=$(mktemp -d "$OUT/prof-r4-$k-XXXXXX")
+              mkdir -p "$PROF/recordings" "$PROF/logs"
+              echo "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0}}" > "$PROF/store"
+              CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
+                "$RUNNER_TEMP/cap-$k" > "$OUT/r4-$k.log" 2>&1 &
+              PID=$!
+              sleep 3.0
+              # Find main window and click Editor button
+              MWIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
+              if [ -n "$MWIN" ]; then
+                eval "$(xdotool getwindowgeometry --shell "$MWIN")"
+                xdotool mousemove $((X + WIDTH - 98)) $((Y + 20)) click 1
+              fi
+              sleep 4.5
+              OPEN_CNT=$(find "$PROF/recordings" -maxdepth 1 -name "*.cap" | wc -l | tr -d " ")
+              EDWIN=$(xdotool search --name "Cap Editor" 2>/dev/null | head -n 1 || true)
+              if [ -n "$EDWIN" ]; then
+                wmctrl -i -c "$EDWIN" || xdotool windowclose "$EDWIN" || true
+              fi
+              sleep 3.0
+              AFTER_CNT=$(find "$PROF/recordings" -maxdepth 1 -name "*.cap" | wc -l | tr -d " ")
+              echo "| R4 Linux open->close untouched | $k | open=$OPEN_CNT after=$AFTER_CNT |" >> "$REPORT"
+              kill "$PID" 2>/dev/null || true; sleep 0.5; kill -9 "$PID" 2>/dev/null || true
+            done
+
+            # R6 Linux row (a): open Library from Main header, close Library, verify Main restores
+            for k in base r6; do
+              PROF=$(mktemp -d "$OUT/prof-r6-$k-XXXXXX")
+              mkdir -p "$PROF/recordings" "$PROF/logs"
+              echo "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0}}" > "$PROF/store"
+              CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
+                "$RUNNER_TEMP/cap-$k" > "$OUT/r6-$k.log" 2>&1 &
+              PID=$!
+              sleep 3.0
+              MWIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
+              if [ -n "$MWIN" ]; then
+                eval "$(xdotool getwindowgeometry --shell "$MWIN")"
+                # Click Library button in header (2nd from right: x = X + WIDTH - 64, y = Y + 20)
+                xdotool mousemove $((X + WIDTH - 64)) $((Y + 20)) click 1
+              fi
+              sleep 2.0
+              LWIN=$(xdotool search --name "Cap Library" 2>/dev/null | head -n 1 || true)
+              LOPEN=0; [ -n "$LWIN" ] && LOPEN=1
+              if [ -n "$LWIN" ]; then
+                wmctrl -i -c "$LWIN" || xdotool windowclose "$LWIN" || true
+              fi
+              sleep 2.0
+              RESTORED=$(grep -c "main window shown\|showing the main window" "$OUT/r6-$k.log" || true)
+              echo "| R6 Linux row (a) open->close restores Main | $k | lib_opened=$LOPEN main_restored_logs=$RESTORED |" >> "$REPORT"
+              kill "$PID" 2>/dev/null || true; sleep 0.5; kill -9 "$PID" 2>/dev/null || true
+            done
+
+            # R9 Linux HiDPI (GDK_SCALE=2 / Xft.dpi=192): scrolling hint pill + bare window click
+            xrdb -merge <<< "Xft.dpi: 192" || true
+            for k in base r9; do
+              PROF=$(mktemp -d "$OUT/prof-r9-$k-XXXXXX")
+              mkdir -p "$PROF/recordings" "$PROF/logs" "$PROF/screenshots"
+              echo "{\"general_settings\":{\"hasCompletedOnboarding\":true,\"hasCompletedStartup\":true,\"enableNotifications\":false,\"enableTelemetry\":false,\"recordingCountdown\":0}}" > "$PROF/store"
+              GDK_SCALE=2 CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en CAP_GPUI_AUTO_HOTKEY=screenshotScrolling RUST_LOG=cap_gpui=info \
+                "$RUNNER_TEMP/cap-$k" > "$OUT/r9-$k.log" 2>&1 &
+              PID=$!
+              sleep 4.0
+              import -window root "$OUT/r9-linux-hidpi-$k-before.png" || true
+              xdotool mousemove 960 540 click 1
+              sleep 2.0
+              import -window root "$OUT/r9-linux-hidpi-$k-after.png" || true
+              STILLS=$(find "$PROF/screenshots" -maxdepth 1 -name "*.cap" | wc -l | tr -d " ")
+              echo "| R9 Linux HiDPI scrolling bare click | $k | stills_taken=$STILLS |" >> "$REPORT"
+              kill "$PID" 2>/dev/null || true; sleep 0.5; kill -9 "$PID" 2>/dev/null || true
+            done
+
+            kill "$OB_PID" 2>/dev/null || true
+            cat "$REPORT"
+          ' _ "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-linux-r4-r6-r9
+          path: ${{ runner.temp }}/out
+          retention-days: 3
