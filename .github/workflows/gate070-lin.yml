@@ -1,0 +1,164 @@
+name: gate070 Linux export rows (lavapipe, 0.6.3 against head)
+
+# Two arms, both release-profile CLIs taken from artifacts named in gate070/lin.env:
+# the 0.6.3 tag and the head. Rows: plain, old-style zoom, each build's own
+# new-recording settings (1080p60 and 4K). Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-lin"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rows:
+    name: Linux export rows
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read gate070/lin.env
+        id: in
+        run: |
+          set -euo pipefail
+          for k in V063_RUN V063_ARTIFACT HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT NEWCFG_RUN FROZEN_SHA REPS; do
+            v="$(grep -E "^$k=[A-Za-z0-9._-]*$" gate070/lin.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing in gate070/lin.env"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+            echo "$k=$v"
+          done
+          date -u +"start %Y-%m-%dT%H:%M:%SZ" | tee start.txt
+      - name: Checkout the head's dependency list
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.in.outputs.FROZEN_SHA }}
+          persist-credentials: false
+          path: src
+          sparse-checkout: .github/actions
+      - name: Install Linux desktop dependencies
+        uses: ./src/.github/actions/install-desktop-deps
+      - name: Rig packages
+        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.in.outputs.V063_ARTIFACT }}
+          run-id: ${{ steps.in.outputs.V063_RUN }}
+          github-token: ${{ github.token }}
+          path: dl/v063
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.in.outputs.HEAD_ARTIFACT }}
+          run-id: ${{ steps.in.outputs.HEAD_RUN }}
+          github-token: ${{ github.token }}
+          path: dl/head
+      - uses: actions/download-artifact@v4
+        with:
+          name: newcfg-head
+          run-id: ${{ steps.in.outputs.NEWCFG_RUN }}
+          github-token: ${{ github.token }}
+          path: dl/newcfg
+      - name: Unpack the CLIs, check the head commit, print versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAYOUT: ${{ steps.in.outputs.HEAD_LAYOUT }}
+          FROZEN: ${{ steps.in.outputs.FROZEN_SHA }}
+          HEAD_RUN: ${{ steps.in.outputs.HEAD_RUN }}
+        run: |
+          set -euo pipefail
+          mkdir -p bins/v063 bins/head out
+          tar -xzf dl/v063/*.tgz -C bins/v063
+          ls -la dl/head
+          if [ "$LAYOUT" = kit ]; then
+            tar -xzf dl/head/cap-bin.tar.gz -C bins/head
+            python3 gate070/manifestcheck.py dl/head/manifest.json bins/head | tee out/manifest-check.txt
+            built="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sha") or "")' dl/head/manifest.json)"
+          else
+            tar -xzf dl/head/*.tgz -C bins/head
+            (cd bins/head && sha256sum -c SHA256SUMS) | tee out/manifest-check.txt
+            built="$(cat bins/head/commit.txt)"
+          fi
+          run_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$HEAD_RUN" --jq .head_sha)"
+          {
+            echo "frozen sha        $FROZEN"
+            echo "head built from   ${built:-unknown} (layout $LAYOUT, run $HEAD_RUN, run commit $run_sha)"
+          } | tee out/versions.txt
+          ok=no
+          for c in "$built" "$run_sha"; do
+            [ -n "$c" ] || continue
+            if [ "$c" = "$FROZEN" ]; then ok="same commit"; break; fi
+            parent="$(gh api "repos/$GITHUB_REPOSITORY/commits/$c" --jq '.parents[0].sha // ""' || true)"
+            if [ "$parent" = "$FROZEN" ]; then ok="wrapper commit $c, parent is the frozen sha"; break; fi
+          done
+          echo "head commit check $ok" | tee -a out/versions.txt
+          [ "$ok" != no ] || { echo "::error::the head CLI was not built from $FROZEN"; exit 1; }
+          for s in v063 head; do
+            d="$PWD/bins/$s"
+            printf '#!/bin/sh\nexport LD_LIBRARY_PATH=%s/lib:%s/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec %s/bin/cap "$@"\n' "$d" "$d" "$d" > "$d/cap.sh"
+            chmod +x "$d/cap.sh"
+            echo "$s version: $("$d/cap.sh" --version 2>&1 | head -1)" | tee -a out/versions.txt
+            echo "$s sha256: $(sha256sum "$d/bin/cap" | cut -c1-16)" | tee -a out/versions.txt
+          done
+          ls bins/head bins/head/bin | head -60
+          cp dl/newcfg/newcfg-head.json gate070/newcfg-head.json
+          {
+            echo '```'
+            cat out/versions.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the motion fixture with the 0.6.3 CLI (cursor sweep + clicks, moving test pattern)
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2; openbox >/tmp/openbox.log 2>&1 &
+          sleep 1
+          ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
+          sleep 3
+          ( for i in $(seq 1 700); do x=$(( 960 + 700 * (i % 40 - 20) / 20 )); y=$(( 540 + 380 * ((i / 3) % 20 - 10) / 10 )); xdotool mousemove $x $y; [ $((i % 45)) -eq 0 ] && xdotool click 1; sleep 0.033; done ) &
+          sid=$(bins/v063/cap.sh targets screens --format json | python3 -c 'import json,sys; t=sys.stdin.read(); a=json.loads(t[t.index("["):]); print(([s for s in a if s.get("primary")] or a)[0]["id"])')
+          mkdir -p proj
+          bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path proj/motion.cap --format json | tail -3
+          ls proj/motion.cap/content/segments/segment-0/
+      - name: Build projects (plain, old-style zoom, each build's new-recording settings)
+        run: |
+          set -euo pipefail
+          python3 gate070/mkmotion.py proj/motion.cap /none gate070 proj v063 head | tee out/mkmotion.txt
+          cp -a proj/motion.cap proj/plain.cap
+      - name: One head export at debug level (adapter, decoder lines)
+        run: |
+          set -euo pipefail
+          cp -a proj/plain.cap /tmp/dbg.cap
+          bins/head/cap.sh --log-level debug export /tmp/dbg.cap --output /tmp/dbg.mp4 > out/head-debug-export.log 2>&1 || echo "debug export exit $?" | tee -a out/versions.txt
+          grep -a -i -E "adapter|decoder" out/head-debug-export.log | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-260 | head -12 | tee out/head-debug-lines.txt
+      - name: Export rows
+        env:
+          REPS: ${{ steps.in.outputs.REPS }}
+        run: |
+          set -euo pipefail
+          B=$PWD/bins
+          A="--arm v063=$B/v063/cap.sh --arm head=$B/head/cap.sh"
+          python3 gate070/exptime7.py out/plain $A --proj plain=proj/plain.cap --kinds p1080 --reps "$REPS" --ff /usr/bin
+          python3 gate070/exptime7.py out/oldzoom $A --proj old=proj/old.cap --kinds p1080 --reps "$REPS" --ff /usr/bin
+          python3 gate070/exptime7.py out/a3new $A --proj new=proj/new-{side}.cap --kinds p1080,p4k --reps "$REPS" --ff /usr/bin
+      - name: Summary table
+        if: always()
+        run: |
+          date -u +"end %Y-%m-%dT%H:%M:%SZ" | tee end.txt
+          cat start.txt end.txt > out/times.txt || true
+          python3 gate070/g070sum.py --title "Linux lavapipe, 0.6.3 against head" out | tee out/summary.md
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack text results
+        if: always()
+        run: |
+          mkdir -p res
+          find out -type f \( -name '*.json' -o -name '*.txt' -o -name '*.md' -o -name '*.log' \) -size -20M -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lin-results
+          path: res
+          retention-days: 14
