@@ -62,6 +62,17 @@ impl SidebarView {
         true
     }
 
+    pub fn nav_sections(&self) -> Vec<Section> {
+        self.model
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Nav { section, .. } => Some(section.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn label(&self, text: &'static str) -> gpui::Div {
         div()
             .mt(px(16.))
@@ -110,6 +121,8 @@ impl Render for SidebarView {
                             .items_center()
                             .gap(px(8.))
                             .rounded(px(style::ROW_RADIUS))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
                             .cursor_pointer()
                             .text_size(px(13.))
                             .text_color(p.text)
@@ -117,7 +130,9 @@ impl Render for SidebarView {
                             .aria_label(label.clone())
                             .aria_selected(active)
                             .when(active, |el| {
-                                el.bg(p.selected).font_weight(FontWeight::MEDIUM)
+                                el.bg(style::active_nav_bg(&p))
+                                    .border_color(style::active_nav_border(&p))
+                                    .font_weight(FontWeight::MEDIUM)
                             })
                             .when(!active, |el| el.hover(move |s| s.bg(p.hover)))
                             .child(
@@ -125,14 +140,14 @@ impl Render for SidebarView {
                                     .path(icon)
                                     .size(px(15.))
                                     .flex_shrink_0()
-                                    .text_color(p.muted),
+                                    .text_color(if active { p.accent } else { p.muted }),
                             )
                             .child(div().flex_1().min_w_0().truncate().child(label))
                             .children(count.filter(|c| *c > 0).map(|c| {
                                 div()
                                     .flex_shrink_0()
                                     .text_size(px(11.5))
-                                    .text_color(p.faint)
+                                    .text_color(if active { p.muted } else { p.faint })
                                     .child(c.to_string())
                             }))
                             .on_click(cx.listener(move |_, _, _, cx| {
