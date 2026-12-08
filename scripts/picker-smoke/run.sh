@@ -25,6 +25,20 @@ for _ in $(seq 1 "${PICKER_SMOKE_POLLS:-240}"); do
     sleep 0.5
 done
 kill "$pid" 2>/dev/null || true
+for _ in $(seq 1 20); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+done
+
+# shellcheck source=../linux-desktop-harness/panics.sh
+source "$(dirname "$0")/../linux-desktop-harness/panics.sh"
+crashes="$OUT/profile/logs/cap-gpui.log.crashes"
+panics=$(cap_panics "$OUT/app.log" "$crashes")
+if [ "$panics" != 0 ]; then
+    echo "Cap panicked or crashed ($panics lines)" >&2
+    grep -aE 'panicked at|panic thread=|native crash:' "$OUT/app.log" "$crashes" 2>/dev/null | head -n 20 >&2 || true
+    exit 1
+fi
 
 if [ ! -s "$report" ]; then
     echo "picker probe wrote no report" >&2

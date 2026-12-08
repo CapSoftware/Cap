@@ -97,5 +97,14 @@ if app_names and ENGINE == "local":
         from_app = [int(n) for n in re.findall(r"from_app=(\d+)", clean)]
         named = {"Ana Ruiz", "Ben Okafor"} & set(renamed)
         check("no voice named from the meeting app", not named and not any(from_app), f"{renamed} from_app={from_app}")
-check("no panics", "panicked" not in clean, str(clean.count("panicked")))
+# Cap writes a panic to its crash record first ("panic thread="), logs it, and
+# prints Rust's "panicked at" to stderr, which it moves into its log
+# directory when no terminal is attached. A fatal signal adds "native crash:".
+crashes = ""
+for root, _, files in os.walk(R):
+    for f in files:
+        if f.startswith("cap-gpui.log.crashes"):
+            crashes += open(os.path.join(root, f), errors="replace").read()
+panics = [l for l in (clean + "\n" + crashes).splitlines() if re.search(r"panicked|panic thread=|native crash:", l)]
+check("no panics", not panics, str(len(panics)) + (f" {panics[0][:200]}" if panics else ""))
 print("ALL_PASS" if ok_all else "SOME_FAILED")
