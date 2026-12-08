@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  r4-win-kept:
+  build-r4-win:
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 45
     env:
@@ -22,11 +22,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Stage probe scripts
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\proof-scripts" | Out-Null
-          Copy-Item scripts\proof-r4-r2-r1\* "$env:RUNNER_TEMP\proof-scripts\" -Force
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-pc-windows-msvc
@@ -36,10 +31,12 @@ jobs:
           prefix-key: v1-rust-gpui
           save-cache: "false"
           workspaces: apps/desktop-gpui -> target
-      - name: Build base (#5114) and head (#5132)
+      - name: Build base (#5114) and head (#5132) and stage for windows-2022
         shell: bash
         run: |
           set -euo pipefail
+          stage="$RUNNER_TEMP/r4-stage"
+          mkdir -p "$stage/gpui-windows-shaders"
           git fetch origin aa392bc848bb3fb7b202031e947c02994e941341 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
           for pair in "base:aa392bc848bb3fb7b202031e947c02994e941341" "head:6d8842b27814b353627df4b0fd9ca3c3b913e8f3"; do
             k="${pair%%:*}"; sha="${pair#*:}"
@@ -48,20 +45,65 @@ jobs:
             node scripts/sync-desktop-versions.mjs
             ./scripts/prepare-gpui-dependency.sh
             cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-$k.exe"
+          done
+          zed="$(cd ../zed-cap && pwd -W)"
+          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          printf '%s' "$zed" > "$stage/build-zed.txt"
+          ls -la "$stage" "$stage/gpui-windows-shaders"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r4-win-bins
+          path: ${{ runner.temp }}/r4-stage
+          retention-days: 2
+
+  run-r4-win-kept:
+    needs: build-r4-win
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: r4-win-bins
+          path: ${{ runner.temp }}/r4-stage
+      - name: Restore build paths and shaders on windows-2022
+        shell: pwsh
+        run: |
+          $app = "$env:RUNNER_TEMP\r4-stage"
+          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
+          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
+          New-Item -ItemType Directory -Force $shaders | Out-Null
+          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+          Get-ChildItem $shaders
+      - name: Stage native DLLs (DXC, FFmpeg, ONNX, vcruntime)
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          set -euo pipefail
+          node scripts/setup.js
+          for k in base head; do
             mkdir -p "$RUNNER_TEMP/winbin-$k"
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
-            cp -f apps/desktop-gpui/target/$TARGET/debug/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp "$RUNNER_TEMP/r4-stage/cap-$k.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
             cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-$k/"
             cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
             cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
             cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
-            file "$RUNNER_TEMP/winbin-$k/dxcompiler.dll" "$RUNNER_TEMP/winbin-$k/dxil.dll" || ls -la "$RUNNER_TEMP/winbin-$k/"
           done
-      - name: Run R4 Windows kept rows probe
+          ls -la "$RUNNER_TEMP/winbin-head/"
+      - name: Run R4 Windows kept rows probe on windows-2022
         shell: pwsh
         run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-r4-win" | Out-Null
-          pwsh -NoProfile -File "$env:RUNNER_TEMP\proof-scripts\probe-r4-win-kept.ps1" "$env:RUNNER_TEMP\winbin-base\cap-base.exe" "$env:RUNNER_TEMP\winbin-head\cap-head.exe" "$env:RUNNER_TEMP\out-r4-win"
+          pwsh -NoProfile -File "scripts\proof-r4-r2-r1\probe-r4-win-kept.ps1" "$env:RUNNER_TEMP\winbin-base\cap-base.exe" "$env:RUNNER_TEMP\winbin-head\cap-head.exe" "$env:RUNNER_TEMP\out-r4-win"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

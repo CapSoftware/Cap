@@ -242,7 +242,7 @@ function Start-Cap([string]$exe, [string]$prof, [string]$logBase, [hashtable]$ex
     $env:CAP_GPUI_NO_TRAY = "1"
     $env:CAP_GPUI_LOCALE = "en"
     Remove-Item Env:CAP_RENDER_FORCE_SOFTWARE_ADAPTER -ErrorAction SilentlyContinue
-    $env:RUST_LOG = "cap_gpui=info,cap_rendering=info"
+    $env:RUST_LOG = "cap_gpui=info,cap_rendering=debug,wgpu_core=warn,wgpu_hal=warn"
     Remove-Item Env:CAP_GPUI_AUTO_ADD_TRACK -ErrorAction SilentlyContinue
     Remove-Item Env:CAP_GPUI_AUTO_DESKTOP_BACKGROUND -ErrorAction SilentlyContinue
     foreach ($k in $extraEnv.Keys) {
