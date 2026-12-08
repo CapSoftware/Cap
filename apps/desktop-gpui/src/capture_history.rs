@@ -706,8 +706,9 @@ fn copy(item: &HistoryItem, claimed: u64, cx: &mut App) {
     });
 }
 
-/// A screenshot reads its file before it writes: `write_image` asks
-/// `current` right before the write whether this copy is still the newest.
+/// A copy whose turn has passed never starts a write (that would take the
+/// clipboard's turn from the newer one). A screenshot reads its file before
+/// it writes, so `write_image` asks `current` again right before the write.
 fn copy_with(
     item: &HistoryItem,
     claimed: u64,
@@ -719,6 +720,9 @@ fn copy_with(
     ) -> gpui::Task<Result<(), String>>,
 ) {
     let current = move || crate::screenshot_output::clipboard::is_latest(claimed);
+    if !current() {
+        return;
+    }
     match item.kind {
         Kind::Screenshot => {
             let Some(file) = item.file() else {
@@ -736,9 +740,6 @@ fn copy_with(
             let Some(file) = item.file() else {
                 return;
             };
-            if !current() {
-                return;
-            }
             if let Err(error) = platform::copy_file_to_clipboard(&file, cx) {
                 tracing::error!("capture history: copying the recording failed: {error}");
             }
@@ -964,8 +965,6 @@ fn drag_out_name(bundle: &Path, file: &Path) -> String {
     crate::screenshot_output::drag_out_file_name(bundle, extension)
 }
 
-/// Whether an editor open on `bundle` has what it shows on disk (true with
-/// none open). When it has not, it starts writing it now.
 fn open_edits_written(bundle: &Path, cx: &mut App) -> bool {
     edits_on_disk(crate::app_windows::save_open_screenshot_edits(bundle, cx))
 }
@@ -4022,7 +4021,7 @@ mod tests {
 
     /// A copy held back by an editor open on its capture and then a copy of
     /// another: the later click goes out at once, the held one runs once the
-    /// editor has written, behind it in line, and its write does not go.
+    /// editor has written, behind it in line, and never starts a write.
     #[gpui::test]
     fn a_copy_waiting_for_an_open_editor_yields_to_a_later_copy(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -4030,13 +4029,15 @@ mod tests {
         let later = screenshot_item(dir.path(), "Later");
         crate::screenshot_canvas::stale_edit::editor_open(&held.bundle, true);
         let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         for item in [held.clone(), later] {
-            let ran = ran.clone();
+            let (ran, writes) = (ran.clone(), writes.clone());
             cx.update(|cx| {
                 copy_when_ready(item, cx, move |item, claimed, cx| {
                     let name = item.name.clone();
-                    copy_with(item, claimed, cx, move |_, current, _| {
-                        ran.borrow_mut().push((name, claimed, current()));
+                    ran.borrow_mut().push((name.clone(), claimed));
+                    copy_with(item, claimed, cx, move |_, _, _| {
+                        writes.borrow_mut().push(name);
                         gpui::Task::ready(Ok(()))
                     });
                 })
@@ -4046,12 +4047,15 @@ mod tests {
         cx.run_until_parked();
         crate::screenshot_canvas::stale_edit::editor_open(&held.bundle, false);
         let ran = ran.borrow();
-        let [(first, later_claim, _), (second, held_claim, held_writes)] = ran.as_slice() else {
+        let [(first, later_claim), (second, held_claim)] = ran.as_slice() else {
             panic!("both copies run: {ran:?}");
         };
         assert_eq!((first.as_str(), second.as_str()), ("Later", "Held"));
         assert!(held_claim < later_claim);
-        assert!(!held_writes, "the held copy's write does not go");
+        assert!(
+            !writes.borrow().iter().any(|name| name == "Held"),
+            "the held copy never starts a write"
+        );
     }
 
     /// A Recent Copy reads its file before it writes; a copy made meanwhile
@@ -4061,14 +4065,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shot = screenshot_item(dir.path(), "Shot");
         let pending = std::rc::Rc::new(std::cell::RefCell::new(None::<Box<dyn FnOnce() -> bool>>));
-        cx.update(|cx| {
-            let pending = pending.clone();
-            let claimed = crate::screenshot_output::clipboard::begin_copy();
-            copy_with(&shot, claimed, cx, move |_, current, _| {
-                *pending.borrow_mut() = Some(current);
-                gpui::Task::ready(Ok(()))
+        // Other tests copy too: one that claims between this claim and the
+        // copy keeps it from starting, so it tries again.
+        for _ in 0..20 {
+            cx.update(|cx| {
+                let pending = pending.clone();
+                let claimed = crate::screenshot_output::clipboard::begin_copy();
+                copy_with(&shot, claimed, cx, move |_, current, _| {
+                    *pending.borrow_mut() = Some(current);
+                    gpui::Task::ready(Ok(()))
+                });
             });
-        });
+            if pending.borrow().is_some() {
+                break;
+            }
+        }
         let current = pending.borrow_mut().take().expect("the screenshot is read");
         crate::screenshot_output::clipboard::begin_copy();
         assert!(!current(), "a newer copy took over while the file was read");
