@@ -1,0 +1,109 @@
+name: Scratch still tail tests, merged tree
+
+on:
+  push:
+    branches:
+      - "ci/stilltail-*"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.arm }} on ${{ matrix.settings.runner }}
+    runs-on: ${{ matrix.settings.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [green]
+        settings:
+          - target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            cache: v1-rust-clippy
+          - target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            cache: v1-rust-clippy
+          - target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            cache: v1-rust-tests
+        include:
+          - arm: red
+            settings:
+              target: x86_64-unknown-linux-gnu
+              runner: blacksmith-8vcpu-ubuntu-2404
+              cache: v1-rust-tests
+    env:
+      RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+      LD_LIBRARY_PATH: ${{ github.workspace }}/target/native-deps/lib:${{ github.workspace }}/target/debug
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Red arm, the tests on the base statement
+        if: matrix.arm == 'red'
+        shell: bash
+        run: |
+          python3 - <<'PYEOF'
+          p = "crates/recording/src/output_pipeline/core.rs"
+          s = open(p).read()
+          a = s.index("        // A frame channel that closes once a stop is requested")
+          b = s.index("        let stop_instant = Instant::now();", a)
+          open(p, "w").write(s[:a] + "        let was_cancelled = res.is_none();\n" + s[b:])
+          PYEOF
+          git diff --stat
+          git diff | grep "^[-+]" | grep -v "^+++\|^---"
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.settings.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.settings.target }}
+          prefix-key: ${{ matrix.settings.cache }}
+          save-cache: "false"
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+      - name: Add FFmpeg DLLs to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
+      - name: Build tests
+        shell: bash
+        run: cargo test --locked -p cap-recording --lib --no-run
+      - name: The static_video_finalization tests, once, listed
+        shell: bash
+        run: |
+          set +e
+          out=$(cargo test --locked -p cap-recording --lib -- --test-threads=1 static_video_finalization 2>&1)
+          echo "$out" | grep -E "^test |test result|panicked|left|right|must meet|assertion"
+          line=$(echo "$out" | grep "test result:" | tail -1)
+          echo "MODULE arm=${{ matrix.arm }} target=${{ matrix.settings.target }} $line"
+          if [ "${{ matrix.arm }}" = green ]; then echo "$line" | grep -q "test result: ok"; else true; fi
+      - name: Whole library suite, once, one test thread
+        if: matrix.arm == 'green'
+        shell: bash
+        run: |
+          set +e
+          out=$(cargo test --locked -p cap-recording --lib -- --test-threads=1 2>&1)
+          line=$(echo "$out" | grep "test result:" | tail -1)
+          echo "$out" | grep -E "FAILED|panicked|failures:" | head -20
+          echo "SUITE arm=green target=${{ matrix.settings.target }} $line"
+          echo "$line" | grep -q "test result: ok"
+      - name: The still tail tests, in rounds
+        shell: bash
+        run: |
+          set +e
+          pass=0; fail=0
+          if [ "${{ matrix.arm }}" = green ]; then rounds=50; else rounds=10; fi
+          for round in $(seq 1 $rounds); do
+            out=$(cargo test --locked -p cap-recording --lib -- --test-threads=1 static_capture_keeps a_source_that_ended static_capture_finishes late_stop_cut_bounds late_stop_cut_keeps_no_video 2>&1)
+            if echo "$out" | grep -q "test result: ok"; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
+            if [ "$round" = 1 ]; then echo "$out" | grep -E "^test |test result|panicked|left|right|must meet|assertion" ; fi
+            if ! echo "$out" | grep -q "test result: ok" && [ "${{ matrix.arm }}" = green ]; then echo "ROUND $round FAILED"; echo "$out" | grep -E "^test |panicked|left|right|must meet|assertion"; fi
+          done
+          echo "ROUNDS arm=${{ matrix.arm }} target=${{ matrix.settings.target }} pass=$pass fail=$fail"
+          if [ "${{ matrix.arm }}" = green ]; then [ "$fail" = 0 ]; else [ "$pass" = 0 ]; fi
