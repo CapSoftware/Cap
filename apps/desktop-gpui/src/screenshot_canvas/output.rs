@@ -1725,6 +1725,8 @@ mod tests {
     fn redacted_on_screen(fixture: &SaveFixture, cx: &mut gpui::VisualTestContext) {
         fixture.editor.update_in(cx, |editor, window, cx| {
             editor.project.annotations.push(redaction("secret", 40.));
+            // As a loaded capture with no alignment set has it.
+            editor.canvas.panel.alignment = super::super::background::Alignment::CENTER;
             let layout = super::super::apply::frame_layout((200, 100), &editor.project);
             editor.frame_size = layout.0;
             editor.previous_transform = Some(layout);
