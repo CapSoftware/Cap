@@ -210,7 +210,7 @@ pub fn damped(elapsed: Duration, omega: f32, zeta: f32) -> f32 {
         * ((damped_omega * t).cos() + zeta * omega / damped_omega * (damped_omega * t).sin())
 }
 
-/// The newest card's outline: in, held, then a slow fade. Zero once done.
+/// The newest card's outline: in, held, then a quick fade. Zero once done.
 pub fn outline(elapsed: Duration) -> f32 {
     if elapsed < OUTLINE_IN {
         return EASE_OUT.at(elapsed.as_secs_f32() / OUTLINE_IN.as_secs_f32());
