@@ -9,7 +9,14 @@ d = json.load(open(sys.argv[1]))
 info, rows = d["info"], d["rows"]
 print(f"session {info.get('session')} (id {info.get('session_id')}), screen {info.get('screen')}; pointer state at start {info.get('pointer_state_at_start')}")
 print("pointer state = what the recorder's shape read sees: GetCursorInfo flags (1 showing, 2 suppressed), handle null or not (a null handle gives the recorder no shape, and it writes moves and clicks only once it has a shape), mouse present.")
+end = info.get("end") or {}
+print(f"Mouse Keys setting at start {info.get('mousekeys_at_start')}; at end {end.get('mousekeys_at_end')}: "
+      + ("SAME AS AT START" if end.get("mousekeys_same_as_at_start") else "RESTORE NOT CONFIRMED") + f"; pointer state at end {end.get('pointer_state_at_end')}"
+      + (f"; ERROR {info.get('error')}" if info.get("error") else ""))
 for b, x in info["builds"].items():
+    for k in ("mousekeys_on", "mousekeys_off"):
+        if x.get(k):
+            print(f"- {b} {k}: {x[k]}")
     opts = x.get("cursor_options") or []
     print(f"- {b}: {x.get('version')}; cursor-related options in `record start --help`: "
           + ("; ".join(f"{o['option']}{' <value>' if o['takes_value'] else ''}: {o['help'][:140]}" for o in opts) if opts else "NONE"))
