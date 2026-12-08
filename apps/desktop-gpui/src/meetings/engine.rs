@@ -320,7 +320,58 @@ impl EngineHandle {
 impl Drop for EngineHandle {
     fn drop(&mut self) {
         drop(self.commands.take());
+        if let Some(thread) = self.thread.take() {
+            ABANDONED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .keep(thread);
+        }
     }
+}
+
+/// Engine threads whose handle went away while they still ran: a start that
+/// was refused while the speech model was loading. The process must not exit
+/// under one (the speech runtime crashes when it is torn down mid-load), so
+/// quitting waits for them.
+#[derive(Default)]
+struct Abandoned(Vec<JoinHandle<()>>);
+
+static ABANDONED: std::sync::Mutex<Abandoned> = std::sync::Mutex::new(Abandoned(Vec::new()));
+
+impl Abandoned {
+    fn keep(&mut self, thread: JoinHandle<()>) {
+        self.0.retain(|thread| !thread.is_finished());
+        if !thread.is_finished() {
+            self.0.push(thread);
+        }
+    }
+
+    /// Waits until `deadline` for the threads kept. Whether all of them ended.
+    fn join(&mut self, deadline: Instant) -> bool {
+        let mut ended = true;
+        for thread in self.0.drain(..) {
+            while !thread.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                ended = false;
+            }
+        }
+        ended
+    }
+}
+
+/// Waits up to `timeout` for engine threads left running by a dropped
+/// handle. Whether all of them ended.
+pub fn join_abandoned(timeout: Duration) -> bool {
+    let mut abandoned = std::mem::take(
+        &mut *ABANDONED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+    abandoned.join(Instant::now() + timeout)
 }
 
 /// How hard a clip is tried before the meeting stops waiting for the cloud.

@@ -6355,6 +6355,7 @@ impl Meetings {
                 let _ = library.save(&meta);
             }
         }
+        engine::join_abandoned(deadline.saturating_duration_since(Instant::now()));
         unwritten.extend(self.auto_notes.keys().cloned());
         // Next launch sweeps away scratch audio, so Keep audio as it is now
         // decides here. One still to repair decides after its repair.
