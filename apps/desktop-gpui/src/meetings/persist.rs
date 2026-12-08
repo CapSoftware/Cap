@@ -500,7 +500,13 @@ fn create_temp(tmp: &Path, private: bool) -> io::Result<fs::File> {
 }
 
 pub fn load_settings() -> MeetingSettings {
-    let json = fs::read_to_string(meetings_dir().join(SETTINGS_FILE)).ok();
+    settings_in(&meetings_dir())
+}
+
+/// The meetings settings saved in `dir`. Until a dictionary is saved, the
+/// caption words saved before it existed join it.
+fn settings_in(dir: &Path) -> MeetingSettings {
+    let json = fs::read_to_string(dir.join(SETTINGS_FILE)).ok();
     let mut settings = json
         .as_deref()
         .map_or_else(MeetingSettings::default, MeetingSettings::from_json);
@@ -512,21 +518,12 @@ pub fn load_settings() -> MeetingSettings {
     settings
 }
 
-/// Dictionary entries for Studio captions: only from a dictionary that was
-/// saved, and only the ones someone added (`user_entries`). Caption words
-/// saved before the dictionary existed keep steering the transcription
-/// prompt as they always did and correct nothing.
+/// Dictionary entries for Studio captions: the ones someone added
+/// (`user_entries`) to the dictionary the Dictionary page shows, so caption
+/// words saved before the dictionary existed spell captions too. Cap's own
+/// entries stay out.
 pub fn caption_entries(dir: &Path) -> Vec<cap_meetings::dictionary::Entry> {
-    caption_entries_in(fs::read_to_string(dir.join(SETTINGS_FILE)).ok().as_deref())
-}
-
-pub fn caption_entries_in(json: Option<&str>) -> Vec<cap_meetings::dictionary::Entry> {
-    match json {
-        Some(json) if has_dictionary(Some(json)) => MeetingSettings::from_json(json)
-            .transcription
-            .user_entries(),
-        _ => Vec::new(),
-    }
+    settings_in(dir).transcription.user_entries()
 }
 
 /// Settings written before the dictionary existed (or none at all).

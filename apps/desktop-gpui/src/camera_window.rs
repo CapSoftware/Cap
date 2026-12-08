@@ -221,6 +221,28 @@ mod inline_preview_tests {
     }
 }
 
+fn chrome_shown(pointer_over: bool, window_hovered: bool, resizing: bool) -> bool {
+    (pointer_over && window_hovered) || resizing
+}
+
+#[cfg(test)]
+mod chrome_tests {
+    use super::chrome_shown;
+
+    #[test]
+    fn chrome_hides_once_the_window_loses_the_pointer_without_an_exit_event() {
+        assert!(chrome_shown(true, true, false));
+        assert!(!chrome_shown(true, false, false));
+        assert!(!chrome_shown(false, true, false));
+    }
+
+    #[test]
+    fn a_resize_keeps_the_chrome_whatever_the_hover() {
+        assert!(chrome_shown(false, false, true));
+        assert!(chrome_shown(true, false, true));
+    }
+}
+
 /// 0..1 across the 150..600 size range -- drives the toolbar scale and the
 /// issue overlay's text metrics, like `cameraToolbarScale` /
 /// `cameraOverlayTextMetrics`.
@@ -1778,6 +1800,11 @@ pub struct CameraWindow {
     picker_size: Option<(f32, f32)>,
     size_generation: Arc<AtomicU64>,
     chrome_visible: bool,
+    /// gpui's Windows backend turns `WM_MOUSELEAVE` into the window's hover
+    /// status only, never a `MouseExited` event, so `on_hover` never clears
+    /// after the pointer leaves the bubble there. Instant captures the
+    /// bubble, so the stuck toolbar and resize brackets were recorded.
+    window_hovered: bool,
     resizing: Option<ResizeDrag>,
     hovered_handle: Option<ResizeCorner>,
     hints: crate::ui::Hints,
@@ -2062,6 +2089,7 @@ impl CameraWindow {
             picker_size: None,
             size_generation: Arc::new(AtomicU64::new(0)),
             chrome_visible: false,
+            window_hovered: true,
             resizing: None,
             hovered_handle: None,
             hints: crate::ui::Hints::default(),
@@ -2487,6 +2515,40 @@ impl CameraWindow {
         }
     }
 
+    fn chrome_shown(&self) -> bool {
+        chrome_shown(
+            self.chrome_visible,
+            self.pointer_in_window(),
+            self.resizing.is_some(),
+        )
+    }
+
+    /// Inline, the bubble is drawn by every picker overlay at once, each
+    /// full-screen, so a leave there arrives as a mouse move and the window
+    /// gate would only see whichever overlay drew last.
+    fn pointer_in_window(&self) -> bool {
+        self.inline || self.window_hovered
+    }
+
+    /// A leave only refreshes the window, and a notify during that draw never
+    /// reaches the cached toolbar, so the change lands after the frame.
+    #[cfg(target_os = "windows")]
+    fn sync_window_hover(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.inline || window.is_window_hovered() == self.window_hovered {
+            return;
+        }
+        cx.defer_in(window, |this, window, cx| {
+            let hovered = window.is_window_hovered();
+            if !this.inline && this.window_hovered != hovered {
+                this.window_hovered = hovered;
+                if !hovered {
+                    this.hints.dismiss();
+                }
+                cx.notify();
+            }
+        });
+    }
+
     fn toolbar_fit(&self, most: usize) -> (f32, usize) {
         let width = self.picker_size.map_or_else(
             || bubble_dimensions(&self.state, self.bubble_aspect()).0,
@@ -2799,9 +2861,7 @@ impl CameraWindow {
                     .border_1()
                     .border_color(gpui::hsla(0., 0., 1., 0.2))
                     .text_color(theme.gray_10)
-                    .when(!self.chrome_visible && self.resizing.is_none(), |this| {
-                        this.invisible()
-                    })
+                    .when(!self.chrome_shown(), |this| this.invisible())
                     .child(self.toolbar_button(
                         "close",
                         "icons/circle-x.svg",
@@ -2956,7 +3016,7 @@ impl CameraWindow {
     /// underneath, 1px proud on every edge, so the white L keeps a contour
     /// over a light desktop (cutout mode has no backdrop behind it).
     fn render_resize_handles(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = self.chrome_visible || self.resizing.is_some();
+        let visible = self.chrome_shown();
         let mut layer = div()
             .absolute()
             .top(px(CAMERA_TOOLBAR_HEIGHT))
@@ -2975,7 +3035,7 @@ impl CameraWindow {
                 .resizing
                 .as_ref()
                 .is_some_and(|drag| drag.corner == corner)
-                || self.hovered_handle == Some(corner);
+                || (self.pointer_in_window() && self.hovered_handle == Some(corner));
 
             // 14px white L-bracket 6px in from the corner, with a thicker
             // 50% black bracket underneath that pokes out 1px on every edge
@@ -3236,7 +3296,11 @@ fn toolbar_hints(
 }
 
 impl Render for CameraWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "windows")]
+        self.sync_window_hover(window, cx);
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
         let resizing = self.resizing.is_some();
 
         div()

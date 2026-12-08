@@ -57,6 +57,9 @@ pub struct Toast {
     message: SharedString,
     action: Option<(SharedString, ToastAction)>,
     on_expire: Option<ToastExpire>,
+    /// Toasts can name people, so one made before streaming mode came on is
+    /// dismissed when it does.
+    made_while_streaming: bool,
 }
 
 /// Something that went wrong while the window was not in front, such as an
@@ -611,6 +614,7 @@ impl DocumentsWindow {
             message: message.into(),
             action,
             on_expire,
+            made_while_streaming: crate::streaming_mode::enabled(),
         });
         self.toast_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TOAST_FOR).await;
@@ -953,6 +957,13 @@ impl Render for DocumentsWindow {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
         crate::keylat::frame_started();
         self.sync_theme(window, cx);
+        if crate::streaming_mode::enabled()
+            && self.toast.as_ref().is_some_and(|t| !t.made_while_streaming)
+            && let Some(toast) = self.toast.take()
+            && let Some(expire) = toast.on_expire
+        {
+            cx.defer(move |cx| expire(cx));
+        }
         style::set_reduce_motion(cx.reduce_motion());
         if !self.first_paint {
             self.first_paint = true;

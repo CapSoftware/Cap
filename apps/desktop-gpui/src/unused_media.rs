@@ -43,10 +43,12 @@ pub(crate) struct Request {
 
 impl Request {
     /// In-memory check run as the editor closes: `None` unless some recording
-    /// segment is referenced by no clip on the timeline.
+    /// segment other than a blank project's canvas is referenced by no clip on
+    /// the timeline.
     pub(crate) fn new(
         config: &ProjectConfiguration,
         recordings: &ProjectRecordingsMeta,
+        blank: bool,
     ) -> Option<Self> {
         let timeline = config.timeline.as_ref()?;
         let count = recordings.segments.len();
@@ -54,6 +56,7 @@ impl Request {
             return None;
         }
         let mut used = vec![false; count];
+        keep_blank_canvas(&mut used, blank);
         for clip in &timeline.segments {
             if let Some(used) = used.get_mut(clip.recording_clip as usize) {
                 *used = true;
@@ -112,6 +115,15 @@ pub(crate) struct Plan {
     pub meta: RecordingMeta,
     pub config: ProjectConfiguration,
     pub folders: Vec<String>,
+}
+
+/// A blank project's first recording is its hidden canvas, which the renderer
+/// and the clip import know by that place alone, so it counts as used even
+/// when no clip plays it.
+fn keep_blank_canvas(used: &mut [bool], blank: bool) {
+    if blank && let Some(canvas) = used.first_mut() {
+        *canvas = true;
+    }
 }
 
 fn segment_paths(segment: &MultipleSegment) -> Vec<String> {
@@ -460,6 +472,7 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
         .filter(|timeline| !timeline.segments.is_empty())
         .ok_or(Skip::NoTimeline)?;
     let mut used = vec![false; count];
+    keep_blank_canvas(&mut used, inner.blank);
     for clip in &timeline.segments {
         *used
             .get_mut(clip.recording_clip as usize)
@@ -1163,7 +1176,7 @@ fn directory_size(path: &Path) -> u64 {
 /// Finder, trash's default on macOS, scripts Finder through Apple Events and
 /// asks for Automation permission; NSFileManager needs none.
 #[cfg(target_os = "macos")]
-fn trash_context() -> trash::TrashContext {
+pub(crate) fn trash_context() -> trash::TrashContext {
     use trash::macos::{DeleteMethod, TrashContextExtMacos};
     let mut context = trash::TrashContext::default();
     context.set_delete_method(DeleteMethod::NsFileManager);
@@ -1171,7 +1184,7 @@ fn trash_context() -> trash::TrashContext {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn trash_context() -> trash::TrashContext {
+pub(crate) fn trash_context() -> trash::TrashContext {
     trash::TrashContext::default()
 }
 

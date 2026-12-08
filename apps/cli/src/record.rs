@@ -213,7 +213,9 @@ fn low_storage_error_code() -> Option<&'static str> {
 /// media kept. The desktop editor salvages such a project when the user opens
 /// it; the CLI has no editor, so the recording that just failed and an explicit
 /// export run the same salvage. Recordings still saving in this process are
-/// skipped by `inspect_recording`.
+/// skipped by `inspect_recording`. Only picture the recording kept is
+/// recovered: the CLI must not write a stand-in picture and report the
+/// recording saved, so one that kept nothing but sound stays as it failed.
 pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String> {
     let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
         return Ok(false);
@@ -227,7 +229,7 @@ pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String>
     let Some(incomplete) = RecoveryManager::inspect_recording(project_path) else {
         return Ok(false);
     };
-    if incomplete.recoverable_segments.is_empty() {
+    if !incomplete.has_recorded_picture() {
         return Ok(false);
     }
     if let Ok(storage) = disk_space::recording_storage(project_path, FinalizationKind::Studio)
@@ -242,7 +244,7 @@ pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String>
             project_path.display()
         ));
     }
-    RecoveryManager::salvage(&incomplete)
+    RecoveryManager::salvage_recorded_picture(&incomplete)
         .map(|_| true)
         .map_err(|error| {
             format!(
@@ -2506,6 +2508,7 @@ mod tests {
                     status: Some(status),
                     cursor_shape_version: 0,
                     audio_only: false,
+                    blank: false,
                 },
             })),
         };
