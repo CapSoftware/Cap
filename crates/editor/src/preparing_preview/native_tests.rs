@@ -1918,8 +1918,8 @@ async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
             .project_config
             .0
             .send_modify(|project| project.audio.mic_volume_db = -6.0);
-        // Frames drawn after the edit: the playback has read it by now, and
-        // does not own the preparing audio yet.
+        // Frames drawn after the edit, so the playback has most likely read
+        // it, and it does not own the preparing audio yet.
         frames_drawn(4).await;
         assert!(!candidate.preparing_adoption().unwrap().is_owner());
     }
