@@ -1027,8 +1027,6 @@ impl ScreenshotEditorWindow {
         self.toggle_canvas_menu(super::CanvasMenu::SaveAs, super::CanvasAnchor::SaveAs, window, cx);
     }
 
-    /// Linux: one save dialog for the name and, in its format choice, the
-    /// file type, as the macOS save sheet.
     #[cfg(target_os = "linux")]
     fn open_save_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.output.prompt_open {

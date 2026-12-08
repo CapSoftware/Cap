@@ -352,7 +352,6 @@ async fn linux_save_file_panel(
     .await
 }
 
-/// The id of the format choice in [`save_file_panel_with_format_async`].
 #[cfg(target_os = "linux")]
 const FORMAT_CHOICE: &str = "format";
 

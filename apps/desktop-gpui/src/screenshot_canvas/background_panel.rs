@@ -592,7 +592,6 @@ impl ScreenshotEditorWindow {
         self.save_preset_named(name, cx);
     }
 
-    /// The name field and its check button, in the preset row's place.
     #[cfg(target_os = "linux")]
     fn preset_name_row(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if !self.canvas.panel.naming_preset {
