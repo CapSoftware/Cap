@@ -51,6 +51,8 @@ pub enum Step {
     Escape,
     /// Opens a header popover, for Esc-with-a-popover runs.
     Popover,
+    /// Probe: set the background padding.
+    Padding(u32),
     Wait(u64),
 }
 
@@ -73,6 +75,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "escape" => Step::Escape,
                 "popover" => Step::Popover,
                 "wait" => Step::Wait(value.parse().ok()?),
+                "padding" => Step::Padding(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
                     "top" => Side::Top,
@@ -221,6 +224,21 @@ impl ScreenshotEditorWindow {
             }
             Step::Popover => {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
+            }
+            Step::Padding(padding) => {
+                self.edit_project(
+                    move |project| {
+                        project.background.source = cap_project::BackgroundSource::Color {
+                            value: [30, 120, 220],
+                            alpha: 255,
+                        };
+                        project.background.padding = f64::from(padding);
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                tracing::info!(padding, frame = self.frame.is_some(), "probe padding set");
             }
             Step::Wait(_) => {}
         }

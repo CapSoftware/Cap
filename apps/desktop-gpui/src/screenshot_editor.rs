@@ -5046,7 +5046,10 @@ pub(crate) async fn run_renderer(
         return;
     }
 
-    let placeholder = (!restart && !has_frame && renders_as_source(&source.config))
+    let placeholder = (!restart
+        && !has_frame
+        && renders_as_source(&source.config)
+        && std::env::var_os("CAP_GPUI_PROBE_SLOW_FIRST_FRAME_MS").is_none())
         .then(|| (source.rgba.clone(), source.width, source.height));
     cx.update(|cx| {
         gpui_tokio::Tokio::spawn(
@@ -5086,8 +5089,25 @@ pub(crate) async fn run_renderer(
         return;
     }
 
+    // Probe seam: hold the first frame, then every later one, so a layout
+    // edit lands while the first frame is still on its way.
+    let mut probe_hold = (!restart)
+        .then(|| std::env::var("CAP_GPUI_PROBE_SLOW_FIRST_FRAME_MS").ok())
+        .flatten()
+        .and_then(|value| value.parse::<u64>().ok());
+    let probe_rest = std::env::var("CAP_GPUI_PROBE_SLOW_LATER_FRAME_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|_| probe_hold.is_some());
     while let Ok(frame) = frame_rx.recv_async().await {
         let (frame, revision) = latest_frame(frame, &frame_rx);
+        if let Some(ms) = probe_hold.take().or(probe_rest) {
+            tracing::info!(revision, ms, "probe holding a frame");
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(ms))
+                .await;
+            tracing::info!(revision, "probe frame released");
+        }
         let size = (frame.width, frame.height);
         let image = cx
             .background_executor()
