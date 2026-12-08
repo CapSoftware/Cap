@@ -1,0 +1,188 @@
+name: Real-App Proof S2 + S3 + S5 (#5127 & #5130)
+on:
+  push:
+    branches: [shots064-probe/proof-s2-s3-s5]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof-s5-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Stage probe script
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/probes"
+          cp proof-s2-s3-s5/probe-s5-mac.sh "$RUNNER_TEMP/probes/probe-s5-mac.sh"
+          chmod +x "$RUNNER_TEMP/probes/probe-s5-mac.sh"
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Checkout & build #5130 head
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1
+          git checkout --force 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          for frameworks in "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/Frameworks" \
+            "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/Frameworks"; do
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+          done
+      - name: Run S5 macOS real-app proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          caffeinate -u -t 10 || true
+          export CAP_DYLD_FRAMEWORK_PATH="$GITHUB_WORKSPACE/target/Frameworks"
+          export CAP_DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework/Libraries"
+          export ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.dylib"
+          bash "$RUNNER_TEMP/probes/probe-s5-mac.sh" \
+            "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui" \
+            "$RUNNER_TEMP/out-s5-mac"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s5-mac
+          path: ${{ runner.temp }}/out-s5-mac
+          retention-days: 3
+
+  proof-s2-s3-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Stage probe script
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/probes"
+          cp proof-s2-s3-s5/probe-s2-s3-mac.sh "$RUNNER_TEMP/probes/probe-s2-s3-mac.sh"
+          chmod +x "$RUNNER_TEMP/probes/probe-s2-s3-mac.sh"
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (54e7) and head (#5127) on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin 54e7511f57dc3e858607556cf7299006403c737c c939bae17a5a3112cdae01b441b3355e29360bee
+          git checkout --force 54e7511f57dc3e858607556cf7299006403c737c
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/cap-base"
+          chmod +x "$RUNNER_TEMP/cap-base"
+
+          git checkout --force c939bae17a5a3112cdae01b441b3355e29360bee
+          node scripts/sync-desktop-versions.mjs
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/cap-head"
+          chmod +x "$RUNNER_TEMP/cap-head"
+      - name: Run S2 + S3 macOS real-app proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          caffeinate -u -t 10 || true
+          export CAP_DYLD_FRAMEWORK_PATH="$GITHUB_WORKSPACE/target/Frameworks"
+          export CAP_DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework/Libraries"
+          export ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.dylib"
+          bash "$RUNNER_TEMP/probes/probe-s2-s3-mac.sh" \
+            "$RUNNER_TEMP/cap-base" \
+            "$RUNNER_TEMP/cap-head" \
+            "$RUNNER_TEMP/out-s2-s3-mac"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s2-s3-mac
+          path: ${{ runner.temp }}/out-s2-s3-mac
+          retention-days: 3
+
+  proof-s2-s3-win:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Stage probe script
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\probes" | Out-Null
+          Copy-Item proof-s2-s3-s5\probe-s2-s3-win.ps1 "$env:RUNNER_TEMP\probes\probe-s2-s3-win.ps1"
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (54e7) and head (#5127) on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin 54e7511f57dc3e858607556cf7299006403c737c c939bae17a5a3112cdae01b441b3355e29360bee
+          git checkout --force 54e7511f57dc3e858607556cf7299006403c737c
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-base.exe"
+
+          git checkout --force c939bae17a5a3112cdae01b441b3355e29360bee
+          node scripts/sync-desktop-versions.mjs
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
+      - name: Run S2 + S3 Windows real-app proof
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\probes\probe-s2-s3-win.ps1" `
+            -BaseExe "$env:RUNNER_TEMP\cap-base.exe" `
+            -HeadExe "$env:RUNNER_TEMP\cap-head.exe" `
+            -OutDir "$env:RUNNER_TEMP\out-s2-s3-win"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s2-s3-win
+          path: ${{ runner.temp }}\out-s2-s3-win
+          retention-days: 3
