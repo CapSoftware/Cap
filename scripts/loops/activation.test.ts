@@ -89,6 +89,22 @@ describe.skipIf(!url)(
 			).toBe(0);
 		});
 
+		test("behaviour columns report the first completed video and any outside view", async () => {
+			expect(await signals()).toMatchObject({
+				firstVideoAt: "2026-09-12 01:00:00",
+				latestVideoKey: "20260912010000video",
+				hasOutsideView: 0,
+			});
+			expect(await signals({ viewed: true, upload: true })).toMatchObject({
+				firstVideoAt: null,
+				latestVideoKey: null,
+				hasOutsideView: 1,
+			});
+			expect(
+				(await signals({ viewed: true, screenshot: true })).hasOutsideView,
+			).toBeNull();
+		});
+
 		for (const [name, videos] of [
 			["no videos", []],
 			["private video", [{ ownerId: "owner", public: 0 }]],

@@ -152,6 +152,16 @@ def render(records, title, junit, flaky, text, retries=None):
     ]
     if second:
         head += f"; {len(second)} real-capture case(s) settled on a second attempt after a proven input fault"
+    # Cases whose fixture was recorded again because the test's own emitter
+    # was late at a missing frame (export.rs RERECORDED): counted on green runs.
+    rerecorded = [
+        (r["case"], str(n))
+        for r in records
+        for n in r.get("notes") or []
+        if str(n).startswith("re-recorded fixture")
+    ]
+    if rerecorded:
+        head += f"; {len(rerecorded)} case(s) recorded their fixture again after a late test emitter"
     service = 0
     for r in records:
         for n in r.get("notes") or []:
@@ -196,6 +206,8 @@ def render(records, title, junit, flaky, text, retries=None):
             out.extend("    " + line for line in crash_excerpt(msg, 15))
         for name in flaky:
             out.append(f"FLAKY {name}: failed, then passed when rerun (still a failure: fix the cause)")
+        for case, note in rerecorded:
+            out.append(f"RERECORDED {case}: {note}")
         return "\n".join(out)
 
     icon = "FAILED" if bad or crashed else "passed"
@@ -207,6 +219,11 @@ def render(records, title, junit, flaky, text, retries=None):
         out.append("### Flaky")
         out.append("Failed, then passed when rerun once. The job still fails: find the nondeterminism.")
         out.extend(f"- `{name}`" for name in flaky)
+        out.append("")
+    if rerecorded:
+        out.append("### Re-recorded fixtures")
+        out.append("The test emitter was late at a missing frame, so the fixture was recorded once more; the case reports on the second recording.")
+        out.extend(f"- `{case}`: {note}" for case, note in rerecorded)
         out.append("")
     if bad:
         out.append("### Failures")

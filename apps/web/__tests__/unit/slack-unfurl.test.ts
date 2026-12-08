@@ -20,6 +20,7 @@ const video: PublicShareVideo = {
 	name: "Cap walkthrough",
 	ownerId: "owner123",
 	ownerName: "Richie",
+	isScreenshot: false,
 	sourceType: "desktopMP4",
 	width: 1920,
 	height: 1080,
@@ -81,6 +82,46 @@ describe("Slack video unfurls", () => {
 			provider_name: "Cap",
 			author_name: "Richie",
 		});
+	});
+
+	it("unfurls a screenshot as an image of its preview card", async () => {
+		const sendUnfurl = vi.fn(async () => undefined);
+		await processSlackEvent({
+			payload,
+			webUrl: "https://cap.so",
+			dependencies: {
+				deleteInstallation: vi.fn(async () => undefined),
+				getInstallationToken: vi.fn(async () => "xoxb-token"),
+				getVideo: vi.fn(async () => ({
+					...video,
+					name: "Pricing table",
+					isScreenshot: true,
+					thumbnailVersion: "abc",
+				})),
+				sendUnfurl,
+			},
+		});
+
+		expect(sendUnfurl).toHaveBeenCalledWith(
+			expect.objectContaining({
+				unfurls: {
+					"https://cap.so/s/abc123": {
+						blocks: [
+							{
+								type: "image",
+								title: {
+									type: "plain_text",
+									text: "Pricing table",
+									emoji: true,
+								},
+								image_url: "https://cap.so/api/video/og?videoId=abc123&v=abc",
+								alt_text: "Pricing table",
+							},
+						],
+					},
+				},
+			}),
+		);
 	});
 
 	it("keeps video block text within Slack's strict limits", () => {

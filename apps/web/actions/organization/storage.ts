@@ -13,7 +13,7 @@ import {
 	storageObjects,
 	videos,
 } from "@cap/database/schema";
-import { serverEnv } from "@cap/env";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { userIsPro } from "@cap/utils";
 import {
 	type GoogleDriveIntegrationConfig,
@@ -342,7 +342,7 @@ const revalidateStorageSettings = () => {
 };
 
 const signStatePayload = (payload: string) => {
-	return createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+	return createHmac("sha256", serverSecrets("google-drive-state").sign)
 		.update(payload)
 		.digest("base64url");
 };

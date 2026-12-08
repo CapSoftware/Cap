@@ -78,11 +78,17 @@ const TEXT_INSET: f32 = MENU_BORDER
 
 pub(crate) type OpenHandler = Box<dyn Fn(&Bounds<Pixels>, &mut Window, &mut App) + 'static>;
 
+/// The full height of a drawn menu with `rows` rows, before any `max_height` cap.
+pub fn menu_height(rows: usize) -> Pixels {
+    px(rows as f32 * MENU_ROW_HEIGHT + MENU_CHROME_HEIGHT)
+}
+
 /// One row: a label and whether it is the value currently in force.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
     pub label: SharedString,
     pub checked: bool,
+    pub keys: Option<SharedString>,
 }
 
 impl MenuItem {
@@ -90,7 +96,13 @@ impl MenuItem {
         Self {
             label: label.into(),
             checked,
+            keys: None,
         }
+    }
+
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
     }
 }
 
@@ -240,6 +252,8 @@ pub struct Menu {
     over_trigger: bool,
     on_select: Option<SelectHandler>,
     on_dismiss: Option<crate::ui::button::ClickHandler>,
+    /// Drawn without its click-catching backdrop, for a menu fading out.
+    passive: bool,
 }
 
 impl Menu {
@@ -284,6 +298,7 @@ impl Menu {
             over_trigger: state.over_trigger,
             on_select: None,
             on_dismiss: None,
+            passive: false,
         };
         if WINDOWS {
             // WinUI 3 `ComboBox` drop-down: the acrylic fallback fill,
@@ -371,8 +386,12 @@ impl Menu {
         Self {
             radius: px(12.),
             shadow: theme.editor.pop_shadow(),
-            bg: Hsla::from(theme.editor.card),
-            border: Hsla::from(theme.editor.line),
+            bg: Hsla::from(if theme.is_dark() {
+                theme.editor.card_2
+            } else {
+                theme.editor.card
+            }),
+            border: Hsla::from(theme.editor.line_strong),
             hover: Hsla::from(theme.editor.ctl_hover),
             text: Hsla::from(theme.editor.text_1),
             highlight_text: Hsla::from(theme.editor.text_1),
@@ -393,6 +412,23 @@ impl Menu {
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+
+    pub fn passive(mut self) -> Self {
+        self.passive = true;
+        self
+    }
+
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = height;
+        self
+    }
+
+    pub fn surface(mut self, bg: Hsla, border: Hsla, radius: Pixels) -> Self {
+        self.bg = bg;
+        self.border = border;
+        self.radius = radius;
         self
     }
 
@@ -465,7 +501,7 @@ fn anchored_placement(
     let margin = px(12.);
     let below = (viewport.height - margin - trigger.bottom() - gap).max(px(0.));
     let above = (trigger.top() - gap - margin).max(px(0.));
-    let height = px(item_count as f32 * MENU_ROW_HEIGHT + MENU_CHROME_HEIGHT).min(max_height);
+    let height = menu_height(item_count).min(max_height);
     if height <= below || below >= above {
         (
             trigger.bottom_left() + point(px(0.), gap),
@@ -567,6 +603,7 @@ impl RenderOnce for Menu {
             over_trigger,
             on_select,
             on_dismiss,
+            passive,
         } = self;
 
         let prefix: SharedString = match &id {
@@ -681,6 +718,16 @@ impl RenderOnce for Menu {
                         .truncate()
                         .child(item.label.clone()),
                 )
+                .when_some(item.keys.clone(), |this, keys| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .pl(px(12.))
+                            .opacity(0.55)
+                            .child(keys),
+                    )
+                })
                 .when(!CHECK_LEADS, |this| this.child(check()));
             div()
                 .id(SharedString::from(format!("{row_prefix}-item-{index}")))
@@ -775,18 +822,20 @@ impl RenderOnce for Menu {
             .top_0()
             .left_0()
             .size_full()
-            .child(
-                div()
-                    .id(SharedString::from(format!("{prefix}-backdrop")))
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .when_some(on_dismiss, |this, handler| {
-                        this.on_click(move |event, window, cx| handler(event, window, cx))
-                    }),
-            )
+            .when(!passive, |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-backdrop")))
+                        .occlude()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .when_some(on_dismiss, |this, handler| {
+                            this.on_click(move |event, window, cx| handler(event, window, cx))
+                        }),
+                )
+            })
             .child(
                 gpui::anchored()
                     .position(origin)

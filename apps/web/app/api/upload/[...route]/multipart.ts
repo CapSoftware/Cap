@@ -26,7 +26,10 @@ import {
 	decodeDesktopReuploadToken,
 } from "@/lib/desktop-reupload-token";
 import { startFaststartRemux } from "@/lib/faststart-remux";
-import { FREE_PLAN_DURATION_GRACE_SECONDS } from "@/lib/free-plan-duration";
+import {
+	FREE_PLAN_DURATION_GRACE_SECONDS,
+	getFreePlanDurationLimit,
+} from "@/lib/free-plan-duration";
 import {
 	measureFreePlanObject,
 	runAfterResponse,
@@ -39,6 +42,14 @@ import {
 	toCompletedUploadContentType,
 	toStoredUploadContentType,
 } from "@/lib/media-processing-policy";
+import {
+	PROGRESSIVE_PREFETCH_PARTS,
+	PROGRESSIVE_PREFETCH_URL_EXPIRES_SECONDS,
+	progressiveArm,
+	progressivePrefetchKeys,
+	progressivePrefetchToken,
+	requestProgressivePrefetch,
+} from "@/lib/progressive-processing";
 import {
 	queueVideoTranscription,
 	shouldQueueTranscriptionAfterMultipartComplete,
@@ -273,6 +284,76 @@ app.post(
 					console.log(
 						`Upload details: Bucket=${bucket.bucketName}, Key=${fileKey}, ContentType=${finalContentType}`,
 					);
+
+					const subpath = getSubpath(body);
+					const readPartUrl = bucket.multipart.getPresignedReadPartUrl;
+					if (
+						subpath &&
+						isRawRecorderUpload(subpath) &&
+						readPartUrl &&
+						bucket.provider === "s3" &&
+						Option.isNone(video.bucketId) &&
+						Option.isNone(video.storageIntegrationId) &&
+						progressiveArm(video.id) === "prefetch"
+					) {
+						const keys = progressivePrefetchKeys(
+							user.id,
+							video.id,
+							progressivePrefetchToken(UploadId),
+						);
+						const signing = {
+							expiresIn: PROGRESSIVE_PREFETCH_URL_EXPIRES_SECONDS,
+						};
+						const prefetchUrls = Effect.all({
+							partUrls: Effect.forEach(
+								Array.from(
+									{ length: PROGRESSIVE_PREFETCH_PARTS },
+									(_, index) => index + 1,
+								),
+								(partNumber) =>
+									readPartUrl(fileKey, UploadId, partNumber, signing),
+								{ concurrency: 16 },
+							),
+							outputPresignedUrl: bucket.getInternalPresignedPutUrl(
+								keys.output,
+								{ ContentType: "video/mp4" },
+								signing,
+							),
+							manifestPresignedUrl: bucket.getInternalPresignedPutUrl(
+								keys.manifest,
+								{ ContentType: "application/json" },
+								signing,
+							),
+						});
+						runAfterResponse(() =>
+							Promise.all([
+								runPromiseAnyEnv(prefetchUrls),
+								getFreePlanDurationLimit({
+									id: video.id,
+									ownerId: video.ownerId,
+									orgId: video.orgId,
+									source: video.source,
+									createdAt: video.createdAt,
+									metadata: Option.getOrNull(video.metadata),
+								}),
+							])
+								.then(([urls, maxOutputSeconds]) =>
+									requestProgressivePrefetch({
+										videoId: video.id,
+										userId: user.id,
+										inputExtension: `.${subpath.slice("raw-upload.".length)}`,
+										...urls,
+										...(maxOutputSeconds === null ? {} : { maxOutputSeconds }),
+									}),
+								)
+								.catch((error: unknown) => {
+									console.warn("Progressive prefetch did not start", {
+										videoId: video.id,
+										error,
+									});
+								}),
+						);
+					}
 
 					return { uploadId: UploadId, provider: bucket.provider };
 				}).pipe(
@@ -884,6 +965,7 @@ app.post(
 								startFailureMessage:
 									"Video uploaded, but processing could not start.",
 								mode: "multipart",
+								prefetchToken: progressivePrefetchToken(uploadId),
 							}),
 						).pipe(
 							Effect.map(() => true),

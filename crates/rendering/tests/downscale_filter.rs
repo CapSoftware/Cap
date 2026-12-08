@@ -1,5 +1,6 @@
 use cap_rendering::composite_frame::{
-    CompositeVideoFramePipeline, CompositeVideoFrameUniforms, plain_pipeline_enabled,
+    CompositeUniformsBuffer, CompositeVideoFramePipeline, CompositeVideoFrameUniforms,
+    editor_plain_pipeline_enabled, plain_pipeline_enabled,
 };
 
 struct Gpu {
@@ -104,6 +105,19 @@ fn render_with(
     draw: &Draw,
     render_pipeline: &wgpu::RenderPipeline,
 ) -> Vec<u8> {
+    let uniforms_buffer = uniforms_for(source, draw).to_buffer(&gpu.device);
+    render_from_buffer(gpu, source, draw, render_pipeline, &uniforms_buffer)
+}
+
+/// Draws `source` with the uniforms already in `uniforms_buffer`; `draw` only
+/// gives the output size.
+fn render_from_buffer(
+    gpu: &Gpu,
+    source: &Source,
+    draw: &Draw,
+    render_pipeline: &wgpu::RenderPipeline,
+    uniforms_buffer: &wgpu::Buffer,
+) -> Vec<u8> {
     let Gpu {
         device,
         queue,
@@ -140,10 +154,8 @@ fn render_with(
         frame.size(),
     );
     let [width, height] = draw.output;
-    let uniforms = uniforms_for(source, draw);
     let frame_view = frame.create_view(&Default::default());
-    let uniforms_buffer = uniforms.to_buffer(device);
-    let bind_group = pipeline.bind_group(device, &uniforms_buffer, &frame_view);
+    let bind_group = pipeline.bind_group(device, uniforms_buffer, &frame_view);
     let output = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -491,9 +503,38 @@ fn shrunk_draw(source: &Source, ratio: f32) -> Draw {
     }
 }
 
+const SOFTWARE_BORDER_BAND_PX: f32 = 3.0;
+
+fn card_edge_distance(uniforms: &CompositeVideoFrameUniforms, x: u32, y: u32) -> f32 {
+    let [left, top, right, bottom] = uniforms.target_bounds;
+    let p = [
+        x as f32 + 0.5 - (left + right) * 0.5,
+        y as f32 + 0.5 - (top + bottom) * 0.5,
+    ];
+    let corner = match (p[0] < 0.0, p[1] < 0.0) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        (false, false) => 3,
+    };
+    let radius = uniforms.rounding_px * uniforms.corner_radii[corner];
+    let q = [
+        p[0].abs() - (right - left) * 0.5 + radius,
+        p[1].abs() - (bottom - top) * 0.5 + radius,
+    ];
+    let (outside_x, outside_y) = (q[0].max(0.0), q[1].max(0.0));
+    let outside = if uniforms.rounding_type < 0.5 {
+        outside_x.hypot(outside_y)
+    } else {
+        (outside_x.powi(4) + outside_y.powi(4)).powf(0.25)
+    };
+    outside + q[0].max(q[1]).min(0.0) - radius
+}
+
 #[test]
 fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
     let Some(gpu) = gpu() else { return };
+    let software_renderer = cfg!(windows) && cap_rendering::is_software_wgpu_adapter(&gpu.adapter);
     let opaque = text_like(440, 220);
     // A background-removed camera frame: transparent texels keep an unrelated
     // colour that straight-alpha filtering must not pull in.
@@ -605,10 +646,38 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                     if filtered {
                         continue;
                     }
-                    assert!(
-                        render_with(&gpu, &source, &draw, chosen) == render(&gpu, &source, &draw),
+                    let case = format!(
                         "{kind} ratio {ratio} preserve_alpha {preserve_alpha} blur {motion_blur:?}"
                     );
+                    let plain = render_with(&gpu, &source, &draw, chosen);
+                    let full = render(&gpu, &source, &draw);
+                    // On WARP the blur taps' rounded-corner coverage calls fwidth() after
+                    // the border's per-pixel early return in composite-video-frame.wgsl,
+                    // so pixels next to a blurred card's border change between identical
+                    // draws (#4964). Only that band is left out, and only there.
+                    if software_renderer && motion_blur != [0.0; 2] && uniforms.border_enabled > 0.0
+                    {
+                        let band = -SOFTWARE_BORDER_BAND_PX
+                            ..=uniforms.border_width + SOFTWARE_BORDER_BAND_PX;
+                        let (mut left_out, mut differed) = (0, 0);
+                        for (index, (plain_pixel, full_pixel)) in
+                            plain.chunks_exact(4).zip(full.chunks_exact(4)).enumerate()
+                        {
+                            let (x, y) =
+                                (index as u32 % draw.output[0], index as u32 / draw.output[0]);
+                            if band.contains(&card_edge_distance(&uniforms, x, y)) {
+                                left_out += 1;
+                                differed += usize::from(plain_pixel != full_pixel);
+                            } else {
+                                assert_eq!(plain_pixel, full_pixel, "{case} pixel {x},{y}");
+                            }
+                        }
+                        eprintln!(
+                            "{case}: software renderer, left out {left_out} pixels within {SOFTWARE_BORDER_BAND_PX} px of the card border, {differed} of them differed"
+                        );
+                    } else {
+                        assert!(plain == full, "{case}");
+                    }
                     checked += 1;
                 }
             }
@@ -636,6 +705,68 @@ fn full_pipeline_compiled_on_first_use_draws_the_same_pixels() {
             "ratio {ratio}"
         );
     }
+}
+
+/// The editor redraws one layer while the project changes under it: a crop, a
+/// zoom with zoom blur, Enhance in the paused preview, the preview quality.
+/// Every write has to pick the pipeline its uniforms need and draw the full
+/// pipeline's pixels.
+#[test]
+fn editor_pipeline_draws_the_same_pixels_through_live_changes() {
+    let Some(gpu) = gpu() else { return };
+    let editor = CompositeVideoFramePipeline::new_for_editor(&gpu.device, &gpu.adapter);
+    let mut uniforms_buffer = CompositeUniformsBuffer::new(&gpu.device);
+    let source = text_like(800, 600);
+    let none: fn(&mut CompositeVideoFrameUniforms) = |_| {};
+    let crop: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.crop_bounds = [200.0, 150.0, 600.0, 450.0];
+    };
+    let zoom_blur: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.motion_blur_params = [2.0, 1.0, 0.08, 0.0];
+    };
+    let enhance: fn(&mut CompositeVideoFrameUniforms) = |uniforms| {
+        uniforms.enhance_params = [0.0, 1.0, 0.0, 0.0];
+    };
+    let steps = [
+        ("full quality", 0.85, none),
+        ("crop", 0.85, crop),
+        ("half quality", 1.7, none),
+        ("large source in a small preview", 3.0, none),
+        ("zoom blur", 0.85, zoom_blur),
+        ("Enhance in the paused preview", 0.85, enhance),
+        ("Enhance off again", 0.85, none),
+        ("half quality, cropped", 1.7, crop),
+    ];
+    let mut plain_draws = 0;
+    for (step, ratio, adjust) in steps {
+        let draw = Draw {
+            adjust,
+            ..shrunk_draw(&source, ratio)
+        };
+        let uniforms = uniforms_for(&source, &draw);
+        uniforms_buffer.write(&gpu.queue, &uniforms);
+        let chosen = uniforms_buffer.pipeline(&editor);
+        assert!(
+            std::ptr::eq(chosen, editor.pipeline_for(&uniforms)),
+            "{step}"
+        );
+        if !std::ptr::eq(chosen, editor.render_pipeline()) {
+            plain_draws += 1;
+        }
+        // Drawn from the buffer the write filled, so the pixels also check
+        // that the write uploaded these uniforms.
+        assert!(
+            render_from_buffer(&gpu, &source, &draw, chosen, uniforms_buffer.buffer())
+                == render(&gpu, &source, &draw),
+            "{step}"
+        );
+    }
+    let expected = if editor_plain_pipeline_enabled(&gpu.adapter) {
+        5
+    } else {
+        0
+    };
+    assert_eq!(plain_draws, expected);
 }
 
 #[test]

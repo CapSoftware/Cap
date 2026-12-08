@@ -75,6 +75,12 @@ type MultipartAccess = {
 		key: string,
 		args?: Omit<S3.CreateMultipartUploadCommandInput, "Bucket" | "Key">,
 	) => Effect.Effect<{ UploadId?: string }, StorageDomain.StorageError>;
+	getPresignedReadPartUrl?: (
+		key: string,
+		uploadId: string,
+		partNumber: number,
+		signingArgs: { expiresIn: number },
+	) => Effect.Effect<string, StorageDomain.StorageError>;
 	getPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,
@@ -214,6 +220,15 @@ const makeS3MultipartAccess = (s3: S3BucketAccess): MultipartAccess => ({
 		key: string,
 		args?: Omit<S3.CreateMultipartUploadCommandInput, "Bucket" | "Key">,
 	) => mapStorageError(s3.multipart.create(key, args)),
+	getPresignedReadPartUrl: (key, uploadId, partNumber, signingArgs) =>
+		mapStorageError(
+			s3.multipart.getPresignedReadPartUrl(
+				key,
+				uploadId,
+				partNumber,
+				signingArgs,
+			),
+		),
 	getPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,

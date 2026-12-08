@@ -101,6 +101,7 @@ vi.mock("@cap/database/auth/auth-options", () => ({
 }));
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => null,
+	getSessionUser: async () => ({ session: null, user: null }),
 }));
 
 import { withAuth } from "@/app/api/utils";

@@ -150,12 +150,51 @@ fn save_pipeline_cache(path: Option<&std::path::Path>, cache: &wgpu::PipelineCac
 
 #[cfg(test)]
 mod plain_pipeline_gate_tests {
-    use super::{CompositeVideoFrameUniforms, plain_pipeline_enabled};
+    use super::{
+        CompositeVideoFrameUniforms, editor_plain_pipeline_enabled, plain_pipeline_enabled,
+    };
 
     /// Fails to compile when a uniform is added, until someone decides whether
     /// it can give a layer filter work: then uses_layer_filters(), the
     /// shader's plain stand-ins and crate::export_may_need_layer_filters()
     /// must agree with that decision.
+    #[test]
+    fn path_kernel_blur_keeps_the_full_pipeline() {
+        let pan = |kernel: f32, strength: f32| CompositeVideoFrameUniforms {
+            frame_size: [1920.0, 1080.0],
+            crop_bounds: [0.0, 0.0, 1920.0, 1080.0],
+            target_size: [1920.0, 1080.0],
+            motion_blur_vector: [0.01, 0.0],
+            motion_blur_params: [1.0, strength, 0.0, 0.0],
+            motion_blur_kernel: kernel,
+            ..Default::default()
+        };
+        assert!(!pan(0.0, 1.0).uses_layer_filters());
+        assert!(pan(1.0, 1.0).uses_layer_filters());
+        // Still, or no blur: nothing for the path kernel to do.
+        assert!(!pan(1.0, 0.0).uses_layer_filters());
+        let still = CompositeVideoFrameUniforms {
+            motion_blur_params: [0.0, 0.0, 0.0, 0.0],
+            ..pan(1.0, 1.0)
+        };
+        assert!(!still.uses_layer_filters());
+    }
+
+    #[test]
+    fn the_plain_shader_leaves_the_path_kernel_out() {
+        let plain = super::plain_composite_shader();
+        for path_code in [
+            "PATH_SHADOW_TAPS",
+            "i < PATH_MOVE_TAPS",
+            "i < PATH_ZOOM_TAPS",
+        ] {
+            assert!(!plain.contains(path_code), "plain shader keeps {path_code}");
+        }
+        assert!(plain.contains("fn path_kernel_on(blur_active: bool) -> bool {"));
+        let full = include_str!("shaders/composite-video-frame.wgsl");
+        assert!(full.contains("i < PATH_MOVE_TAPS"));
+    }
+
     #[test]
     fn every_uniform_has_a_layer_filter_decision() {
         let CompositeVideoFrameUniforms {
@@ -165,6 +204,8 @@ mod plain_pipeline_gate_tests {
             target_size: _,
             // Read: zoom blur keeps the full pipeline.
             motion_blur_params: _,
+            // Read: blur with the path kernel keeps the full pipeline.
+            motion_blur_kernel: _,
             // Read: preserved alpha turns both filters off.
             preserve_source_alpha: _,
             // Read: Enhance quality's upscale mix and detail flag.
@@ -209,6 +250,54 @@ mod plain_pipeline_gate_tests {
             driver: String::new(),
             driver_info: String::new(),
             backend,
+        }
+    }
+
+    #[test]
+    fn only_software_adapters_get_the_plain_pipeline_in_the_editor() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let cases = [
+            (Dx12, Cpu, 0x1414, "Microsoft Basic Render Driver", true),
+            (
+                Vulkan,
+                Cpu,
+                0x10005,
+                "llvmpipe (LLVM 20.1.2, 256 bits)",
+                true,
+            ),
+            (Vulkan, Cpu, 0x1ae0, "SwiftShader Device", false),
+            (Gl, Cpu, 0x10005, "llvmpipe (LLVM 20.1.2, 256 bits)", false),
+            (Dx12, DiscreteGpu, 0x10de, "NVIDIA Tesla T4", false),
+            (
+                Dx12,
+                DiscreteGpu,
+                0x1002,
+                "AMD Radeon PRO V710 MxGPU",
+                false,
+            ),
+            (
+                Dx12,
+                IntegratedGpu,
+                0x8086,
+                "Intel(R) UHD Graphics 770",
+                false,
+            ),
+            (Dx12, VirtualGpu, 0x1414, "Microsoft Hyper-V Video", false),
+            (Metal, IntegratedGpu, 0, "Apple M4", false),
+            (
+                Vulkan,
+                DiscreteGpu,
+                0x10de,
+                "NVIDIA GeForce RTX 4090",
+                false,
+            ),
+        ];
+        for (backend, device_type, vendor, name, expected) in cases {
+            assert_eq!(
+                editor_plain_pipeline_enabled(&adapter(backend, device_type, vendor, name)),
+                expected,
+                "{name} on {backend:?}"
+            );
         }
     }
 
@@ -577,7 +666,10 @@ pub struct CompositeVideoFrameUniforms {
     pub border_enabled: f32,
     pub border_width: f32,
     pub preserve_source_alpha: f32,
-    pub _padding1: [f32; 3],
+    /// 1 blurs along each pixel's full frame-to-frame path with equal taps
+    /// and trails the shadow with the card; 0 keeps the fixed 21-tap kernels.
+    pub motion_blur_kernel: f32,
+    pub _padding1: [f32; 2],
     pub border_color: [f32; 4],
     /// Per-corner multipliers on `rounding_px` (top-left, top-right,
     /// bottom-left, bottom-right). All 1s = uniform rounding; the display
@@ -620,7 +712,8 @@ impl Default for CompositeVideoFrameUniforms {
             border_enabled: 0.0,
             border_width: 5.0,
             preserve_source_alpha: 0.0,
-            _padding1: [0.0; 3],
+            motion_blur_kernel: 0.0,
+            _padding1: [0.0; 2],
             border_color: [0.0, 0.0, 0.0, 0.0],
             corner_radii: [1.0; 4],
             color_adjust_a: [0.0; 4],
@@ -777,10 +870,17 @@ impl CompositeVideoFrameUniforms {
     /// Zoom blur draws keep the full pipeline too: its taps are dithered by a
     /// sin() hash that amplifies the last bit, and the two compiles of that
     /// same maths left some pixels one level apart on WARP and NVIDIA.
+    ///
+    /// So do draws that blur with the path kernel (the newer screen motion
+    /// rules): the plain pipeline leaves its code out, which keeps it as
+    /// cheap as before on software renderers.
     pub fn uses_layer_filters(&self) -> bool {
         let plain_sample = self.enhance_params[0] <= 0.0 && self.enhance_params[1] < 0.5;
         let no_zoom_blur = self.motion_blur_params[0] < 1.5 || self.motion_blur_params[1] < 0.001;
-        if !plain_sample || !no_zoom_blur {
+        let no_path_blur = self.motion_blur_kernel < 0.5
+            || self.motion_blur_params[0] < 0.5
+            || self.motion_blur_params[1] < 0.001;
+        if !plain_sample || !no_zoom_blur || !no_path_blur {
             return true;
         }
         if self.preserve_source_alpha > 0.5 {
@@ -809,6 +909,15 @@ pub fn plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
         (wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu) => adapter.name.contains("llvmpipe"),
         _ => false,
     }
+}
+
+/// Adapters whose editor preview also draws with the plain pipeline: the
+/// software renderers [`plain_pipeline_enabled`] accepts, where every draw's
+/// shader runs on the CPU. GPUs keep the single full pipeline in the editor,
+/// where a second pipeline cost memory and lengthened the worst playback frame
+/// on Apple GPUs.
+pub fn editor_plain_pipeline_enabled(adapter: &wgpu::AdapterInfo) -> bool {
+    adapter.device_type == wgpu::DeviceType::Cpu && plain_pipeline_enabled(adapter)
 }
 
 /// A layer's composite uniforms on the GPU and the pipeline their last write
@@ -938,9 +1047,8 @@ impl CompositeVideoFramePipeline {
     /// For exports: adds a pipeline compiled without the layer filters, which
     /// draws the same pixels for less work when none applies, as in most
     /// frames of most exports, on the adapters [`plain_pipeline_enabled`]
-    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor keeps
-    /// [`Self::new`]: there the second pipeline cost memory, and its worst
-    /// playback frame got longer on Apple GPUs.
+    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor uses
+    /// [`Self::new_for_editor`].
     ///
     /// `may_need_layer_filters` false, from [`crate::export_may_need_layer_filters`],
     /// leaves the full pipeline uncompiled until a draw needs it, which then
@@ -966,6 +1074,27 @@ impl CompositeVideoFramePipeline {
             }
         );
         Self::build(device, plain, may_need_layer_filters)
+    }
+
+    /// For the editor's preview: on the adapters [`editor_plain_pipeline_enabled`]
+    /// accepts, adds the plain pipeline and compiles the full one in the
+    /// background, as an export that may need it does. Any other adapter gets
+    /// exactly [`Self::new`].
+    pub fn new_for_editor(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
+        let plain = editor_plain_pipeline_enabled(adapter);
+        tracing::info!(
+            adapter = %adapter.name,
+            backend = ?adapter.backend,
+            device_type = ?adapter.device_type,
+            plain,
+            "editor composite pipelines: {}",
+            if plain {
+                "plain, full compiling in the background (software adapter)"
+            } else {
+                "full only"
+            }
+        );
+        Self::build(device, plain, true)
     }
 
     fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {

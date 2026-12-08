@@ -12,7 +12,7 @@ import { Button, LIT, MONO, TEXT_LINK } from "./ui";
 import { useUploads } from "./uploads";
 
 export function UploadDrop({ creditsLink = true }: { creditsLink?: boolean }) {
-	const { appId, active, waiting, failures, add, cancel } = useUploads();
+	const { appId, test, active, waiting, failures, add, cancel } = useUploads();
 	const input = useRef<HTMLInputElement>(null);
 	const [over, setOver] = useState(false);
 
@@ -105,9 +105,9 @@ export function UploadDrop({ creditsLink = true }: { creditsLink?: boolean }) {
 						</p>
 						{failures.length === 0 && (
 							<p className="m-0 mt-1 text-[13px] leading-[1.5] text-[rgba(232,236,244,0.5)]">
-								{INFRA_SUPPORTED_VIDEO_FORMATS}, one or several. Encoding is
-								free. Stored and delivered video are billed by the minute, and
-								uploading needs a balance that covers its first month.
+								{test
+									? `${INFRA_SUPPORTED_VIDEO_FORMATS}, one or several. This app has no credit yet, so uploads here are test videos: free, up to two minutes and 720p, and deleted after 24 hours.`
+									: `${INFRA_SUPPORTED_VIDEO_FORMATS}, one or several. Encoding is free. Stored and delivered video are billed by the minute, and uploading needs a balance that covers its first month.`}
 							</p>
 						)}
 					</div>

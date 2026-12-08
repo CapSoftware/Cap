@@ -665,7 +665,7 @@ const LINUX_REOPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
-type LinuxReopenActions = Vec<crate::deeplink::DeepLinkAction>;
+type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -763,20 +763,24 @@ fn write_linux_reopen_actions(
 }
 
 #[cfg(target_os = "linux")]
-fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::DeepLinkAction> {
+fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlAction> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "Invalid forwarded Cap action URL",
         )
     };
-    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES
-        || !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://"))
-    {
+    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES {
+        return Err(invalid());
+    }
+    if let Some(path) = crate::deeplink::image_file_url(raw) {
+        return Ok(crate::deeplink::UrlAction::OpenImage(path));
+    }
+    if !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://")) {
         return Err(invalid());
     }
     let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-    crate::deeplink::DeepLinkAction::try_from(&url).map_err(|_| invalid())
+    crate::deeplink::parse_url(&url).map_err(|_| invalid())
 }
 
 #[cfg(target_os = "linux")]
@@ -1101,7 +1105,11 @@ fn closed_without_queueing(error: &std::io::Error) -> bool {
 
 #[cfg(target_os = "linux")]
 fn forward_linux_reopen(path: &Path, pid: u32) -> std::io::Result<()> {
-    let actions = linux_reopen_action_payload(std::env::args().skip(1))?;
+    let actions = linux_reopen_action_payload(
+        std::env::args()
+            .skip(1)
+            .map(crate::deeplink::launch_argument),
+    )?;
     let owner = linux_instance_identity(pid)?;
     let address = linux_reopen_address(path, owner)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -1180,7 +1188,7 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
             cx.update(|cx| {
                 if !actions.is_empty() {
                     for action in actions {
-                        crate::deeplink::submit_action(action);
+                        crate::deeplink::submit_url_action(action);
                     }
                     return;
                 }
@@ -1549,6 +1557,7 @@ fn forward_windows_deep_links(path: &Path, pid: u32) -> bool {
 
     let urls = std::env::args()
         .skip(1)
+        .map(crate::deeplink::launch_argument)
         .filter(|argument| is_forwardable_deep_link(argument))
         .collect::<Vec<_>>();
     if urls.is_empty() {
@@ -1645,8 +1654,9 @@ fn parse_forwarding_endpoint(contents: &str) -> Option<ForwardingEndpoint> {
 fn is_forwardable_deep_link(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= MAX_FORWARDED_DEEP_LINK_BYTES
-        && reqwest::Url::parse(url)
+        && (reqwest::Url::parse(url)
             .is_ok_and(|parsed| matches!(parsed.scheme(), "cap-desktop" | "cap"))
+            || crate::deeplink::image_file_url(url).is_some())
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -2078,6 +2088,14 @@ mod tests {
         assert!(is_forwardable_deep_link("cap://action?value=test"));
         assert!(!is_forwardable_deep_link("https://cap.so"));
         assert!(!is_forwardable_deep_link("cap-desktop-evil://auth"));
+        let image = if cfg!(windows) {
+            "file:///C:/Shots/shot.png"
+        } else {
+            "file:///Shots/shot.png"
+        };
+        assert!(is_forwardable_deep_link(image));
+        assert!(!is_forwardable_deep_link("file:///Shots/notes.txt"));
+        assert!(!is_forwardable_deep_link("file://server/Shots/shot.png"));
         assert!(!is_forwardable_deep_link(&format!(
             "cap://action?value={}",
             "x".repeat(MAX_FORWARDED_DEEP_LINK_BYTES)
@@ -2910,7 +2928,7 @@ int main(int argc, char **argv) {
 #[cfg(all(test, target_os = "linux"))]
 mod linux_reopen_tests {
     use super::*;
-    use crate::deeplink::DeepLinkAction;
+    use crate::deeplink::{DeepLinkAction, ScreenshotUrlAction, UrlAction};
     use std::io::{Read, Write};
     use std::os::{
         linux::net::SocketAddrExt,
@@ -2999,7 +3017,10 @@ mod linux_reopen_tests {
         write_linux_reopen_request(&mut with_actions, owner, &payload, Some("token")).unwrap();
         assert_eq!(
             read_linux_reopen_request(&mut with_actions.as_slice(), owner).unwrap(),
-            (vec![DeepLinkAction::StopRecording], Some("token".to_string()))
+            (
+                vec![DeepLinkAction::StopRecording.into()],
+                Some("token".to_string())
+            )
         );
 
         // A token with spaces or control characters is not a compositor's.
@@ -3101,7 +3122,37 @@ mod linux_reopen_tests {
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [1]);
         assert_eq!(received.len(), 1);
-        assert_eq!(received.recv().unwrap(), expected);
+        assert_eq!(
+            received.recv().unwrap(),
+            expected
+                .into_iter()
+                .map(UrlAction::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A screenshot URL that launches a second Cap reaches the running one,
+    /// in order with action URLs, and never a URL outside the list.
+    #[test]
+    fn screenshot_urls_are_forwarded_to_the_running_instance() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let payload = linux_reopen_action_payload([
+            "cap-desktop://screenshot/area".to_string(),
+            "cap://screenshot/pin-last".to_string(),
+            "cap-desktop://screenshot/record".to_string(),
+            action_url(&DeepLinkAction::StopRecording),
+        ])
+        .unwrap();
+        assert_eq!(
+            read_linux_reopen_actions(&mut packet(owner, &payload).as_slice(), owner).unwrap(),
+            vec![
+                UrlAction::Screenshot(ScreenshotUrlAction::Shot(
+                    crate::screenshot_entry::ShotAction::Area
+                )),
+                UrlAction::Screenshot(ScreenshotUrlAction::PinLast),
+                DeepLinkAction::StopRecording.into(),
+            ]
+        );
     }
 
     #[test]
@@ -3195,6 +3246,25 @@ mod linux_reopen_tests {
     }
 
     #[test]
+    fn an_image_in_the_arguments_is_forwarded_as_a_file_open() {
+        let path = "/Shots/My Shot.png";
+        let argument = crate::deeplink::launch_argument(path.into());
+        assert_eq!(
+            parse_linux_reopen_action(&argument).unwrap(),
+            UrlAction::OpenImage(path.into())
+        );
+        assert!(!linux_reopen_action_payload([argument]).unwrap().is_empty());
+        assert!(
+            linux_reopen_action_payload(
+                ["/Shots/notes.txt".into(), "Shots/shot.png".into()]
+                    .map(crate::deeplink::launch_argument)
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn argv_filter_preserves_supported_schemes_and_excludes_invalid_actions() {
         assert!(
             linux_reopen_action_payload(["--foreground".into()])
@@ -3205,7 +3275,7 @@ mod linux_reopen_tests {
             let raw = format!("{scheme}://action?value=%22stop_recording%22");
             assert_eq!(
                 parse_linux_reopen_action(&raw).unwrap(),
-                DeepLinkAction::StopRecording
+                DeepLinkAction::StopRecording.into()
             );
             assert!(!linux_reopen_action_payload([raw]).unwrap().is_empty());
         }
