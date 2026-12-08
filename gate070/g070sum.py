@@ -32,6 +32,9 @@ ap.add_argument("dirs", nargs="+")
 ap.add_argument("--ref", default="v063,cap063")
 ap.add_argument("--head", default="head")
 ap.add_argument("--title", default="")
+ap.add_argument("--hosted", action="store_true",
+                help="a hosted runner: export seconds are reported with each build's spread and NOT judged; "
+                     "pictures, library identity, exit codes and fixtures are judged")
 a = ap.parse_args()
 REFS = a.ref.split(",")
 HEAD = a.head
@@ -95,7 +98,7 @@ def pick_ref(names):
     return None
 
 
-found = {"runs": {}, "exp": {}, "fx": {}, "r0": None, "exits": None, "judge": None, "stop": None}
+found = {"runs": {}, "exp": {}, "fx": {}, "r0": None, "exits": None, "judge": None, "stop": None, "enc": None}
 markers = set()
 for top in a.dirs:
     for dp, dn, fn in os.walk(top):
@@ -121,6 +124,8 @@ for top in a.dirs:
                     found["fx"][row] = json.load(open(fxf, encoding="utf-8", errors="replace")) if os.path.exists(fxf) else None
                 except ValueError:
                     found["fx"][row] = None
+        if "encoder.txt" in fn:
+            found["enc"] = os.path.join(dp, "encoder.txt")
         for name, key in (("r0.txt", "r0"), ("exits.txt", "exits"), ("judge.txt", "judge")):
             if name in fn and (key == "r0" or row == "past"):
                 found[key] = os.path.join(dp, name)
@@ -391,6 +396,23 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         if crash_after and len(crash_after) == len([r for r in rb if r["rc"] != 0]) and len({(r.get("out") or {}).get("frames") for r in rb}) == 1:
             why = [w for w in why if not w.startswith("head exit")]
             checks.append(f"R2 {case}: head exit 0xC0000005 after a complete file on {len(crash_after)} of {len(rb)} (known at process exit on GPU-less boxes; judge by the file)")
+        hosted_note = ""
+        if a.hosted:
+            # A hosted runner: one build's export time wanders too much between repeats to judge a 5% line. The
+            # seconds are reported with both statistics and each build's spread; nothing about time is judged here.
+            why = [w for w in why if not w.startswith("time ")]
+            slow_watch, to_rule = None, []
+            xa, xb = [r["s"] for r in ra if r["rc"] == 0], [r["s"] for r in rb if r["rc"] == 0]
+
+            def spread(v):
+                return f"{(max(v) / min(v) - 1) * 100:.1f}%" if len(v) > 1 and min(v) > 0 else "-"
+
+            def halves(v):
+                h = len(v) // 2
+                return fp(med(v[h:]) / med(v[:h]) - 1) if h >= 1 and len(v) >= 2 and med(v[:h]) else "-"
+            hosted_note = (f"SECONDS REPORTED, NOT JUDGED (hosted runner): paired {fp(d)}, by medians {fp(dm)}"
+                           + (f" ({sb - sa:+.2f} s)" if sa is not None and sb is not None else "")
+                           + f"; spread inside a build (max / min - 1): 0.6.3 {spread(xa)}, head {spread(xb)}; last half of its repeats against the first half: 0.6.3 {halves(xa)}, head {halves(xb)}")
         fxl = [x for x in (found["fx"].get(row) or []) if x.get("project") == proj and x.get("side") in (None, ref, HEAD)]
         lacks = sorted({l for x in fxl for l in (x.get("lacks") or [])})
         claims = sorted({l for x in fxl for l in (x.get("claims") or [])})
@@ -447,6 +469,11 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
             watches.append(f"R2 {case}: {slow_watch}")
         else:
             res = "PASS"
+        if a.hosted and hosted_note:
+            if res == "PASS":
+                res = "JUDGED PARTS PASS (every export exits 0, the fixture holds its subject, the picture test where there is one); " + hosted_note
+            else:
+                res += "; " + hosted_note
         if own:
             pic += "; each build's own new-recording settings, so size and picture differ on purpose"
         if own or shape(ra) != shape(rb):
@@ -581,6 +608,20 @@ print(f"Rules: recordings FAIL on a head exit code or validate failure or unique
       f"exits 0, or time over +{EXPORT_BAR * 100:.0f}% AND more than {EXPORT_ABS_S} s (median of paired reps; over the percentage but within {EXPORT_ABS_S} s = WATCH); pictures are reported, not judged.")
 print()
 still = [r for r in ("R1", "R2") if RUNNING[r]]
+if found["enc"]:
+    libs = {}
+    for l in open(found["enc"], encoding="utf-8", errors="replace"):
+        m = re.match(r"(v063|head) (lib\S+?\.so\.\d+) ([0-9a-f]{16})$", l.strip())
+        if m:
+            libs.setdefault(m.group(2), {})[m.group(1)] = m.group(3)
+    if libs:
+        diff = sorted(n for n, v in libs.items() if v.get("v063") != v.get("head"))
+        print("FFmpeg libraries, sha256 (first 16) in the 0.6.3 build and in the head: "
+              + "; ".join(f"{n} {v.get('v063')} / {v.get('head')}" for n, v in sorted(libs.items()))
+              + (" : IDENTICAL in both builds" if not diff else f" : DIFFERENT: {', '.join(diff)}"))
+        if diff and a.hosted:
+            fails.append("FFmpeg libraries differ between the builds: " + ", ".join(diff))
+        print()
 if PICTURES:
     print("Pictures against 0.6.3, per export row (first kept export of each build; luma plane as coded):")
     for case, proj, text in PICTURES:
@@ -588,7 +629,10 @@ if PICTURES:
     print()
 print("Fixture rule: a row is counted only when its fixture holds what the row claims to exercise (counts in the detail column); "
       "a row whose fixture lacks its subject is NOT RUN, whatever its timings.")
-print(f"VERDICT: {'FAIL' if fails else 'PASS'} ({len(fails)} failing, {len(watches)} watch, {len(checks)} to read, {len(notrun)} not run, {len(torule)} to rule)"
+if a.hosted:
+    print("Hosted runner: JUDGED here are the pictures (no click identical; the click-window keyframe test), the FFmpeg libraries' identity, "
+          "every export's exit code and every fixture's contents. Export seconds are REPORTED with each build's spread and NOT judged.")
+print(f"VERDICT{' (hosted: seconds not judged)' if a.hosted else ''}: {'FAIL' if fails else 'PASS'} ({len(fails)} failing, {len(watches)} watch, {len(checks)} to read, {len(notrun)} not run, {len(torule)} to rule)"
       + (f"; NOT FINAL, still running: {', '.join(still)}" if still else ""))
 for title, items in (("failing", fails), ("watch", watches), ("to read", checks), ("NOT RUN", notrun), ("TO RULE", torule)):
     for x in items:

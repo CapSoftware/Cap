@@ -127,9 +127,12 @@ jobs:
           set +e
           export DISPLAY=:99
           Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          XVFB_PID=$!
           sleep 2; openbox >/tmp/openbox.log 2>&1 &
+          OPENBOX_PID=$!
           sleep 1
           ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
+          FFPLAY_PID=$!
           sleep 3
           mkdir -p proj
           python3 gate070/ptrin.py wake | tee out/wake.txt
@@ -145,6 +148,14 @@ jobs:
           bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path proj/jump.cap --format json | tail -2
           kill $mover 2>/dev/null; wait $mover 2>/dev/null
           cp proj/*.fixture.json out/ 2>/dev/null
+          # THE DISPLAY COMES DOWN BEFORE ANY EXPORT: a background process of a step lives on to the end of the job,
+          # and the test picture's player alone uses 3 to 4 of the 8 cores.
+          echo "display up: player $(ps -p $FFPLAY_PID -o pcpu= 2>/dev/null)% of one core, X server $(ps -p $XVFB_PID -o pcpu= 2>/dev/null)%; load average $(cat /proc/loadavg)" | tee out/display-down.txt
+          kill $FFPLAY_PID $OPENBOX_PID $XVFB_PID 2>/dev/null; sleep 2; kill -9 $FFPLAY_PID $OPENBOX_PID $XVFB_PID 2>/dev/null; sleep 1
+          {
+            echo "display down $(date -u +%H:%M:%SZ); still alive of the three: [$(ps -p $FFPLAY_PID,$OPENBOX_PID,$XVFB_PID -o comm= 2>/dev/null | tr '\n' ' ')]"
+            echo "busiest processes after: $(ps -eo pcpu,comm --sort=-pcpu | sed -n 2,5p | tr '\n' ';')"
+          } | tee -a out/display-down.txt
           true
       - name: Projects (old zoom on tonight's fixture and on this morning's; the two blur-off fixtures)
         run: |
@@ -171,7 +182,7 @@ jobs:
           date -u +"end %Y-%m-%dT%H:%M:%SZ" | tee end.txt
           cat start.txt end.txt > out/times.txt
           python3 gate070/linset_sum.py "runner ${{ matrix.runner }}" out | tee out/settle.md
-          python3 gate070/g070sum.py --title "Linux settling run, runner ${{ matrix.runner }}" out > out/summary.md
+          python3 gate070/g070sum.py --hosted --title "Linux settling run, runner ${{ matrix.runner }}" out > out/summary.md
           cat out/settle.md >> "$GITHUB_STEP_SUMMARY"
           mkdir -p res
           find out -type f \( -name '*.json' -o -name '*.txt' -o -name '*.md' -o -name '*.log' -o -name '*.png' \) -size -20M -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
