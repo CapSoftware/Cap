@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$HEAD_SHA" HEAD
+          git fetch -q --depth 1 origin "$HEAD_SHA"
           git diff --name-only "$HEAD_SHA" HEAD
           [ "$(git diff --name-only "$HEAD_SHA" HEAD)" = ".github/workflows/exitbound-scratch.yml" ]
           echo "TREE head $HEAD_SHA + this workflow only"
