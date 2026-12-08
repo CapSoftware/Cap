@@ -4619,231 +4619,238 @@ impl SettingsWindow {
             Some(tr::settings::general::recording::description()),
             None,
             vec![
-                self.rows(vec![
-                    self.setting_row(
-                        tr::settings::general::recording::countdown::label(),
-                        Some(tr::settings::general::recording::countdown::description()),
-                        self.select("countdown", countdown_label, MenuKind::Countdown, cx)
-                            .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::confirm_without_mic::label(),
-                        Some(tr::settings::general::recording::confirm_without_mic::description()),
-                        self.toggle(
-                            "confirm-without-mic",
+                self.rows({
+                    let mut rows = vec![
+                        self.setting_row(
+                            tr::settings::general::recording::countdown::label(),
+                            Some(tr::settings::general::recording::countdown::description()),
+                            self.select("countdown", countdown_label, MenuKind::Countdown, cx)
+                                .into_any_element(),
+                        ),
+                        self.setting_row(
                             tr::settings::general::recording::confirm_without_mic::label(),
-                            settings.confirm_without_microphone,
-                            cx,
-                            |this, cx| {
-                                // The one row on this page that is not a
-                                // `general_settings` key.
-                                this.settings.confirm_without_microphone =
-                                    !this.settings.confirm_without_microphone;
-                                let value = this.settings.confirm_without_microphone;
-                                store::set_store_setting(
-                                    RECORDING_START_SAFETY,
-                                    "confirmBeforeRecordingWithoutMicrophone",
-                                    Value::Bool(value),
-                                );
-                                cx.notify();
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::studio_sound::label(),
-                        Some(tr::settings::general::recording::studio_sound::description()),
-                        self.toggle(
-                            "studio-sound-default",
-                            tr::settings::general::recording::studio_sound::label(),
-                            settings.studio_sound_by_default,
-                            cx,
-                            |this, cx| {
-                                let value = !this.settings.studio_sound_by_default;
-                                if store::set_studio_sound_by_default(value) {
-                                    this.settings.studio_sound_by_default = value;
-                                }
-                                cx.notify();
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::main_window_start::label(),
-                        Some(tr::settings::general::recording::main_window_start::description()),
-                        self.select(
-                            "main-window-start",
-                            settings.main_window_recording_start_behaviour.label(),
-                            MenuKind::MainWindowStart,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::window_capture::label(),
-                        Some(tr::settings::general::recording::window_capture::description()),
-                        self.select(
-                            "window-capture-style",
-                            settings.window_capture_style.label(),
-                            MenuKind::WindowCapture,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    // "After a Studio recording" lives on the Shortcuts page,
-                    // next to the shortcuts it shapes.
-                    self.setting_row(
-                        tr::settings::general::recording::post_deletion::label(),
-                        Some(tr::settings::general::recording::post_deletion::description()),
-                        self.select(
-                            "post-deletion",
-                            settings.post_deletion_behaviour.label(),
-                            MenuKind::PostDeletion,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::delete_after_upload::label(),
-                        Some(tr::settings::general::recording::delete_after_upload::description()),
-                        self.toggle(
-                            "delete-after-upload",
-                            tr::settings::general::recording::delete_after_upload::label(),
-                            settings.delete_instant_recordings_after_upload,
-                            cx,
-                            |this, cx| {
-                                this.settings.delete_instant_recordings_after_upload =
-                                    !this.settings.delete_instant_recordings_after_upload;
-                                let value = this.settings.delete_instant_recordings_after_upload;
-                                this.write_bool("deleteInstantRecordingsAfterUpload", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::crash_recovery::label(),
-                        Some(tr::settings::general::recording::crash_recovery::description()),
-                        self.toggle(
-                            "crash-recovery",
-                            tr::settings::general::recording::crash_recovery::label(),
-                            settings.crash_recovery_recording,
-                            cx,
-                            |this, cx| {
-                                this.settings.crash_recovery_recording =
-                                    !this.settings.crash_recovery_recording;
-                                let value = this.settings.crash_recovery_recording;
-                                this.write_bool("crashRecoveryRecording", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::custom_cursor::label(),
-                        Some(tr::settings::general::recording::custom_cursor::description()),
-                        self.toggle(
-                            "custom-cursor",
-                            tr::settings::general::recording::custom_cursor::label(),
-                            settings.custom_cursor_capture,
-                            cx,
-                            |this, cx| {
-                                this.settings.custom_cursor_capture =
-                                    !this.settings.custom_cursor_capture;
-                                let value = this.settings.custom_cursor_capture;
-                                this.write_bool("custom_cursor_capture2", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::auto_zoom::label(),
-                        Some(tr::settings::general::recording::auto_zoom::description()),
-                        self.toggle(
-                            "auto-zoom",
-                            tr::settings::general::recording::auto_zoom::label(),
-                            settings.auto_zoom_on_clicks,
-                            cx,
-                            |this, cx| {
-                                this.settings.auto_zoom_on_clicks =
-                                    !this.settings.auto_zoom_on_clicks;
-                                let value = this.settings.auto_zoom_on_clicks;
-                                this.write_bool("autoZoomOnClicks", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::default_zoom::label(),
-                        Some(tr::settings::general::recording::default_zoom::description()),
-                        div()
-                            // `flex gap-2 items-center w-52`
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.))
-                            .w(px(208.))
-                            .child(self.render_zoom_slider(zoom, cx))
-                            .child(
-                                // `w-9 text-xs text-right text-gray-11 tabular-nums`
-                                div()
-                                    .w(px(36.))
-                                    .text_size(px(12.))
-                                    .text_color(theme.settings_muted())
-                                    .child(format!("{zoom:.1}x")),
+                            Some(tr::settings::general::recording::confirm_without_mic::description()),
+                            self.toggle(
+                                "confirm-without-mic",
+                                tr::settings::general::recording::confirm_without_mic::label(),
+                                settings.confirm_without_microphone,
+                                cx,
+                                |this, cx| {
+                                    // The one row on this page that is not a
+                                    // `general_settings` key.
+                                    this.settings.confirm_without_microphone =
+                                        !this.settings.confirm_without_microphone;
+                                    let value = this.settings.confirm_without_microphone;
+                                    store::set_store_setting(
+                                        RECORDING_START_SAFETY,
+                                        "confirmBeforeRecordingWithoutMicrophone",
+                                        Value::Bool(value),
+                                    );
+                                    cx.notify();
+                                },
                             )
                             .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::capture_keyboard::label(),
-                        Some(tr::settings::general::recording::capture_keyboard::description()),
-                        self.toggle(
-                            "capture-keyboard",
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::studio_sound::label(),
+                            Some(tr::settings::general::recording::studio_sound::description()),
+                            self.toggle(
+                                "studio-sound-default",
+                                tr::settings::general::recording::studio_sound::label(),
+                                settings.studio_sound_by_default,
+                                cx,
+                                |this, cx| {
+                                    let value = !this.settings.studio_sound_by_default;
+                                    if store::set_studio_sound_by_default(value) {
+                                        this.settings.studio_sound_by_default = value;
+                                    }
+                                    cx.notify();
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                    ];
+                    if shows_main_window_start_row() {
+                        rows.push(self.setting_row(
+                            tr::settings::general::recording::main_window_start::label(),
+                            Some(tr::settings::general::recording::main_window_start::description()),
+                            self.select(
+                                "main-window-start",
+                                settings.main_window_recording_start_behaviour.label(),
+                                MenuKind::MainWindowStart,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ));
+                    }
+                    rows.extend([
+                        self.setting_row(
+                            tr::settings::general::recording::window_capture::label(),
+                            Some(tr::settings::general::recording::window_capture::description()),
+                            self.select(
+                                "window-capture-style",
+                                settings.window_capture_style.label(),
+                                MenuKind::WindowCapture,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        // "After a Studio recording" lives on the Shortcuts page,
+                        // next to the shortcuts it shapes.
+                        self.setting_row(
+                            tr::settings::general::recording::post_deletion::label(),
+                            Some(tr::settings::general::recording::post_deletion::description()),
+                            self.select(
+                                "post-deletion",
+                                settings.post_deletion_behaviour.label(),
+                                MenuKind::PostDeletion,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::delete_after_upload::label(),
+                            Some(tr::settings::general::recording::delete_after_upload::description()),
+                            self.toggle(
+                                "delete-after-upload",
+                                tr::settings::general::recording::delete_after_upload::label(),
+                                settings.delete_instant_recordings_after_upload,
+                                cx,
+                                |this, cx| {
+                                    this.settings.delete_instant_recordings_after_upload =
+                                        !this.settings.delete_instant_recordings_after_upload;
+                                    let value = this.settings.delete_instant_recordings_after_upload;
+                                    this.write_bool("deleteInstantRecordingsAfterUpload", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::crash_recovery::label(),
+                            Some(tr::settings::general::recording::crash_recovery::description()),
+                            self.toggle(
+                                "crash-recovery",
+                                tr::settings::general::recording::crash_recovery::label(),
+                                settings.crash_recovery_recording,
+                                cx,
+                                |this, cx| {
+                                    this.settings.crash_recovery_recording =
+                                        !this.settings.crash_recovery_recording;
+                                    let value = this.settings.crash_recovery_recording;
+                                    this.write_bool("crashRecoveryRecording", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::custom_cursor::label(),
+                            Some(tr::settings::general::recording::custom_cursor::description()),
+                            self.toggle(
+                                "custom-cursor",
+                                tr::settings::general::recording::custom_cursor::label(),
+                                settings.custom_cursor_capture,
+                                cx,
+                                |this, cx| {
+                                    this.settings.custom_cursor_capture =
+                                        !this.settings.custom_cursor_capture;
+                                    let value = this.settings.custom_cursor_capture;
+                                    this.write_bool("custom_cursor_capture2", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::auto_zoom::label(),
+                            Some(tr::settings::general::recording::auto_zoom::description()),
+                            self.toggle(
+                                "auto-zoom",
+                                tr::settings::general::recording::auto_zoom::label(),
+                                settings.auto_zoom_on_clicks,
+                                cx,
+                                |this, cx| {
+                                    this.settings.auto_zoom_on_clicks =
+                                        !this.settings.auto_zoom_on_clicks;
+                                    let value = this.settings.auto_zoom_on_clicks;
+                                    this.write_bool("autoZoomOnClicks", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::default_zoom::label(),
+                            Some(tr::settings::general::recording::default_zoom::description()),
+                            div()
+                                // `flex gap-2 items-center w-52`
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.))
+                                .w(px(208.))
+                                .child(self.render_zoom_slider(zoom, cx))
+                                .child(
+                                    // `w-9 text-xs text-right text-gray-11 tabular-nums`
+                                    div()
+                                        .w(px(36.))
+                                        .text_size(px(12.))
+                                        .text_color(theme.settings_muted())
+                                        .child(format!("{zoom:.1}x")),
+                                )
+                                .into_any_element(),
+                        ),
+                        self.setting_row(
                             tr::settings::general::recording::capture_keyboard::label(),
-                            settings.capture_keyboard_events,
-                            cx,
-                            |this, cx| {
-                                this.settings.capture_keyboard_events =
-                                    !this.settings.capture_keyboard_events;
-                                let value = this.settings.capture_keyboard_events;
-                                this.write_bool("captureKeyboardEvents", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::marker_sound::label(),
-                        Some(tr::settings::general::recording::marker_sound::description()),
-                        self.toggle(
-                            "marker-sound",
+                            Some(tr::settings::general::recording::capture_keyboard::description()),
+                            self.toggle(
+                                "capture-keyboard",
+                                tr::settings::general::recording::capture_keyboard::label(),
+                                settings.capture_keyboard_events,
+                                cx,
+                                |this, cx| {
+                                    this.settings.capture_keyboard_events =
+                                        !this.settings.capture_keyboard_events;
+                                    let value = this.settings.capture_keyboard_events;
+                                    this.write_bool("captureKeyboardEvents", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
                             tr::settings::general::recording::marker_sound::label(),
-                            settings.recording_marker_sound,
-                            cx,
-                            |this, cx| {
-                                this.settings.recording_marker_sound =
-                                    !this.settings.recording_marker_sound;
-                                let value = this.settings.recording_marker_sound;
-                                this.write_bool(store::RECORDING_MARKER_SOUND_KEY, value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                    self.setting_row(
-                        tr::settings::general::recording::notch_overlay::label(),
-                        Some(tr::settings::general::recording::notch_overlay::description()),
-                        self.toggle(
-                            "notch-overlay",
+                            Some(tr::settings::general::recording::marker_sound::description()),
+                            self.toggle(
+                                "marker-sound",
+                                tr::settings::general::recording::marker_sound::label(),
+                                settings.recording_marker_sound,
+                                cx,
+                                |this, cx| {
+                                    this.settings.recording_marker_sound =
+                                        !this.settings.recording_marker_sound;
+                                    let value = this.settings.recording_marker_sound;
+                                    this.write_bool(store::RECORDING_MARKER_SOUND_KEY, value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
                             tr::settings::general::recording::notch_overlay::label(),
-                            settings.macbook_notch_overlay,
-                            cx,
-                            |this, cx| {
-                                this.settings.macbook_notch_overlay =
-                                    !this.settings.macbook_notch_overlay;
-                                let value = this.settings.macbook_notch_overlay;
-                                this.write_bool("macbookNotchOverlay", value, cx);
-                            },
-                        )
-                        .into_any_element(),
-                    ),
-                ])
+                            Some(tr::settings::general::recording::notch_overlay::description()),
+                            self.toggle(
+                                "notch-overlay",
+                                tr::settings::general::recording::notch_overlay::label(),
+                                settings.macbook_notch_overlay,
+                                cx,
+                                |this, cx| {
+                                    this.settings.macbook_notch_overlay =
+                                        !this.settings.macbook_notch_overlay;
+                                    let value = this.settings.macbook_notch_overlay;
+                                    this.write_bool("macbookNotchOverlay", value, cx);
+                                },
+                            )
+                            .into_any_element(),
+                        ),
+                    ]);
+                    rows
+                })
                 .when_some(keep_drawings, |card, row| {
                     card.child(ui::Card::settings_divider(&self.theme))
                         .child(row)
@@ -6034,6 +6041,12 @@ fn shows_dock_row() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Linux always hides the main window when a recording starts: its
+/// clean-capture flow depends on it, so "Minimise" would change nothing.
+fn shows_main_window_start_row() -> bool {
+    cfg!(any(target_os = "macos", windows))
+}
+
 mod screenshot_output_page;
 mod annotate_page;
 
@@ -6152,6 +6165,11 @@ mod tests {
         assert_eq!(shows_dock_row(), cfg!(target_os = "macos"));
         #[cfg(not(target_os = "macos"))]
         assert!(!crate::platform::set_activation_policy(true));
+    }
+
+    #[test]
+    fn main_window_start_row_shows_only_where_minimise_works() {
+        assert_eq!(shows_main_window_start_row(), !cfg!(target_os = "linux"));
     }
 
     fn offered(ceiling: FrameRateCeiling) -> Vec<StudioFrameRate> {

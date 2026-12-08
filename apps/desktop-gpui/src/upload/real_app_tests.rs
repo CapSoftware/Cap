@@ -663,6 +663,147 @@ async fn real_app_recording_start_behaviour_minimises_or_hides_main_window() {
     }
 }
 
+/// After an Instant recording or a deletion, the main window stays away only
+/// when the person picked that outcome in Settings; the defaults keep
+/// showing it, since Linux has no Dock to bring it back. Read from the X
+/// server: the main window is the one titled "Cap", and it is back when it
+/// is mapped. Runs on Xvfb with `CAP_GPUI_AUTO_OVERLAY=window`, like the
+/// Instant cases.
+#[cfg(target_os = "linux")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_linux_main_window_follows_the_after_recording_settings() {
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, Value)], bool, bool);
+    let cases: &[Case] = &[
+        ("instant-default", "instant:3", &[], false, true),
+        (
+            "instant-open-link-chosen",
+            "instant:3",
+            &[
+                ("disableAutoOpenLinks", json!(false)),
+                ("showMainWindowAfterInstantRecording", json!(false)),
+            ],
+            false,
+            false,
+        ),
+        (
+            "instant-show-cap",
+            "instant:3",
+            &[
+                ("disableAutoOpenLinks", json!(true)),
+                ("showMainWindowAfterInstantRecording", json!(true)),
+            ],
+            false,
+            true,
+        ),
+        ("delete-default", "studio:3", &[], true, true),
+        (
+            "delete-do-nothing-chosen",
+            "studio:3",
+            &[("postDeletionBehaviour", json!("doNothing"))],
+            true,
+            false,
+        ),
+        (
+            "delete-reopen",
+            "studio:3",
+            &[("postDeletionBehaviour", json!("reopenRecordingWindow"))],
+            true,
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for &(name, record, settings, delete, shown) in cases {
+        let mock = MockCap::start(Vec::new()).await;
+        let sandbox = Sandbox::new(&mock.url, 0);
+        sandbox.set_general("hasCompletedStartup", json!(true));
+        for (key, value) in settings {
+            sandbox.set_general(key, value.clone());
+        }
+        let mut env = vec![("CAP_GPUI_AUTO_RECORD", record), ("BROWSER", "true")];
+        if delete {
+            env.push(("CAP_GPUI_AUTO_DELETE", "1"));
+        }
+        let app = sandbox.launch(name, &env);
+        wait_for_app(
+            &sandbox,
+            &app,
+            "the main window after the recording",
+            Duration::from_secs(120),
+            || {
+                sandbox
+                    .log(name)
+                    .contains("auto-record main window after the recording")
+            },
+        )
+        .await;
+        let mapped = x11_window_mapped("Cap");
+        kill(app);
+        eprintln!("{name}: main window mapped {mapped:?}, expected {shown}");
+        if mapped != Some(shown) {
+            wrong.push((name, mapped, sandbox.log(name)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whether a window with this exact title is mapped, searching the whole
+/// tree so a window manager's frames are looked through. `None` when no
+/// window has the title.
+#[cfg(target_os = "linux")]
+fn x11_window_mapped(title: &str) -> Option<bool> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState, Window};
+    let (connection, screen) = x11rb::connect(None).ok()?;
+    let root = connection.setup().roots[screen].root;
+    let utf8 = connection
+        .intern_atom(false, b"UTF8_STRING")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let net_name = connection
+        .intern_atom(false, b"_NET_WM_NAME")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let mut found = None;
+    let mut pending: Vec<Window> = vec![root];
+    while let Some(window) = pending.pop() {
+        if let Some(tree) = connection
+            .query_tree(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+        {
+            pending.extend(tree.children);
+        }
+        let name = [
+            (net_name, utf8),
+            (AtomEnum::WM_NAME.into(), AtomEnum::STRING.into()),
+        ]
+        .into_iter()
+        .find_map(|(property, kind)| {
+            let reply = connection
+                .get_property(false, window, property, kind, 0, 256)
+                .ok()?
+                .reply()
+                .ok()?;
+            (!reply.value.is_empty()).then_some(reply.value)
+        });
+        if name.as_deref() != Some(title.as_bytes()) {
+            continue;
+        }
+        let viewable = connection
+            .get_window_attributes(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE);
+        found = Some(found.unwrap_or(false) || viewable);
+    }
+    found
+}
+
 /// "Show in overlay" (`showOverlay`, as 0.6.0 stored it) puts the finished
 /// Studio recording in the floating overlay and leaves the main window,
 /// hidden at start, out of the way.
