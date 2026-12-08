@@ -155,7 +155,9 @@ fn local_names(locale: crate::i18n::Locale) -> Option<&'static str> {
         Locale::Hi => include_str!("emoji_names/hi.tsv"),
         Locale::Ja => include_str!("emoji_names/ja.tsv"),
         Locale::ZhCn => include_str!("emoji_names/zh-CN.tsv"),
-        Locale::En | Locale::Pseudo => return None,
+        Locale::En => return None,
+        #[cfg(debug_assertions)]
+        Locale::Pseudo => return None,
     })
 }
 
