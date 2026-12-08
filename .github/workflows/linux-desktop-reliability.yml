@@ -182,6 +182,10 @@ jobs:
           cat "$result"
           grep -q '^copyframes=' "$result"
 
+      - name: Probe lines
+        if: always()
+        run: sudo python3 scripts/linux-desktop-harness/probe-print.py "$RUNNER_TEMP/out/gnome-loop"
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -237,6 +241,10 @@ jobs:
             VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select
           cat "$result"
           grep -q '^copyframes=' "$result"
+
+      - name: Probe lines
+        if: always()
+        run: sudo python3 scripts/linux-desktop-harness/probe-print.py "$RUNNER_TEMP/out/kde-loop"
 
       - name: Upload logs
         if: always()
