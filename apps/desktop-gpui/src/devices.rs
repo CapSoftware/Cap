@@ -104,7 +104,35 @@ pub struct WindowOption {
     pub refresh_rate: Option<f64>,
 }
 
+/// scap-targets lists one stand-in window on Wayland, where Cap cannot list
+/// other apps' windows; the desktop's own window picker opens at capture. Its
+/// English names stay in the list (they are matched and logged); the card
+/// shows them in the app's language.
+#[cfg(any(target_os = "linux", test))]
+const WAYLAND_PICKER_WINDOW: (&str, &str) = ("Select window when recording", "Wayland Portal");
+
 impl WindowOption {
+    #[cfg(any(target_os = "linux", test))]
+    fn is_wayland_picker(&self) -> bool {
+        (self.label.as_str(), self.app.as_str()) == WAYLAND_PICKER_WINDOW
+    }
+
+    pub fn shown_label(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if self.is_wayland_picker() {
+            return crate::i18n::tr::dialog::linux::picker_window().to_string();
+        }
+        self.label.clone()
+    }
+
+    pub fn shown_app(&self) -> String {
+        #[cfg(target_os = "linux")]
+        if self.is_wayland_picker() {
+            return crate::i18n::tr::dialog::linux::picker_window_source().to_string();
+        }
+        self.app.clone()
+    }
+
     /// The card's third line. The Tauri card joins resolution and refresh rate
     /// with `@` when it has both and falls back to whichever it has:
     /// `1920×1080 @ 60 Hz`. Note the multiplication sign, not a letter x.
@@ -325,6 +353,31 @@ mod target_list_tests {
             };
             assert!(snapshot.install_displays(next.clone()));
             assert_eq!(snapshot.displays, next);
+        }
+    }
+
+    #[test]
+    fn only_the_wayland_picker_stand_in_is_renamed() {
+        let mut stand_in = window("0", WAYLAND_PICKER_WINDOW.0);
+        stand_in.app = WAYLAND_PICKER_WINDOW.1.into();
+        assert!(stand_in.is_wayland_picker());
+        let mut titled = stand_in.clone();
+        titled.app = "Firefox".into();
+        assert!(!titled.is_wayland_picker());
+        assert_eq!(titled.shown_label(), titled.label);
+        assert_eq!(titled.shown_app(), "Firefox");
+        assert!(!window("1", "Main").is_wayland_picker());
+
+        let scap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/scap-targets/src/platform/linux.rs"),
+        )
+        .unwrap();
+        for name in [WAYLAND_PICKER_WINDOW.0, WAYLAND_PICKER_WINDOW.1] {
+            assert!(
+                scap.contains(&format!("Some(\"{name}\".to_string())")),
+                "scap-targets no longer names the Wayland window {name:?}"
+            );
         }
     }
 
