@@ -1,0 +1,257 @@
+name: Real-App Proof R3 Settings and Main window (#5240 #5243 #5244 #5245)
+
+on:
+  push:
+    branches: [shots064-probe/proof-r3-settings-main]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: mac ${{ matrix.pr }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pr: "5240", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 2f786b78f3f1f428a1fb85f6af11bf5c58db98a3 }
+          - { pr: "5243", base: 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1, head: 552cb63661f14f9c9828058fb8ebe8d200737295 }
+          - { pr: "5244", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 1effd606868ce9531a9a5ddab14109fa5892cd53 }
+          - { pr: "5245", base: e58468961c96371c50f961e44b19a33c8a3a189d, head: 63372891a3182f4284113f68fce91c226bb63ef5 }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Stage probe scripts
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof-scripts" "$RUNNER_TEMP/out"
+          cp -R scripts/proof-r3-mw1/* "$RUNNER_TEMP/proof-scripts/"
+          chmod +x "$RUNNER_TEMP/proof-scripts"/*.sh
+          bash -n "$RUNNER_TEMP/proof-scripts/probe-mac.sh"
+      - name: Ensure Pillow
+        shell: bash
+        run: |
+          if python3 -c "import PIL" 2>/dev/null; then
+            echo "PYTHON_BIN=python3" >> "$GITHUB_ENV"
+          else
+            python3 -m venv "$RUNNER_TEMP/pyvenv"
+            "$RUNNER_TEMP/pyvenv/bin/pip" install --quiet pillow
+            echo "PYTHON_BIN=$RUNNER_TEMP/pyvenv/bin/python" >> "$GITHUB_ENV"
+          fi
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base and head
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin ${{ matrix.base }} ${{ matrix.head }} || true
+          : > "$RUNNER_TEMP/out/build-header.txt"
+          for pair in "base:${{ matrix.base }}" "head:${{ matrix.head }}"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            pre="$(git status --porcelain --untracked-files=no)"
+            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS/Frameworks" "$RUNNER_TEMP/bins/$k/Frameworks"
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bins/$k/Frameworks/Spacedrive.framework"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bins/$k/MacOS/Frameworks/Spacedrive.framework"
+            echo "$k host=$(hostname) HEAD=$(git rev-parse HEAD) porcelain_before_build=$( [ -z "$pre" ] && echo clean || echo dirty) tracked_after_build=$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ') sha256=$(shasum -a 256 "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui" | cut -d' ' -f1)" >> "$RUNNER_TEMP/out/build-header.txt"
+          done
+          git checkout --force "$GITHUB_SHA"
+          cat "$RUNNER_TEMP/out/build-header.txt"
+      - name: Seed TCC permissions
+        shell: bash
+        run: |
+          now=$(date +%s)
+          sys_db="/Library/Application Support/com.apple.TCC/TCC.db"
+          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServiceMicrophone kTCCServicePostEvent; do
+              sudo sqlite3 "$sys_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);" 2>/dev/null || true
+            done
+          done
+          sudo killall tccd 2>/dev/null || true
+          sleep 2
+      - name: Run macOS real-app rows
+        shell: bash
+        run: |
+          bash "$RUNNER_TEMP/proof-scripts/probe-mac.sh" "${{ matrix.pr }}" \
+            "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" \
+            "${{ matrix.base }}" "${{ matrix.head }}" \
+            "$RUNNER_TEMP/proof-scripts" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-mac-${{ matrix.pr }}
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/logs/*.txt
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-mac-${{ matrix.pr }}
+          path: ${{ runner.temp }}/out/logs
+          retention-days: 5
+
+  win-build:
+    name: win build ${{ matrix.pr }}
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pr: "5240", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 2f786b78f3f1f428a1fb85f6af11bf5c58db98a3 }
+          - { pr: "5243", base: 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1, head: 552cb63661f14f9c9828058fb8ebe8d200737295 }
+          - { pr: "5244", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 1effd606868ce9531a9a5ddab14109fa5892cd53 }
+          - { pr: "5245", base: e58468961c96371c50f961e44b19a33c8a3a189d, head: 63372891a3182f4284113f68fce91c226bb63ef5 }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Preflight Windows probe script
+        shell: pwsh
+        run: pwsh -NoProfile -File "scripts\proof-r3-mw1\probe-win.ps1" -CheckOnly
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base and head and stage for windows-2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/win-stage"
+          mkdir -p "$stage/gpui-windows-shaders"
+          git fetch origin ${{ matrix.base }} ${{ matrix.head }} || true
+          : > "$stage/build-header.txt"
+          for pair in "base:${{ matrix.base }}" "head:${{ matrix.head }}"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            pre="$(git status --porcelain --untracked-files=no)"
+            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-$k.exe"
+            echo "$k host=$(hostname) HEAD=$(git rev-parse HEAD) tracked_porcelain_before_build=$( [ -z "$pre" ] && echo clean || echo dirty) tracked_after_build=$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ') sha256=$(sha256sum "$stage/cap-$k.exe" | cut -d' ' -f1)" >> "$stage/build-header.txt"
+          done
+          zed="$(cd ../zed-cap && pwd -W)"
+          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          printf '%s' "$zed" > "$stage/build-zed.txt"
+          cat "$stage/build-header.txt"
+          ls -la "$stage" "$stage/gpui-windows-shaders"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-bin-${{ matrix.pr }}
+          path: ${{ runner.temp }}/win-stage
+          retention-days: 2
+
+  win-run:
+    name: win run ${{ matrix.pr }}
+    needs: win-build
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pr: "5240", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 2f786b78f3f1f428a1fb85f6af11bf5c58db98a3 }
+          - { pr: "5243", base: 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1, head: 552cb63661f14f9c9828058fb8ebe8d200737295 }
+          - { pr: "5244", base: 54e7511f57dc3e858607556cf7299006403c737c, head: 1effd606868ce9531a9a5ddab14109fa5892cd53 }
+          - { pr: "5245", base: e58468961c96371c50f961e44b19a33c8a3a189d, head: 63372891a3182f4284113f68fce91c226bb63ef5 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-bin-${{ matrix.pr }}
+          path: ${{ runner.temp }}/win-stage
+      - name: Restore build paths and shaders on windows-2022
+        shell: pwsh
+        run: |
+          $app = "$env:RUNNER_TEMP\win-stage"
+          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
+          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
+          New-Item -ItemType Directory -Force $shaders | Out-Null
+          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+          Get-ChildItem $shaders
+      - name: Stage native DLLs (DXC, FFmpeg, ONNX, vcruntime)
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          set -euo pipefail
+          node scripts/setup.js
+          for k in base head; do
+            mkdir -p "$RUNNER_TEMP/winbin-$k"
+            cp "$RUNNER_TEMP/win-stage/cap-$k.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
+            cp "$RUNNER_TEMP/win-stage/build-header.txt" "$RUNNER_TEMP/winbin-$k/build-header.txt"
+            cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-$k/"
+            cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+          done
+          ls -la "$RUNNER_TEMP/winbin-head/"
+      - name: Install Pillow
+        shell: pwsh
+        run: python -m pip install --quiet pillow
+      - name: Run Windows real-app rows on windows-2022
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
+          pwsh -NoProfile -File "scripts\proof-r3-mw1\probe-win.ps1" `
+            -Pr "${{ matrix.pr }}" `
+            -BaseExe "$env:RUNNER_TEMP\winbin-base\cap-base.exe" `
+            -HeadExe "$env:RUNNER_TEMP\winbin-head\cap-head.exe" `
+            -BaseSha "${{ matrix.base }}" -HeadSha "${{ matrix.head }}" `
+            -OutDir "$env:RUNNER_TEMP\out-win"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-win-${{ matrix.pr }}
+          path: |
+            ${{ runner.temp }}\out-win\*.png
+            ${{ runner.temp }}\out-win\*.txt
+            ${{ runner.temp }}\out-win\logs\*.txt
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-win-${{ matrix.pr }}
+          path: ${{ runner.temp }}\out-win\logs
+          retention-days: 5
