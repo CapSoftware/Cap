@@ -108,9 +108,11 @@ struct WaylandInputConfig {
     portal_session: WaylandPortalSession,
 }
 
+/// Closes when the last clone drops.
+#[derive(Clone)]
 struct WaylandPortalSession {
     session: Arc<Session<'static, Screencast<'static>>>,
-    _close_on_drop: tokio::sync::oneshot::Sender<()>,
+    _close_on_drop: Arc<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl WaylandPortalSession {
@@ -149,9 +151,83 @@ impl WaylandPortalSession {
         }
         Self {
             session,
-            _close_on_drop: close_on_drop,
+            _close_on_drop: Arc::new(close_on_drop),
         }
     }
+}
+
+tokio::task_local! {
+    static SEGMENT_PORTAL: (WaylandPortalReuse, bool);
+}
+
+/// The screen-cast session a Studio recording keeps from its first segment, so
+/// resuming reads the same shared screen or window instead of asking again.
+#[derive(Clone, Default)]
+pub struct WaylandPortalReuse(
+    Arc<parking_lot::Mutex<Option<(WaylandPortalSession, PortalStream)>>>,
+);
+
+pub(crate) const WAYLAND_SHARING_ENDED: &str =
+    "Screen sharing ended while the recording was paused, so it cannot resume";
+pub(crate) const WAYLAND_SCREEN_CHANGED: &str =
+    "The recorded screen changed while the recording was paused, so it cannot resume";
+
+impl WaylandPortalReuse {
+    pub async fn scope<F: std::future::Future>(&self, first_segment: bool, future: F) -> F::Output {
+        SEGMENT_PORTAL
+            .scope((self.clone(), first_segment), future)
+            .await
+    }
+
+    pub fn release(&self) {
+        drop(self.0.lock().take());
+    }
+}
+
+/// Also returns whether the capture reads a kept session. A segment after the
+/// first never opens a session, so it can never bring up the share dialog.
+async fn wayland_portal_for_segment(
+    source: &LinuxCaptureSource,
+    show_cursor: bool,
+) -> anyhow::Result<(WaylandPortalCapture, bool)> {
+    let segment = SEGMENT_PORTAL.try_with(Clone::clone).ok();
+    let kept = segment
+        .as_ref()
+        .and_then(|(reuse, _)| reuse.0.lock().clone());
+    if let Some((portal_session, stream)) = kept {
+        let proxy: Screencast<'static> = Screencast::new()
+            .await
+            .context("connect to XDG Desktop Portal ScreenCast")?;
+        // The portal ends a session the person stops sharing, then refuses it.
+        let fd = proxy
+            .open_pipe_wire_remote(&portal_session.session)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "the kept Wayland screen-cast session refused a new PipeWire remote");
+                anyhow!(WAYLAND_SHARING_ENDED)
+            })?;
+        tracing::info!(
+            node_id = stream.pipe_wire_node_id(),
+            "segment reads the kept Wayland screen-cast session"
+        );
+        let capture = WaylandPortalCapture {
+            stream,
+            fd,
+            portal_session,
+        };
+        return Ok((capture, true));
+    }
+    if let Some((_, false)) = &segment {
+        bail!(WAYLAND_SHARING_ENDED);
+    }
+    let portal = open_wayland_portal(source, show_cursor).await?;
+    if let Some((reuse, true)) = &segment {
+        reuse
+            .0
+            .lock()
+            .get_or_insert_with(|| (portal.portal_session.clone(), portal.stream.clone()));
+    }
+    Ok((portal, false))
 }
 
 pub struct VideoSource {
@@ -409,8 +485,8 @@ impl PipewireCaptureState {
 async fn create_wayland_source_config(
     config: &ScreenCaptureConfig<X11Capture>,
 ) -> anyhow::Result<(VideoInfo, WaylandInputConfig)> {
-    let portal =
-        open_wayland_portal(&config.config.linux_source, config.config.show_cursor).await?;
+    let (portal, kept) =
+        wayland_portal_for_segment(&config.config.linux_source, config.config.show_cursor).await?;
     if matches!(config.config.linux_source, LinuxCaptureSource::Area) {
         let displays = Display::list();
         let selected = displays
@@ -424,6 +500,9 @@ async fn create_wayland_source_config(
             selected,
             displays.len() == 1,
         ) {
+            if kept {
+                bail!(WAYLAND_SCREEN_CHANGED);
+            }
             bail!("Select the same display in the screen-sharing dialog as the recording area");
         }
     }
