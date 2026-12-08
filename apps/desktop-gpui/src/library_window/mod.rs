@@ -1016,7 +1016,7 @@ impl LibraryWindow {
             ));
         }
         let focus = cx.focus_handle();
-        let recording_filter_focus = [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()];
+        let recording_filter_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         // Escape closes menus and the smart folder sheet from the start.
         window.focus(&focus, cx);
         let mut this = Self {
