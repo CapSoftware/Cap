@@ -1285,6 +1285,86 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_lead_trial_matches_running_it_again() {
+        let samples: Vec<(f64, f64, f64)> = (0..=375)
+            .map(|index| {
+                let t = index as f64 * 8.0;
+                (t, (t / 3000.0) * 600.0, (t / 400.0).sin() * 40.0)
+            })
+            .chain((0..=250).map(|index| {
+                let t = 4000.0 + index as f64 * 8.0;
+                (t, 600.0 - (t - 4000.0) * 0.2, 30.0)
+            }))
+            .collect();
+        let path = path(&samples);
+        let spring = Spring {
+            path: &path,
+            tension: 125.0,
+            friction: 12.0,
+            mass: 1.5,
+        };
+        let group = Group {
+            start: 4400.0,
+            end: 4600.0,
+            points: vec![(4400.0, 0.001), (4500.0, 0.001), (4600.0, 0.001)],
+        };
+        let plan_from = |anchor_ms: f64| {
+            GroupPlan::new(
+                &spring,
+                &group,
+                anchor_ms,
+                0.0,
+                State::resting_at(path.position_at(anchor_ms)),
+                &[],
+                &[],
+            )
+        };
+        let fresh = |anchor_ms: f64, lead_ms: f64, speed: f64, give_up_above: f64| {
+            format!(
+                "{:?}",
+                plan_from(anchor_ms).run_lead(lead_ms, speed, give_up_above)
+            )
+        };
+
+        for (lead_ms, speed) in [(0.0, 1.0), (40.0, 1.0), (40.0, 2.0)] {
+            let full = fresh(0.0, lead_ms, speed, f64::INFINITY);
+            let cut_short = fresh(0.0, lead_ms, speed, 1.0);
+            assert_ne!(full, cut_short);
+            let error_ratio = plan_from(0.0)
+                .run_lead(lead_ms, speed, f64::INFINITY)
+                .unwrap()
+                .error_ratio;
+
+            let mut plan = plan_from(0.0);
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, 1.0)),
+                cut_short
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, 1.0)),
+                cut_short
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, f64::INFINITY)),
+                full
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, error_ratio * 2.0)),
+                fresh(0.0, lead_ms, speed, error_ratio * 2.0)
+            );
+            assert_eq!(
+                format!("{:?}", plan.try_lead(lead_ms, speed, 2.0)),
+                fresh(0.0, lead_ms, speed, 2.0)
+            );
+        }
+
+        let mut plan = plan_from(group.start);
+        assert!(plan.try_lead(40.0, 1.0, 1.0).is_none());
+        assert!(plan.try_lead(40.0, 1.0, f64::INFINITY).is_none());
+        assert_eq!(fresh(group.start, 40.0, 1.0, f64::INFINITY), "None");
+    }
+
+    #[test]
     fn lead_interpolates_across_committed_and_candidate_knots() {
         let committed = [(0.0, 0.0), (100.0, 50.0)];
         let extra = [(100.0, 50.0), (200.0, 0.0)];
