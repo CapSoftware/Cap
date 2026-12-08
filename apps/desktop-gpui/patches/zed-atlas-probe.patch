@@ -41,19 +41,30 @@ diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
          #[cfg(feature = "input-latency-histogram")]
          self.input_latency_tracker.record_frame_presented();
          self.needs_present.set(false);
-@@ -4923,6 +4940,11 @@
+@@ -4923,6 +4940,22 @@
  
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
 +        {
 +            let key = format!("{:?}", self.handle.window_id());
-+            log::info!("cap-atlas-probe drop_image window={key} image={:?}", data.id);
++            let trace = std::backtrace::Backtrace::force_capture().to_string();
++            let callers: Vec<&str> = trace
++                .lines()
++                .map(str::trim)
++                .filter(|line| line.contains("cap_gpui::") || line.contains("cap_desktop_gpui::"))
++                .take(4)
++                .collect();
++            log::info!(
++                "cap-atlas-probe drop_image window={key} image={:?} callers={}",
++                data.id,
++                callers.join(" <- ")
++            );
 +            CAP_ATLAS_PROBE_DROPPED.with(|set| set.borrow_mut().insert(key));
 +        }
          for frame_index in 0..data.frame_count() {
              let params = RenderImageParams {
                  image_id: data.id,
-@@ -7526,3 +7548,14 @@
+@@ -7526,3 +7559,14 @@
          assert_eq!(seen.take(), Some(first));
      }
  }
