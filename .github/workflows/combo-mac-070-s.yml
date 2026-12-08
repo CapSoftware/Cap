@@ -1,0 +1,43 @@
+name: Build Combined 0.7.0 Mac Test App (All 12 PRs incl. S1-S8)
+on:
+  push:
+    branches: [shots064-probe/combo-mac-070-s]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-combo-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build combined cap-gpui macOS binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          mkdir -p /tmp/combo-mac
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" /tmp/combo-mac/cap-gpui
+          ls -lh /tmp/combo-mac/cap-gpui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cap-gpui-combo-070-s
+          path: /tmp/combo-mac/cap-gpui
+          retention-days: 2
