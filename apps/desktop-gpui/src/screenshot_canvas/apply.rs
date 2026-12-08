@@ -393,12 +393,7 @@ impl ScreenshotEditorWindow {
             this.update_in(cx, |this, window, cx| {
                 this.canvas.reloading = false;
                 if let Some((combine, ok)) = combined {
-                    let settled = cx.background_executor().spawn(async move { combine.settle(ok) });
-                    cx.spawn(async move |_, cx| {
-                        settled.await;
-                        cx.update(crate::app_windows::refresh_screenshot_surfaces);
-                    })
-                    .detach();
+                    combine.settle_then_refresh(ok, cx);
                 }
                 match loaded {
                     Ok((source, new_info)) => {

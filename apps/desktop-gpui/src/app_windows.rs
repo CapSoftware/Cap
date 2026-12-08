@@ -9659,7 +9659,15 @@ pub(crate) fn finish_library_screenshot_delete(key: Option<PathBuf>, cx: &gpui::
     cx.update(|cx| cx.defer(move |cx| screenshot_deleted_from_library(key, cx)));
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCREENSHOT_SURFACE_REFRESHES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 pub fn refresh_screenshot_surfaces(cx: &mut App) {
+    #[cfg(test)]
+    SCREENSHOT_SURFACE_REFRESHES.with(|count| count.set(count.get() + 1));
     crate::tray::refresh_previous(cx);
     crate::library_window::refresh(cx);
     let Some(windows) = cx.try_global::<AppWindows>() else {
