@@ -149,6 +149,14 @@ pub(crate) fn track_capture_stop(stop: CaptureStopFuture) -> CaptureStopFuture {
     })
 }
 
+fn exit_deadline(session_ending: Option<Instant>, unasked: bool, now: Instant) -> Instant {
+    match session_ending {
+        Some(signal) => signal + SESSION_END_STOP_TIMEOUT,
+        None if unasked => now + SESSION_END_STOP_TIMEOUT,
+        None => now + CHOSEN_QUIT_STOP_WAIT,
+    }
+}
+
 fn finish_recording_before_exit(cx: &mut App) {
     let session = RecordingSession::global(cx);
     let phase = session.read(cx).phase;
@@ -159,11 +167,7 @@ fn finish_recording_before_exit(cx: &mut App) {
     // went away. A quit that was asked for already ran its own stop.
     let unasked = menus::recording_start_allowed(cx);
     let started = Instant::now();
-    let deadline = match SESSION_ENDING.get() {
-        Some(signal) => *signal + SESSION_END_STOP_TIMEOUT,
-        None if unasked => started + SESSION_END_STOP_TIMEOUT,
-        None => started + CHOSEN_QUIT_STOP_WAIT,
-    };
+    let deadline = exit_deadline(SESSION_ENDING.get().copied(), unasked, started);
     FINISHING_FOR_EXIT.store(true, Ordering::Release);
     let started_before = STOPS_STARTED.load(Ordering::Acquire);
     let failed_before = STOPS_FAILED.load(Ordering::Acquire);
@@ -278,6 +282,27 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn only_a_session_end_or_a_lost_display_waits_for_the_stop() {
+        let now = Instant::now();
+        let signal = now - Duration::from_secs(10);
+        assert_eq!(
+            exit_deadline(Some(signal), false, now),
+            signal + SESSION_END_STOP_TIMEOUT,
+            "a session end keeps its bound from the signal"
+        );
+        assert_eq!(
+            exit_deadline(None, true, now),
+            now + SESSION_END_STOP_TIMEOUT,
+            "the display went away with no quit asked for"
+        );
+        assert_eq!(
+            exit_deadline(None, false, now),
+            now + CHOSEN_QUIT_STOP_WAIT,
+            "Quit anyway exits almost at once, as before"
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_capture_stop_runs_to_the_end_and_reports_its_panic() {
