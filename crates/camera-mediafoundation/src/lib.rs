@@ -1140,6 +1140,7 @@ mod tests {
         let (entered_tx, entered_rx) = channel();
         let (release_tx, release_rx) = channel::<()>();
         let release_rx = std::sync::Mutex::new(release_rx);
+        #[allow(clippy::arc_with_non_send_sync)]
         let callback: SampleCallback = Arc::new(Mutex::new(Box::new(move |_| {
             let _ = entered_tx.send(());
             let _ = release_rx.lock().unwrap().recv();
