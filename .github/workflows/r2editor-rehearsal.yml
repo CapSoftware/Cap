@@ -1,0 +1,67 @@
+name: gate070 editor row rehearsal
+
+on:
+  push:
+    branches: ["ci/gate064-app-probe"]
+    paths: ["rc064/r2e-trigger"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rehearse:
+    name: editor row rehearsal (hosted Windows)
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          python -m pip install -q psutil
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+          (Get-CimInstance Win32_Processor).Name
+
+      - name: Both apps
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          run_id="$(cat rc064/r2/apps-run)"
+          for side in frozen070 pr5044; do
+            got=0
+            for i in $(seq 1 60); do
+              if gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n "app-windows-$side" -D "$RUNNER_TEMP/dl/$side"; then got=1; break; fi
+              sleep 30
+            done
+            [ "$got" = 1 ] || { echo "no artifact for $side"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/$side"
+            (cd "$RUNNER_TEMP/$side" && tar --force-local -xzf "$RUNNER_TEMP/dl/$side/app-windows-$side.tgz")
+            echo "$side commit $(cat "$RUNNER_TEMP/$side/commit.txt")"
+            ls "$RUNNER_TEMP/$side/bin" | tr '\n' ' '; echo
+          done
+
+      - name: Rehearse
+        shell: bash
+        timeout-minutes: 50
+        run: |
+          set -uo pipefail
+          mkdir -p out
+          python -I -u rc064/r2/r2editor.py --frozen-dir "$(cygpath -w "$RUNNER_TEMP/frozen070/bin")" --pr-dir "$(cygpath -w "$RUNNER_TEMP/pr5044/bin")" \
+            --out "$(cygpath -w "$GITHUB_WORKSPACE/out")" --ocr "$(cygpath -w "$GITHUB_WORKSPACE/rc064/r2/r2ocr.ps1")" $(cat rc064/r2/editor-args) || echo "driver exit $?"
+          python -I rc064/r2/r2editorsum.py out > out/summary.md || true
+          cat out/summary.md || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2editor-rehearsal
+          path: |
+            out/results.json
+            out/summary.md
+            out/logs
+          retention-days: 3
