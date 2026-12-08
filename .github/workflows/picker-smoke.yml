@@ -18,6 +18,9 @@ on:
       - "apps/desktop-gpui/src/platform.rs"
       - "apps/desktop-gpui/src/platform/**"
       - "scripts/picker-smoke/**"
+      - "scripts/linux-desktop-harness/panics.sh"
+      - "scripts/linux-desktop-harness/panics-test.sh"
+      - "scripts/linux-desktop-harness/check-results.sh"
       - ".github/workflows/picker-smoke.yml"
   workflow_dispatch:
 
