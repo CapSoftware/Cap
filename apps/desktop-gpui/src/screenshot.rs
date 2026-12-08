@@ -518,6 +518,28 @@ async fn capture_and_write(
     write_bundle(&target, image, capture_info, bare_window).await
 }
 
+/// The new capture's name in the UI language. Only new captures take it:
+/// a saved bundle keeps the name it was written with. `.` stands in for
+/// `:` so the name stays a safe folder name.
+fn capture_name(
+    target_name: &str,
+    target: &ScreenCaptureTarget,
+    at: chrono::NaiveDateTime,
+) -> String {
+    let kind = match target {
+        ScreenCaptureTarget::Area { .. } => crate::i18n::tr::screenshot_name::area(),
+        ScreenCaptureTarget::Display { .. } => crate::i18n::tr::screenshot_name::display(),
+        ScreenCaptureTarget::Window { .. } => crate::i18n::tr::screenshot_name::window(),
+        other => other.kind_str(),
+    };
+    let time = if crate::meetings_ui::documents::format::uses_12_hour(crate::i18n::current()) {
+        at.format("%I.%M %p")
+    } else {
+        at.format("%H.%M")
+    };
+    crate::i18n::tr::screenshot_name::name(target_name, kind, at.format("%Y-%m-%d"), time)
+}
+
 async fn write_bundle(
     target: &ScreenCaptureTarget,
     image: image::DynamicImage,
@@ -532,14 +554,7 @@ async fn write_bundle(
     // template only (the custom-template deviation recordings already have),
     // then sanitized and uniqued against the directory.
     let target_name = target.title().unwrap_or_else(|| "Unknown".into());
-    let now = chrono::Local::now();
-    let pretty_name = format!(
-        "{} ({}) {} {}",
-        target_name,
-        target.kind_str(),
-        now.format("%Y-%m-%d"),
-        now.format("%I.%M %p"),
-    );
+    let pretty_name = capture_name(&target_name, target, chrono::Local::now().naive_local());
     let filename = crate::recording::project_bundle_filename(&pretty_name);
     let bundle = crate::screenshot_output::claim_new_dir(&base, &filename)
         .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
@@ -712,5 +727,93 @@ mod write_tests {
             })
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    use crate::i18n::{self, Locale};
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+    fn at(hour: u32, minute: u32) -> chrono::NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 8)
+            .unwrap()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+    }
+
+    fn area() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Area {
+            screen: "7".parse().unwrap(),
+            bounds: LogicalBounds::new(LogicalPosition::new(0., 0.), LogicalSize::new(640., 400.)),
+        }
+    }
+
+    /// The locale is process-wide, so the languages are switched in a child
+    /// test process of their own.
+    #[test]
+    fn capture_names_follow_the_ui_language() {
+        const CHILD: &str = "CAP_GPUI_TEST_CAPTURE_NAMES";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "screenshot::name_tests::capture_names_follow_the_ui_language",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove(i18n::LOCALE_ENV)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let monitor = "Generic PnP Monitor";
+        for (locale, morning, afternoon) in [
+            (
+                Locale::En,
+                "Generic PnP Monitor (Area) 2026-12-08 02.02 AM",
+                "Generic PnP Monitor (Area) 2026-12-08 02.05 PM",
+            ),
+            (
+                Locale::De,
+                "Generic PnP Monitor (Bereich) 2026-12-08 02.02",
+                "Generic PnP Monitor (Bereich) 2026-12-08 14.05",
+            ),
+        ] {
+            i18n::init(Some(locale.code()));
+            assert_eq!(capture_name(monitor, &area(), at(2, 2)), morning);
+            assert_eq!(capture_name(monitor, &area(), at(14, 5)), afternoon);
+        }
+
+        i18n::init(Some(Locale::De.code()));
+        let window = ScreenCaptureTarget::Window {
+            id: "42".parse().unwrap(),
+        };
+        assert_eq!(
+            capture_name("Notes", &window, at(9, 41)),
+            "Notes (Fenster) 2026-12-08 09.41"
+        );
+
+        for locale in Locale::ALL {
+            i18n::init(Some(locale.code()));
+            let name = capture_name(monitor, &area(), at(23, 59));
+            assert!(!name.contains(':'), "{}: {name}", locale.code());
+            assert!(!name.contains("Area") || locale == Locale::En, "{name}");
+            assert_eq!(
+                crate::recording::project_bundle_filename(&name),
+                format!("{name}.cap"),
+                "{}: the name is already a safe folder name",
+                locale.code()
+            );
+        }
+        i18n::init(Some(Locale::En.code()));
     }
 }
