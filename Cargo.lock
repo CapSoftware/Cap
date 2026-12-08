@@ -1844,6 +1844,7 @@ dependencies = [
  "futures",
  "libc",
  "nix",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
