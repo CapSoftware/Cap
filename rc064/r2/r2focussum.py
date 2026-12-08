@@ -50,7 +50,8 @@ def saved(e, v):
     if ed is None:
         opens = "editor not tried (Instant has no project to edit)" if e["mode"] == "instant" else "editor not tried"
     elif ed.get("opened"):
-        opens = f"editor opened in {ed.get('seconds')} s, {len(ed.get('errors') or [])} errors"
+        errs = [x for x in (ed.get("errors") or []) if "ended without a clean quit" not in x]
+        opens = f"editor opened in {ed.get('seconds')} s, {len(errs)} errors"
     else:
         opens = "EDITOR DID NOT OPEN" + (f" ({ed.get('error')})" if ed.get("error") else "")
     return f"{length} s, {v.get('frames_decoded')} frames, {ok}, {opens}"

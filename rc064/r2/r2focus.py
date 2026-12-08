@@ -179,14 +179,56 @@ def is_window(hwnd):
     return bool(ctypes.windll.user32.IsWindow(wintypes.HWND(hwnd))) if WIN else False
 
 
+PENDING_STILLS = []
+BACKDROP = {"hwnd": 0}
+
+
 def still(name):
+    """Starts a still of the whole screen and returns at once (the grab itself can take seconds)."""
     path = STILLS / f"{name}.png"
     try:
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "gdigrab", "-framerate", "1", "-i", "desktop", "-frames:v", "1", str(path)],
-                       capture_output=True, timeout=20)
+        PENDING_STILLS.append(subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "gdigrab", "-framerate", "1", "-i", "desktop", "-frames:v", "1", str(path)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     except Exception as error:  # noqa: BLE001
         return {"error": str(error)[:200]}
-    return {"file": str(path) if path.exists() else None}
+    return {"file": str(path), "asked_utc": iso(utcnow())}
+
+
+def finish_stills():
+    for p in PENDING_STILLS:
+        try:
+            p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    PENDING_STILLS.clear()
+
+
+def place_backdrop(app_pid, test_hwnd):
+    """Keeps the green backdrop directly behind the app's windows and the test window, in front of everything
+    else, without activating it: when the test window closes Windows brings some other window forward, and the
+    region the take records must show the backdrop, not that window."""
+    b = BACKDROP["hwnd"]
+    if not (WIN and b):
+        return
+    user32 = ctypes.windll.user32
+    order = []
+    ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @ENUM
+    def top(hwnd, _):
+        if user32.IsWindowVisible(hwnd):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            order.append((hwnd, owner.value))
+        return True
+
+    user32.EnumWindows(top, 0)
+    lowest = 0
+    for hwnd, pid in order:
+        if hwnd != b and (pid == app_pid or hwnd == test_hwnd):
+            lowest = hwnd
+    user32.SetWindowPos(wintypes.HWND(b), wintypes.HWND(lowest), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
 
 def ocr(path):
@@ -460,16 +502,25 @@ def take(style, mode, index, mic, mock):
     snaps = {}
     close_utc = None
     if m_started:
+        pre_done = False
+        placed = 0.0
         while time.monotonic() < m_started + A.close_after:
+            now = time.monotonic()
+            if not pre_done and now >= m_started + min(2.5, A.close_after / 2):
+                e["still_pre"] = still(f"{name}-pre")
+                pre_done = True
+            if now >= placed + 0.1:
+                place_backdrop(proc.pid, hwnd)
+                placed = now
             time.sleep(0.02)
         snaps["before_close"] = windows_of(proc.pid)
-        e["still_pre"] = still(f"{name}-pre")
         closef.write_text("close")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and (is_window(hwnd) if hwnd else wproc.poll() is None):
             time.sleep(0.005)
         close_utc = utcnow()
         m_close = time.monotonic()
+        place_backdrop(proc.pid, 0)
         e["window_gone"] = not is_window(hwnd) if hwnd else wproc.poll() is not None
         if not e["window_gone"]:
             e["problems"].append("the test window did not close within 5 s")
@@ -489,6 +540,7 @@ def take(style, mode, index, mic, mock):
                 stop_seen = now
             if proc.poll() is not None:
                 break
+            place_backdrop(proc.pid, 0)
             time.sleep(0.1)
         if end_seen is None:
             wait_for(path, proc, STOP, A.hook_secs + 30)
@@ -504,6 +556,7 @@ def take(style, mode, index, mic, mock):
         e["problems"].append("the take never started" if m_req else "the hook never asked for a start")
     e["exit_before_kill"] = proc.poll()
     e["alive_at_end"] = proc.poll() is None
+    finish_stills()
     kill_tree(proc)
     handle.close()
     if wproc.poll() is None:
@@ -550,6 +603,7 @@ def take(style, mode, index, mic, mock):
                                 if (" ERROR " in l or "panicked" in l) and (not close_utc or (stamp_of(l) and stamp_of(l) < close_utc))][:8]
     e["capture_lines"] = [STAMP.sub("", l.strip()).strip()[:260] for l in text.splitlines() if "window_only" in l or "Screen capture configured" in l or "window capture" in l.lower()][:6]
     e["windows"] = snaps
+    finish_stills()
     for tag in ("pre", "3s", "13s", "end"):
         s = e.get(f"still_{tag}") or {}
         e[f"ocr_{tag}"] = ocr(s.get("file"))
@@ -635,7 +689,10 @@ def main():
             stopf.unlink()
         backdrop = subprocess.Popen([sys.executable, A.win, "backdrop", "--stop-file", str(stopf)], cwd=str(Path(A.win).resolve().parent),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        RESULTS["notes"].append("backdrop: " + backdrop.stdout.readline().strip()[:200])
+        ready = backdrop.stdout.readline().strip()
+        RESULTS["notes"].append("backdrop: " + ready[:200])
+        if ready.startswith("ready") and len(ready.split()) > 1 and ready.split()[1].isdigit():
+            BACKDROP["hwnd"] = int(ready.split()[1])
         (OUT / "backdrop.pid").write_text(str(backdrop.pid))
         time.sleep(1.5)
     try:
