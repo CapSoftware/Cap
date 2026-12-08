@@ -1371,6 +1371,9 @@ const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
 /// Decoded thumbnails kept beyond the ones in and near view.
 const THUMB_CACHE: usize = 48;
+/// How long the selection stays on a card before its preview image is
+/// decoded ahead of Space.
+const PREVIEW_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Popup {
@@ -1473,8 +1476,17 @@ pub struct HistoryView {
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
-    thumbs: HashMap<PathBuf, Thumb>,
+    thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
+    /// The selected card's preview image, decoded for that card alone
+    /// rather than kept for every card (see [`HistoryView::prepare_preview`]).
+    preview_image: Option<(PathBuf, Arc<RenderImage>)>,
+    /// The decode in flight: which capture, and whether it waits for the
+    /// selection to settle first.
+    preview_decode: Option<(PathBuf, bool, gpui::Task<()>)>,
+    /// A capture whose preview image did not decode: not tried again ahead
+    /// of Space, only when Space asks for it.
+    preview_failed: Option<PathBuf>,
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
@@ -1539,6 +1551,9 @@ impl HistoryView {
             material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
+            preview_image: None,
+            preview_decode: None,
+            preview_failed: None,
             durations: HashMap::new(),
             drag_copies: HashMap::new(),
             drag_preparing: HashSet::new(),
@@ -1757,6 +1772,8 @@ impl HistoryView {
                 item.thumbnail = thumbnail.clone();
             }
         }
+        self.preview_image = None;
+        self.preview_decode = None;
         if self.preview {
             self.show_preview(cx);
         }
@@ -1774,15 +1791,99 @@ impl HistoryView {
     }
 
     fn show_preview(&mut self, cx: &mut Context<Self>) {
-        let image = self
-            .selected_item()
-            .and_then(|item| item.thumbnail)
-            .and_then(|path| self.thumbs.get(&path).map(|thumb| thumb.full.clone()));
         let display = self.display;
-        match image {
-            Some(image) => cx.defer(move |cx| open_preview(&display, image, cx)),
-            None => cx.defer(close_preview),
+        let path = self.selected_item().and_then(|item| item.thumbnail);
+        let ready = self
+            .preview_image
+            .as_ref()
+            .filter(|(shown, _)| path.as_ref() == Some(shown))
+            .map(|(_, image)| image.clone());
+        match (ready, path) {
+            (Some(image), _) => cx.defer(move |cx| open_preview(&display, image, cx)),
+            (None, Some(_)) => {
+                cx.defer(close_preview);
+                self.prepare_preview(false, cx);
+            }
+            (None, None) => {
+                self.preview_decode = None;
+                cx.defer(close_preview);
+            }
         }
+    }
+
+    /// Decodes the selected capture's preview image ahead of Space, once the
+    /// selection has stayed on it for [`PREVIEW_SETTLE`] (`settle`), so a
+    /// pointer passing over the cards decodes nothing. Opens the preview
+    /// when it is up and waiting for this image.
+    fn prepare_preview(&mut self, settle: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_item().and_then(|item| item.thumbnail) else {
+            self.preview_decode = None;
+            return;
+        };
+        let ready = self
+            .preview_image
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == path);
+        let pending = self
+            .preview_decode
+            .as_ref()
+            .is_some_and(|(asked, settling, _)| *asked == path && (settle || !*settling));
+        let failed = settle && self.preview_failed.as_ref() == Some(&path);
+        // One decode at a time: a fling with the preview up would otherwise
+        // decode every card it passes at once. The running one starts the
+        // selection's when it lands.
+        let busy = self
+            .preview_decode
+            .as_ref()
+            .is_some_and(|(asked, settling, _)| *asked != path && !*settling);
+        if ready || pending || failed || busy {
+            return;
+        }
+        let display = self.display;
+        let source = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if settle {
+                cx.background_executor().timer(PREVIEW_SETTLE).await;
+                this.update(cx, |view, _| {
+                    if let Some((_, settling, _)) = view.preview_decode.as_mut() {
+                        *settling = false;
+                    }
+                })
+                .ok();
+            }
+            let decoded = source.clone();
+            let image = cx
+                .background_executor()
+                .spawn(async move { decode_preview(&decoded) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.preview_decode = None;
+                if view.selected_item().and_then(|item| item.thumbnail) != Some(source.clone()) {
+                    let settle = !view.preview;
+                    view.prepare_preview(settle, cx);
+                    return;
+                }
+                match image {
+                    Some(image) => {
+                        view.preview_failed = None;
+                        view.preview_image = Some((source, image.clone()));
+                        // Not once the band has started hiding: the
+                        // preview would open over whatever the band closed for.
+                        if view.preview && is_open(cx) {
+                            cx.defer(move |cx| open_preview(&display, image, cx));
+                        }
+                    }
+                    None => {
+                        view.preview_failed = Some(source);
+                        if view.preview && is_open(cx) {
+                            cx.defer(close_preview);
+                        }
+                    }
+                }
+            })
+            .ok();
+        });
+        self.preview_decode = Some((path, settle, task));
     }
 
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -2012,6 +2113,7 @@ impl HistoryView {
     }
 
     fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_preview(true, cx);
         let first = (self.scroll / CARD_STEP).floor() as usize;
         let fits = (self.row / CARD_STEP).ceil() as usize + 1;
         let start = first.saturating_sub(DECODE_AHEAD);
@@ -2032,9 +2134,8 @@ impl HistoryView {
             .collect();
         for path in evicted {
             // The preview window holds its own copy on its own atlas.
-            if let Some(thumb) = self.thumbs.remove(&path) {
-                let _ = window.drop_image(thumb.full);
-                let _ = window.drop_image(thumb.tile);
+            if let Some(tile) = self.thumbs.remove(&path) {
+                let _ = window.drop_image(tile);
             }
         }
 
@@ -2080,9 +2181,6 @@ impl HistoryView {
                     if let Some(image) = image {
                         view.decoding.remove(&path);
                         view.thumbs.insert(path, image);
-                        if view.preview {
-                            view.show_preview(cx);
-                        }
                         cx.notify();
                     }
                 })
@@ -2685,7 +2783,7 @@ impl HistoryView {
             .thumbnail
             .as_ref()
             .and_then(|path| self.thumbs.get(path))
-            .map(|thumb| thumb.tile.clone());
+            .cloned();
         let palette = self.palette();
         let surface = Hsla::from(rgba(palette.surface));
         let body = match image {
@@ -3192,48 +3290,60 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
-/// A capture's decoded image: `full` for the Space preview, and `tile`
-/// already cut to the card's shape, because a cover-fit image draws past a
-/// card it doesn't match (a tall scrolling capture ran over the caption).
-struct Thumb {
-    full: Arc<RenderImage>,
-    tile: Arc<RenderImage>,
-}
-
-fn decode_thumbnail(path: &Path) -> Option<Thumb> {
+fn decode_capture(path: &Path) -> Option<image::DynamicImage> {
     let image = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
         .ok()?
         .decode()
         .ok()?;
-    let image = if image.width() > 1600 || image.height() > 1000 {
+    Some(if image.width() > 1600 || image.height() > 1000 {
         image.thumbnail(1600, 1000)
     } else {
         image
-    };
-    let tile = card_tile(&image);
-    Some(Thumb {
-        full: library::rgba_to_render_image(image.to_rgba8()),
-        tile: library::rgba_to_render_image(tile.to_rgba8()),
     })
 }
 
-/// The part of `image` a card shows, at twice the card's size: the centre,
-/// as a cover fit would show it, except that a capture more than twice as
-/// tall as the card's shape (a scrolling capture) shows its top.
-fn card_tile(image: &image::DynamicImage) -> image::DynamicImage {
-    let (width, height) = (image.width().max(1), image.height().max(1));
+/// A card's image, already cut to the card's shape, because a cover-fit
+/// image draws past a card it doesn't match (a tall scrolling capture ran
+/// over the caption). Only this stays decoded per card: the larger image
+/// the Space preview shows is decoded for the preview alone.
+fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
+    Some(library::rgba_to_render_image(card_tile(&decode_capture(
+        path,
+    )?)))
+}
+
+fn decode_preview(path: &Path) -> Option<Arc<RenderImage>> {
+    Some(library::rgba_to_render_image(
+        decode_capture(path)?.into_rgba8(),
+    ))
+}
+
+/// Where in a `width` x `height` capture its card tile is cut from.
+fn tile_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let (width, height) = (width.max(1), height.max(1));
     let card = CARD_W / CARD_H;
-    let (x, y, w, h) = if width as f32 / height as f32 >= card {
+    if width as f32 / height as f32 >= card {
         let w = ((height as f32 * card).round() as u32).clamp(1, width);
         ((width - w) / 2, 0, w, height)
     } else {
         let h = ((width as f32 / card).round() as u32).clamp(1, height);
         let y = if height > h * 2 { 0 } else { (height - h) / 2 };
         (0, y, width, h)
-    };
-    image.crop_imm(x, y, w, h).resize_exact(
+    }
+}
+
+/// The part of `image` a card shows, at twice the card's size: the centre,
+/// as a cover fit would show it, except that a capture more than twice as
+/// tall as the card's shape (a scrolling capture) shows its top.
+fn card_tile(image: &image::DynamicImage) -> image::RgbaImage {
+    use image::GenericImageView as _;
+    let (x, y, w, h) = tile_rect(image.width(), image.height());
+    // Sampled through a view: cropping first copied most of the capture
+    // once more for every card.
+    image::imageops::resize(
+        &*image.view(x, y, w, h),
         (CARD_W * 2.) as u32,
         (CARD_H * 2.) as u32,
         image::imageops::FilterType::Triangle,
@@ -4088,7 +4198,7 @@ mod tests {
                 image::Rgba([0, 0, 255, 255])
             }
         }));
-        let tile = card_tile(&tall).to_rgba8();
+        let tile = card_tile(&tall);
         assert_eq!(
             tile.dimensions(),
             ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)
@@ -4103,6 +4213,30 @@ mod tests {
                 ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn card_tiles_match_a_crop_then_resize() {
+        let pattern = |x: u32, y: u32| [(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8];
+        let rgb = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1600, 900, |x, y| {
+            image::Rgb(pattern(x, y))
+        }));
+        let rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(900, 1600, |x, y| {
+            let [r, g, b] = pattern(x, y);
+            image::Rgba([r, g, b, (x % 256) as u8])
+        }));
+        for image in [&rgb, &rgba] {
+            let (x, y, w, h) = tile_rect(image.width(), image.height());
+            let cropped = image
+                .crop_imm(x, y, w, h)
+                .resize_exact(
+                    (CARD_W * 2.) as u32,
+                    (CARD_H * 2.) as u32,
+                    image::imageops::FilterType::Triangle,
+                )
+                .to_rgba8();
+            assert!(card_tile(image) == cropped);
         }
     }
 }
