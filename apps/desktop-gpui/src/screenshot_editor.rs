@@ -1811,8 +1811,9 @@ impl ScreenshotEditorWindow {
         }
         if self.bg_tab == BgTab::Wallpaper {
             self.ensure_wallpapers(cx);
-            cx.notify();
         }
+        // The background panel's tiles show each download's state.
+        cx.notify();
     }
 
     fn ensure_wallpapers(&mut self, cx: &mut Context<Self>) {
