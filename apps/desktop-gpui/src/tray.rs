@@ -1756,7 +1756,10 @@ mod mac {
     /// The system's section header text is too faint to read as a heading, and
     /// AppKit draws a header's or disabled row's title in its own colour, so
     /// the heading is a label view: the header's size, inset and row height,
-    /// in the label colour at 70%, which stays below the rows.
+    /// in the label colour at 70%, which stays below the rows. The 70% is the
+    /// view's alpha, not `colorWithAlphaComponent`: that copy is resolved for
+    /// the appearance at build time, so a dark-to-light switch while Cap runs
+    /// left the headings white on a light menu.
     fn section_heading(title: &str, mtm: MainThreadMarker) -> Retained<NSMenuItem> {
         const INSET: f64 = 14.0;
         const HEIGHT: f64 = 22.0;
@@ -1765,7 +1768,8 @@ mod mac {
             NSFont::smallSystemFontSize(),
             unsafe { NSFontWeightSemibold },
         )));
-        label.setTextColor(Some(&NSColor::labelColor().colorWithAlphaComponent(0.7)));
+        label.setTextColor(Some(&NSColor::labelColor()));
+        label.setAlphaValue(0.7);
         label.sizeToFit();
         let size = label.frame().size;
         let view = NSView::initWithFrame(
@@ -2645,7 +2649,7 @@ mod tests {
         let menu = build_onboarding_menu("0.1.0");
         assert_eq!(
             titles(&menu),
-            vec!["Request Permissions", "-", "Cap v0.1.0", "Quit Cap",]
+            vec!["Request permissions", "-", "Cap v0.1.0", "Quit Cap",]
         );
     }
 
@@ -2657,20 +2661,20 @@ mod tests {
         let mode_label = if cfg!(target_os = "macos") {
             "Studio"
         } else {
-            "Select Mode"
+            "Select mode"
         };
-        let mut expected = vec!["Open Main Window", "-", mode_label, "-"];
+        let mut expected = vec!["Open main window", "-", mode_label, "-"];
         expected.extend([
-            "Record Display",
-            "Record Window",
-            "Record Area",
-            "Take a Screenshot",
+            "Record display",
+            "Record window",
+            "Record area",
+            "Take a screenshot",
             "Library\u{2026}",
             "-",
             "Import Media\u{2026}",
             "Settings\u{2026}",
-            "Streaming Mode",
-            "Upload Logs",
+            "Streaming mode",
+            "Upload logs",
             "-",
         ]);
         // The version row is a section header below Quit on macOS and a
@@ -2692,20 +2696,20 @@ mod tests {
         let mode_label = if cfg!(target_os = "macos") {
             "Screenshot"
         } else {
-            "Select Mode"
+            "Select mode"
         };
         assert_eq!(
             &titles[..6],
             &[
-                "Open Main Window",
+                "Open main window",
                 "-",
                 mode_label,
                 "-",
-                "Screenshot Display",
-                "Screenshot Window",
+                "Screenshot display",
+                "Screenshot window",
             ]
         );
-        assert!(!titles.iter().any(|title| title == "Take a Screenshot"));
+        assert!(!titles.iter().any(|title| title == "Take a screenshot"));
     }
 
     #[test]
@@ -2785,7 +2789,7 @@ mod tests {
                 item: Some(TrayItem::UploadLogs),
                 enabled: true,
                 ..
-            } if title == "Upload Logs"
+            } if title == "Upload logs"
         )));
     }
 
@@ -2839,9 +2843,9 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("Record Display".to_string(), TrayItem::RecordDisplay),
-                ("Record Window".to_string(), TrayItem::RecordWindow),
-                ("Record Area".to_string(), TrayItem::RecordArea),
+                ("Record display".to_string(), TrayItem::RecordDisplay),
+                ("Record window".to_string(), TrayItem::RecordWindow),
+                ("Record area".to_string(), TrayItem::RecordArea),
             ]
         );
 
@@ -2871,11 +2875,11 @@ mod tests {
             rows,
             vec![
                 (
-                    "Screenshot Display".to_string(),
+                    "Screenshot display".to_string(),
                     TrayItem::ScreenshotDisplay
                 ),
-                ("Screenshot Window".to_string(), TrayItem::ScreenshotWindow),
-                ("Screenshot Area".to_string(), TrayItem::ScreenshotArea),
+                ("Screenshot window".to_string(), TrayItem::ScreenshotWindow),
+                ("Screenshot area".to_string(), TrayItem::ScreenshotArea),
             ]
         );
     }
