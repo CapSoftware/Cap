@@ -94,6 +94,7 @@ pub enum Page {
     Cli,
     Recordings,
     Screenshots,
+    ScreenshotSettings,
     Annotate,
     Meetings,
     Automations,
@@ -113,6 +114,7 @@ impl Page {
         Page::Cli,
         Page::Recordings,
         Page::Screenshots,
+        Page::ScreenshotSettings,
         Page::Annotate,
         Page::Meetings,
         Page::Automations,
@@ -134,6 +136,7 @@ impl Page {
             Self::Cli => tr::settings::nav::cli(),
             Self::Recordings => tr::settings::nav::recordings(),
             Self::Screenshots => tr::settings::nav::screenshots(),
+            Self::ScreenshotSettings => tr::settings::nav::screenshot_settings(),
             Self::Annotate => tr::settings::nav::annotate(),
             Self::Meetings => tr::settings::meetings::nav(),
             Self::Automations => tr::settings::nav::automations(),
@@ -155,6 +158,7 @@ impl Page {
             Self::Cli => "cli",
             Self::Recordings => "recordings",
             Self::Screenshots => "screenshots",
+            Self::ScreenshotSettings => "screenshot-settings",
             Self::Annotate => "annotate",
             Self::Meetings => "meetings",
             Self::Automations => "automations",
@@ -180,6 +184,7 @@ impl Page {
             Self::Quality => "icons/gauge.svg",
             Self::Recordings => "icons/square-play.svg",
             Self::Screenshots => "icons/image.svg",
+            Self::ScreenshotSettings => "icons/sliders-horizontal.svg",
             Self::Annotate => "icons/pencil.svg",
             Self::Meetings => "icons/users.svg",
             Self::Automations => "icons/zap.svg",
@@ -1080,16 +1085,11 @@ impl SettingsWindow {
         let output = screenshot_output_page::OutputPageState::new(window, cx);
         let page_scroll = ScrollHandle::new();
         let capture_output = crate::settings_capture_output::CaptureOutputState::load(&page_scroll);
-        #[cfg(debug_assertions)]
-        if page != Page::Meetings
-            && let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
-                .ok()
-                .and_then(|v| v.parse::<f32>().ok())
+        if let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
         {
-            let scroll = page_scroll.clone();
-            window.on_next_frame(move |_, _| {
-                scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
-            });
+            schedule_settings_scroll_y(page, &page_scroll, y, window);
         }
         let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
             this.menu.is_some() || this.shortcut_listening()
@@ -1191,6 +1191,8 @@ impl SettingsWindow {
         self.quality_scroll_request = None;
         self.screenshot_shortcuts_scroll_request = false;
         self.recording_scroll_request = false;
+        self.capture_output.clear_wallpaper_scroll();
+        self.screenshot_card.clear_scroll_request();
         self.instant_quality_notice = None;
         self.studio_quality_save_failed = false;
         #[cfg(not(target_os = "linux"))]
@@ -2106,7 +2108,7 @@ impl Render for SettingsWindow {
             self.recording_anchor.scroll_to(window, cx);
             window.request_animation_frame();
         }
-        if self.page == Page::Screenshots
+        if self.page == Page::ScreenshotSettings
             && let Some(anchor) = self.capture_output.take_wallpaper_scroll()
         {
             anchor.scroll_to(window, cx);
@@ -2754,6 +2756,7 @@ impl SettingsWindow {
                         Page::Quality => self.render_recording_quality(cx),
                         Page::Recordings => self.render_recordings(cx),
                         Page::Screenshots => self.render_screenshots(cx),
+                        Page::ScreenshotSettings => self.render_screenshot_settings(cx),
                         Page::Annotate => self.render_annotate_page(cx),
                         Page::Meetings => self.render_meetings(window, cx),
                         Page::Shortcuts => self.render_shortcuts(cx),
@@ -2844,7 +2847,17 @@ impl SettingsWindow {
     }
 
     fn render_screenshots(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        // `importImageFromPicker` (`screenshots.tsx:154-177`).
+        let settings = self
+            .button(
+                "screenshots-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::settings::nav::screenshot_settings(),
+                false,
+                cx,
+                |this, window, cx| this.set_page(Page::ScreenshotSettings, window, cx),
+            )
+            .height(px(36.))
+            .into_any_element();
         let import = self
             .button(
                 "screenshots-import",
@@ -2855,6 +2868,14 @@ impl SettingsWindow {
                 |_, _, cx| crate::import::pick_and_import_image(cx),
             )
             .height(px(36.))
+            .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(settings)
+            .child(import)
             .into_any_element();
 
         let empty_library = self
@@ -2875,6 +2896,18 @@ impl SettingsWindow {
             ]
         };
 
+        vec![
+            self.section(
+                tr::settings::screenshots::title(),
+                Some(tr::settings::screenshots::description()),
+                Some(actions),
+                children,
+            )
+            .into_any_element(),
+        ]
+    }
+
+    fn render_screenshot_settings(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut sections = vec![self.render_after_capture(cx)];
         sections.push(self.render_files_section(cx).into_any_element());
         sections.extend(self.render_capture_settings(cx));
@@ -2885,15 +2918,6 @@ impl SettingsWindow {
         sections.push(self.render_capture_history(cx).into_any_element());
         sections.extend(self.render_screenshot_card(cx));
         sections.push(self.render_sounds_section(cx).into_any_element());
-        sections.push(
-            self.section(
-                tr::settings::screenshots::title(),
-                Some(tr::settings::screenshots::description()),
-                Some(import),
-                children,
-            )
-            .into_any_element(),
-        );
         sections
     }
 
@@ -6214,11 +6238,13 @@ mod tests {
     /// addresses by slug.
     #[test]
     fn every_page_round_trips_through_its_slug() {
-        assert_eq!(Page::ALL.len(), 15);
+        assert_eq!(Page::ALL.len(), 16);
         for page in Page::ALL {
             assert_eq!(Page::from_slug(page.slug()), Some(*page));
         }
         assert_eq!(Page::Shortcuts.slug(), "hotkeys");
+        assert_eq!(Page::Screenshots.slug(), "screenshots");
+        assert_eq!(Page::ScreenshotSettings.slug(), "screenshot-settings");
         assert_eq!(Page::from_slug("nope"), None);
     }
 
@@ -6685,5 +6711,17 @@ mod tests {
     }
 }
 
+fn schedule_settings_scroll_y(page: Page, page_scroll: &ScrollHandle, y: f32, window: &Window) {
+    if page == Page::Meetings {
+        return;
+    }
+    let scroll = page_scroll.clone();
+    window.on_next_frame(move |_, _| {
+        scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
+    });
+}
+
 #[cfg(test)]
 pub(crate) mod recording_action_tests;
+#[cfg(test)]
+mod screenshot_settings_tests;

@@ -136,6 +136,7 @@ integrations = { text = "Integrations", max_px = 171, size = 13 }
 license = { text = "Plan & license", max_px = 171, size = 13 }
 quality = { text = "Recording quality", max_px = 171, size = 13 }
 recordings = { text = "Recordings", max_px = 171, size = 13 }
+screenshot_settings = { text = "Screenshot settings", max_px = 171, size = 13 }
 screenshots = { text = "Screenshots", max_px = 171, size = 13 }
 shortcuts = { text = "Shortcuts", max_px = 171, size = 13 }
 transcription = { text = "Dictionary", context = "Settings sidebar item for the one list of names and terms Cap spells right." }
