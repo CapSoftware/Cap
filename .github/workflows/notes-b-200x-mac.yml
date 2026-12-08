@@ -1,0 +1,79 @@
+name: Notes #5125 + Notes B 200x Parallel Stress (macOS)
+on:
+  push:
+    branches: [shots064-probe/notes-b-200x-mac]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  notes-b-200x-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge #5125 (9c700c77c9) with Notes B (#5119 07c7784155)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Audit Bot"
+          git config user.email "audit@cap.so"
+          git fetch origin 9c700c77c937479b18343d3eb85965328415465e 07c7784155b3c4ec89a65b95b7a6ba14ff9c085f
+          git checkout --force 07c7784155b3c4ec89a65b95b7a6ba14ff9c085f
+          git merge --no-edit 9c700c77c937479b18343d3eb85965328415465e
+          git log -n 4 --oneline
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run all 10 #5125 tests + Notes B test 200x in parallel in one process
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=$(cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui --no-run --message-format=json | jq -r 'select(.executable != null and .target.kind == ["bin"]) | .executable' | tail -n 1)
+          echo "TEST_BIN=$BIN"
+          AVLIB_DIR=$(dirname "$(find "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/apps/desktop-gpui/target" -name "libavcodec*.dylib" 2>/dev/null | head -n 1)")
+          FW_DIR=$(dirname "$(dirname "$AVLIB_DIR")")
+          export DYLD_LIBRARY_PATH="$AVLIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          export DYLD_FRAMEWORK_PATH="$(dirname "$FW_DIR")${DYLD_FRAMEWORK_PATH:+:$DYLD_FRAMEWORK_PATH}"
+          echo "DYLD_LIBRARY_PATH=$DYLD_LIBRARY_PATH"
+          for i in $(seq 1 200); do
+            out=$("$BIN" \
+              generate_notes_returns_busy_when_already_running \
+              auto_notes_for_while_running_does_not_block_cancel_notes \
+              failed_auto_notes_prepare_does_not_block_later_cancel_notes \
+              stop_generation_clears_running_and_forgets_unwritten \
+              switching_notes_mid_generation_clears_running_and_keeps_unwritten \
+              closing_pane_mid_generation_clears_running_and_preserves_auto_notes \
+              write_notes_does_not_overwrite_pending_generation \
+              settle_and_load_enhanced_do_not_cancel_notes_load \
+              notes_load_does_not_clobber_or_unlock_newer_enhanced_load \
+              pressing_indicator_button_does_not_block_later_body_press_or_drag \
+              an_empty_summary_is_not_asked_for_again \
+              --test-threads=8 2>&1) || { echo "FAILED ON ITERATION $i"; echo "$out"; exit 1; }
+            if [ "$i" -eq 1 ]; then echo "=== ITER 1 ==="; echo "$out"; fi
+            echo "$out" | grep -q "11 passed; 0 failed" || { echo "UNEXPECTED COUNT ON ITER $i: $out"; exit 1; }
+            if (( i % 25 == 0 )); then echo "PASSED $i/200 iterations (11/11 each)"; fi
+          done
+          echo "ALL 200/200 PARALLEL ITERATIONS PASSED (0 FAILURES, 2200/2200 TEST EXECUTIONS)"
