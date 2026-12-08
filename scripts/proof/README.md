@@ -12,15 +12,18 @@ main baselines, running only the rows the change can affect.
    row needs and the files that pulled each one in. A stacked pull request is
    proved against main, so its rows cover the whole stack.
 3. **Start the kit.** Add the `proof-kit` label to the pull request. That
-   builds the head and its merge base with main (each once per set of build
-   inputs, reused when already built) and starts `Proof kit`, which waits on a
-   small runner until both builds exist, then runs every row on its own hosted
-   Mac at once. The head is rebuilt on each push while the label stays; remove
-   and re-add the label to prove the new head.
+   builds the head (once per set of build inputs, reused when already built)
+   and starts `Proof kit`, which asks for its merge base with main to be built
+   on main when it has no build yet (a commit on main is only ever fetched from
+   a build run on main), waits on a small runner until both builds exist, then
+   runs every row on its own hosted Mac at once. The head is rebuilt on each
+   push while the label stays; remove and re-add the label to prove the new
+   head.
    - Without the label (a pull request whose base branch does not have these
      workflows yet, or any two commits): run
      `python3 scripts/proof/fetch_binaries.py --build-if-missing <sha>` for the
-     head and the merge base, then dispatch `Proof kit` with `pr=1234`, or push
+     head and the merge base (a commit on main is dispatched to build on
+     main), then dispatch `Proof kit` with `pr=1234`, or push
      these tools to `proof-kit/h<head sha>-b<base sha>-auto` (full 40-character
      shas). Main's baselines are only stored by runs on main; any other run's
      measurements are kept under a `-pr` name and never reused.
@@ -44,8 +47,8 @@ On a worker mini: `python3 scripts/proof/kit.py auto --pr 1234 --machine mini-m4
 | Piece | What it does |
 |---|---|
 | `build-inputs.txt`, `build_key.py` | Key a commit by the git object ids of its source paths plus the version of the build tools in use. Commits with the same key share one build and one baseline. |
-| `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key, on request only: the `proof-kit` or `prebuilt-all-targets` label (head and merge base), or a push to `prebuilt/<name>`. macOS arm64; Windows and Linux with `prebuilt-all-targets`. |
-| `fetch_binaries.py REV` | Downloads and verifies the build for any commit; `--build-if-missing` pushes the commit with the tools on top to a `prebuilt/auto/<sha>-<time>` branch and waits for that build (same key as the commit); `--await-keys` waits for builds without downloading. |
+| `.github/workflows/prebuilt-binaries.yml` | Builds the release app and CLI once per key, on request only: the `proof-kit` or `prebuilt-all-targets` label (the head), a dispatch on main for a commit on main (the only builds a commit on main is fetched from), or a push to `prebuilt/<name>`. macOS arm64; Windows and Linux with `prebuilt-all-targets`. |
+| `fetch_binaries.py REV` | Downloads and verifies the build for any commit (a commit on main only from a build run on main); `--build-if-missing` dispatches a commit on main to build on main, or pushes any other commit with the tools on top to a `prebuilt/auto/<sha>-<time>` branch, and waits for that build; `--await-keys` waits for builds without downloading. |
 | `rows.py`, `proof.py` | The standard rows (export, playback, recording) and `baseline` / `compare`. |
 | `.github/workflows/proof-baseline.yml` | Stores main's rows and their same-binary noise envelope per key and machine, on dispatch. Kits store the main baselines they measure too. |
 | `notes_rows.py` | Reads the scripted-meeting runs (`meetings-reliability.yml`) as Notes rows. |
