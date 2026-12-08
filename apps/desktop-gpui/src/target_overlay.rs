@@ -1767,6 +1767,16 @@ impl OverlayWindow {
     ) -> Self {
         crate::theme::bind_window(window, cx);
         let theme = Theme::for_window(window, cx, false);
+        #[cfg(target_os = "linux")]
+        {
+            let specs = window.gpu_specs();
+            tracing::info!(
+                device = specs.as_ref().map(|specs| specs.device_name.as_str()),
+                software = specs.as_ref().map(|specs| specs.is_software_emulated),
+                glass = crate::overlay_backdrop::glass_drawn(specs.as_ref()),
+                "picker overlay renderer"
+            );
+        }
         cx.observe_in(&select, window, |_, _, window, cx| repaint(window, cx))
             .detach();
         // Activating an overlay (a click, or the focus hand-off when it opens)
@@ -2155,6 +2165,7 @@ impl OverlayWindow {
         let screenshot_window =
             select.recording_mode == Mode::Screenshot && select.mode == Some(TargetType::Window);
         let showing = crate::overlay_backdrop::enabled()
+            && crate::overlay_backdrop::glass_drawn(window.gpu_specs().as_ref())
             && !crate::scrolling_capture::picker_armed()
             && !self.recording_area
             && !screenshot_window
