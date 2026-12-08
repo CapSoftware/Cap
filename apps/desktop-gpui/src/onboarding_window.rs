@@ -31,6 +31,14 @@ pub const ONBOARDING_WIDTH: f32 = 860.;
 pub const ONBOARDING_HEIGHT: f32 = 690.;
 pub const ONBOARDING_HEADER_HEIGHT: f32 = 36.;
 
+const TOGGLE_HORIZONTAL_PADDING: f32 = 48.;
+const TOGGLE_CIRCLE_SIZE: f32 = 80.;
+const TOGGLE_CIRCLE_GAP: f32 = 112.;
+const TOGGLE_PILL_PADDING: f32 = 16.;
+const TOGGLE_LABEL_WIDTH: f32 = 184.;
+const TOGGLE_LABEL_GAP: f32 = 8.;
+const TOGGLE_LABEL_FONT_SIZE: f32 = 13.;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_GRACE: Duration = Duration::from_secs(2);
 const WELCOME_EXIT: Duration = Duration::from_millis(1100);
@@ -1724,7 +1732,7 @@ impl OnboardingWindow {
             .items_center()
             .justify_center()
             .min_h_full()
-            .px(px(48.))
+            .px(px(TOGGLE_HORIZONTAL_PADDING))
             .gap(px(32.))
             .child(self.heading(
                 tr::onboarding::toggle::title(),
@@ -1740,13 +1748,13 @@ impl OnboardingWindow {
                         self.paper_card()
                             .rounded_full()
                             .flex()
-                            .gap(px(24.))
-                            .p(px(16.))
+                            .gap(px(TOGGLE_CIRCLE_GAP))
+                            .p(px(TOGGLE_PILL_PADDING))
                             .children(MODES.iter().enumerate().map(|(index, mode)| {
                                 div()
                                     .id(("onboarding-mode", index))
                                     .tab_index(0)
-                                    .size(px(80.))
+                                    .size(px(TOGGLE_CIRCLE_SIZE))
                                     .rounded_full()
                                     .border_2()
                                     .border_color(if active == index {
@@ -1779,19 +1787,21 @@ impl OnboardingWindow {
                                     )
                             })),
                     )
-                    .child(div().flex().gap(px(24.)).px(px(16.)).children(
+                    .child(div().flex().gap(px(TOGGLE_LABEL_GAP)).children(
                         MODES.iter().enumerate().map(|(index, mode)| {
                             copy(
                                 (mode.title)(),
-                                14.,
+                                TOGGLE_LABEL_FONT_SIZE,
                                 if active == index {
                                     theme.gray_12
                                 } else {
                                     theme.gray_9
                                 },
                             )
-                            .w(px(80.))
+                            .w(px(TOGGLE_LABEL_WIDTH))
+                            .flex_shrink_0()
                             .text_center()
+                            .whitespace_nowrap()
                             .font_weight(FontWeight::MEDIUM)
                             .id(("onboarding-mode-label", index))
                             .cursor_pointer()
@@ -3511,5 +3521,115 @@ mod tests {
         assert!(studio_no_draw.contains(&("icons/flag.svg", 20.)));
         assert!(!instant_no_draw.contains(&("icons/pencil.svg", 18.)));
         assert!(!instant_no_draw.contains(&("icons/flag.svg", 20.)));
+    }
+
+    #[test]
+    fn toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line() {
+        let circle_pitch = TOGGLE_CIRCLE_SIZE + TOGGLE_CIRCLE_GAP;
+        let label_pitch = TOGGLE_LABEL_WIDTH + TOGGLE_LABEL_GAP;
+        assert_eq!(circle_pitch, label_pitch);
+
+        let content_width = ONBOARDING_WIDTH - 2. * TOGGLE_HORIZONTAL_PADDING;
+        let count = MODES.len() as f32;
+        let pill_width = count * TOGGLE_CIRCLE_SIZE
+            + (count - 1.) * TOGGLE_CIRCLE_GAP
+            + 2. * TOGGLE_PILL_PADDING;
+        let label_row_width = count * TOGGLE_LABEL_WIDTH + (count - 1.) * TOGGLE_LABEL_GAP;
+        assert!(pill_width <= content_width);
+        assert!(label_row_width <= content_width);
+
+        use cosmic_text::{
+            Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, fontdb::Database,
+        };
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut database = Database::new();
+        for name in ["Geist.ttf", "Geist-Medium.ttf"] {
+            database.load_font_data(std::fs::read(root.join("assets/fonts").join(name)).unwrap());
+        }
+        let mut system = FontSystem::new_with_locale_and_db("en-US".into(), database);
+        let attrs = Attrs::new()
+            .family(Family::Name("Geist"))
+            .weight(Weight::MEDIUM);
+
+        let mut measure = |text: &str| -> f32 {
+            let mut buffer = Buffer::new(
+                &mut system,
+                Metrics::new(TOGGLE_LABEL_FONT_SIZE, TOGGLE_LABEL_FONT_SIZE * 1.25),
+            );
+            buffer.set_size(&mut system, None, None);
+            buffer.set_text(&mut system, text, &attrs, Shaping::Advanced);
+            buffer.shape_until_scroll(&mut system, false);
+            buffer
+                .layout_runs()
+                .map(|run| {
+                    let mut width = 0.;
+                    let mut missing_cluster = None;
+                    for glyph in run.glyphs {
+                        if glyph.glyph_id != 0 {
+                            width += glyph.w;
+                        } else if missing_cluster != Some((glyph.start, glyph.end)) {
+                            missing_cluster = Some((glyph.start, glyph.end));
+                            width += run.text[glyph.start..glyph.end]
+                                .chars()
+                                .map(|ch| match ch {
+                                    '\u{0900}'..='\u{0902}'
+                                    | '\u{093A}'
+                                    | '\u{093C}'
+                                    | '\u{0941}'..='\u{0948}'
+                                    | '\u{094D}'
+                                    | '\u{0951}'..='\u{0957}'
+                                    | '\u{0962}'..='\u{0963}' => 0.,
+                                    '\u{0903}'
+                                    | '\u{093B}'
+                                    | '\u{093E}'..='\u{0940}'
+                                    | '\u{0949}'..='\u{094C}'
+                                    | '\u{094E}'..='\u{094F}' => 0.34,
+                                    '\u{0900}'..='\u{097F}' => 0.62,
+                                    _ => 1.,
+                                })
+                                .sum::<f32>()
+                                * TOGGLE_LABEL_FONT_SIZE;
+                        }
+                    }
+                    width
+                })
+                .fold(0., f32::max)
+        };
+
+        let sections = [
+            "[onboarding.modes.instant]",
+            "[onboarding.modes.studio]",
+            "[onboarding.modes.screenshot]",
+        ];
+        for locale in crate::i18n::Locale::ALL {
+            let path = root.join(format!("locales/{}.toml", locale.code()));
+            if !path.exists() {
+                continue;
+            }
+            let catalog = std::fs::read_to_string(&path).unwrap();
+            let mut section = "";
+            let mut checked = 0usize;
+            for line in catalog.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    section = trimmed;
+                    continue;
+                }
+                if sections.contains(&section)
+                    && let Some(raw) = trimmed.strip_prefix("title = ")
+                {
+                    let title: String = serde_json::from_str(raw).unwrap();
+                    let width = measure(&title);
+                    assert!(
+                        width < TOGGLE_LABEL_WIDTH,
+                        "{} {section} {title:?} measured {width:.1}px >= {TOGGLE_LABEL_WIDTH}px",
+                        locale.code()
+                    );
+                    checked += 1;
+                }
+            }
+            assert_eq!(checked, sections.len(), "missing mode titles in {}", locale.code());
+        }
     }
 }
