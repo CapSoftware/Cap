@@ -86,7 +86,7 @@ fn control_icon(
     group: &SharedString,
     icon: &'static str,
     size: f32,
-    color: Hsla,
+    color: impl Into<Hsla>,
 ) -> impl IntoElement {
     svg()
         .id(id)
@@ -94,7 +94,7 @@ fn control_icon(
         .path(icon)
         .size(px(size))
         .flex_shrink_0()
-        .text_color(color)
+        .text_color(color.into())
         .group_active(group.clone(), move |style| {
             style.size(px(size * PRESS_SCALE))
         })
@@ -112,7 +112,10 @@ fn strip_face(
         "face",
         group,
         (width, STRIP_HEIGHT),
-        (theme.gray_3.opacity(0.), theme.gray_3, theme.gray_4),
+        {
+            let hover = Hsla::from(theme.gray_3);
+            (hover.opacity(0.), hover, theme.gray_4.into())
+        },
         level,
     )
 }
