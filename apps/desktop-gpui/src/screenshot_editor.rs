@@ -80,7 +80,7 @@ const MAX_ZOOM: f32 = 8.;
 /// `DEFAULT_BACKGROUND_SHADOW` (`BackgroundSettingsPopover.tsx:29`).
 const DEFAULT_BACKGROUND_SHADOW: f32 = 73.6;
 /// `solid-toast`'s default duration.
-const TOAST_DURATION: Duration = Duration::from_millis(3500);
+pub(crate) const TOAST_DURATION: Duration = Duration::from_millis(3500);
 
 struct LoadedScreenshot {
     config: ProjectConfiguration,
@@ -322,6 +322,16 @@ async fn render_still(
     config: &ProjectConfiguration,
     resolution_base: Option<cap_project::XY<u32>>,
 ) -> Result<RenderedFrame, String> {
+    // The source becomes one texture: past the device's limit wgpu fails the
+    // allocation and the frame's readback panics, so refuse it here instead.
+    let limit = constants.device.limits().max_texture_dimension_2d;
+    crate::screenshot_canvas::note_gpu_texture_limit(limit);
+    if source.width() > limit || source.height() > limit {
+        return Err(tr::screenshot_editor::error::too_large(
+            source.width(),
+            source.height(),
+        ));
+    }
     let segment_frames = DecodedSegmentFrames {
         screen_size: cap_project::XY::new(source.width(), source.height()),
         screen_frame: Some(source.clone()),
@@ -392,16 +402,12 @@ pub(crate) async fn render_export_rgba(
         1.0,
     );
 
-    let resolution_base = cap_project::XY::new(
-        (((base_width as f64 * export_scale).ceil() as u32) + 3) & !3,
-        (((base_height as f64 * export_scale).ceil() as u32) + 1) & !1,
+    let (width, height) = export_resolution(
+        (base_width, base_height),
+        export_scale,
+        constants.device.limits().max_texture_dimension_2d,
     );
-    if resolution_base.x > MAX_DIMENSION || resolution_base.y > MAX_DIMENSION {
-        return Err(format!(
-            "Export dimensions exceed maximum: {}x{}",
-            resolution_base.x, resolution_base.y
-        ));
-    }
+    let resolution_base = cap_project::XY::new(width, height);
 
     let frame = render_still(
         constants,
@@ -445,6 +451,20 @@ pub(crate) async fn render_export_rgba(
         base_width: preview.0,
         base_height: preview.1,
     })
+}
+
+/// The export's render size: the base size at `export_scale`, aligned the
+/// way the exporter aligns it, and scaled down (aspect kept) to fit the
+/// device's texture limit rather than failing the save.
+fn export_resolution(base: (u32, u32), export_scale: f64, limit: u32) -> (u32, u32) {
+    let (base_width, base_height) = (f64::from(base.0.max(1)), f64::from(base.1.max(1)));
+    let fit = f64::from(limit & !3) / base_width;
+    let fit = fit.min(f64::from(limit & !1) / base_height);
+    let scale = export_scale.min(fit);
+    (
+        ((((base_width * scale).ceil() as u32) + 3) & !3).clamp(4, (limit & !3).max(4)),
+        ((((base_height * scale).ceil() as u32) + 1) & !1).clamp(2, (limit & !1).max(2)),
+    )
 }
 
 /// The Phase 1/2 export shape -- the styled frame straight to PNG, no
@@ -1560,6 +1580,14 @@ impl ScreenshotEditorWindow {
         });
         self.dismiss_after(id, window, cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error_toasts(&self) -> usize {
+        self.toasts
+            .iter()
+            .filter(|toast| matches!(toast.kind, ToastKind::Error))
+            .count()
     }
 
     fn dismiss_after(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -4870,6 +4898,25 @@ pub(crate) async fn run_renderer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A padded canvas whose export wanted 36104 x 28880 (past the 8192 px
+    /// texture limit) is saved scaled down to fit, aspect kept; a normal one
+    /// keeps the size it always had.
+    #[test]
+    fn the_export_size_fits_the_texture_limit() {
+        let (width, height) = export_resolution((9026, 7220), 4.0, 8192);
+        assert!(width <= 8192 && height <= 8192, "{width}x{height}");
+        assert_eq!(width, 8192);
+        let aspect = f64::from(width) / f64::from(height);
+        assert!((aspect - 9026. / 7220.).abs() < 0.01, "aspect {aspect}");
+
+        let (width, height) = export_resolution((4152, 11024), 1.0, 8192);
+        assert_eq!(height, 8192);
+        assert!(width <= 8192 && width % 4 == 0, "{width}");
+
+        assert_eq!(export_resolution((3024, 1964), 1.0, 8192), (3024, 1964));
+        assert_eq!(export_resolution((3026, 1965), 1.5, 8192), (4540, 2948));
+    }
 
     #[test]
     fn only_an_unstyled_still_shows_its_source_before_the_first_render() {

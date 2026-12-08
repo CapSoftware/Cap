@@ -22,6 +22,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use gpui::{Bounds, Context, Pixels, Window};
@@ -105,10 +106,41 @@ pub fn canvas_info(bundle: &Path) -> Option<CanvasInfo> {
         .cloned()
 }
 
+/// The largest side a texture may have on the screenshot renderer's device,
+/// once it has reported one; 0 until then.
+static GPU_TEXTURE_LIMIT: AtomicU32 = AtomicU32::new(0);
+
+/// The largest canvas the renderer can take as one texture. Before a device
+/// has reported its limit this is the limit `cap_rendering` asks wgpu for
+/// (the defaults), which is what its devices then report.
+pub fn gpu_texture_limit() -> u32 {
+    match GPU_TEXTURE_LIMIT.load(Ordering::Relaxed) {
+        0 => wgpu::Limits::default().max_texture_dimension_2d,
+        limit => limit,
+    }
+}
+
+pub fn note_gpu_texture_limit(limit: u32) {
+    if limit > 0 {
+        GPU_TEXTURE_LIMIT.store(limit, Ordering::Relaxed);
+    }
+}
+
+/// The source image with the canvas edit applied, scaled down to fit the
+/// renderer's texture limit when the edit grew it past that.
 pub fn apply_canvas(
     bundle: &Path,
     image: image::DynamicImage,
     inset: u32,
+) -> Result<image::DynamicImage, String> {
+    apply_canvas_within(bundle, image, inset, gpu_texture_limit())
+}
+
+fn apply_canvas_within(
+    bundle: &Path,
+    image: image::DynamicImage,
+    inset: u32,
+    max_side: u32,
 ) -> Result<image::DynamicImage, String> {
     let mut edit = CanvasEdit::load(bundle);
     let inset = inset.min(background::MAX_INSET);
@@ -126,6 +158,26 @@ pub fn apply_canvas(
     let original = (image.width(), image.height());
 
     if edit.is_identity() && inset == 0 {
+        if model::fitted_size(original, max_side) == original {
+            record(
+                bundle,
+                CanvasInfo {
+                    edit,
+                    inset,
+                    original,
+                    layer_sizes: Vec::new(),
+                    transform: Affine::IDENTITY,
+                },
+            );
+            return Ok(image);
+        }
+        let out = model::fit_within(
+            model::CanvasOutput {
+                image: image.into_rgba8(),
+                transform: Affine::IDENTITY,
+            },
+            max_side,
+        );
         record(
             bundle,
             CanvasInfo {
@@ -133,10 +185,10 @@ pub fn apply_canvas(
                 inset,
                 original,
                 layer_sizes: Vec::new(),
-                transform: Affine::IDENTITY,
+                transform: out.transform,
             },
         );
-        return Ok(image);
+        return Ok(image::DynamicImage::ImageRgba8(out.image));
     }
 
     let mut layers = Vec::new();
@@ -153,7 +205,10 @@ pub fn apply_canvas(
         }
     });
     let layer_sizes = layers.iter().map(|(image, _, _)| image.dimensions()).collect();
-    let out = model::render(image.into_rgba8(), &layers, &edit, inset)?;
+    let out = model::fit_within(
+        model::render(image.into_rgba8(), &layers, &edit, inset)?,
+        max_side,
+    );
     record(
         bundle,
         CanvasInfo {
@@ -737,5 +792,80 @@ impl ScreenshotEditorWindow {
                 }))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use model::CanvasLayer;
+
+    fn stacked_bundle(layers: u32) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut edit = CanvasEdit::default();
+        let mut y = 1964;
+        for index in 1..=layers {
+            let file = format!("layer-{index}.png");
+            image::RgbaImage::from_pixel(100, 3020, image::Rgba([0, 0, 255, 255]))
+                .save(dir.path().join(&file))
+                .unwrap();
+            edit.layers.push(CanvasLayer { file, x: 0, y });
+            y += 3020;
+        }
+        edit.save(dir.path()).unwrap();
+        dir
+    }
+
+    fn original() -> image::DynamicImage {
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            100,
+            1964,
+            image::Rgba([255, 0, 0, 255]),
+        ))
+    }
+
+    /// Three images stacked under a Retina display shot make an 11024 px
+    /// tall canvas, past the renderer's 8192 px texture limit: it comes out
+    /// scaled down to fit, aspect kept, and its transform says so.
+    #[test]
+    fn a_canvas_past_the_texture_limit_is_scaled_to_fit() {
+        let limit = gpu_texture_limit();
+        assert_eq!(limit, 8192, "the limit the renderer's devices report");
+        let bundle = stacked_bundle(3);
+        let out = apply_canvas(bundle.path(), original(), 0).unwrap();
+        assert_eq!(
+            (out.width(), out.height()),
+            model::fitted_size((100, 11024), limit)
+        );
+        assert!(out.height() <= limit && out.width() <= limit);
+
+        let info = canvas_info(bundle.path()).unwrap();
+        let (_, bottom) = info.transform.apply((0., 11024.));
+        assert!(
+            (bottom - f64::from(out.height())).abs() < 0.5,
+            "bottom edge maps to {bottom}"
+        );
+    }
+
+    #[test]
+    fn a_canvas_within_the_limit_is_not_resampled() {
+        let bundle = stacked_bundle(1);
+        let out = apply_canvas(bundle.path(), original(), 0).unwrap();
+        assert_eq!((out.width(), out.height()), (100, 1964 + 3020));
+        assert_eq!(out.to_rgba8().get_pixel(0, 1964).0, [0, 0, 255, 255]);
+        let info = canvas_info(bundle.path()).unwrap();
+        let (x, y) = info.transform.apply((0., 0.));
+        assert!(x.abs() < 1e-9 && y.abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_oversized_capture_with_no_canvas_edit_is_fitted_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::new(40, 200));
+        let out = apply_canvas_within(dir.path(), image, 0, 64).unwrap();
+        assert_eq!((out.width(), out.height()), (13, 64));
+        let info = canvas_info(dir.path()).unwrap();
+        let (_, y) = info.transform.apply((0., 200.));
+        assert!((y - 64.).abs() < 1e-9);
     }
 }
