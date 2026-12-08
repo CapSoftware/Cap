@@ -576,6 +576,12 @@ impl<T: Clone, R> FrameRequests<T, R> {
     fn decoded(&mut self, frame: u32, sample: T, bytes: usize) -> Vec<Answer<T, R>> {
         self.read_dry = false;
         self.last = None;
+        // The container scan and the reader can number the last samples differently. A sample
+        // past the scanned end moves the end, or the clamped target would sit below the newest
+        // sample and send the decoder back to seek for it without end.
+        if self.track_end.is_some_and(|end| frame > end) {
+            self.track_end = Some(frame);
+        }
         let (passed, waiting): (Vec<_>, _) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(|(requested, _)| *requested < frame);
@@ -1187,6 +1193,48 @@ mod tests {
         assert_eq!(requests.request(20, 3), Some((3, Some(20))));
         requests.request(44, 4);
         assert_eq!(stream.run(&mut requests), [(4, Some(44))]);
+    }
+
+    #[test]
+    fn samples_past_the_scanned_end_of_the_track_move_the_end() {
+        let mut requests = FrameRequests::new(0);
+        let mut stream = FakeStream::new(0..47, 15);
+        stream.seek_past_end_fails = true;
+        stream.end_reads_as_an_error = true;
+        stream.track_last_frame = Some(44);
+        requests.request(150, 0);
+        assert_eq!(stream.run(&mut requests), [(0, Some(46))]);
+        assert_eq!(stream.seeks, 2, "one refused, one to the scanned end");
+        let reads = stream.reads;
+        for frame in 151..300u32 {
+            let mut answers: Vec<_> = requests.request(frame, 0).into_iter().collect();
+            answers.extend(stream.run(&mut requests));
+            assert_eq!(answers, [(0, Some(46))], "frame {frame}");
+        }
+        assert_eq!((stream.seeks, stream.reads), (2, reads));
+    }
+
+    #[test]
+    fn a_refused_seek_to_the_end_of_the_track_answers_from_the_cache() {
+        let mut requests = FrameRequests::new(0);
+        let mut stream = FakeStream::new(0..200, 30);
+        stream.seek_past_end_fails = true;
+        stream.end_reads_as_an_error = true;
+        stream.track_last_frame = Some(199);
+        requests.request(10, 0);
+        assert_eq!(stream.run(&mut requests), [(0, Some(10))]);
+        requests.request(500, 1);
+        assert!(
+            stream
+                .step(&mut requests)
+                .is_some_and(|refused| refused.is_empty())
+        );
+        stream.fail_next_seek = true;
+        assert_eq!(stream.run(&mut requests), [(1, Some(11))]);
+        assert_eq!(stream.seeks, 3);
+        requests.request(501, 2);
+        assert_eq!(stream.run(&mut requests), [(2, Some(199))]);
+        assert_eq!(stream.seeks, 4);
     }
 
     #[test]
