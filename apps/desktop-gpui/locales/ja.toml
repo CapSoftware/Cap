@@ -119,6 +119,7 @@ window = "ウインドウ"
 
 [tray.section]
 more = "その他"
+notes = "メモ"
 pins = "固定"
 recent = "最近"
 record = "収録"

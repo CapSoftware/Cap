@@ -119,6 +119,7 @@ window = "Window"
 
 [tray.section]
 more = "More"
+notes = { text = "Notes", context = "Linux tray menu submenu holding the Notes rows: start a note, new note, open Notes and the next meeting." }
 pins = { text = "Pins", context = "Menu bar menu section header above Pin an Image and the other pinned screenshot rows." }
 recent = "Recent"
 record = "Record"

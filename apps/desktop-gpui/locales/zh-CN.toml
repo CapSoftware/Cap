@@ -119,6 +119,7 @@ window = "窗口"
 
 [tray.section]
 more = "更多"
+notes = "笔记"
 pins = "固定"
 recent = "最近"
 record = "录制"

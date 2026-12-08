@@ -119,6 +119,7 @@ window = "Ventana"
 
 [tray.section]
 more = "Más"
+notes = "Notas"
 pins = "Fijadas"
 recent = "Recientes"
 record = "Grabar"

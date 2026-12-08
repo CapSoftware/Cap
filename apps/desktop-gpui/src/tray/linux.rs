@@ -423,7 +423,7 @@ fn snapshot(cx: &mut App) -> StatusItemState {
             tray.meeting_title.clone(),
         )
     };
-    let entries = fold_sections(menu_entries(mode, cx));
+    let entries = fold_notes(fold_sections(menu_entries(mode, cx)));
     let pause = pause_row(paused, cx);
     let state = icon_state(recording, paused, notes_recording);
     let tray = cx.global_mut::<Tray>();
@@ -503,6 +503,54 @@ fn fold_sections(entries: Vec<Entry>) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// The Notes rows (start a note, new note, open Notes, the next meeting) go
+/// under one "Notes" row on Linux, in their macOS order, so the whole menu
+/// fits a 1366x768 GNOME screen with room for the recording rows.
+fn fold_notes(entries: Vec<Entry>) -> Vec<Entry> {
+    let is_notes_row = |entry: &Entry| match entry {
+        Entry::Item {
+            item:
+                Some(
+                    TrayItem::MeetingToggle
+                    | TrayItem::MeetingNewNote
+                    | TrayItem::MeetingOpenNotes
+                    | TrayItem::MeetingEvent(_),
+                ),
+            ..
+        } => true,
+        // The next meeting without an event to open is a plain label.
+        Entry::Item { item: None, .. } => true,
+        _ => false,
+    };
+    let Some(start) = entries.iter().position(|entry| {
+        matches!(
+            entry,
+            Entry::Item {
+                item: Some(TrayItem::MeetingToggle | TrayItem::MeetingNewNote),
+                ..
+            }
+        )
+    }) else {
+        return entries;
+    };
+    let end = entries[start..]
+        .iter()
+        .position(|entry| !is_notes_row(entry))
+        .map_or(entries.len(), |len| start + len);
+    let mut entries = entries;
+    let items: Vec<Entry> = entries.drain(start..end).collect();
+    entries.insert(
+        start,
+        Entry::Submenu {
+            title: tr::tray::section::notes().into(),
+            enabled: true,
+            items,
+            icon: None,
+        },
+    );
+    entries
 }
 
 /// The macOS rows, or during a recording that hides Cap only the rows that
@@ -810,6 +858,8 @@ mod tests {
         // About 37 px each in GNOME's panel menu: this keeps the whole menu,
         // separators included, inside a 1080p screen under the top bar.
         assert!(rows <= 20, "{rows} top-level rows");
+        let with_notes = fold_notes(folded.clone());
+        assert_eq!(actions(&with_notes), actions(&folded));
         assert!(matches!(
             folded.last(),
             Some(Entry::Item {
@@ -825,6 +875,31 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn notes_rows_fold_under_one_row_in_order() {
+        let entries = vec![
+            Entry::item("Library…", TrayItem::ViewAllRecordings),
+            Entry::Separator,
+            Entry::item("Start note", TrayItem::MeetingToggle),
+            Entry::item("New note", TrayItem::MeetingNewNote),
+            Entry::item("Open Notes", TrayItem::MeetingOpenNotes),
+            Entry::item("9:30 Standup", TrayItem::MeetingEvent("e1".into())),
+            Entry::Separator,
+            Entry::item("Import media…", TrayItem::ImportMedia),
+        ];
+        let folded = fold_notes(entries.clone());
+        assert_eq!(actions(&folded), actions(&entries));
+        assert_eq!(folded.len(), 5);
+        let Entry::Submenu { items, .. } = &folded[2] else {
+            panic!("the Notes rows are not a submenu: {folded:?}");
+        };
+        assert_eq!(items.len(), 4);
+        assert!(matches!(folded[3], Entry::Separator));
+        // No Notes rows (Notes off): nothing changes.
+        let plain = vec![Entry::item("Import media…", TrayItem::ImportMedia)];
+        assert_eq!(fold_notes(plain.clone()), plain);
     }
 
     #[test]
