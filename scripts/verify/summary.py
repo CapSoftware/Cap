@@ -153,7 +153,8 @@ def render(records, title, junit, flaky, text, retries=None):
     if second:
         head += f"; {len(second)} real-capture case(s) settled on a second attempt after a proven input fault"
     # Cases whose fixture was recorded again because the test's own emitter
-    # was late at a missing frame (export.rs RERECORDED): counted on green runs.
+    # was late at a missing frame, or the start gate armed late while the
+    # machine stalled (export.rs RERECORDED): counted on green runs.
     rerecorded = [
         (r["case"], str(n))
         for r in records
@@ -161,7 +162,8 @@ def render(records, title, junit, flaky, text, retries=None):
         if str(n).startswith("re-recorded fixture")
     ]
     if rerecorded:
-        head += f"; {len(rerecorded)} case(s) recorded their fixture again after a late test emitter"
+        starved = sum(1 for _, n in rerecorded if n.startswith("re-recorded fixture (starved start-up)"))
+        head += f"; {len(rerecorded)} case(s) recorded their fixture again after a stalled recording ({starved} at start-up)"
     service = 0
     for r in records:
         for n in r.get("notes") or []:
@@ -222,7 +224,7 @@ def render(records, title, junit, flaky, text, retries=None):
         out.append("")
     if rerecorded:
         out.append("### Re-recorded fixtures")
-        out.append("The test emitter was late at a missing frame, so the fixture was recorded once more; the case reports on the second recording.")
+        out.append("The test emitter was late at a missing frame, or the start gate armed late while the machine stalled, so the fixture was recorded once more; the case reports on the second recording.")
         out.extend(f"- `{case}`: {note}" for case, note in rerecorded)
         out.append("")
     if bad:
