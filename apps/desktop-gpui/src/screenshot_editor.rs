@@ -5982,8 +5982,11 @@ mod tests {
                 editor.show_notice("notice", cx);
             });
             draw(cx);
-            let width = cx.update(|window, _| window.viewport_size().width);
-            let over = point(width / 2., px(24.));
+            // The notice hangs 12 pt below the top of the stage, centred.
+            let stage = editor
+                .read_with(cx, |editor, _| editor.preview_area.get())
+                .expect("the preview was drawn");
+            let over = point(stage.center().x, stage.origin.y + px(24.));
 
             let pan = editor.read_with(cx, |editor, _| editor.pan);
             cx.simulate_event(gpui::ScrollWheelEvent {
