@@ -1984,6 +1984,45 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    /// While a picked background's frame is on its way, the redaction the
+    /// preview shows keeps its overlay; the matching frame redraws it.
+    #[gpui::test]
+    fn a_layout_edit_keeps_the_shown_redaction_until_its_frame(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let frame = editor.frame_size;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+        });
+        cx.run_until_parked();
+        let shown = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_count());
+        assert_eq!(shown, 1, "the redaction has its overlay");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.pick_source(
+                cap_project::BackgroundSource::Color {
+                    value: [30, 120, 220],
+                    alpha: 255,
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let pending = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_count());
+        assert_eq!(pending, 1, "the overlay stays while the frame is on its way");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+        });
+        cx.run_until_parked();
+        let after = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_count());
+        assert_eq!(after, 1, "the matching frame redraws it");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     /// With no layout edit on its way, a write draws the project exactly as
     /// it is, at once.
     #[gpui::test]

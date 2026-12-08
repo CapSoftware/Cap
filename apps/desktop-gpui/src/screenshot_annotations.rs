@@ -3031,6 +3031,16 @@ impl ScreenshotEditorWindow {
     /// stale overlay keeps painting until the new one lands, so a drag never
     /// blocks on a resample.
     pub(crate) fn refresh_mask_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A layout edit's frame is still on its way: the shown image is the
+        // older one, so the overlays it has keep painting until the frame
+        // they can be sampled from arrives (`frame_arrived` refreshes them).
+        if self.frame.as_ref().is_some_and(|frame| {
+            let shown = frame.size(0);
+            (shown.width.0 as f32 - self.frame_size.0).abs() > 1.
+                || (shown.height.0 as f32 - self.frame_size.1).abs() > 1.
+        }) {
+            return;
+        }
         let requests = self.mask_requests();
         if self.annotation_state.mask_pending.as_ref() == Some(&requests) {
             return;
@@ -3091,6 +3101,11 @@ impl ScreenshotEditorWindow {
             })
             .ok();
         }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mask_overlay_count(&self) -> usize {
+        self.annotation_state.masks.len()
     }
 
     fn install_mask_overlays(
