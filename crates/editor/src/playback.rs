@@ -1304,6 +1304,10 @@ impl Playback {
 
             let playback_start_frame = frame_number;
             let mut cached_project = Arc::new(self.project.borrow().clone());
+            // The project the playing audio was built from. Leaving the
+            // preparing audio builds it from the live project, ahead of
+            // `cached_project`.
+            let mut audio_project = Arc::clone(&cached_project);
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
@@ -1647,6 +1651,7 @@ impl Playback {
                     preparing_audio_released.store(true, Ordering::Release);
                     let project = self.project.borrow().clone();
                     Arc::make_mut(&mut cached_project).audio = project.audio.clone();
+                    audio_project = Arc::new(project.clone());
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
                         music: self.music.clone(),
@@ -1718,12 +1723,9 @@ impl Playback {
                 if self.project.has_changed().unwrap_or(false) || sounds_stale {
                     let next_project = self.project.borrow_and_update().clone();
                     let audio_changed = std::mem::take(&mut sounds_stale)
-                        || cached_project.audio != next_project.audio
-                        || clip_audio_changed(&cached_project, &next_project)
-                        || crate::input_sounds::input_sounds_changed(
-                            &cached_project,
-                            &next_project,
-                        );
+                        || audio_project.audio != next_project.audio
+                        || clip_audio_changed(&audio_project, &next_project)
+                        || crate::input_sounds::input_sounds_changed(&audio_project, &next_project);
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
                     let zoom_changed = !ZoomTransformTimeline::project_inputs_match(
@@ -1733,6 +1735,7 @@ impl Playback {
                         self.render_constants.options.camera_size,
                     );
                     cached_project = Arc::new(next_project);
+                    audio_project = Arc::clone(&cached_project);
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
                     if adopted.is_none() && audio_changed {
                         let input_sounds =
