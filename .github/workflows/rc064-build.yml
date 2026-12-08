@@ -50,6 +50,8 @@ jobs:
             ref: d5fb6ced678de2d48e2008d61c490e4b4d49646b
           - name: head070
             ref: 5f44a8c7ca1587854e3f64f0641158e9f3425316
+          - name: pr5033
+            ref: 692e4b6080d49e45e4fd8c9c02a43a06bc034d52
           - name: ship9eff
             ref: 9eff8a80c1ff24cf22e5feedd956465a862bda5e
           - name: shipab
@@ -133,7 +135,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "${{ matrix.side.name }}" in ship*|head070)
+          case "${{ matrix.side.name }}" in ship*|head070|pr5033)
             # What ships: Cargo.toml [profile.release] (thin LTO, codegen-units 1, no debug assertions) with the
             # release workflow's own env (DEBUG 0, STRIP symbols, macOS deployment target), no gate overrides.
             unset CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_CODEGEN_UNITS CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS
