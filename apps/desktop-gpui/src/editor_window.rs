@@ -12773,7 +12773,7 @@ impl EditorWindow {
                     .child(self.header_divider())
                     .child(
                         ui::EditorButton::plain(&theme, "presets")
-                            .left_icon("icons/presets.svg")
+                            .left_icon("icons/sliders-horizontal.svg")
                             .when(!compact, |button| {
                                 button.label(tr::editor::window::header::presets())
                             })
