@@ -317,6 +317,12 @@ pub(crate) struct PagesState {
     feedback: FeedbackStatus,
     /// Best-effort local stand-in for `commands.getSystemDiagnostics`.
     os_version: Option<Option<String>>,
+    /// Filled in when the session answers, so a slow portal never holds
+    /// the page back.
+    #[cfg(target_os = "linux")]
+    capture_supported: Option<bool>,
+    #[cfg(target_os = "linux")]
+    capture_probing: bool,
     /// "Upload Logs" under Debug Information.
     logs_upload: UploadStatus,
 
@@ -435,6 +441,10 @@ impl PagesState {
             feedback_draft: String::new(),
             feedback: FeedbackStatus::Idle,
             os_version: None,
+            #[cfg(target_os = "linux")]
+            capture_supported: None,
+            #[cfg(target_os = "linux")]
+            capture_probing: false,
             logs_upload: UploadStatus::Idle,
             diagnostic: DiagnosticStatus::Idle,
             diagnostic_mode: diagnostics::SyncMode::Both,
@@ -517,6 +527,8 @@ impl SettingsWindow {
                 let input = self.pages.feedback_input.clone();
                 input.update(cx, |input, cx| input.set_text("", cx));
                 self.feedback_load_os_version(window, cx);
+                #[cfg(target_os = "linux")]
+                self.feedback_load_capture_support(window, cx);
             }
             Page::Changelog => self.changelog_fetch(window, cx),
             Page::Meetings => self.meetings_page_shown(window, cx),
@@ -3374,6 +3386,30 @@ impl SettingsWindow {
         .detach();
     }
 
+    #[cfg(target_os = "linux")]
+    fn feedback_load_capture_support(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.capture_supported.is_some() || self.pages.capture_probing {
+            return;
+        }
+        self.pages.capture_probing = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(task) = cx.update(|_window, cx| {
+                gpui_tokio::Tokio::spawn(cx, linux_screen_capture_supported())
+            }) else {
+                return;
+            };
+            let supported = task.await.ok().flatten();
+            this.update_in(cx, |this, window, cx| {
+                this.pages.capture_probing = false;
+                this.pages.capture_supported = supported;
+                cx.notify();
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// `sendFeedbackAction`: POST `/api/desktop/feedback` as a urlencoded
     /// form with the bearer token from the auth store.
     fn feedback_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4202,7 +4238,10 @@ impl SettingsWindow {
                 };
                 // ScreenCaptureKit / Windows Graphics Capture are both a given
                 // on the OS versions this app runs on.
-                let capture_supported = cfg!(any(target_os = "macos", target_os = "windows"));
+                #[cfg(not(target_os = "linux"))]
+                let capture_supported = Some(cfg!(any(target_os = "macos", target_os = "windows")));
+                #[cfg(target_os = "linux")]
+                let capture_supported = self.pages.capture_supported;
                 div()
                     .flex()
                     .flex_col()
@@ -4210,46 +4249,48 @@ impl SettingsWindow {
                     .children(version.clone().map(|version| {
                         info_block(tr::settings::feedback::operating_system(), version)
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.settings_muted())
-                                    .child(tr::settings::feedback::capture_support()),
-                            )
-                            .child(
-                                div().flex().flex_row().child(
+                    .when_some(capture_supported, |this, capture_supported| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
                                     div()
-                                        .px(px(8.))
-                                        .py(px(4.))
-                                        .rounded(px(4.))
-                                        .text_size(px(12.))
-                                        .bg(Theme::with_alpha(
-                                            if capture_supported {
-                                                gpui::rgb(0x22c55e)
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.settings_muted())
+                                        .child(tr::settings::feedback::capture_support()),
+                                )
+                                .child(
+                                    div().flex().flex_row().child(
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded(px(4.))
+                                            .text_size(px(12.))
+                                            .bg(Theme::with_alpha(
+                                                if capture_supported {
+                                                    gpui::rgb(0x22c55e)
+                                                } else {
+                                                    theme.red_9
+                                                },
+                                                0.2,
+                                            ))
+                                            .text_color(Hsla::from(if capture_supported {
+                                                gpui::rgb(0x4ade80)
                                             } else {
                                                 theme.red_9
-                                            },
-                                            0.2,
-                                        ))
-                                        .text_color(Hsla::from(if capture_supported {
-                                            gpui::rgb(0x4ade80)
-                                        } else {
-                                            theme.red_9
-                                        }))
-                                        .child(if capture_supported {
-                                            tr::settings::feedback::capture_supported()
-                                        } else {
-                                            tr::settings::feedback::capture_unsupported()
-                                        }),
+                                            }))
+                                            .child(if capture_supported {
+                                                tr::settings::feedback::capture_supported()
+                                            } else {
+                                                tr::settings::feedback::capture_unsupported()
+                                            }),
+                                    ),
                                 ),
-                            ),
-                    )
+                        )
+                    })
                     .child(info_block(
                         tr::settings::feedback::app_version(),
                         format!("v{}", env!("CARGO_PKG_VERSION")),
@@ -4296,6 +4337,38 @@ impl SettingsWindow {
             .into_any_element(),
         ]
     }
+}
+
+/// Linux capture depends on the session: X11 capture needs the X server, and
+/// Wayland capture needs a ScreenCast portal that can share a screen. `None`
+/// when the portal did not answer in time, so the page asks again the next
+/// time it opens instead of keeping a wrong answer.
+#[cfg(target_os = "linux")]
+async fn linux_screen_capture_supported() -> Option<bool> {
+    if !cap_recording::screenshot::uses_wayland_portal() {
+        return Some(x11rb::connect(None).is_ok());
+    }
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        let portal = ashpd::desktop::screencast::Screencast::new().await?;
+        portal.available_source_types().await
+    })
+    .await
+    .ok();
+    wayland_capture_answer(answer)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_capture_answer<E>(
+    answer: Option<Result<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>, E>>,
+) -> Option<bool> {
+    answer.map(|result| portal_can_share_a_screen(result.ok()))
+}
+
+#[cfg(target_os = "linux")]
+fn portal_can_share_a_screen(
+    sources: Option<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>>,
+) -> bool {
+    sources.is_some_and(|sources| sources.contains(ashpd::desktop::screencast::SourceType::Monitor))
 }
 
 /// Best-effort `SystemDiagnostics.{macos,linux}Version.displayName`.
@@ -8968,6 +9041,29 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_capture_support_follows_the_screencast_portal() {
+        use ashpd::desktop::screencast::SourceType;
+        assert!(!portal_can_share_a_screen(None), "no portal");
+        assert!(!portal_can_share_a_screen(Some(Default::default())));
+        assert!(!portal_can_share_a_screen(Some(SourceType::Window.into())));
+        assert!(portal_can_share_a_screen(Some(SourceType::Monitor.into())));
+        assert!(portal_can_share_a_screen(Some(
+            SourceType::Monitor | SourceType::Window | SourceType::Virtual
+        )));
+        assert_eq!(
+            wayland_capture_answer::<()>(None),
+            None,
+            "a portal that did not answer in time is asked again later"
+        );
+        assert_eq!(wayland_capture_answer(Some(Err(()))), Some(false));
+        assert_eq!(
+            wayland_capture_answer::<()>(Some(Ok(SourceType::Monitor.into()))),
+            Some(true)
+        );
+    }
 
     #[test]
     fn lifetime_license_has_no_expiry_label() {
