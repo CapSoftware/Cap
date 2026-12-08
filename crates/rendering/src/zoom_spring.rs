@@ -73,6 +73,16 @@ impl FollowRule {
         }
     }
 
+    /// Whether a segment starting at `start` is not active yet, so that it
+    /// can only be aimed at ahead of time. Each rule counts the first instant
+    /// of a segment the way its lookup of the active segment does.
+    fn not_yet_begun(self, timeline_secs: f64, start: f64) -> bool {
+        match self {
+            Self::BoxMiddle => timeline_secs <= start,
+            Self::TimeWeighted => timeline_secs < start,
+        }
+    }
+
     /// Greedy cluster bounding-box limits, as a fraction of the visible
     /// zoomed viewport (width, height).
     fn cluster_ratios(self) -> (f64, f64) {
@@ -1107,8 +1117,10 @@ struct SegmentTransition {
     yield_rate: f32,
     cut_in: bool,
     cut_out: bool,
-    /// How far ahead of its start an early zoom begins moving; negative for a
-    /// segment that never starts early.
+    /// How far ahead of its start the camera begins moving to the segment:
+    /// an early zoom's lead, or the whole gap after a zoom too close for a
+    /// rest between the two. Negative for a segment never moved to ahead of
+    /// its start.
     lead_secs: f64,
     /// When the segment itself begins: before it, the segment can only be
     /// aimed at by an early zoom.
@@ -1136,7 +1148,8 @@ struct Pace {
     /// linear, so the sum is the move one spring would make, with only the
     /// move between framings retimed and nothing to switch once it lands.
     pan_sim: SpringMassDamperSimulation,
-    /// Time multiplier `aux_sim` and `pan_sim` ran at on the previous step.
+    /// Time multiplier `aux_sim` ran at on the previous step. `pan_sim` runs
+    /// at it too, but never slower than [`Self::SLOWEST_PAN`].
     rate: f32,
     /// Multiplier wanted while no segment is aimed at, and the slower one it
     /// gives way to from `gap_yield_secs` on.
@@ -1155,6 +1168,8 @@ impl Pace {
     /// units per second, is taken in one step: a zoom starting from rest runs
     /// at its own speed from its first step.
     const UNSEEN_VELOCITY_CHANGE: f32 = 0.01;
+
+    const SLOWEST_PAN: f32 = 1.0;
 
     fn new(
         config: SpringMassDamperSimulationConfig,
@@ -1223,11 +1238,7 @@ impl Pace {
         let cuts_out_under_lead = changed
             && previous.is_some_and(|left| transitions[left].cut_out)
             && targets.segment.is_some_and(|aimed_at| {
-                let start = transitions[aimed_at].start;
-                match follow {
-                    FollowRule::BoxMiddle => timeline_secs <= start,
-                    FollowRule::TimeWeighted => timeline_secs < start,
-                }
+                follow.not_yet_begun(timeline_secs, transitions[aimed_at].start)
             });
         #[cfg(test)]
         let cuts_out_under_lead =
@@ -1290,9 +1301,12 @@ impl Pace {
         if self.rate != wanted {
             self.rate = self.rate_toward(wanted, aux_sim);
         }
-        let scaled_step = (STEP_MS * f64::from(self.rate)) as f32;
-        aux_sim.run(scaled_step);
-        self.pan_sim.run(scaled_step);
+        aux_sim.run((STEP_MS * f64::from(self.rate)) as f32);
+        // A slow pan leaves the pointer waiting out of frame at the new spot
+        // for twice as long, so the move between two framings never runs
+        // slower than normal. The amount keeps the chosen speed.
+        self.pan_sim
+            .run((STEP_MS * f64::from(self.rate.max(Self::SLOWEST_PAN))) as f32);
         false
     }
 
@@ -1401,7 +1415,8 @@ pub struct ZoomTransformTimeline {
     segment_index: ZoomSegmentIndex,
     /// Parallel to `zoom_segments` (see [`segment_transitions`]).
     transitions: Vec<SegmentTransition>,
-    /// The longest `lead_secs` of any segment, 0 when none starts early.
+    /// The longest `lead_secs` of any segment, 0 when none is moved to ahead
+    /// of its start.
     longest_lead_secs: f64,
     /// Parallel to `zoom_segments`: prebuilt clusters (RECORDING-time ms) for
     /// Auto segments, `None` for Manual ones.
@@ -1536,6 +1551,11 @@ impl ZoomTransformTimeline {
         let longest_lead_secs = transitions.iter().fold(0.0f64, |longest, transition| {
             longest.max(transition.lead_secs)
         });
+        // The lookup for a segment to lead into is switched on by this being
+        // positive. A hand-over leads into the next zoom whether or not zooms
+        // start early, so it counts here too; without one the value is the
+        // early start's own, as it was.
+        let lead_in_secs = lead_in_secs.max(longest_lead_secs);
         if zoom_segments.is_empty() {
             return Self {
                 samples: Vec::new(),
@@ -2018,14 +2038,18 @@ impl ZoomTransformTimeline {
 /// segment that cuts on both sides plays as released versions play it and has
 /// no speeds of its own.
 ///
-/// A zoom-out that a slower zoom catches before it could land runs at that
-/// zoom's speed from the start: the faster speed would only pull the picture
-/// most of the way out for the slower one to crawl back in. The share blends
-/// back to the segment's own out speed as the gap grows to twice the landing
-/// time, so moving a segment never flips the motion at a threshold. Whatever
-/// speed is left over then eases down to the slower zoom's just before it
-/// starts: a zoom that began while the gap still ran faster would lurch in
-/// at that speed before settling to its own.
+/// Between two zooms that both ease, the gap has one of two shapes and
+/// nothing in between. With room for the zoom-out to settle at the full
+/// frame and rest there, it does, and the next zoom starts from the full
+/// frame. With less, the picture would go part of the way out and turn
+/// round, so the next zoom is led into from the moment this one ends and the
+/// camera makes one move from one framing to the other. Only a project that
+/// already has a speed or a one-sided cut somewhere gets this: one without
+/// keeps the motion it has always had.
+///
+/// A zoom-out faster than the zoom after it eases down to that zoom's speed
+/// just before it starts: a zoom that began while the gap still ran faster
+/// would lurch in at that speed before settling to its own.
 fn segment_transitions(
     zoom_segments: &[ZoomSegment],
     spring: ScreenMovementSpring,
@@ -2088,29 +2112,32 @@ fn segment_transitions(
         })
         .collect();
 
+    let paced = transitions.iter().any(SegmentTransition::is_paced);
+    let mut settled_secs = None;
     let omega = f64::from((spring.stiffness / spring.mass.max(0.001)).sqrt());
-    let mut next: Option<(&ZoomSegment, SegmentTransition)> = None;
-    for (segment, transition) in zoom_segments.iter().zip(transitions.iter_mut()).rev() {
-        if let Some((next_segment, next_transition)) = next
-            && !segment.cuts(ZoomSide::Out)
-            && !next_segment.cuts(ZoomSide::In)
-            && next_transition.into < transition.after
-        {
-            let slower = f64::from(next_transition.into);
-            let moves_from = next_segment.start - next_transition.lead_secs.max(0.0);
-            let settle = landing_secs() / f64::from(transition.after);
-            let own_share = ((moves_from - segment.end) / settle - 1.0).clamp(0.0, 1.0);
-            if !own_share.is_nan() {
-                let ratio = f64::from(transition.after) / slower;
-                transition.after = (slower * ratio.powf(own_share)) as f32;
-                let easing_secs = (f64::from(transition.after) / slower).ln() / omega;
-                if easing_secs.is_finite() && easing_secs > 0.0 {
-                    transition.yield_secs = moves_from - easing_secs - STEP_MS / 1000.0;
-                    transition.yield_rate = next_transition.into;
-                }
+    for index in 1..transitions.len() {
+        let (before, after) = (&zoom_segments[index - 1], &zoom_segments[index]);
+        if before.cuts(ZoomSide::Out) || after.cuts(ZoomSide::In) {
+            continue;
+        }
+        let out_rate = f64::from(transitions[index - 1].after);
+        let moves_from = after.start - transitions[index].lead_secs.max(0.0);
+        let free_secs = moves_from - before.end;
+        if paced {
+            let settled =
+                *settled_secs.get_or_insert_with(|| spring_secs_to_cover(spring, SETTLED_FRACTION));
+            if free_secs < settled / out_rate + REST_SECS {
+                let across = after.start - before.end;
+                transitions[index].lead_secs = transitions[index].lead_secs.max(across);
+                continue;
             }
         }
-        next = Some((segment, *transition));
+        let slower = f64::from(transitions[index].into);
+        let easing_secs = (out_rate / slower).ln() / omega;
+        if easing_secs.is_finite() && easing_secs > 0.0 {
+            transitions[index - 1].yield_secs = moves_from - easing_secs - STEP_MS / 1000.0;
+            transitions[index - 1].yield_rate = transitions[index].into;
+        }
     }
     transitions
 }
@@ -2118,10 +2145,23 @@ fn segment_transitions(
 /// Share of a zoom that counts as landed for the slow-segment clamp.
 const LANDING_FRACTION: f32 = 0.9;
 
-/// Seconds the project's zoom spring takes, at normal speed, to cover
-/// [`LANDING_FRACTION`] of a step from rest, measured on the same 8 ms steps
-/// the timeline integrates with.
+/// Share of a zoom-out after which the picture reads as still: within a
+/// fifth of a percent of the way, two pixels of a 1080p frame's edge for a
+/// zoom from 2x.
+const SETTLED_FRACTION: f32 = 0.998;
+
+/// How long the full frame has to hold, once the zoom-out has settled, for
+/// the gap between two zooms to read as a rest and not as a bounce.
+const REST_SECS: f64 = 0.2;
+
 fn spring_landing_secs(spring: ScreenMovementSpring) -> f64 {
+    spring_secs_to_cover(spring, LANDING_FRACTION)
+}
+
+/// Seconds the project's zoom spring takes, at normal speed, to cover
+/// `fraction` of a step from rest, measured on the same 8 ms steps the
+/// timeline integrates with.
+fn spring_secs_to_cover(spring: ScreenMovementSpring, fraction: f32) -> f64 {
     const MAX_STEPS: usize = 2_000;
     let mut sim = SpringMassDamperSimulation::new(SpringMassDamperSimulationConfig {
         tension: spring.stiffness,
@@ -2133,7 +2173,7 @@ fn spring_landing_secs(spring: ScreenMovementSpring) -> f64 {
     sim.set_target_position(XY::new(1.0, 0.0));
     for step in 1..=MAX_STEPS {
         sim.run(STEP_MS as f32);
-        if sim.position.x >= LANDING_FRACTION {
+        if sim.position.x >= fraction {
             return step as f64 * STEP_MS / 1000.0;
         }
     }

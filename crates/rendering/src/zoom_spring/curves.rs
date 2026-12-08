@@ -1712,6 +1712,66 @@ fn only_a_zoom_that_cuts_out_alone_reaches_the_cut_under_a_lead_in() {
     );
 }
 
+/// The step asks whether the zoom aimed at has begun, and the targets decide
+/// whether a zoom is active or only led into. Both have to read the same
+/// bound of the segment under either rule, on every step, also where a zoom
+/// starts exactly on one.
+#[test]
+fn a_zoom_aimed_at_has_not_begun_exactly_while_it_is_only_led_into() {
+    let on_step = |steps: f64| steps * STEP_MS / 1000.0;
+    let mut led_into = 0;
+    let mut begun = 0;
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            let spring = ScreenMovementSpring {
+                start_zooms_early: true,
+                ..spring
+            };
+            for gap_steps in [0.0, 13.0, 37.5, 250.0] {
+                let segments = [
+                    segment(Shot {
+                        start: on_step(125.0),
+                        end: on_step(375.0),
+                        amount: 2.0,
+                        spot: (0.3, 0.4),
+                        into: Speed::Slow,
+                        out: Speed::Fast,
+                    }),
+                    segment(Shot {
+                        start: on_step(375.0 + gap_steps),
+                        end: on_step(700.0 + gap_steps),
+                        amount: 1.5,
+                        spot: (0.7, 0.6),
+                        into: Speed::Normal,
+                        out: Speed::Normal,
+                    }),
+                ];
+                let timeline = precomputed(&segments, spring, 9.0, rule);
+                for step in 0..timeline.samples.len() {
+                    let secs = step as f64 * STEP_MS / 1000.0;
+                    let Some(aimed_at) = timeline.targets_at(secs, XY::new(0.5, 0.5)).segment
+                    else {
+                        continue;
+                    };
+                    let active = match rule {
+                        FollowRule::BoxMiddle => timeline.segment_index.active_at(secs),
+                        FollowRule::TimeWeighted => timeline.segment_index.active_from(secs),
+                    };
+                    let only_led_into = active.is_none();
+                    assert_eq!(
+                        rule.not_yet_begun(secs, timeline.transitions[aimed_at].start),
+                        only_led_into,
+                        "{rule:?} {name} gap {gap_steps} steps at {secs} s"
+                    );
+                    led_into += usize::from(only_led_into);
+                    begun += usize::from(!only_led_into);
+                }
+            }
+        }
+    }
+    assert!(led_into > 500 && begun > 5_000, "{led_into} {begun}");
+}
+
 /// Prints curves as CSV for plotting when `CAP_ZOOM_CURVES` is set:
 /// `CURVE,<case>,<spring>,<frame>,<secs>,<amount>,<centre x>,<centre y>,<cut>`.
 #[test]
