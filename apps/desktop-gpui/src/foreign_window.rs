@@ -611,9 +611,21 @@ mod imp {
         }
         let normal = frame(connection, root, window)?;
         if let Ok(mut map) = NORMAL.lock() {
-            map.get_or_insert_with(HashMap::new).insert(window, normal);
+            let map = map.get_or_insert_with(HashMap::new);
+            // A move a recording kept never comes back through
+            // `restore_placement`: drop the frames of windows that are gone.
+            map.retain(|&saved, _| exists(connection, saved));
+            map.insert(window, normal);
         }
         Ok(())
+    }
+
+    fn exists(connection: &RustConnection, window: u32) -> bool {
+        connection
+            .get_geometry(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some()
     }
 
     pub fn arrange(id: &WindowId, display: &scap_targets::Display, frame: AreaRect) -> bool {
@@ -731,6 +743,35 @@ mod imp {
             assert_eq!(corrected_origin(target, target), None);
             // Kept on screen far from where it was asked to go: not a misread.
             assert_eq!(corrected_origin(target, (900, 150, 480, 270)), None);
+        }
+
+        #[test]
+        fn a_closed_window_does_not_keep_its_saved_frame() {
+            let Some((connection, gone)) = window_with_state(&[MAXIMIZED_VERT, MAXIMIZED_HORZ])
+            else {
+                return;
+            };
+            let Some((_other_connection, open)) =
+                window_with_state(&[MAXIMIZED_VERT, MAXIMIZED_HORZ])
+            else {
+                return;
+            };
+            let (gone, open): (u32, u32) = (
+                gone.to_string().parse().unwrap(),
+                open.to_string().parse().unwrap(),
+            );
+            let root = connection.setup().roots[0].root;
+            leave_state(&connection, root, gone).unwrap();
+            connection.destroy_window(gone).unwrap().check().unwrap();
+            leave_state(&connection, root, open).unwrap();
+            let saved: Vec<u32> = NORMAL
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|map| map.keys().copied().collect())
+                .unwrap_or_default();
+            assert!(saved.contains(&open));
+            assert!(!saved.contains(&gone));
         }
 
         #[test]
