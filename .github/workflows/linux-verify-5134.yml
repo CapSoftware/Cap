@@ -1,0 +1,230 @@
+name: Linux Verify with #5134 Mirror Fix (#5125, #5127, #5129, #5130, #5132 + R4/R6/R9 Linux)
+on:
+  push:
+    branches: [shots064-probe/linux-verify-5134]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pr5125-notes
+            sha: 9c700c77c937479b18343d3eb85965328415465e
+            filter: "meetings"
+          - name: pr5127-library
+            sha: 6b98bcca93a028b15f191aed26121818db91937e
+            filter: "library_window"
+          - name: pr5129-onboarding
+            sha: def2278cc9d18765e6c5aeabea5ff50433500ac3
+            filter: "onboarding_window"
+          - name: pr5130-settings
+            sha: d3feb167890e39e902e86f1290ab8ef025009d64
+            filter: "settings_window"
+          - name: pr5132-blank
+            sha: 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
+            filter: "blank"
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Checkout PR head and run Linux compile + tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "${{ matrix.sha }}"
+          git checkout --force "${{ matrix.sha }}"
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui "${{ matrix.filter }}"
+
+  linux-real-app-r4-r6-r9:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/install-desktop-deps
+      - name: Install X11 test tools using #5134 apt-install.sh
+        run: sudo bash .github/actions/install-desktop-deps/apt-install.sh xvfb openbox imagemagick xdotool wmctrl x11-xserver-utils python3-gi gir1.2-gtk-3.0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build R4 (#5132) & R6 (#5127) and download prebuilt base (54e7) & R9 (#5128)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin-base" "$RUNNER_TEMP/bin-r9"
+          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-base"
+          gh run download 48070593274 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-r9"
+          chmod +x "$RUNNER_TEMP/bin-base/cap-gpui" "$RUNNER_TEMP/bin-r9/cap-gpui"
+          cp "$RUNNER_TEMP/bin-base/cap-gpui" "$RUNNER_TEMP/cap-base"
+          cp "$RUNNER_TEMP/bin-r9/cap-gpui" "$RUNNER_TEMP/cap-r9"
+
+          git fetch origin 6d8842b27814b353627df4b0fd9ca3c3b913e8f3 6b98bcca93a028b15f191aed26121818db91937e
+          git checkout --force 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/cap-r4"
+          git checkout --force 6b98bcca93a028b15f191aed26121818db91937e
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/cap-r6"
+          chmod +x "$RUNNER_TEMP/cap-r4" "$RUNNER_TEMP/cap-r6"
+      - name: Run Linux R4 + R6 row (a) + R9 2x HiDPI real-app proofs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export OUT="$RUNNER_TEMP/out"
+          mkdir -p "$OUT"
+          export LIBS="$GITHUB_WORKSPACE/target/native-deps/lib:$RUNNER_TEMP/bin-base/libs"
+          cat > "$RUNNER_TEMP/target_win.py" <<'PY'
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+          win = Gtk.Window(title="R9 HiDPI Target")
+          win.set_default_size(340, 260)
+          win.move(140, 100)
+          sw = Gtk.ScrolledWindow()
+          tv = Gtk.TextView()
+          tv.get_buffer().set_text("\n".join(f"Cap R9 HiDPI scroll line {i:02d}" for i in range(1, 90)))
+          sw.add(tv)
+          win.add(sw)
+          win.show_all()
+          Gtk.main()
+          PY
+          cat > "$RUNNER_TEMP/run-all.sh" <<'INNER'
+          #!/usr/bin/env bash
+          set -u
+          openbox &
+          OB=$!
+          sleep 1.0
+          xsetroot -solid "#2b3a4a" 2>/dev/null || true
+          REPORT="$OUT/linux-rows.txt"
+          echo "| row | build | result |" > "$REPORT"
+          echo "|---|---|---|" >> "$REPORT"
+
+          # 1. R4 Linux: open blank editor (slot 3 = Right - 42, Top + 18 on Linux), wait 4s, close, check recordings
+          for k in base r4; do
+            PROF=$(mktemp -d "$OUT/prof-r4-$k-XXXXXX")
+            mkdir -p "$PROF/recordings" "$PROF/logs"
+            printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0}}\n' > "$PROF/store"
+            LD_LIBRARY_PATH="$LIBS" CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
+              "$RUNNER_TEMP/cap-$k" > "$OUT/r4-$k.log" 2>&1 &
+            PID=$!
+            sleep 3.5
+            MWIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
+            if [ -n "$MWIN" ]; then
+              eval "$(xdotool getwindowgeometry --shell "$MWIN")"
+              # Linux header right cluster: mx(8) + settings(20) + gap(4) + editor(20) -> center at X + WIDTH - 42, Y + 18
+              xdotool mousemove $((X + WIDTH - 42)) $((Y + 18)) click 1
+            fi
+            sleep 4.5
+            OPEN_CNT=$(find "$PROF/recordings" -maxdepth 1 -name "*.cap" | wc -l | tr -d " ")
+            EDWIN=$(xdotool search --name "Cap Editor" 2>/dev/null | head -n 1 || true)
+            if [ -n "$EDWIN" ]; then wmctrl -i -c "$EDWIN" || xdotool windowclose "$EDWIN" || true; fi
+            sleep 3.0
+            AFTER_CNT=$(find "$PROF/recordings" -maxdepth 1 -name "*.cap" | wc -l | tr -d " ")
+            echo "| R4 Linux open->close untouched | $k | open=$OPEN_CNT after=$AFTER_CNT |" >> "$REPORT"
+            kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
+          done
+
+          # 2. R6 Linux row (a): open Library (slot 2 = Right - 66, Top + 18 on Linux), close Library, check Main restored
+          for k in base r6; do
+            PROF=$(mktemp -d "$OUT/prof-r6-$k-XXXXXX")
+            mkdir -p "$PROF/recordings" "$PROF/logs"
+            printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0}}\n' > "$PROF/store"
+            LD_LIBRARY_PATH="$LIBS" CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
+              "$RUNNER_TEMP/cap-$k" > "$OUT/r6-$k.log" 2>&1 &
+            PID=$!
+            sleep 3.5
+            MWIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
+            if [ -n "$MWIN" ]; then
+              eval "$(xdotool getwindowgeometry --shell "$MWIN")"
+              xdotool mousemove $((X + WIDTH - 66)) $((Y + 18)) click 1
+            fi
+            sleep 2.5
+            LWIN=$(xdotool search --name "Cap Library" 2>/dev/null | head -n 1 || true)
+            LOPEN=0; [ -n "$LWIN" ] && LOPEN=1
+            if [ -n "$LWIN" ]; then wmctrl -i -c "$LWIN" || xdotool windowclose "$LWIN" || true; fi
+            sleep 2.5
+            RESTORED=$(grep -c "main window shown\|showing the main window" "$OUT/r6-$k.log" || true)
+            echo "| R6 Linux row (a) open->close restores Main | $k | lib_opened=$LOPEN main_restored_logs=$RESTORED |" >> "$REPORT"
+            kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
+          done
+
+          # 3. R9 Linux 2x HiDPI (Xft.dpi=192, GDK_SCALE=2): bare click over GTK3 target window
+          echo "Xft.dpi: 192" | xrdb -merge
+          GDK_SCALE=2 python3 "$RUNNER_TEMP/target_win.py" &
+          TPID=$!
+          sleep 2.0
+          TWIN=$(xdotool search --name "R9 HiDPI Target" 2>/dev/null | head -n 1 || true)
+          eval "$(xdotool getwindowgeometry --shell "$TWIN")"
+          CX=$((X + WIDTH / 2)); CY=$((Y + HEIGHT / 2))
+          for k in base r9; do
+            PROF=$(mktemp -d "$OUT/prof-r9-$k-XXXXXX")
+            mkdir -p "$PROF/recordings" "$PROF/logs" "$PROF/screenshots"
+            printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0,"theme":"dark"}}\n' > "$PROF/store"
+            GDK_SCALE=2 LD_LIBRARY_PATH="$LIBS" CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en CAP_GPUI_AUTO_HOTKEY=screenshotScrolling RUST_LOG=cap_gpui=info \
+              "$RUNNER_TEMP/cap-$k" > "$OUT/r9-$k.log" 2>&1 &
+            PID=$!
+            sleep 4.5
+            import -window root "$OUT/r9-hidpi-$k-before.png" || true
+            xdotool mousemove "$CX" "$CY"
+            sleep 0.4
+            xdotool click 1
+            sleep 1.8
+            import -window root "$OUT/r9-hidpi-$k-after.png" || true
+            STILLS=$(find "$PROF/screenshots" -maxdepth 1 -name "*.cap" 2>/dev/null | wc -l | tr -d " ")
+            echo "| R9 Linux 2x HiDPI bare click | $k | target=${WIDTH}x${HEIGHT}+${X}+${Y} stills=$STILLS |" >> "$REPORT"
+            kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
+          done
+          kill "$TPID" "$OB" 2>/dev/null || true
+          cat "$REPORT"
+          INNER
+          chmod +x "$RUNNER_TEMP/run-all.sh"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" "$RUNNER_TEMP/run-all.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-linux-r4-r6-r9-5134
+          path: ${{ runner.temp }}/out
+          retention-days: 3
