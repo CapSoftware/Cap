@@ -10,9 +10,6 @@ Add-Type -AssemblyName System.Drawing
 
 $winHelperSrc = @'
 using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -105,92 +102,30 @@ public static class WinLibProbe {
             fcr.Right - fcr.Left, fcr.Bottom - fcr.Top, dpi);
     }
 
-    public static string CaptureAndMeasure(IntPtr hWnd, string outPng) {
+    public static int[] GetWindowGeom(IntPtr hWnd) {
         SetForegroundWindow(hWnd);
         BringWindowToTop(hWnd);
         Sleep(400);
-
         RECT wr, cr;
         GetWindowRect(hWnd, out wr);
         GetClientRect(hWnd, out cr);
-        int sw = GetSystemMetrics(0);
-        int sh = GetSystemMetrics(1);
-        int x1 = Math.Max(0, wr.Left);
-        int y1 = Math.Max(0, wr.Top);
-        int x2 = Math.Min(sw, wr.Right);
-        int y2 = Math.Min(sh, wr.Bottom);
-        int w = Math.Max(1, x2 - x1);
-        int h = Math.Max(1, y2 - y1);
-
-        int sidebarX = -1;
-        int tileCols = 0;
-
-        using (var bmp = new Bitmap(w, h)) {
-            using (var g = Graphics.FromImage(bmp)) {
-                g.CopyFromScreen(x1, y1, 0, 0, new Size(w, h));
-            }
-            bmp.Save(outPng, ImageFormat.Png);
-
-            int borderLeft = ((wr.Right - wr.Left) - (cr.Right - cr.Left)) / 2;
-            int searchMin = Math.Max(2, borderLeft + 215);
-            int searchMax = Math.Min(w - 3, borderLeft + 265);
-            int yMin = (int)(h * 0.40);
-            int yMax = (int)(h * 0.85);
-            double bestScore = -1;
-            for (int x = searchMin; x <= searchMax; x++) {
-                double score = 0;
-                for (int y = yMin; y < yMax; y += 2) {
-                    Color c = bmp.GetPixel(x, y);
-                    Color p = bmp.GetPixel(x - 1, y);
-                    Color n = bmp.GetPixel(x + 1, y);
-                    score += Math.Abs(c.R - p.R) + Math.Abs(c.G - p.G) + Math.Abs(c.B - p.B);
-                    score += Math.Abs(n.R - c.R) + Math.Abs(n.G - c.G) + Math.Abs(n.B - c.B);
-                }
-                if (score > bestScore) {
-                    bestScore = score;
-                    sidebarX = x - borderLeft;
-                }
-            }
-
-            // Count saturated tile columns across the first tile row (y between 110 and 220).
-            int contentStart = Math.Min(w - 1, borderLeft + 255);
-            int maxRuns = 0;
-            for (int y = Math.Min(h - 1, 120); y < Math.Min(h - 1, 230); y += 10) {
-                int runs = 0;
-                int runLen = 0;
-                for (int x = contentStart; x < w - 10; x++) {
-                    Color c = bmp.GetPixel(x, y);
-                    int sat = Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B));
-                    if (sat >= 45) {
-                        runLen++;
-                    } else {
-                        if (runLen >= 80) runs++;
-                        runLen = 0;
-                    }
-                }
-                if (runLen >= 80) runs++;
-                if (runs > maxRuns) maxRuns = runs;
-            }
-            tileCols = maxRuns;
-        }
-
         uint dpi = 96;
         try { dpi = GetDpiForWindow(hWnd); } catch { }
-        return string.Format("screen={0}x{1} win={2}x{3} client={4}x{5} dpi={6} sidebar={7}px tile_cols={8}",
-            sw, sh, wr.Right - wr.Left, wr.Bottom - wr.Top,
-            cr.Right - cr.Left, cr.Bottom - cr.Top, dpi, sidebarX, tileCols);
+        return new int[] {
+            wr.Left, wr.Top, wr.Right, wr.Bottom,
+            cr.Right - cr.Left, cr.Bottom - cr.Top,
+            GetSystemMetrics(0), GetSystemMetrics(1), (int)dpi
+        };
     }
 }
 '@
 
-$refs = @(
-    [System.Drawing.Bitmap].Assembly.Location,
-    [System.Drawing.Color].Assembly.Location
-) | Select-Object -Unique
-Add-Type -TypeDefinition $winHelperSrc -ReferencedAssemblies $refs
+Add-Type -TypeDefinition $winHelperSrc
 [WinLibProbe]::InitDpi()
 
 if ($CheckOnly) {
+    $tbmp = New-Object System.Drawing.Bitmap(16, 16)
+    $tbmp.Dispose()
     Write-Host "PREFLIGHT_OK"
     exit 0
 }
@@ -226,6 +161,65 @@ foreach ($p in $palettes) {
     $g.Dispose()
     $bmp.Save((Join-Path $SeedDir $p[0]), [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
+}
+
+function Capture-And-Measure {
+    param([IntPtr]$hWnd, [string]$OutPng)
+    $g = [WinLibProbe]::GetWindowGeom($hWnd)
+    $wl = $g[0]; $wt = $g[1]; $wr = $g[2]; $wb = $g[3]
+    $cw = $g[4]; $ch = $g[5]; $sw = $g[6]; $sh = $g[7]; $dpi = $g[8]
+    $x1 = [Math]::Max(0, $wl); $y1 = [Math]::Max(0, $wt)
+    $x2 = [Math]::Min($sw, $wr); $y2 = [Math]::Min($sh, $wb)
+    $w = [Math]::Max(1, $x2 - $x1); $h = [Math]::Max(1, $y2 - $y1)
+
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen($x1, $y1, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $gfx.Dispose()
+    $bmp.Save($OutPng, [System.Drawing.Imaging.ImageFormat]::Png)
+
+    $borderLeft = [int]((($wr - $wl) - $cw) / 2)
+    $searchMin = [Math]::Max(2, $borderLeft + 215)
+    $searchMax = [Math]::Min($w - 3, $borderLeft + 265)
+    $yMin = [int]($h * 0.40)
+    $yMax = [int]($h * 0.85)
+    $bestScore = -1.0
+    $sidebarX = -1
+    for ($x = $searchMin; $x -le $searchMax; $x++) {
+        $score = 0.0
+        for ($y = $yMin; $y -lt $yMax; $y += 4) {
+            $c = $bmp.GetPixel($x, $y)
+            $p = $bmp.GetPixel($x - 1, $y)
+            $n = $bmp.GetPixel($x + 1, $y)
+            $score += [Math]::Abs([int]$c.R - [int]$p.R) + [Math]::Abs([int]$c.G - [int]$p.G) + [Math]::Abs([int]$c.B - [int]$p.B)
+            $score += [Math]::Abs([int]$n.R - [int]$c.R) + [Math]::Abs([int]$n.G - [int]$c.G) + [Math]::Abs([int]$n.B - [int]$c.B)
+        }
+        if ($score -gt $bestScore) {
+            $bestScore = $score
+            $sidebarX = $x - $borderLeft
+        }
+    }
+
+    $contentStart = [Math]::Min($w - 1, $borderLeft + 255)
+    $maxRuns = 0
+    for ($y = [Math]::Min($h - 1, 120); $y -lt [Math]::Min($h - 1, 230); $y += 10) {
+        $runs = 0; $runLen = 0
+        for ($x = $contentStart; $x -lt ($w - 10); $x += 2) {
+            $c = $bmp.GetPixel($x, $y)
+            $mx = [Math]::Max([int]$c.R, [Math]::Max([int]$c.G, [int]$c.B))
+            $mn = [Math]::Min([int]$c.R, [Math]::Min([int]$c.G, [int]$c.B))
+            if (($mx - $mn) -ge 45) {
+                $runLen += 2
+            } else {
+                if ($runLen -ge 80) { $runs++ }
+                $runLen = 0
+            }
+        }
+        if ($runLen -ge 80) { $runs++ }
+        if ($runs -gt $maxRuns) { $maxRuns = $runs }
+    }
+    $bmp.Dispose()
+    return "screen=${sw}x${sh} win=$($wr-$wl)x$($wb-$wt) client=${cw}x${ch} dpi=${dpi} sidebar=${sidebarX}px tile_cols=${maxRuns}"
 }
 
 $Report = Join-Path $Out "s2-s3-win-report.txt"
@@ -288,7 +282,7 @@ function Capture-WinLibrary {
             Start-Sleep -Milliseconds 1200
         }
 
-        $metrics = [WinLibProbe]::CaptureAndMeasure($h, $OutPng)
+        $metrics = Capture-And-Measure -hWnd $h -OutPng $OutPng
         $row = "| $Tag | $metrics | $(Split-Path $OutPng -Leaf) |"
         Write-Host $row
         Add-Content -Path $Report -Value $row -Encoding UTF8
