@@ -1011,8 +1011,13 @@ fn probe_item(bundle: &Path) -> HistoryItem {
 /// Probe: what a Recent drag of the capture at `bundle` hands out now.
 pub fn probe_drag(bundle: &Path, cx: &mut App) -> Option<PathBuf> {
     let item = probe_item(bundle);
-    if !open_edits_written(&item.bundle, cx) {
-        return None;
+    let written = crate::app_windows::save_open_screenshot_edits(&item.bundle, cx);
+    if let Some(mut written) = written {
+        let answer = written.try_recv();
+        tracing::info!(?answer, "probe drag: open editor's answer");
+        if !matches!(answer, Ok(true)) {
+            return None;
+        }
     }
     let Some(file) = item.file() else {
         crate::screenshot_canvas::stale_edit::asked(&item.bundle);

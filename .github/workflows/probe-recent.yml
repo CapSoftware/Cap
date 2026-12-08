@@ -74,7 +74,7 @@ jobs:
           done
           app="$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui"
           bash "$RUNNER_TEMP/probe/run.sh" "$app" "$RUNNER_TEMP/out/head"
-          cat "$RUNNER_TEMP/out/head/rows.txt" "$RUNNER_TEMP/out/head/ocr.txt" "$RUNNER_TEMP/out/head/drag-grep.txt" || true
+          cat "$RUNNER_TEMP/out/head/rows.txt" "$RUNNER_TEMP/out/head/ocr.txt" "$RUNNER_TEMP/out/head/drag-grep.txt" "$RUNNER_TEMP/out/head/nochange-grep.txt" || true
 
       - name: Upload head stills
         if: always()

@@ -235,7 +235,7 @@ impl ScreenshotEditorWindow {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
             }
             Step::Mask => {
-                self.project.annotations.push(cap_project::Annotation {
+                let mask = cap_project::Annotation {
                     id: "probe-mask".into(),
                     annotation_type: cap_project::AnnotationType::Mask,
                     x: 280.,
@@ -252,8 +252,15 @@ impl ScreenshotEditorWindow {
                     mask_level: Some(40.),
                     points: None,
                     style: None,
-                });
-                self.schedule_save(window, cx);
+                };
+                self.edit_project(
+                    move |project| {
+                        project.annotations.push(mask);
+                        true
+                    },
+                    window,
+                    cx,
+                );
                 tracing::info!("probe mask added");
             }
             Step::RecentDrag(dir) => {

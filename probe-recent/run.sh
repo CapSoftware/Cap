@@ -68,13 +68,13 @@ A="$OUT/profile/screenshots/Drag shot.cap"
 seed "$A" "Drag shot"
 pid=$(launch "$OUT/drag-app.log" \
     CAP_GPUI_AUTO_SCREENSHOT_EDITOR="$A" \
-    CAP_GPUI_AUTO_SCREENSHOT_CANVAS="wait=12000,mask,recentdrag=$OUT/drag1,wait=5000,recentdrag=$OUT/drag2,wait=3000,done")
-wait_for "$OUT/drag2/handed.txt" "$pid"
+    CAP_GPUI_AUTO_SCREENSHOT_CANVAS="wait=12000,mask,recentdrag=$OUT/drag1,wait=5000,recentdrag=$OUT/drag2,wait=5000,recentdrag=$OUT/drag3,wait=3000,done")
+wait_for "$OUT/drag3/handed.txt" "$pid"
 sleep 6
 ls -la "$A" > "$OUT/drag-bundle.txt" 2>&1
 cp "$A/edited.png" "$OUT/drag-edited-after-done.png" 2>/dev/null
 stop "$pid"
-for n in 1 2; do
+for n in 1 2 3; do
     echo "drag$n handed: $(cat "$OUT/drag$n/handed.txt" 2>/dev/null || echo 'no answer')" >> "$OUT/rows.txt"
     ocr "$OUT/drag$n/dropped.png"
 done
