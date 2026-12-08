@@ -42,6 +42,17 @@ class SelectRowsTest(unittest.TestCase):
         self.assertEqual(kit.select_rows(None, ["playback"]), ["playback.reference", "playback.zoom"])
 
 
+class OwnRunsTest(unittest.TestCase):
+    def test_a_forks_run_is_not_evidence(self):
+        runs = {"workflow_runs": [
+            {"id": 1, "repository": {"id": 7}, "head_repository": {"id": 7}},
+            {"id": 2, "repository": {"id": 7}, "head_repository": {"id": 9}},
+            {"id": 3, "repository": {"id": 7}},
+        ]}
+        self.assertEqual([r["id"] for r in kit.own_runs(runs)], [1])
+        self.assertEqual(kit.own_runs(None), [])
+
+
 class KeepMeasuredTest(unittest.TestCase):
     def test_measured_rows_join_the_cache_only_with_the_same_definitions(self):
         import json

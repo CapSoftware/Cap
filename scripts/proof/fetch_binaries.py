@@ -25,6 +25,7 @@ with no Prebuilt binaries run planning or building a missing key.
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import os
 import platform
@@ -133,6 +134,25 @@ def is_main_commit(repo, sha):
     subprocess.run(fetch + ["origin", "main"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, "origin/main"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def main_tools_key(repo, sha):
+    """The inputs key main's own build tools give sha: a commit on main is
+    built on main with main's tools, whatever tools the caller has."""
+    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "origin/main", "scripts/proof"],
+                             check=True, stdout=subprocess.PIPE).stdout
+    with tempfile.TemporaryDirectory() as tools:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tools)
+        return subprocess.run([sys.executable, str(Path(tools) / "scripts" / "proof" / "build_key.py"), "key",
+                               "--repo", str(repo), sha], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def key_for(repo, sha, on_main=None):
+    """(inputs key, on main) for sha: main's tools for a commit on main."""
+    if on_main is None:
+        on_main = is_main_commit(repo, sha)
+    return (main_tools_key(repo, sha) if on_main else build_key.inputs_key(repo, sha)[0]), on_main
 
 
 def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5, branches=None):
@@ -388,10 +408,9 @@ def main(argv=None):
         parser.error("give REV or --await-keys")
     repo = Path(args.repo)
     sha = ensure_commit(repo, args.rev)
-    key, _, _ = build_key.inputs_key(repo, sha)
+    key, on_main = key_for(repo, sha)
     name = artifact_name(key, target)
     out = Path(args.dest) / "{}-{}".format(key, target)
-    on_main = is_main_commit(repo, sha)
     trust = MAIN_RUNS if on_main else {}
     log("{} {} -> inputs key {}{}".format(args.rev, sha[:10], key, " (on main: main's builds only)" if on_main else ""))
 

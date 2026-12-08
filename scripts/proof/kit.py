@@ -35,7 +35,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import build_key  # noqa: E402
 import fetch_binaries  # noqa: E402
 import fixtures  # noqa: E402
 import impact  # noqa: E402
@@ -212,10 +211,17 @@ def prove_machine_rows(args, rows, base_bins, head_bins, base_key, base_sha, out
     return code, report.read_text()
 
 
+def own_runs(runs):
+    """Only this repository's own runs: a fork's run uses the fork's copy of
+    the workflow, so its results are not evidence."""
+    return [r for r in (runs or {}).get("workflow_runs", [])
+            if (r.get("head_repository") or {}).get("id") == (r.get("repository") or {}).get("id")]
+
+
 def prove_notes(args, head, branch, base_key, out):
     runs = gh_json("api", "repos/{}/actions/workflows/meetings-reliability.yml/runs?head_sha={}&per_page=5".format(GH_REPO, head))
     dispatched = False
-    if not (runs or {}).get("workflow_runs") and branch and args.dispatch_notes:
+    if not own_runs(runs) and branch and args.dispatch_notes:
         log("no scripted-meeting run for {}; dispatching one on {}".format(head[:10], branch))
         subprocess.run(["gh", "workflow", "run", "meetings-reliability.yml", "-R", GH_REPO, "--ref", branch], check=True)
         dispatched = True
@@ -223,7 +229,7 @@ def prove_notes(args, head, branch, base_key, out):
     done = []
     while time.time() < deadline:
         runs = gh_json("api", "repos/{}/actions/workflows/meetings-reliability.yml/runs?head_sha={}&per_page=5".format(GH_REPO, head))
-        listed = (runs or {}).get("workflow_runs", [])
+        listed = own_runs(runs)
         done = [r for r in listed if r["status"] == "completed"]
         if done or (not listed and not dispatched):
             break
@@ -320,8 +326,8 @@ def main(argv=None):
     head, base, branch = resolve(args)
     branch = branch or args.branch or None
     areas, plan = areas_for(args, head, base)
-    base_key = build_key.inputs_key(args.repo, base)[0]
-    head_key = build_key.inputs_key(args.repo, head)[0]
+    base_key = fetch_binaries.key_for(args.repo, base)[0]
+    head_key = fetch_binaries.key_for(args.repo, head)[0]
     log("head {} (inputs {}), base {} (inputs {}), areas {}".format(head[:10], head_key, base[:10], base_key, areas))
 
     rows = select_rows(plan, areas)
