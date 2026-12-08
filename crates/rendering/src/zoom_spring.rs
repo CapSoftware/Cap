@@ -2036,6 +2036,29 @@ impl ZoomTransformTimeline {
         Some(crop.map_or((event.x, event.y), |crop| crop.map(event.x, event.y)))
     }
 
+    /// A segment aimed at while none is active, and the moment it is framed
+    /// as. A zoom led into ahead of its start is aimed at as it opens: an
+    /// early zoom, whose lead stretches with a slower spring so that it still
+    /// lands as the segment opens, or a zoom taking over from one too close
+    /// before it. Until such a take-over begins, the zoom before stays on
+    /// screen as it closed. Kept out of line: the step runs this only between
+    /// zooms, and only when something leads into a zoom.
+    #[inline(never)]
+    fn led_into(&self, timeline_secs: f64) -> Option<(usize, f64)> {
+        let next = self
+            .segment_index
+            .starting_within(timeline_secs, self.longest_lead_secs)?;
+        let until_start = self.zoom_segments[next].start - timeline_secs;
+        if until_start <= self.transitions[next].lead_secs {
+            Some((next, timeline_secs.max(self.zoom_segments[next].start)))
+        } else if until_start <= self.transitions[next].hold_secs {
+            let before = next.checked_sub(1)?;
+            Some((before, self.zoom_segments[before].end))
+        } else {
+            None
+        }
+    }
+
     fn targets_at(&self, timeline_secs: f64, held_center: XY<f32>) -> StepTargets {
         self.targets_with_lead(timeline_secs, held_center, self.lead_in_secs)
     }
@@ -2051,40 +2074,16 @@ impl ZoomTransformTimeline {
             FollowRule::BoxMiddle => self.segment_index.active_at(timeline_secs),
             FollowRule::TimeWeighted => self.segment_index.active_from(timeline_secs),
         };
-        let mut kept = false;
-        let active = active.or_else(|| {
-            // A zoom led into ahead of its start is aimed at as it opens: an
-            // early zoom, whose lead stretches with a slower spring so that it
-            // still lands as the segment opens, or a zoom taking over from one
-            // too close before it. A segment that cuts in keeps its cut. Until
-            // such a take-over begins, the zoom before stays on screen.
-            let next = (lead_in_secs > 0.0 && !snap)
-                .then(|| {
-                    self.segment_index
-                        .starting_within(timeline_secs, self.longest_lead_secs)
-                })
-                .flatten()?;
-            let until_start = self.zoom_segments[next].start - timeline_secs;
-            if until_start <= self.transitions[next].lead_secs {
-                Some(next)
-            } else if until_start <= self.transitions[next].hold_secs {
-                kept = true;
-                next.checked_sub(1)
-            } else {
-                None
-            }
+        // An active segment is framed as it is now.
+        let active = active.map(|index| (index, timeline_secs)).or_else(|| {
+            (lead_in_secs > 0.0 && !snap)
+                .then(|| self.led_into(timeline_secs))
+                .flatten()
         });
 
         match active {
-            Some(index) => {
+            Some((index, timeline_secs)) => {
                 let segment = &self.zoom_segments[index];
-                // During the lead-in, frame the segment as it opens; kept on
-                // screen past its end, as it closed.
-                let timeline_secs = if kept {
-                    segment.end
-                } else {
-                    timeline_secs.max(segment.start)
-                };
                 let amount = if segment.amount.is_finite() {
                     segment.amount.max(1.0)
                 } else {
