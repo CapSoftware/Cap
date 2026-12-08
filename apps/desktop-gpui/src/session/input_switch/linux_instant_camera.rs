@@ -25,9 +25,7 @@ const CAMERA_OPEN_DEADLINE: Duration = Duration::from_secs(10);
 
 struct Outcome {
     error: Option<String>,
-    /// The requested camera (or no camera) is what the recording draws now.
     attached: bool,
-    /// The recording draws what `Feeds` names.
     holds_selection: bool,
 }
 
@@ -95,7 +93,7 @@ async fn switch_camera(
     .ok();
 
     let Some(selected) = selection else {
-        hide(this, cx, camera).await;
+        hide(this, cx, camera, generation).await;
         tracing::info!("instant recording turned its camera off");
         return Outcome {
             error: None,
@@ -118,21 +116,27 @@ async fn switch_camera(
         camera = %selected.label,
         "instant camera switch failed, restoring the previous camera: {error:#}"
     );
-    let current = this
-        .read_with(cx, |session, _| session.still_switching(generation))
-        .unwrap_or(false);
+    // Stop fails a pending open: the recording is over, so neither restore
+    // nor hide, and the app's camera selection stays as the person left it.
+    if !still_switching(this, cx, generation) {
+        return Outcome {
+            error: None,
+            attached: false,
+            holds_selection: true,
+        };
+    }
     let restored = match &previous {
-        Some(previous) if current => match attach(this, cx, camera, previous).await {
+        Some(previous) => match attach(this, cx, camera, previous).await {
             Ok(()) => true,
             Err(restore_error) => {
                 tracing::error!("restoring the previous instant camera failed: {restore_error:#}");
                 false
             }
         },
-        _ => false,
+        None => false,
     };
     if !restored {
-        hide(this, cx, camera).await;
+        hide(this, cx, camera, generation).await;
     }
     Outcome {
         error: Some(tr::controls::settings::switch_failed(&label)),
@@ -147,6 +151,7 @@ async fn hide(
     this: &WeakEntity<RecordingSession>,
     cx: &mut AsyncApp,
     camera: &LinuxInstantCameraSwitch,
+    generation: u64,
 ) {
     let switch = camera.switch.clone();
     if let Err(error) =
@@ -154,10 +159,21 @@ async fn hide(
     {
         tracing::warn!("hiding the instant camera failed: {error:#}");
     }
-    this.update(cx, |_, cx| {
-        Feeds::global(cx).update(cx, |feeds, cx| show_camera(feeds, None, cx));
+    this.update(cx, |this, cx| {
+        if this.still_switching(generation) {
+            Feeds::global(cx).update(cx, |feeds, cx| show_camera(feeds, None, cx));
+        }
     })
     .ok();
+}
+
+fn still_switching(
+    this: &WeakEntity<RecordingSession>,
+    cx: &mut AsyncApp,
+    generation: u64,
+) -> bool {
+    this.read_with(cx, |session, _| session.still_switching(generation))
+        .unwrap_or(false)
 }
 
 /// Points the app's feed at `selected`, waits for it to open, and hands its

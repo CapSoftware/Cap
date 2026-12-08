@@ -85,7 +85,7 @@ impl OpenCaptures {
             }
             devices = self
                 .closed
-                .wait_timeout(devices, deadline - now)
+                .wait_timeout(devices, deadline.saturating_duration_since(now))
                 .unwrap_or_else(|error| error.into_inner())
                 .0;
         }
