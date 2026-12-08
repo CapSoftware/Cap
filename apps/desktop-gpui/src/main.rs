@@ -995,6 +995,18 @@ fn main() {
             crate::recordings_overlay::show_studio_recording(path.into(), cx);
         }
 
+        if let Some(path) = std::env::var_os("CAP_GPUI_PROBE_STACK_OPEN") {
+            let path = std::path::PathBuf::from(path);
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(6))
+                    .await;
+                tracing::info!("probe stack open");
+                cx.update(|cx| crate::recordings_overlay::open_capture(path, cx));
+            })
+            .detach();
+        }
+
         // `CAP_GPUI_AUTO_HOTKEY=<store key>[,<store key>...]`: run hotkey
         // actions' dispatch arms (e.g. `screenshotDisplay`) as if the OS
         // shortcuts fired, two seconds apart.

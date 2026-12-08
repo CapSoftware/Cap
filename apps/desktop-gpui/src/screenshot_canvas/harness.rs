@@ -51,6 +51,9 @@ pub enum Step {
     Escape,
     /// Opens a header popover, for Esc-with-a-popover runs.
     Popover,
+    /// Probe: picks a background and, in the same step, copies the capture
+    /// the way the Library window's Copy does.
+    BackgroundListCopy,
     Wait(u64),
 }
 
@@ -72,6 +75,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "done" => Step::Done,
                 "escape" => Step::Escape,
                 "popover" => Step::Popover,
+                "bglistcopy" => Step::BackgroundListCopy,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -221,6 +225,19 @@ impl ScreenshotEditorWindow {
             }
             Step::Popover => {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
+            }
+            Step::BackgroundListCopy => {
+                self.run_harness_step(Step::Background, window, cx);
+                let bundle = self.bundle.clone();
+                cx.defer(move |cx| {
+                    tracing::info!("probe list copy start");
+                    let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+                    cx.spawn(async move |_| {
+                        let result = copied.await;
+                        tracing::info!(?result, "probe list copy done");
+                    })
+                    .detach();
+                });
             }
             Step::Wait(_) => {}
         }

@@ -277,6 +277,22 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+/// Probe: the stack card's Open, for a path.
+pub fn open_capture(path: PathBuf, cx: &mut App) {
+    // A screenshot opens as it is shown: its edit, drawn first if it has
+    // to be, never the capture under its masks.
+    if let Some(bundle) = crate::screenshot_editor::resolve_bundle(&path) {
+        let ready = bundle.clone();
+        crate::screenshot_canvas::stale_edit::when_ready(&ready, cx, move |cx| {
+            if let Some(image) = crate::screenshot_canvas::output::display_image(&bundle) {
+                cx.open_with_system(&image);
+            }
+        });
+        return;
+    }
+    cx.open_with_system(&path);
+}
+
 /// A screenshot brought back from capture history.
 pub fn show_screenshot(png: PathBuf, cx: &mut App) {
     let model = model(cx);
@@ -1632,18 +1648,7 @@ impl OverlayView {
             self.close(id, cx);
             return;
         }
-        // A screenshot opens as it is shown: its edit, drawn first if it has
-        // to be, never the capture under its masks.
-        if let Some(bundle) = crate::screenshot_editor::resolve_bundle(&path) {
-            let ready = bundle.clone();
-            crate::screenshot_canvas::stale_edit::when_ready(&ready, cx, move |cx| {
-                if let Some(image) = crate::screenshot_canvas::output::display_image(&bundle) {
-                    cx.open_with_system(&image);
-                }
-            });
-            return;
-        }
-        cx.open_with_system(&path);
+        open_capture(path, cx);
     }
 
     fn copy(&mut self, id: u64, cx: &mut Context<Self>) {
