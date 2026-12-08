@@ -116,6 +116,9 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
+    /// A Save As Project asked for while a render held the output; it starts
+    /// once that render ends.
+    queued_project: Option<ProjectDest>,
     /// What waits for the running export or upload to end: a Get Link's
     /// upload, a save's close. In order; one that starts another export
     /// leaves the rest for when that one ends.
@@ -620,6 +623,9 @@ impl ScreenshotEditorWindow {
                     }
                 }
                 this.drain_queued_writes(window, cx);
+                if let Some(dest) = this.canvas.output.queued_project.take() {
+                    this.save_project(dest, window, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -898,6 +904,14 @@ impl ScreenshotEditorWindow {
     /// A copy of the project carries the edit on screen as its finished
     /// image, so what the copy hands out matches its settings.
     fn save_project(&mut self, dest: ProjectDest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_tx.is_none() {
+            self.toast_error(tr::screenshot_editor::error::renderer_not_running(), window, cx);
+            return;
+        }
+        if self.canvas.output.busy {
+            self.canvas.output.queued_project = Some(dest);
+            return;
+        }
         self.pending_save().borrow_mut().flush();
         let bundle = self.bundle.clone();
         let project = self.project.clone();
@@ -1908,7 +1922,39 @@ mod tests {
             &fixture.expected(&project),
             "and the edit they draw"
         );
-        assert!(!super::super::stale_edit::is_stale(&dest));
+        let bytes = std::fs::read(edited_path(&dest)).unwrap();
+        assert_eq!(
+            image_meta::read_text(&bytes, "Cap render").as_deref(),
+            Some("2"),
+            "the copy's image carries the current marker"
+        );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Save As Project while another render holds the output waits for it,
+    /// then copies the edit on screen.
+    #[gpui::test]
+    fn a_project_copy_during_a_render_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, target, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "the copy waits for the render on its way");
+        assert!(!dest.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2);
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(finished.as_raw(), &fixture.expected(&project));
         crate::store::set_test_tauri_store_path(None);
     }
 
