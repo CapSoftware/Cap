@@ -151,6 +151,12 @@ struct OpenPopup {
     parent: AnyWindowHandle,
 }
 
+impl OpenPopup {
+    fn is_on(&self, parent: AnyWindowHandle) -> bool {
+        self.parent == parent
+    }
+}
+
 thread_local! {
     /// The Wayland menu that is up. Only one popup may hold the grab.
     static OPEN_POPUP: RefCell<Option<OpenPopup>> = const { RefCell::new(None) };
@@ -175,7 +181,7 @@ pub fn close_open(cx: &mut App) {
 /// desktop drops the app that destroys a window with a popup still open on
 /// it.
 pub fn close_on(parent: AnyWindowHandle, cx: &mut App) {
-    close_menu(|open| open.parent == parent, cx);
+    close_menu(|open| open.is_on(parent), cx);
 }
 
 /// Closes the menu that is up if `which` picks it. Whether one closed.
@@ -641,6 +647,16 @@ mod tests {
         CLOSED_BY_PRESS.with(|closed| closed.set(Some(now)));
         assert!(!request_opens(false, now + Duration::from_millis(100)));
         assert!(request_opens(false, now + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn a_window_closes_only_its_own_menu() {
+        let open = OpenPopup {
+            menu: WindowHandle::<PopupMenu>::new(gpui::WindowId::from(9)),
+            parent: window(3),
+        };
+        assert!(open.is_on(window(3)));
+        assert!(!open.is_on(window(4)));
     }
 
     #[test]

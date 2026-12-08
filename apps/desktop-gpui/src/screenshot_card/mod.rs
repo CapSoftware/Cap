@@ -2275,6 +2275,8 @@ fn sync_stack_window(model: &Entity<Stack>, cx: &mut App) {
                 // old one stays, frozen on its last frame and letting the
                 // pointer through, until the new one has had time to draw, so
                 // nothing blinks out between the two.
+                #[cfg(target_os = "linux")]
+                crate::linux_menu::close_on(handle.into(), cx);
                 handle
                     .update(cx, |view, window, _| {
                         view.retire();
