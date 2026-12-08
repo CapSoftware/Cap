@@ -76,9 +76,7 @@ pub fn still_required() -> bool {
 /// macOS and Windows hand over.
 pub const CURSOR_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
-/// Whether this session can draw the cursor into screenshots: always on
-/// macOS and Windows; on Linux, X11 hands its cursor over through XFIXES,
-/// and Wayland gives an app none of it.
+/// Wayland gives an app no pointer image or position; X11 does through XFIXES.
 pub fn cursor_supported() -> bool {
     #[cfg(target_os = "linux")]
     let x11 = !cap_recording::screenshot::uses_wayland_portal();
