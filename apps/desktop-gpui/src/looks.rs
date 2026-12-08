@@ -371,7 +371,27 @@ pub fn take_off_look(project: &mut ProjectConfiguration, before: &ProjectConfigu
     background.shadow = earlier.shadow;
     background.advanced_shadow = earlier.advanced_shadow.clone();
     background.border = earlier.border.clone();
-    background.frame = earlier.frame.clone();
+    // A look picks the frame's style and theme; its text is the user's.
+    match (background.frame.as_mut(), earlier.frame.as_ref()) {
+        (Some(frame), Some(kept)) => {
+            frame.style = kept.style;
+            frame.theme = kept.theme;
+        }
+        (Some(frame), None) => {
+            let from_look = FrameConfiguration {
+                style: frame.style,
+                theme: frame.theme,
+                ..Default::default()
+            };
+            if *frame == from_look {
+                background.frame = None;
+            } else {
+                frame.style = FrameStyle::None;
+                frame.theme = FrameTheme::default();
+            }
+        }
+        (None, _) => {}
+    }
     project.screen_movement_spring = before.screen_movement_spring;
     project.screen_motion_blur = before.screen_motion_blur;
     let cursor = &mut project.cursor;
@@ -386,11 +406,40 @@ pub fn take_off_look(project: &mut ProjectConfiguration, before: &ProjectConfigu
         (Some(keyboard), Some(earlier)) => {
             keyboard.settings.theme = earlier.settings.theme.clone();
         }
-        (Some(_), None) => project.keyboard = None,
+        (Some(keyboard), None) => {
+            let from_look = KeyboardSettings {
+                theme: keyboard.settings.theme.clone(),
+                ..Default::default()
+            };
+            if serde_json::to_value(&keyboard.settings).ok()
+                == serde_json::to_value(&from_look).ok()
+            {
+                project.keyboard = None;
+            } else {
+                keyboard.settings.theme = KeyboardSettings::default().theme;
+            }
+        }
         _ => {}
     }
     if let (Some(captions), Some(earlier)) = (project.captions.as_mut(), before.captions.as_ref()) {
-        captions.settings = earlier.settings.clone();
+        // What a caption preset writes; where the captions sit and how
+        // they behave are not a look's.
+        let (settings, kept) = (&mut captions.settings, &earlier.settings);
+        settings.preset = kept.preset.clone();
+        settings.font = kept.font.clone();
+        settings.font_weight = kept.font_weight;
+        settings.size = kept.size;
+        settings.color = kept.color.clone();
+        settings.background_color = kept.background_color.clone();
+        settings.background_opacity = kept.background_opacity;
+        settings.outline = kept.outline;
+        settings.outline_color = kept.outline_color.clone();
+        settings.highlight_color = kept.highlight_color.clone();
+        settings.active_word_highlight = kept.active_word_highlight;
+        settings.highlight_style = kept.highlight_style.clone();
+        settings.animation = kept.animation.clone();
+        settings.uppercase = kept.uppercase;
+        settings.fade_duration = kept.fade_duration;
     }
 }
 
@@ -631,6 +680,77 @@ mod distinct_tests {
                 "{}",
                 look.id
             );
+        }
+    }
+
+    /// A caption moved by hand, a frame's text and a keyboard setting are not
+    /// a look's either: changed under a hovered look, they outlive it.
+    #[test]
+    fn edits_beside_a_hovered_looks_settings_outlive_the_look() {
+        let mut project = ProjectConfiguration::for_new_project();
+        project.captions = Some(cap_project::CaptionsData::default());
+        project.keyboard = Some(KeyboardData::default());
+        project.background.frame = Some(FrameConfiguration::default());
+        let nudged = Some(cap_project::XY::new(0.3, 0.7));
+        let keys_shown = !KeyboardSettings::default().enabled;
+        let edit = |project: &mut ProjectConfiguration| {
+            project.captions.as_mut().unwrap().settings.manual_position = nudged;
+            project.keyboard.as_mut().unwrap().settings.enabled = keys_shown;
+            project.background.frame.as_mut().unwrap().title = "Edited".to_string();
+        };
+        let mut expected = project.clone();
+        edit(&mut expected);
+        for (index, look) in LOOKS.iter().enumerate() {
+            let mut shown = apply_look(look, &project);
+            let mut preview = Some((index, project.clone()));
+            edit(&mut shown);
+            assert!(keep_edit_under_preview(&mut shown, &mut preview));
+            assert_eq!(
+                serde_json::to_value(&shown).unwrap(),
+                serde_json::to_value(&expected).unwrap(),
+                "{}",
+                look.id
+            );
+        }
+    }
+
+    /// A keyboard or frame block that only exists because of the look goes
+    /// with it, unless something else in it was set meanwhile.
+    #[test]
+    fn a_block_a_look_made_stays_once_edited_under_it() {
+        let mut project = ProjectConfiguration::for_new_project();
+        project.keyboard = None;
+        project.background.frame = None;
+        let keys_shown = !KeyboardSettings::default().enabled;
+        for (index, look) in LOOKS.iter().enumerate() {
+            let mut untouched = apply_look(look, &project);
+            take_off_look(&mut untouched, &project);
+            assert!(untouched.keyboard.is_none(), "{}", look.id);
+            assert!(untouched.background.frame.is_none(), "{}", look.id);
+
+            let mut shown = apply_look(look, &project);
+            let mut preview = Some((index, project.clone()));
+            shown.keyboard.as_mut().unwrap().settings.enabled = keys_shown;
+            if let Some(frame) = shown.background.frame.as_mut() {
+                frame.title = "Edited".to_string();
+            }
+            assert!(keep_edit_under_preview(&mut shown, &mut preview));
+            let keyboard = shown.keyboard.as_ref().unwrap();
+            assert_eq!(keyboard.settings.enabled, keys_shown, "{}", look.id);
+            assert_eq!(
+                keyboard.settings.theme,
+                KeyboardSettings::default().theme,
+                "{}",
+                look.id
+            );
+            match (look.frame, shown.background.frame.as_ref()) {
+                (Some(_), Some(frame)) => {
+                    assert_eq!(frame.title, "Edited", "{}", look.id);
+                    assert_eq!(frame.style, FrameStyle::None, "{}", look.id);
+                }
+                (None, None) => {}
+                other => panic!("{}: {other:?}", look.id),
+            }
         }
     }
 
