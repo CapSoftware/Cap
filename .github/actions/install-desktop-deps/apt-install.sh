@@ -18,6 +18,8 @@
 # their own mirrors and only get the time limits.
 #
 # Usage: apt-install.sh <package>...
+# APT_INSTALL_RECOMMENDS=1 also installs recommended packages, like a plain
+# `apt-get install`.
 set -euo pipefail
 
 mirrors=/etc/apt/apt-mirrors.txt
@@ -148,7 +150,11 @@ if [ -f "$mirrors" ]; then
 fi
 
 fetch update
-fetch install -y --no-install-recommends --download-only "$@"
+recommends=--no-install-recommends
+if [ "${APT_INSTALL_RECOMMENDS:-}" = 1 ]; then
+	recommends=--install-recommends
+fi
+fetch install -y "$recommends" --download-only "$@"
 # Everything is downloaded, so this only unpacks and configures. It must not be
 # interrupted, or dpkg is left half-configured.
-sudo apt-get install -y --no-install-recommends "$@"
+sudo apt-get install -y "$recommends" "$@"
