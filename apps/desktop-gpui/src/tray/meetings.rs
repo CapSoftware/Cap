@@ -228,5 +228,10 @@ fn set_title(title: Option<&str>, cx: &mut App) {
     super::windows::set_meeting_title(title, cx);
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+fn set_title(title: Option<&str>, cx: &mut App) {
+    super::linux::set_meeting_title(title, cx);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn set_title(_title: Option<&str>, _cx: &mut App) {}

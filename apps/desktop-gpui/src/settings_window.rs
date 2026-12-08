@@ -3871,7 +3871,7 @@ impl SettingsWindow {
         Some(
             self.setting_row(
                 tr::settings::general::app::open_at_login::label(),
-                Some(tr::settings::general::app::open_at_login::description()),
+                Some(crate::login_item::setting_description()),
                 self.toggle(
                     "open-at-login",
                     tr::settings::general::app::open_at_login::label(),
@@ -3899,13 +3899,22 @@ impl SettingsWindow {
     }
 
     fn menu_bar_icon_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if !cfg!(any(target_os = "macos", target_os = "windows")) {
+        if !cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             return None;
         }
         let (label, description) = if cfg!(target_os = "windows") {
             (
                 tr::settings::general::app::menu_bar_icon::label_windows(),
                 tr::settings::general::app::menu_bar_icon::description_windows(),
+            )
+        } else if cfg!(target_os = "linux") {
+            (
+                tr::settings::general::app::menu_bar_icon::label_linux(),
+                linux_tray_description(cx),
             )
         } else {
             (
@@ -5982,6 +5991,18 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
         store::MIN_STUDIO_VIDEO_BITRATE_MBPS,
         store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
     )
+}
+
+
+/// Linux names the tray plainly when the desktop has none (GNOME without
+/// the AppIndicator extension), so a missing icon is never a mystery.
+fn linux_tray_description(cx: &gpui::App) -> &'static str {
+    #[cfg(target_os = "linux")]
+    if crate::tray::host_shown(cx) == Some(false) {
+        return tr::settings::general::app::menu_bar_icon::description_linux_no_tray();
+    }
+    let _ = cx;
+    tr::settings::general::app::menu_bar_icon::description_linux()
 }
 
 #[cfg(test)]

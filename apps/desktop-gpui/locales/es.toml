@@ -73,12 +73,14 @@ discord = "Unirse a la comunidad de Discord"
 import_media = "Importar contenido…"
 library = "Biblioteca…"
 open_main_window = "Abrir ventana principal"
+pause_recording = "Pausar la grabación"
 recording_mode = "Modo de grabación"
 quit = "Salir de Cap"
 record_area = "Grabar área"
 record_display = "Grabar pantalla"
 record_window = "Grabar ventana"
 request_permissions = "Solicitar permisos"
+resume_recording = "Reanudar la grabación"
 screenshot_area = "Capturar área"
 screenshot_display = "Capturar pantalla"
 screenshot_window = "Capturar ventana"
@@ -117,6 +119,7 @@ window = "Ventana"
 
 [tray.section]
 more = "Más"
+notes = "Notas"
 pins = "Fijadas"
 recent = "Recientes"
 record = "Grabar"
@@ -161,8 +164,11 @@ label = "Mostrar siempre el icono en el Dock"
 
 [settings.general.app.menu_bar_icon]
 description = "Ocúltalo para despejar la barra de menús. Abre Cap de nuevo para volver a la ventana principal."
+description_linux = "Ocúltalo para despejar el panel. Abre Cap de nuevo para volver a la ventana principal."
+description_linux_no_tray = "Tu escritorio no muestra iconos en la bandeja. Abre Cap desde tus aplicaciones para volver a la ventana principal."
 description_windows = "Ocúltalo para despejar la barra de tareas. Abre Cap de nuevo para volver a la ventana principal."
 label = "Mostrar icono en la barra de menús"
+label_linux = "Mostrar icono en la bandeja"
 label_windows = "Mostrar icono en la barra de tareas"
 
 [settings.general.app.notifications]
@@ -171,6 +177,8 @@ label = "Notificaciones del sistema"
 
 [settings.general.app.open_at_login]
 description = "Inicia Cap en segundo plano al iniciar sesión para que tus atajos funcionen al momento."
+description_linux = "Abre Cap al iniciar sesión."
+description_linux_tray = "Inicia Cap en segundo plano al iniciar sesión. Ábrelo desde su icono en la bandeja."
 label = "Abrir al iniciar sesión"
 
 [settings.general.recording]
@@ -5503,6 +5511,7 @@ failed_title = "Cap no puede abrirse al iniciar sesión"
 offer_accept = "Abrir al iniciar sesión"
 offer_cancel = "Ahora no"
 offer_message = "Tus teclas de captura solo funcionan mientras Cap está abierto. Cap puede iniciarse en segundo plano cada vez que inicias sesión. Puedes cambiarlo en Ajustes, General."
+offer_message_linux = "Tus teclas de captura solo funcionan mientras Cap está abierto. Cap puede abrirse cada vez que inicias sesión. Puedes cambiarlo en Ajustes, General."
 offer_title = "¿Abrir Cap al iniciar sesión?"
 with_keys = "Abrir también Cap al iniciar sesión, para que las teclas funcionen tras reiniciar"
 

@@ -73,12 +73,14 @@ discord = "Discordコミュニティに参加"
 import_media = "メディアを読み込む…"
 library = "ライブラリ…"
 open_main_window = "メインウィンドウを開く"
+pause_recording = "録画を一時停止"
 recording_mode = "録画モード"
 quit = "Capを終了"
 record_area = "範囲を録画"
 record_display = "ディスプレイを録画"
 record_window = "ウィンドウを録画"
 request_permissions = "権限を要求"
+resume_recording = "録画を再開"
 screenshot_area = "範囲のスクリーンショット"
 screenshot_display = "ディスプレイのスクリーンショット"
 screenshot_window = "ウィンドウのスクリーンショット"
@@ -117,6 +119,7 @@ window = "ウインドウ"
 
 [tray.section]
 more = "その他"
+notes = "メモ"
 pins = "固定"
 recent = "最近"
 record = "収録"
@@ -161,8 +164,11 @@ label = "Dockアイコンを常に表示"
 
 [settings.general.app.menu_bar_icon]
 description = "非表示にするとメニューバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+description_linux = "非表示にするとパネルがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
+description_linux_no_tray = "お使いのデスクトップはトレイアイコンを表示しません。アプリから Cap を開くとメインウインドウが表示されます。"
 description_windows = "非表示にするとタスクバーがすっきりします。Cap をもう一度開くとメインウインドウが表示されます。"
 label = "メニューバーにアイコンを表示"
+label_linux = "システムトレイにアイコンを表示"
 label_windows = "タスクバーにアイコンを表示"
 
 [settings.general.app.notifications]
@@ -171,6 +177,8 @@ label = "システム通知"
 
 [settings.general.app.open_at_login]
 description = "ログイン時にCapをバックグラウンドで起動し、ショートカットをすぐに使えるようにします。"
+description_linux = "ログイン時にCapを開きます。"
+description_linux_tray = "ログイン時にCapをバックグラウンドで起動します。トレイのアイコンから開けます。"
 label = "ログイン時に開く"
 
 [settings.general.recording]
@@ -5503,6 +5511,7 @@ failed_title = "ログイン時にCapを開けません"
 offer_accept = "ログイン時に開く"
 offer_cancel = "今はしない"
 offer_message = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびにバックグラウンドで起動できます。設定の「一般」でいつでも変更できます。"
+offer_message_linux = "スクリーンショットのキーはCapの実行中だけ使えます。Capはログインのたびに開くことができます。設定の「一般」でいつでも変更できます。"
 offer_title = "ログイン時にCapを開きますか？"
 with_keys = "ログイン時にもCapを開き、再起動後もキーが使えるようにする"
 

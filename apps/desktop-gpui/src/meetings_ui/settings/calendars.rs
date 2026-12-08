@@ -596,11 +596,11 @@ impl SettingsWindow {
                 ),
             ),
         ];
-        // macOS shows the next meeting beside the menu bar icon, Windows in
-        // the tray icon's tooltip; Linux has no tray to show it in.
+        // macOS shows the next meeting beside the menu bar icon, Windows and
+        // Linux in the tray icon's hover text.
         let menu_bar = if cfg!(target_os = "macos") {
             Some(tr::settings::meetings::calendars::menu_bar())
-        } else if cfg!(target_os = "windows") {
+        } else if cfg!(any(target_os = "windows", target_os = "linux")) {
             Some(tr::settings::meetings::calendars::menu_bar_tray())
         } else {
             None

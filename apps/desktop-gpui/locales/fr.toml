@@ -73,12 +73,14 @@ discord = "Rejoindre la communauté Discord"
 import_media = "Importer des médias…"
 library = "Bibliothèque…"
 open_main_window = "Ouvrir la fenêtre principale"
+pause_recording = "Mettre l'enregistrement en pause"
 recording_mode = "Mode d'enregistrement"
 quit = "Quitter Cap"
 record_area = "Enregistrer une zone"
 record_display = "Enregistrer l'écran"
 record_window = "Enregistrer une fenêtre"
 request_permissions = "Demander les autorisations"
+resume_recording = "Reprendre l'enregistrement"
 screenshot_area = "Capturer une zone"
 screenshot_display = "Capturer l'écran"
 screenshot_window = "Capturer une fenêtre"
@@ -117,6 +119,7 @@ window = "Fenêtre"
 
 [tray.section]
 more = "Plus"
+notes = "Notes"
 pins = "Épinglées"
 recent = "Récents"
 record = "Enregistrer"
@@ -161,8 +164,11 @@ label = "Toujours afficher l'icône dans le Dock"
 
 [settings.general.app.menu_bar_icon]
 description = "Masquez-la pour alléger la barre des menus. Rouvrez Cap pour retrouver la fenêtre principale."
+description_linux = "Masquez-la pour alléger le panneau. Rouvrez Cap pour retrouver la fenêtre principale."
+description_linux_no_tray = "Votre bureau n'affiche pas d'icônes dans la zone de notification. Ouvrez Cap depuis vos applications pour retrouver la fenêtre principale."
 description_windows = "Masquez-la pour alléger la barre des tâches. Rouvrez Cap pour retrouver la fenêtre principale."
 label = "Afficher l'icône dans la barre des menus"
+label_linux = "Afficher l'icône dans la zone de notification"
 label_windows = "Afficher l'icône dans la barre des tâches"
 
 [settings.general.app.notifications]
@@ -171,6 +177,8 @@ label = "Notifications système"
 
 [settings.general.app.open_at_login]
 description = "Lancer Cap en arrière-plan à l’ouverture de session pour que vos raccourcis marchent tout de suite."
+description_linux = "Ouvrir Cap à l’ouverture de session."
+description_linux_tray = "Lancer Cap en arrière-plan à l’ouverture de session. Ouvrez-le depuis son icône dans la zone de notification."
 label = "Ouvrir à la connexion"
 
 [settings.general.recording]
@@ -5503,6 +5511,7 @@ failed_title = "Cap ne peut pas s’ouvrir à la connexion"
 offer_accept = "Ouvrir à la connexion"
 offer_cancel = "Pas maintenant"
 offer_message = "Vos touches de capture ne marchent que si Cap est ouvert. Cap peut se lancer en arrière-plan à chaque ouverture de session. Vous pouvez changer cela dans Réglages, Général."
+offer_message_linux = "Vos touches de capture ne marchent que si Cap est ouvert. Cap peut s’ouvrir à chaque ouverture de session. Vous pouvez changer cela dans Réglages, Général."
 offer_title = "Ouvrir Cap à la connexion ?"
 with_keys = "Ouvrir aussi Cap à la connexion, pour que les touches marchent après un redémarrage"
 
