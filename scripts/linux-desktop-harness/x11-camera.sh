@@ -59,7 +59,7 @@ mkdir -p "$profile/recordings" "$profile/logs"
 printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}' >"$profile/store"
 env LD_LIBRARY_PATH="$libs" CAP_GPUI_APP_DATA_DIR="$profile" CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
   CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_AUTO_NO_MIC=1 RUST_LOG=info \
-  CAP_GPUI_AUTO_CAMERA=1 CAP_GPUI_AUTO_RECORD=studio:60 "$bin" >"$log" 2>&1 &
+  CAP_GPUI_AUTO_CAMERA=1 CAP_GPUI_AUTO_RECORD=studio:60 CAP_GPUI_AUTO_RECORD_DELAY=12 "$bin" >"$log" 2>&1 &
 pid=$!
 
 wait_log() {
@@ -79,11 +79,11 @@ bubble_geometry() {
     awk -F= '$1 == "X" || $1 == "Y" || $1 == "WIDTH" || $1 == "HEIGHT" { printf "%s ", $2 }'
 }
 
-camera=no started=no finished=no moved=no
+camera=no started=no finished=no moved=no before_start=no
 wait_log "auto-selecting camera" 30 && camera=yes
-wait_log "auto-record start requested" 30
 # The preview is an override-redirect window on X11, which no window manager
-# moves: dragging it with the pointer must move it all the same.
+# moves: dragging it with the pointer must move it all the same. The drag runs
+# before the recording is requested; once it is, the preview stays put.
 bx="" ax=""
 for _ in $(seq 40); do
   read -r bx by bw bh <<<"$(bubble_geometry)"
@@ -106,6 +106,9 @@ if [[ -n $bx ]]; then
   [[ -n $ax ]] && (( dx = ax - bx + 300, dy = ay - by + 200, dx * dx <= 4 && dy * dy <= 4 )) && moved=yes
 fi
 echo "camera preview: ${bx:-none},${by:-} dragged to ${ax:-none},${ay:-}" >>"$out/actions.log"
+# A drag after the start is requested would be refused, so it must land first.
+grep -aq -- "auto-record start requested" "$log" || before_start=yes
+wait_log "auto-record start requested" 30
 sleep 1
 xdotool key ctrl+shift+F9
 wait_log "recording started" 30 && started=yes
@@ -121,6 +124,7 @@ result camera_selected "$camera"
 result started "$started"
 result finished "$finished"
 result camera_preview_moved "$moved"
+result camera_preview_dragged_before_start "$before_start"
 
 probe() {
   ffprobe -v error -select_streams v:0 -count_packets \
@@ -142,7 +146,7 @@ kill "$pid" 2>/dev/null
 
 cat "$out/result.txt" "$out/actions.log"
 failed=0
-for key in camera_selected camera_preview_moved started finished camera_size camera_matches_display cap_alive panics; do
+for key in camera_selected camera_preview_moved camera_preview_dragged_before_start started finished camera_size camera_matches_display cap_alive panics; do
   grep -q "^$key=" "$out/result.txt" || { echo "x11-camera: no $key result" >&2; failed=1; }
 done
 while IFS== read -r key value; do
