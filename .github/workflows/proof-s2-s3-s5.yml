@@ -22,11 +22,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Stage probe script
+      - name: Stage and preflight-check probe script
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\probes" | Out-Null
           Copy-Item proof-s2-s3-s5\probe-s2-s3-win.ps1 "$env:RUNNER_TEMP\probes\probe-s2-s3-win.ps1"
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\probes\probe-s2-s3-win.ps1" -CheckOnly
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-pc-windows-msvc

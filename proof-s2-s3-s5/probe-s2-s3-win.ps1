@@ -1,45 +1,12 @@
 param(
-    [Parameter(Mandatory = $true)][string]$BaseExe,
-    [Parameter(Mandatory = $true)][string]$HeadExe,
-    [Parameter(Mandatory = $true)][string]$OutDir
+    [string]$BaseExe = "",
+    [string]$HeadExe = "",
+    [string]$OutDir = "",
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = "Stop"
-$BasePath = (Resolve-Path $BaseExe).Path
-$HeadPath = (Resolve-Path $HeadExe).Path
-New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\logs", "$OutDir\seed-images" | Out-Null
-$Out = (Resolve-Path $OutDir).Path
-$SeedDir = Join-Path $Out "seed-images"
-
 Add-Type -AssemblyName System.Drawing
-
-# Generate 6 vibrant edge-to-edge 640x400 PNG sample screenshots.
-$palettes = @(
-    @("shot_01_coral.png",   232, 74,  95,  255, 132, 124),
-    @("shot_02_teal.png",    18,  148, 144, 72,  202, 228),
-    @("shot_03_indigo.png",  67,  56,  202, 129, 140, 248),
-    @("shot_04_amber.png",   217, 119, 6,   251, 191, 36),
-    @("shot_05_emerald.png", 5,   150, 105, 52,  211, 153),
-    @("shot_06_magenta.png", 190, 24,  93,  244, 114, 182)
-)
-foreach ($p in $palettes) {
-    $bmp = New-Object System.Drawing.Bitmap(640, 400)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $c1 = [System.Drawing.Color]::FromArgb($p[1], $p[2], $p[3])
-    $c2 = [System.Drawing.Color]::FromArgb($p[4], $p[5], $p[6])
-    $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.Rectangle(0, 0, 640, 400)), $c1, $c2, 90.0
-    )
-    $g.FillRectangle($brush, 0, 0, 640, 400)
-    $innerColor = [System.Drawing.Color]::FromArgb(60, 255, 255, 255)
-    $innerBrush = New-Object System.Drawing.SolidBrush($innerColor)
-    $g.FillRectangle($innerBrush, 48, 40, 544, 320)
-    $innerBrush.Dispose()
-    $brush.Dispose()
-    $g.Dispose()
-    $bmp.Save((Join-Path $SeedDir $p[0]), [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Dispose()
-}
 
 $winHelperSrc = @'
 using System;
@@ -216,8 +183,50 @@ public static class WinLibProbe {
 }
 '@
 
-Add-Type -TypeDefinition $winHelperSrc -ReferencedAssemblies System.Drawing
+$refs = @(
+    [System.Drawing.Bitmap].Assembly.Location,
+    [System.Drawing.Color].Assembly.Location
+) | Select-Object -Unique
+Add-Type -TypeDefinition $winHelperSrc -ReferencedAssemblies $refs
 [WinLibProbe]::InitDpi()
+
+if ($CheckOnly) {
+    Write-Host "PREFLIGHT_OK"
+    exit 0
+}
+
+$BasePath = (Resolve-Path $BaseExe).Path
+$HeadPath = (Resolve-Path $HeadExe).Path
+New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\logs", "$OutDir\seed-images" | Out-Null
+$Out = (Resolve-Path $OutDir).Path
+$SeedDir = Join-Path $Out "seed-images"
+
+$palettes = @(
+    @("shot_01_coral.png",   232, 74,  95,  255, 132, 124),
+    @("shot_02_teal.png",    18,  148, 144, 72,  202, 228),
+    @("shot_03_indigo.png",  67,  56,  202, 129, 140, 248),
+    @("shot_04_amber.png",   217, 119, 6,   251, 191, 36),
+    @("shot_05_emerald.png", 5,   150, 105, 52,  211, 153),
+    @("shot_06_magenta.png", 190, 24,  93,  244, 114, 182)
+)
+foreach ($p in $palettes) {
+    $bmp = New-Object System.Drawing.Bitmap(640, 400)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $c1 = [System.Drawing.Color]::FromArgb($p[1], $p[2], $p[3])
+    $c2 = [System.Drawing.Color]::FromArgb($p[4], $p[5], $p[6])
+    $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+        (New-Object System.Drawing.Rectangle(0, 0, 640, 400)), $c1, $c2, 90.0
+    )
+    $g.FillRectangle($brush, 0, 0, 640, 400)
+    $innerColor = [System.Drawing.Color]::FromArgb(60, 255, 255, 255)
+    $innerBrush = New-Object System.Drawing.SolidBrush($innerColor)
+    $g.FillRectangle($innerBrush, 48, 40, 544, 320)
+    $innerBrush.Dispose()
+    $brush.Dispose()
+    $g.Dispose()
+    $bmp.Save((Join-Path $SeedDir $p[0]), [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+}
 
 $Report = Join-Path $Out "s2-s3-win-report.txt"
 Set-Content -Path $Report -Value "base=54e7511f57dc3e858607556cf7299006403c737c head=c939bae17a5a3112cdae01b441b3355e29360bee`n| capture | metrics | file |`n|---|---|---|" -Encoding UTF8
