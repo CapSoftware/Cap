@@ -488,6 +488,9 @@ impl KeyboardTrackSegment {
             return false;
         }
         let old_start = self.start;
+        let first_key =
+            |keys: &[KeyPressDisplay]| keys.iter().map(|key| key.time_offset).reduce(f64::min);
+        let lead_in = first_key(&self.keys);
         let retained: Vec<bool> = self
             .keys
             .iter()
@@ -542,6 +545,23 @@ impl KeyboardTrackSegment {
             }
             keep
         });
+        // The overlay brings a key press in at its first key, so a cut that
+        // takes that key would leave it starting long before the first key
+        // left, with nothing on screen until then. It starts as far ahead
+        // of that key as it did of its first, unless it ends before then.
+        if removes_keys
+            && let (Some(before), Some(after)) = (lead_in, first_key(&self.keys))
+            && after > before
+        {
+            let late = after - before;
+            let start = self.start + late / 1000.0;
+            if start < self.end {
+                self.start = start;
+                for key in &mut self.keys {
+                    key.time_offset -= late;
+                }
+            }
+        }
         self.end > self.start && (!removes_keys || !self.keys.is_empty())
     }
 
@@ -2913,14 +2933,89 @@ mod timing_tests {
         assert_eq!(segment.keys[1].time_offset, 1000.0);
     }
 
+    /// The letter left is struck at 12.0, which the shift puts at 11.0: the
+    /// key press starts there, where it used to start at the cut (10.5) with
+    /// the letter half a second in.
     #[test]
     fn ripple_right_tail_uses_actual_duration_shift() {
         let mut segment = typed_segment();
         assert!(segment.ripple_delete(9.5, 11.5, 1.0));
-        assert_eq!(segment.start, 10.5);
+        assert_eq!(segment.start, 11.0);
         assert_eq!(segment.end, 12.0);
         assert_eq!(segment.display_text, "c");
-        assert_eq!(segment.keys[0].time_offset, 500.0);
+        assert_eq!(segment.keys[0].time_offset, 0.0);
+    }
+
+    /// The row a cut over the first press of a shortcut struck twice left:
+    /// the key press began at the cut, 0.62 s ahead of the press left, with
+    /// no keys on screen until it. It leads that press as it led its first.
+    #[test]
+    fn a_cut_over_a_shortcuts_first_press_keeps_its_lead_in() {
+        let mut segment = repeated_shortcut(&["LMeta"], "c", &[2270.0, 3373.774251]);
+        assert!((segment.keys[0].time_offset - SHORTCUT_LEAD_MS).abs() < 1e-6);
+        let (cut_start, cut_end) = (2.048692463032184, 2.7508264996582374);
+        assert!(segment.ripple_delete(cut_start, cut_end, cut_end - cut_start));
+        assert_eq!(segment.display_text, "⌘C");
+        assert_eq!(segment.keys.len(), 1);
+        let press = 3.373774251 - (cut_end - cut_start);
+        let lead = segment.keys[0].time_offset;
+        assert!((lead - SHORTCUT_LEAD_MS).abs() < 1e-6, "{lead}");
+        assert!((segment.start - (press - SHORTCUT_LEAD_MS / 1000.0)).abs() < 1e-9);
+        assert!((segment.end - (press + 1.5)).abs() < 1e-9);
+    }
+
+    /// Typed text starts at its first letter, so after a cut over that
+    /// letter it starts at the first one left, the rest keeping their times.
+    #[test]
+    fn a_cut_over_the_first_typed_letter_starts_at_the_first_letter_left() {
+        let mut segment = typed_segment();
+        assert!(segment.ripple_delete(9.5, 10.5, 1.0));
+        assert_eq!(segment.display_text, "bc");
+        assert_eq!(segment.start, 10.0);
+        assert_eq!(segment.end, 12.0);
+        let offsets: Vec<f64> = segment.keys.iter().map(|key| key.time_offset).collect();
+        assert_eq!(offsets, [0.0, 1000.0]);
+    }
+
+    /// Only a cut that takes the first key moves a start past the cut: one
+    /// that takes a later key, takes none, or lies clear of the key press
+    /// leaves the start where the cut alone puts it.
+    #[test]
+    fn a_cut_that_keeps_the_first_key_does_not_move_the_start() {
+        let shortcut = || repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0]);
+        let lead = |segment: &KeyboardTrackSegment| segment.keys[0].time_offset;
+        assert_eq!(shortcut().start, 0.9);
+
+        let mut last_press_cut = shortcut();
+        assert!(last_press_cut.ripple_delete(2.15, 2.25, 0.1));
+        assert_eq!(last_press_cut.start, 0.9);
+        assert_eq!(last_press_cut.keys.len(), 1);
+        assert!((lead(&last_press_cut) - 100.0).abs() < 1e-6);
+
+        let mut lead_in_cut = shortcut();
+        assert!(lead_in_cut.ripple_delete(0.85, 0.95, 0.1));
+        assert!((lead_in_cut.start - 0.85).abs() < 1e-9);
+        assert_eq!(lead_in_cut.keys.len(), 2);
+        assert!((lead(&lead_in_cut) - 50.0).abs() < 1e-6);
+
+        let mut cut_before = shortcut();
+        assert!(cut_before.ripple_delete(0.2, 0.5, 0.3));
+        assert!((cut_before.start - 0.6).abs() < 1e-9);
+        assert!((lead(&cut_before) - 100.0).abs() < 1e-6);
+        assert!((cut_before.keys[1].time_offset - 1300.0).abs() < 1e-6);
+
+        let mut cut_after = shortcut();
+        assert!(cut_after.ripple_delete(5.0, 6.0, 1.0));
+        assert_eq!((cut_after.start, cut_after.end), (0.9, 3.7));
+        assert!((lead(&cut_after) - 100.0).abs() < 1e-6);
+
+        // Trimmed to end before its second press, it has no time after the
+        // cut in which that press shows: it stays as the cut leaves it.
+        let mut trimmed = shortcut();
+        trimmed.end = 1.5;
+        assert!(trimmed.ripple_delete(0.95, 1.05, 0.1));
+        assert_eq!(trimmed.start, 0.9);
+        assert!((trimmed.end - 1.4).abs() < 1e-9);
     }
 
     #[test]
@@ -3265,7 +3360,10 @@ mod timing_tests {
             .collect();
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].0, "F5");
-        assert!((keys[0].1 - 20.0).abs() < 1e-6, "{keys:?}");
+        // With its first key gone the shortcut starts at the F5 press, where
+        // it used to start at the cut with that press 20 ms in.
+        assert!(keys[0].1.abs() < 1e-6, "{keys:?}");
+        assert!((segment.start - 2.02).abs() < 1e-9, "{}", segment.start);
         // Cutting the F5 press leaves only a modifier: the shortcut goes.
         assert!(!shortcut().ripple_delete(2.06, 2.1, 0.04));
     }
