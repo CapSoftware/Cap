@@ -1302,7 +1302,11 @@ fn take_cursor_metadata(
 /// Where a place in a window's recorded region lands in the video once
 /// [`fit_pipewire_frame`] has fitted the region into it, as a fraction of the
 /// video.
-fn fitted_cursor_position(position: (f64, f64), region: (u32, u32), output: VideoInfo) -> (f64, f64) {
+fn fitted_cursor_position(
+    position: (f64, f64),
+    region: (u32, u32),
+    output: VideoInfo,
+) -> (f64, f64) {
     if output.width == 0
         || output.height == 0
         || region == (output.width, output.height)
