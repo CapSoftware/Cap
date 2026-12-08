@@ -58,34 +58,38 @@ ocr() {
 
 ocr "$OUT/fixture.png"
 
-# Row 1
-A="$OUT/profile/screenshots/Open shot.cap"
-seed "$A" "Open shot"
-osascript -e 'set the clipboard to "empty"' > /dev/null 2>&1
-stat -f '%Sm %N' -t '%T' "$A/project-config.json" > "$OUT/row1-times.txt"
-pid=$(launch "$OUT/row1-app.log" \
-    CAP_GPUI_AUTO_SCREENSHOT_EDITOR="$A" \
-    CAP_GPUI_AUTO_SCREENSHOT_CANVAS="wait=12000,bglistcopy,wait=6000,done")
-for _ in $(seq 1 120); do
-    grep -q "probe list copy done" "$OUT/row1-app.log" && break
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.5
-done
-date -u +%T >> "$OUT/row1-times.txt"
-clipboard_png "$OUT/row1-clipboard.png"
-screencapture -x "$OUT/row1-screen-at-copy.png"
-stat -f '%Sm %N' -t '%T' "$A/project-config.json" "$A/edited.png" >> "$OUT/row1-times.txt" 2>&1
-cp "$A/project-config.json" "$OUT/row1-project-at-copy.json" 2>/dev/null
-sleep 14
-ls -la "$A" > "$OUT/row1-bundle.txt" 2>&1
-cp "$A/edited.png" "$OUT/row1-edited.png" 2>/dev/null
-cp "$A/project-config.json" "$OUT/row1-project-after-done.json" 2>/dev/null
-stop "$pid"
-ocr "$OUT/row1-clipboard.png"
-ocr "$OUT/row1-edited.png"
-echo "clipboard vs edited after Done: $("$TOOLS/diff" "$OUT/row1-clipboard.png" "$OUT/row1-edited.png")" >> "$OUT/rows.txt"
-echo "clipboard vs original: $("$TOOLS/diff" "$OUT/row1-clipboard.png" "$A/original.png")" >> "$OUT/rows.txt"
-grep -iE "probe|copy|edit|error|panic|warn" "$OUT/row1-app.log" | tail -n 80 > "$OUT/row1-grep.txt"
+# Row 1: <name> <canvas steps> <log line that ends the copy>
+row1() {
+    local name=$1 steps=$2 marker=$3
+    local A="$OUT/profile/screenshots/$name.cap"
+    seed "$A" "$name"
+    osascript -e 'set the clipboard to "empty"' > /dev/null 2>&1
+    local pid
+    pid=$(launch "$OUT/$name-app.log" \
+        CAP_GPUI_AUTO_SCREENSHOT_EDITOR="$A" \
+        CAP_GPUI_AUTO_SCREENSHOT_CANVAS="$steps")
+    for _ in $(seq 1 120); do
+        grep -q "$marker" "$OUT/$name-app.log" && break
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+    done
+    sleep 3
+    osascript -e "set f to open for access POSIX file \"$OUT/$name-clipboard.png\" with write permission" \
+        -e 'set eof f to 0' \
+        -e 'write (the clipboard as «class PNGf») to f' \
+        -e 'close access f' > /dev/null 2>&1 || echo "$name: no PNG on the clipboard" >> "$OUT/rows.txt"
+    sleep 12
+    cp "$A/edited.png" "$OUT/$name-edited.png" 2>/dev/null
+    stop "$pid"
+    ocr "$OUT/$name-clipboard.png"
+    ocr "$OUT/$name-edited.png"
+    echo "$name clipboard vs edited after Done: $("$TOOLS/diff" "$OUT/$name-clipboard.png" "$OUT/$name-edited.png")" >> "$OUT/rows.txt"
+    grep -iE "probe|copy|edit|error|panic|warn" "$OUT/$name-app.log" | tail -n 60 > "$OUT/$name-grep.txt"
+}
+
+row1 list300 "wait=12000,bglistcopy=300,wait=6000,done" "probe list copy done"
+row1 listsametick "wait=12000,bglistcopy=0,wait=6000,done" "probe list copy done"
+row1 editorsametick "wait=12000,bgcopy,wait=6000,done" "probe editor copy start"
 
 # Row 2
 B="$OUT/profile/screenshots/Stack shot.cap"
