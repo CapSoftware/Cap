@@ -221,9 +221,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
+          FIND_FLAGS: ${{ github.event_name == 'workflow_dispatch' && '--no-pr --main-only' || '' }}
         run: |
           py=python3; command -v python3 >/dev/null || py=python
-          if [[ -n "$("$py" .proof-tools/scripts/proof/fetch_binaries.py --find "$NAME")" ]]; then
+          # shellcheck disable=SC2086
+          if [[ -n "$("$py" .proof-tools/scripts/proof/fetch_binaries.py --find "$NAME" $FIND_FLAGS)" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "\`$NAME\` was built by another run while this one waited" >> "$GITHUB_STEP_SUMMARY"
           fi
