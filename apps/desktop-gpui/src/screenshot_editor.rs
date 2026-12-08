@@ -165,6 +165,161 @@ pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
     })
 }
 
+/// What a list hands out for a screenshot.
+pub enum ListImage {
+    /// The capture itself: its project is exactly the one the capture wrote.
+    Capture(PathBuf),
+    /// Any other project, drawn by [`render_bundle`].
+    Render(ProjectConfiguration),
+}
+
+/// The capture only while its project file is equal to the one the capture
+/// wrote, or there is none; every other project renders, and one that cannot
+/// be read is refused.
+pub fn list_image(bundle: &Path) -> Result<ListImage, String> {
+    let capture = bundle_image_path(bundle)
+        .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
+    let text = match std::fs::read_to_string(bundle.join("project-config.json")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ListImage::Capture(capture));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let written = serde_json::to_value(crate::screenshot::capture_config())
+        .map_err(|error| error.to_string())?;
+    if on_disk == written {
+        return Ok(ListImage::Capture(capture));
+    }
+    ProjectConfiguration::load(bundle)
+        .map(ListImage::Render)
+        .map_err(|error| error.to_string())
+}
+
+/// The finished screenshot without a window: the export render and the
+/// annotation composite the editor's Copy and Save use. Runs on Tokio.
+pub async fn render_bundle(
+    bundle: PathBuf,
+    config: ProjectConfiguration,
+) -> Result<crate::screenshot_export::Composited, String> {
+    let source = tokio::task::spawn_blocking(move || load_source(&bundle))
+        .await
+        .map_err(|error| error.to_string())??;
+    let options = RenderOptions {
+        screen_size: cap_project::XY::new(source.width, source.height),
+        camera_size: None,
+        preserve_screen_alpha: true,
+    };
+    let constants = match crate::app_windows::shared_wgpu_device().await {
+        Some(shared) => Ok(RenderVideoConstants::from_shared_device(
+            shared,
+            options,
+            source.studio_meta,
+            source.meta,
+            Arc::new(cap_rendering::BackgroundTextureCache::default()),
+        )),
+        None => {
+            RenderVideoConstants::new_with_options(options, source.meta, source.studio_meta).await
+        }
+    }
+    .map_err(tr::screenshot_editor::error::renderer_failed)?;
+    let decoded = DecodedFrame::new_with_arc(Arc::new(source.rgba), source.width, source.height);
+    let mut frame_renderer = FrameRenderer::new(&constants);
+    let mut layers = RendererLayers::new_with_options(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+    );
+    let raw = render_export_rgba(
+        &constants,
+        &mut frame_renderer,
+        &mut layers,
+        &decoded,
+        &config,
+    )
+    .await?;
+    tokio::task::spawn_blocking(move || crate::screenshot_export::composite(&raw, &config))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// [`render_bundle`] encoded the way the editor's Copy or Save encodes it.
+fn render_list_bytes(
+    bundle: PathBuf,
+    config: ProjectConfiguration,
+    for_copy: bool,
+    cx: &mut App,
+) -> gpui::Task<Result<Vec<u8>, String>> {
+    tracing::info!(
+        bundle = %bundle.display(),
+        for_copy,
+        "rendering a screenshot for a list hand-out"
+    );
+    let encode = config.clone();
+    let rendered = gpui_tokio::Tokio::spawn(cx, render_bundle(bundle, config));
+    cx.spawn(async move |cx| {
+        let out = rendered.await.map_err(|error| error.to_string())??;
+        cx.background_executor()
+            .spawn(async move {
+                if for_copy {
+                    crate::screenshot_export::encode_for_copy(&out, &encode)
+                } else {
+                    crate::screenshot_export::encode_for_save(&out)
+                }
+            })
+            .await
+    })
+}
+
+/// Copy from a list (Library, Settings, the recordings stack).
+pub fn copy_list_screenshot(bundle: PathBuf, cx: &mut App) -> gpui::Task<Result<(), String>> {
+    let config = match list_image(&bundle) {
+        Ok(ListImage::Capture(png)) => return crate::platform::copy_image_to_clipboard(png, cx),
+        Ok(ListImage::Render(config)) => config,
+        Err(error) => return gpui::Task::ready(Err(error)),
+    };
+    let bytes = render_list_bytes(bundle, config, true, cx);
+    cx.spawn(async move |cx| {
+        let bytes = bytes.await?;
+        let image = cx
+            .background_executor()
+            .spawn(async move { crate::platform::prepare_clipboard_image(bytes) })
+            .await?;
+        cx.update(|cx| crate::platform::write_clipboard_image(image, cx))
+    })
+}
+
+/// Save as from a list, to a path already chosen.
+pub fn save_list_screenshot(
+    bundle: PathBuf,
+    dest: PathBuf,
+    cx: &mut App,
+) -> gpui::Task<Result<(), String>> {
+    let config = match list_image(&bundle) {
+        Ok(ListImage::Capture(png)) => {
+            return cx
+                .background_executor()
+                .spawn(async move { crate::library::copy_file_to_path(&png, &dest) });
+        }
+        Ok(ListImage::Render(config)) => config,
+        Err(error) => return gpui::Task::ready(Err(error)),
+    };
+    let bytes = render_list_bytes(bundle, config, false, cx);
+    cx.spawn(async move |cx| {
+        let bytes = bytes.await?;
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                std::fs::write(&dest, bytes).map_err(|error| error.to_string())
+            })
+            .await
+    })
+}
+
 // ---------------------------------------------------------------------------
 // The still renderer
 // ---------------------------------------------------------------------------
@@ -4991,6 +5146,129 @@ fn aspect_eq(a: &Option<cap_project::AspectRatio>, b: &Option<cap_project::Aspec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn list_bundle(project: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbaImage::from_pixel(4, 2, image::Rgba([1, 2, 3, 255]))
+            .save(dir.path().join("original.png"))
+            .unwrap();
+        if let Some(project) = project {
+            std::fs::write(dir.path().join("project-config.json"), project).unwrap();
+        }
+        dir
+    }
+
+    fn written_project() -> String {
+        serde_json::to_string_pretty(&crate::screenshot::capture_config()).unwrap()
+    }
+
+    #[test]
+    fn a_list_hands_out_the_capture_only_for_the_project_it_wrote() {
+        let written = list_bundle(None);
+        crate::screenshot::capture_config()
+            .write(written.path())
+            .unwrap();
+        let none = list_bundle(None);
+        for dir in [&written, &none] {
+            match list_image(dir.path()) {
+                Ok(ListImage::Capture(path)) => assert_eq!(path, dir.path().join("original.png")),
+                _ => panic!("an unedited capture is handed out as it is"),
+            }
+        }
+
+        let mut masked = crate::screenshot::capture_config();
+        masked.annotations.push(cap_project::Annotation {
+            id: "m".into(),
+            annotation_type: cap_project::AnnotationType::Mask,
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            stroke_color: "#000000".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(16.),
+            points: None,
+            style: None,
+        });
+        let edited = list_bundle(None);
+        masked.write(edited.path()).unwrap();
+        assert!(matches!(
+            list_image(edited.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        // A field the project reader ignores still makes the file differ from
+        // what the capture wrote, so it renders.
+        let mut extra: serde_json::Value = serde_json::from_str(&written_project()).unwrap();
+        extra["notAField"] = serde_json::json!(1);
+        let extra = list_bundle(Some(&extra.to_string()));
+        assert!(matches!(list_image(extra.path()), Ok(ListImage::Render(_))));
+    }
+
+    #[test]
+    fn a_list_refuses_a_project_it_cannot_read() {
+        let broken = list_bundle(Some("{ not json"));
+        assert!(list_image(broken.path()).is_err());
+        let folder = list_bundle(None);
+        std::fs::create_dir(folder.path().join("project-config.json")).unwrap();
+        assert!(list_image(folder.path()).is_err());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(list_image(empty.path()).is_err());
+    }
+
+    #[test]
+    fn a_render_without_a_capture_is_refused() {
+        let empty = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let rendered = runtime.block_on(render_bundle(
+            empty.path().to_path_buf(),
+            crate::screenshot::capture_config(),
+        ));
+        assert!(rendered.is_err());
+    }
+
+    fn list_save(
+        cx: &mut gpui::TestAppContext,
+        bundle: &Path,
+        dest: &Path,
+    ) -> Option<Result<(), String>> {
+        let result = Rc::new(RefCell::new(None));
+        let (bundle, dest, out) = (bundle.to_path_buf(), dest.to_path_buf(), result.clone());
+        cx.update(|cx| {
+            let saved = save_list_screenshot(bundle, dest, cx);
+            cx.spawn(async move |_| *out.borrow_mut() = Some(saved.await))
+                .detach();
+        });
+        cx.run_until_parked();
+        result.take()
+    }
+
+    #[gpui::test]
+    fn a_list_save_writes_the_capture_bytes_or_nothing(cx: &mut gpui::TestAppContext) {
+        let unedited = list_bundle(Some(&written_project()));
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("saved.png");
+        assert_eq!(list_save(cx, unedited.path(), &dest), Some(Ok(())));
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            std::fs::read(unedited.path().join("original.png")).unwrap()
+        );
+
+        let broken = list_bundle(Some("{ not json"));
+        let refused = out.path().join("refused.png");
+        assert!(matches!(
+            list_save(cx, broken.path(), &refused),
+            Some(Err(_))
+        ));
+        assert!(!refused.exists());
+    }
 
     #[test]
     fn background_preview_jpeg_scaling_starts_above_the_size_boundary() {

@@ -862,7 +862,11 @@ impl Overlay {
                     }
                 }
                 MediaKind::Screenshot => {
-                    let copied = cx.update(|cx| platform::copy_image_to_clipboard(path, cx));
+                    let bundle = crate::screenshot_editor::resolve_bundle(&path);
+                    let copied = cx.update(|cx| match bundle {
+                        Some(bundle) => crate::screenshot_editor::copy_list_screenshot(bundle, cx),
+                        None => platform::copy_image_to_clipboard(path, cx),
+                    });
                     copied.await
                 }
             };
@@ -901,15 +905,23 @@ impl Overlay {
                 )
                 .await
                 .map(|_| ()),
-                MediaKind::Screenshot => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            std::fs::copy(&path, &destination)
-                                .map(|_| ())
-                                .map_err(|error| error.to_string())
+                MediaKind::Screenshot => match crate::screenshot_editor::resolve_bundle(&path) {
+                    Some(bundle) => {
+                        cx.update(|cx| {
+                            crate::screenshot_editor::save_list_screenshot(bundle, destination, cx)
                         })
                         .await
-                }
+                    }
+                    None => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                std::fs::copy(&path, &destination)
+                                    .map(|_| ())
+                                    .map_err(|error| error.to_string())
+                            })
+                            .await
+                    }
+                },
             };
             finish(&this, id, ActionKind::Save, result, &cancel, cx);
         });
