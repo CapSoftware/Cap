@@ -163,42 +163,47 @@ pub fn pointer() -> Option<(f64, f64)> {
 /// `None` for a window that a window manager places, which moves through the
 /// manager.
 pub fn unmanaged_window_frame(window: Window) -> Option<(i32, i32, u32, u32)> {
-    with_server(|server| {
-        let connection = &server.connection;
-        let attributes = connection
-            .get_window_attributes(window)
-            .ok()?
-            .reply()
-            .ok()?;
-        if !attributes.override_redirect {
-            return None;
-        }
-        let geometry = connection.get_geometry(window).ok()?.reply().ok()?;
-        let at = connection
-            .translate_coordinates(window, server.root, 0, 0)
-            .ok()?
-            .reply()
-            .ok()?;
-        Some((
-            i32::from(at.dst_x),
-            i32::from(at.dst_y),
-            u32::from(geometry.width),
-            u32::from(geometry.height),
-        ))
-    })
+    with_server(|server| window_frame_on(&server.connection, server.root, window))
+}
+
+fn window_frame_on(
+    connection: &RustConnection,
+    root: Window,
+    window: Window,
+) -> Option<(i32, i32, u32, u32)> {
+    let attributes = connection
+        .get_window_attributes(window)
+        .ok()?
+        .reply()
+        .ok()?;
+    if !attributes.override_redirect {
+        return None;
+    }
+    let geometry = connection.get_geometry(window).ok()?.reply().ok()?;
+    let at = connection
+        .translate_coordinates(window, root, 0, 0)
+        .ok()?
+        .reply()
+        .ok()?;
+    Some((
+        i32::from(at.dst_x),
+        i32::from(at.dst_y),
+        u32::from(geometry.width),
+        u32::from(geometry.height),
+    ))
 }
 
 /// Puts an override-redirect window's origin at `origin`, in root window
 /// pixels. No window manager moves these windows.
 pub fn move_unmanaged_window(window: Window, origin: (i32, i32)) -> bool {
-    with_server(|server| {
-        server
-            .connection
-            .configure_window(window, &ConfigureWindowAux::new().x(origin.0).y(origin.1))
-            .ok()?;
-        server.connection.flush().ok()
-    })
-    .is_some()
+    with_server(|server| move_window_on(&server.connection, window, origin)).is_some()
+}
+
+fn move_window_on(connection: &RustConnection, window: Window, origin: (i32, i32)) -> Option<()> {
+    connection
+        .configure_window(window, &ConfigureWindowAux::new().x(origin.0).y(origin.1))
+        .ok()?;
+    connection.flush().ok()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -356,11 +361,19 @@ mod tests {
         let bubble = open(true);
         let managed = open(false);
 
-        assert_eq!(unmanaged_window_frame(bubble), Some((40, 50, 100, 80)));
+        // Through this test's own connection: the shared one stays closed
+        // when the test inherits a Wayland session's environment.
+        assert_eq!(
+            window_frame_on(&connection, root, bubble),
+            Some((40, 50, 100, 80))
+        );
         // A managed window keeps moving through its window manager.
-        assert_eq!(unmanaged_window_frame(managed), None);
-        assert!(move_unmanaged_window(bubble, (340, 250)));
-        assert_eq!(unmanaged_window_frame(bubble), Some((340, 250, 100, 80)));
+        assert_eq!(window_frame_on(&connection, root, managed), None);
+        assert_eq!(move_window_on(&connection, bubble, (340, 250)), Some(()));
+        assert_eq!(
+            window_frame_on(&connection, root, bubble),
+            Some((340, 250, 100, 80))
+        );
         let at = connection
             .translate_coordinates(bubble, root, 0, 0)
             .unwrap()
