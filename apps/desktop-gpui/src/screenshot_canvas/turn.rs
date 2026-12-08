@@ -67,16 +67,19 @@ pub fn changed_edit(edit: &CanvasEdit, composed: (u32, u32), change: Change) -> 
 pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, String> {
     let prepared = bundle.clone();
     // Editors wait until the image is written or the change is rolled back.
-    let (_held, before) = tokio::task::spawn_blocking(move || {
+    let (_held, before, drawn_from) = tokio::task::spawn_blocking(move || {
         let held = hold(&prepared);
-        change_canvas(&prepared, change).map(|before| (held, before))
+        change_canvas(&prepared, change)
+            .map(|before| (held, before, super::output::project_digest(&prepared)))
     })
     .await
     .map_err(|error| error.to_string())??;
     let written = async {
         let image = crate::screenshot_output::render_bundle_unedited(bundle.clone()).await?;
         let target = bundle.clone();
-        tokio::task::spawn_blocking(move || super::output::write_edit(&image, &target))
+        tokio::task::spawn_blocking(move || {
+            super::output::write_edit_from(&image, &target, drawn_from.as_deref())
+        })
         .await
         .map_err(|error| error.to_string())?
     }
