@@ -1,0 +1,137 @@
+name: Audit Notes and Onboarding 3-OS Verify
+on:
+  push:
+    branches: [shots064-probe/audit-verify-notes-onb]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: notes-linux
+            ref: 89f6a01def014cfccac68a1f4e6cd2867f91481c
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-macos
+            ref: 89f6a01def014cfccac68a1f4e6cd2867f91481c
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-windows
+            ref: 89f6a01def014cfccac68a1f4e6cd2867f91481c
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-mutant-3
+            ref: 89f6a01def014cfccac68a1f4e6cd2867f91481c
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: notes3
+          - name: onb-linux
+            ref: ec675758a53f60dade3520819572e09b4d36fc46
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation"
+            mutant: ""
+          - name: onb-macos
+            ref: ec675758a53f60dade3520819572e09b4d36fc46
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation"
+            mutant: ""
+          - name: onb-windows
+            ref: ec675758a53f60dade3520819572e09b4d36fc46
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation"
+            mutant: ""
+          - name: onb-mutant-1
+            ref: ec675758a53f60dade3520819572e09b4d36fc46
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames"
+            mutant: onb1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Apply mutant
+        if: matrix.mutant != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.mutant }}" in
+            notes3)
+              python3 -c 'p="apps/desktop-gpui/src/meetings_ui/live/indicator.rs"; s=open(p).read(); n=s.replace("std::mem::take(&mut self.button_pressed)","self.button_pressed"); assert n!=s; open(p,"w").write(n)'
+              ;;
+            onb1)
+              python3 -c 'p="apps/desktop-gpui/src/onboarding_window.rs"; s=open(p).read(); n=s.replace("*self.status.get_or_insert_with(|| {","self.status = None; *self.status.get_or_insert_with(|| {"); assert n!=s; open(p,"w").write(n)'
+              ;;
+          esac
+          git diff --stat
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 30 /tmp/t.txt
+          if [ -n "${{ matrix.mutant }}" ]; then
+            echo "MUTANT exit=$rc"
+            [ $rc -ne 0 ] && grep -q "test result: FAILED" /tmp/t.txt
+          else
+            echo "FIX exit=$rc"
+            [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
+          fi
