@@ -956,6 +956,22 @@ fn instant_fixture_records_again_after_a_stall_with_timing_drift() {
         decide(&stalled(18), &drift_after(27, 0.0289), OtherProblems::More),
         None
     );
+    // A hole at the very start leaves no frame before it to compare: reports.
+    let start_missing: Vec<u32> = (0..=8).collect();
+    let mut at_start = emitted(None, 0.0);
+    for slot in &start_missing {
+        at_start.screen_ready[*slot as usize].1 += 0.273;
+    }
+    let timed_after: Vec<(u32, f64)> = (9..120).map(|s| (s, 0.0289)).collect();
+    assert_eq!(
+        stall_decision(
+            &at_start,
+            &start_missing,
+            &timed_after,
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
 }
 
 /// When every missing screen slot sits at or next to a slot whose frame the
