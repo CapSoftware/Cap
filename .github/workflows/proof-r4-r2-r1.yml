@@ -1,5 +1,4 @@
-name: Proof R4 (Mac/Win/Linux) + R2 Bar Stills + R1 Mac Bins
-
+name: Proof R4 Windows Kept Rows (#5132)
 on:
   push:
     branches: [shots064-probe/r4-win-and-mac-v3]
@@ -13,82 +12,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  r4-mac-rename-and-twoblanks:
-    runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: aarch64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Stage probe scripts
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/proof-scripts"
-          cp -R scripts/proof-r4-r2-r1/* "$RUNNER_TEMP/proof-scripts/"
-          chmod +x "$RUNNER_TEMP/proof-scripts"/*.sh
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: aarch64-apple-darwin
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: aarch64-apple-darwin
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build base (#5114) and head (#5132)
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin aa392bc848bb3fb7b202031e947c02994e941341 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
-          for pair in "base:aa392bc848bb3fb7b202031e947c02994e941341" "head:6d8842b27814b353627df4b0fd9ca3c3b913e8f3"; do
-            k="${pair%%:*}"; sha="${pair#*:}"
-            git checkout --force "$sha"
-            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
-            node scripts/sync-desktop-versions.mjs
-            ./scripts/prepare-gpui-dependency.sh
-            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS" "$RUNNER_TEMP/bins/$k/Frameworks" "$RUNNER_TEMP/bins/$k/MacOS/Frameworks"
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
-            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
-            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bins/$k/Frameworks/Spacedrive.framework"
-            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bins/$k/MacOS/Frameworks/Spacedrive.framework"
-          done
-      - name: Seed TCC permissions
-        shell: bash
-        run: |
-          set -euo pipefail
-          caffeinate -u -t 2 || true
-          now=$(date +%s)
-          sys_db="/Library/Application Support/com.apple.TCC/TCC.db"
-          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
-            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
-              sudo sqlite3 "$sys_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);" 2>/dev/null || true
-              if [ -f "$user_db" ]; then
-                sqlite3 "$user_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now);" 2>/dev/null || true
-              fi
-            done
-          done
-          sudo killall tccd 2>/dev/null || true
-          sleep 2
-      - name: Run R4 macOS real rename and two-blanks probe
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/out-r4-mac"
-          bash "$RUNNER_TEMP/proof-scripts/probe-r4-mac-extra.sh" \
-            "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" \
-            "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" \
-            "$RUNNER_TEMP/out-r4-mac"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: result-r4-mac-extra
-          path: ${{ runner.temp }}/out-r4-mac
-          retention-days: 5
-
   r4-win-kept:
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 45
@@ -128,13 +51,15 @@ jobs:
             mkdir -p "$RUNNER_TEMP/winbin-$k"
             cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
             cp -f apps/desktop-gpui/target/$TARGET/debug/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
-            find . -maxdepth 6 \( -name "dxcompiler.dll" -o -name "dxil.dll" -o -name "onnxruntime*.dll" -o -name "av*.dll" -o -name "sw*.dll" \) -exec cp -f {} "$RUNNER_TEMP/winbin-$k/" \; 2>/dev/null || true
-            ls -la "$RUNNER_TEMP/winbin-$k/" 
+            cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-$k/"
+            cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            file "$RUNNER_TEMP/winbin-$k/dxcompiler.dll" "$RUNNER_TEMP/winbin-$k/dxil.dll" || ls -la "$RUNNER_TEMP/winbin-$k/"
           done
       - name: Run R4 Windows kept rows probe
         shell: pwsh
         run: |
-          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-r4-win" | Out-Null
           pwsh -NoProfile -File "$env:RUNNER_TEMP\proof-scripts\probe-r4-win-kept.ps1" "$env:RUNNER_TEMP\winbin-base\cap-base.exe" "$env:RUNNER_TEMP\winbin-head\cap-head.exe" "$env:RUNNER_TEMP\out-r4-win"
       - uses: actions/upload-artifact@v4
@@ -143,4 +68,3 @@ jobs:
           name: result-r4-win-kept
           path: ${{ runner.temp }}\out-r4-win
           retention-days: 5
-

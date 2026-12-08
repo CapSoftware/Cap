@@ -242,7 +242,7 @@ function Start-Cap([string]$exe, [string]$prof, [string]$logBase, [hashtable]$ex
     $env:CAP_GPUI_NO_TRAY = "1"
     $env:CAP_GPUI_LOCALE = "en"
     $env:CAP_RENDER_FORCE_SOFTWARE_ADAPTER = "1"
-    $env:RUST_LOG = "cap_gpui=info"
+    $env:RUST_LOG = "cap_gpui=info,cap_rendering=info"
     Remove-Item Env:CAP_GPUI_AUTO_ADD_TRACK -ErrorAction SilentlyContinue
     Remove-Item Env:CAP_GPUI_AUTO_DESKTOP_BACKGROUND -ErrorAction SilentlyContinue
     foreach ($k in $extraEnv.Keys) {
@@ -299,6 +299,7 @@ function Read-ProjectSummary([string]$prof) {
 
 $TablePath = Join-Path $Out "r4-win-kept-table.txt"
 $header = @(
+    "base=aa392bc848bb3fb7b202031e947c02994e941341 head=6d8842b27814b353627df4b0fd9ca3c3b913e8f3"
     "| build  | row                  | before_close                                         | after_close                                          |"
     "|--------|----------------------|------------------------------------------------------|------------------------------------------------------|"
 )
@@ -321,7 +322,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         [WinR4]::Click(($mr[0] + $mr[2] - 134), ($mr[1] + 18), 1)
         $ewin = Wait-Win $p.Id "Cap Editor" 600 400 0 15000
         if ($ewin -eq [IntPtr]::Zero) { throw "editor window timeout ($label row2)" }
-        Start-Sleep -Milliseconds 3500
+        Start-Sleep -Milliseconds 5500
         $openCnt = (Get-CapDirs $prof).Count
         $summary = Read-ProjectSummary $prof
         $er = [WinR4]::GetClientScreenRect($ewin)
@@ -350,7 +351,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         [WinR4]::Click(($mr[0] + $mr[2] - 134), ($mr[1] + 18), 1)
         $ewin = Wait-Win $p.Id "Cap Editor" 600 400 0 15000
         if ($ewin -eq [IntPtr]::Zero) { throw "editor window timeout ($label row3)" }
-        Start-Sleep -Milliseconds 2200
+        Start-Sleep -Milliseconds 4000
         $openCnt = (Get-CapDirs $prof).Count
         [WinR4]::SetForegroundWindow($ewin) | Out-Null
         Start-Sleep -Milliseconds 300
@@ -373,8 +374,9 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         Start-Sleep -Milliseconds 250
         [WinR4]::SendVk(0x41, $true)
         Start-Sleep -Milliseconds 150
-        [WinR4]::TypeUnicode("Renamed Demo Project")
-        Start-Sleep -Milliseconds 200
+        Set-Clipboard -Value "Renamed Demo Project"
+        [WinR4]::SendVk(0x56, $true)
+        Start-Sleep -Milliseconds 250
         [WinR4]::SendVk(0x0D, $false)
         Start-Sleep -Milliseconds 1100
         $beforeName = Read-PrettyName $prof
@@ -386,8 +388,9 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
             Start-Sleep -Milliseconds 250
             [WinR4]::SendVk(0x41, $true)
             Start-Sleep -Milliseconds 150
-            [WinR4]::TypeUnicode("Renamed Demo Project")
-            Start-Sleep -Milliseconds 200
+            Set-Clipboard -Value "Renamed Demo Project"
+            [WinR4]::SendVk(0x56, $true)
+            Start-Sleep -Milliseconds 250
             [WinR4]::SendVk(0x0D, $false)
             Start-Sleep -Milliseconds 1100
             $beforeName = Read-PrettyName $prof
@@ -417,7 +420,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         [WinR4]::Click(($mr[0] + $mr[2] - 134), ($mr[1] + 18), 1)
         $ewin = Wait-Win $p.Id "Cap Editor" 600 400 0 15000
         if ($ewin -eq [IntPtr]::Zero) { throw "editor window timeout ($label row4)" }
-        Start-Sleep -Milliseconds 3500
+        Start-Sleep -Milliseconds 5500
         $openCnt = (Get-CapDirs $prof).Count
         $summary = Read-ProjectSummary $prof
         $er = [WinR4]::GetClientScreenRect($ewin)
