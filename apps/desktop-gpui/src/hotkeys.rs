@@ -557,7 +557,7 @@ enum WaylandStopEvent {
     Key(HotKeyState),
     Activate,
     Unavailable(String),
-    PortalApproved,
+    PortalApproved(usize),
     PortalReleased,
     Screenshot(String),
 }
@@ -696,8 +696,8 @@ fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
                     return;
                 }
                 let event = match event {
-                    WaylandStopEvent::PortalApproved => {
-                        crate::wayland_shortcuts::recording_approved(cx);
+                    WaylandStopEvent::PortalApproved(screenshots) => {
+                        crate::wayland_shortcuts::recording_approved(screenshots, cx);
                         return;
                     }
                     WaylandStopEvent::PortalReleased => {
@@ -932,7 +932,8 @@ async fn run_portal_stop(
         let shortcut = response.shortcuts().iter().find(|shortcut| shortcut.id() == shortcut_id).ok_or_else(|| anyhow::anyhow!("The portal did not grant the recording Stop shortcut"))?;
         let label = shortcut.trigger_description();
         anyhow::ensure!(!label.trim().is_empty(), "The portal did not describe the granted Stop shortcut");
-        events.send(WaylandStopEvent::PortalApproved)?;
+        let granted_screenshots = response.shortcuts().iter().filter(|granted| screenshots.iter().any(|shortcut| shortcut.id == granted.id())).count();
+        events.send(WaylandStopEvent::PortalApproved(granted_screenshots))?;
         events.send(WaylandStopEvent::Ready(clean_capture_shortcut_label(label)))?;
         *ready = true;
         loop {

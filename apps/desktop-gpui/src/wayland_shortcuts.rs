@@ -46,7 +46,6 @@ struct WaylandShortcuts {
     recording: Option<RecordingLease>,
 }
 
-/// The screenshot shortcuts are bound by a recording's session.
 #[derive(Clone, Copy)]
 struct RecordingLease {
     state_before: Option<State>,
@@ -101,7 +100,6 @@ pub(crate) fn hold_for_recording(cx: &mut App) -> RecordingHold {
     if !crate::app_windows::uses_wayland() {
         return RecordingHold::default();
     }
-    let screenshots = requests(&store::hotkeys_raw());
     let (generation, state_before, idle_session) = if cx.has_global::<WaylandShortcuts>() {
         let shortcuts = cx.global_mut::<WaylandShortcuts>();
         if let Some(cancel) = shortcuts.cancel.take() {
@@ -118,10 +116,16 @@ pub(crate) fn hold_for_recording(cx: &mut App) -> RecordingHold {
     } else {
         (1, None, None)
     };
+    let requested = requests(&store::hotkeys_raw());
+    let screenshots = if bound_with_stop(state_before) {
+        requested.clone()
+    } else {
+        Vec::new()
+    };
     cx.set_global(WaylandShortcuts {
         generation,
         state: state_before,
-        requested: screenshots.clone(),
+        requested,
         cancel: None,
         worker: None,
         recording: Some(RecordingLease {
@@ -135,17 +139,17 @@ pub(crate) fn hold_for_recording(cx: &mut App) -> RecordingHold {
     }
 }
 
-/// The recording's session was approved, the screenshot shortcuts with it.
-pub(crate) fn recording_approved(cx: &mut App) {
+pub(crate) fn recording_approved(screenshots: usize, cx: &mut App) {
     if !cx.has_global::<WaylandShortcuts>() {
         return;
     }
     let shortcuts = cx.global_mut::<WaylandShortcuts>();
-    if let Some(lease) = shortcuts.recording.as_mut() {
+    if let Some(lease) = shortcuts.recording.as_mut()
+        && screenshots > 0
+        && screenshots >= shortcuts.requested.len()
+    {
         lease.approved = true;
-        if !shortcuts.requested.is_empty() {
-            shortcuts.state = Some(State::Ready);
-        }
+        shortcuts.state = Some(State::Ready);
     }
 }
 
@@ -159,7 +163,8 @@ pub(crate) fn release_from_recording(cx: &mut App) {
         return;
     };
     let requested = requests(&store::hotkeys_raw());
-    if rebinds_after_recording(lease.state_before, lease.approved) {
+    let paused = crate::hotkeys::is_paused(cx);
+    if !paused && rebinds_after_recording(lease.state_before, lease.approved) {
         cx.global_mut::<WaylandShortcuts>().recording = None;
         start(requested, cx);
         return;
@@ -167,9 +172,21 @@ pub(crate) fn release_from_recording(cx: &mut App) {
     let shortcuts = cx.global_mut::<WaylandShortcuts>();
     shortcuts.generation += 1;
     shortcuts.recording = None;
-    shortcuts.state = (!requested.is_empty()).then_some(State::Declined);
-    shortcuts.requested = requested;
+    if paused {
+        // The Shortcuts page is recording a combo; its resume binds the set.
+        shortcuts.requested.clear();
+        shortcuts.state = None;
+    } else {
+        shortcuts.state = (!requested.is_empty()).then_some(State::Declined);
+        shortcuts.requested = requested;
+    }
     cx.refresh_windows();
+}
+
+/// A set the user dismissed is not asked for again with Stop: the dialog
+/// would then come back on every recording, even with Stop already stored.
+fn bound_with_stop(state_before: Option<State>) -> bool {
+    state_before != Some(State::Declined)
 }
 
 /// A set the user dismissed stays dismissed until "Approve shortcuts", as
@@ -179,7 +196,6 @@ fn rebinds_after_recording(state_before: Option<State>, approved: bool) -> bool 
     approved || !matches!(state_before, Some(State::Declined | State::Pending))
 }
 
-/// A screenshot shortcut the recording's session reported pressed.
 pub(crate) fn activated_by_recording(id: &str, cx: &mut App) {
     if cx
         .try_global::<WaylandShortcuts>()
@@ -631,6 +647,15 @@ mod tests {
         let recording = crate::hotkeys::recording_bind(&[]);
         let ids: Vec<_> = recording.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(ids, ["cap-recording-stop"]);
+    }
+
+    #[test]
+    fn a_dismissed_set_is_not_bundled_into_the_recording_dialog() {
+        assert!(!bound_with_stop(Some(State::Declined)));
+        assert!(bound_with_stop(Some(State::Ready)));
+        assert!(bound_with_stop(Some(State::Pending)));
+        assert!(bound_with_stop(Some(State::Unavailable)));
+        assert!(bound_with_stop(None));
     }
 
     #[test]
