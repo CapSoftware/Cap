@@ -332,12 +332,18 @@ impl Transcript {
             .filter(move |u| u.start_ms < end_ms && u.end_ms >= start_ms)
     }
 
-    pub fn upsert(&mut self, mut utterance: Utterance) -> bool {
+    pub fn upsert(&mut self, utterance: Utterance) -> bool {
+        self.upsert_maybe_present(utterance, true)
+    }
+
+    fn upsert_maybe_present(&mut self, mut utterance: Utterance, maybe_present: bool) -> bool {
         if utterance.id.is_empty() {
             return false;
         }
         utterance.end_ms = utterance.end_ms.max(utterance.start_ms);
-        if let Some(pos) = self.utterances.iter().position(|u| u.id == utterance.id) {
+        if maybe_present
+            && let Some(pos) = self.utterances.iter().position(|u| u.id == utterance.id)
+        {
             let existing = &self.utterances[pos];
             if (existing.is_final && !utterance.is_final) || *existing == utterance {
                 return false;
@@ -960,6 +966,7 @@ impl Transcript {
     pub fn load_jsonl(path: &Path) -> io::Result<(Transcript, LoadReport)> {
         let mut transcript = Transcript::new();
         let mut report = LoadReport::default();
+        let mut upserted = std::collections::HashSet::new();
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((transcript, report)),
@@ -974,6 +981,12 @@ impl Transcript {
             }
             report.lines += 1;
             match parse_line(line) {
+                // Only upserts add lines, so an id this load has not upserted
+                // yet cannot be in the transcript.
+                Some(LogLine::Upsert { utterance }) => {
+                    let maybe_present = !upserted.insert(utterance.id.clone());
+                    transcript.upsert_maybe_present(utterance, maybe_present);
+                }
                 Some(entry) => transcript.apply(entry),
                 None => report.skipped += 1,
             }
@@ -1015,7 +1028,75 @@ impl Transcript {
     }
 }
 
+/// What `parse_line` needs to know about a line before reading it as a
+/// [`LogLine`] or an [`Utterance`], read without building the line's values.
+#[derive(Deserialize)]
+struct LineShape {
+    #[serde(default, deserialize_with = "op_kind")]
+    op: OpKind,
+    #[serde(default, deserialize_with = "non_empty_str")]
+    id: bool,
+}
+
+#[derive(Default, PartialEq)]
+enum OpKind {
+    #[default]
+    Absent,
+    Upsert,
+    Other,
+}
+
+fn op_kind<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<OpKind, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(if value.as_str() == Some("upsert") {
+        OpKind::Upsert
+    } else {
+        OpKind::Other
+    })
+}
+
+fn non_empty_str<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().is_some_and(|id| !id.is_empty()))
+}
+
+#[derive(Deserialize)]
+struct UpsertLine {
+    #[serde(default)]
+    utterance: Utterance,
+}
+
+/// Reads typed straight from the text when it can: building a `Value`
+/// first, as an internally tagged `LogLine` also does, costs several times
+/// more for the word lists. Anything it cannot read that way (duplicate
+/// keys, which `Value` resolves to the last) takes the `Value` path, so both
+/// always agree.
 fn parse_line(line: &str) -> Option<LogLine> {
+    if line.starts_with('{')
+        && let Ok(shape) = serde_json::from_str::<LineShape>(line)
+    {
+        let typed = match shape.op {
+            OpKind::Upsert => {
+                serde_json::from_str::<UpsertLine>(line)
+                    .ok()
+                    .map(|line| LogLine::Upsert {
+                        utterance: line.utterance,
+                    })
+            }
+            OpKind::Other => serde_json::from_str(line).ok(),
+            OpKind::Absent if shape.id => serde_json::from_str::<Utterance>(line)
+                .ok()
+                .map(|utterance| LogLine::Upsert { utterance }),
+            OpKind::Absent => return None,
+        };
+        if typed.is_some() {
+            return typed;
+        }
+    }
+    parse_line_value(line)
+}
+
+fn parse_line_value(line: &str) -> Option<LogLine> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let object = value.as_object()?;
     if object.contains_key("op") {
