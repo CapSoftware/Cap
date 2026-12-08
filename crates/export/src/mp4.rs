@@ -24,6 +24,8 @@ use std::{
 use tokio::sync::Notify;
 use tracing::{info, trace, warn};
 
+#[cfg(target_os = "linux")]
+mod linux_gpu;
 pub mod turbo;
 
 enum Mp4PipelineError {
@@ -172,6 +174,10 @@ impl ExportCompression {
 struct ExportNv12Mode {
     stop_after_frames_sent: Option<u32>,
     software_encoder: bool,
+    /// Set after GPU frame input failed: the export runs again with frames
+    /// read back to the CPU, as before GPU input existed.
+    #[cfg(target_os = "linux")]
+    linux_gpu_input_off: bool,
     record_first_queued_ms_since_pipeline: Option<Arc<AtomicU64>>,
     nv12_render_startup_breakdown_ms:
         Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
@@ -361,6 +367,8 @@ impl Mp4ExportSettings {
             ExportNv12Mode {
                 stop_after_frames_sent: Some(1),
                 software_encoder: false,
+                #[cfg(target_os = "linux")]
+                linux_gpu_input_off: false,
                 record_first_queued_ms_since_pipeline: Some(first_ms_enc),
                 nv12_render_startup_breakdown_ms: Some(breakdown_enc),
             },
@@ -403,6 +411,8 @@ impl Mp4ExportSettings {
         loop {
             let progress = on_progress.clone();
             let hardware_encoder_failed = Arc::new(AtomicBool::new(false));
+            #[cfg(target_os = "linux")]
+            let linux_gpu_input_failed = Arc::new(AtomicBool::new(false));
             let result = self
                 .export_nv12_attempt(
                     &mut base,
@@ -415,8 +425,35 @@ impl Mp4ExportSettings {
                     },
                     mode.clone(),
                     hardware_encoder_failed.clone(),
+                    #[cfg(target_os = "linux")]
+                    linux_gpu_input_failed.clone(),
                 )
                 .await;
+            // GPU frame input failed (the encoder would not open on GPU
+            // frames, or failed on one): start over once with frames read
+            // back to the CPU, which is the path exports took before.
+            #[cfg(target_os = "linux")]
+            if result.is_err()
+                && linux_gpu::restart_with_cpu_frames(
+                    mode.linux_gpu_input_off,
+                    linux_gpu_input_failed.load(Ordering::Relaxed),
+                    user_cancellation
+                        .as_ref()
+                        .is_some_and(|cancel| cancel.load(Ordering::Relaxed)),
+                )
+            {
+                warn!(
+                    error = result
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                    "GPU frame input failed during export, restarting with CPU frames"
+                );
+                base.reopen_streaming(user_cancellation.clone()).await?;
+                mode.linux_gpu_input_off = true;
+                continue;
+            }
             // A hardware encoder can fail mid-stream when the media engine is
             // busy or resets. The MP4 cannot switch codecs partway, so the
             // export starts over once with the software encoder.
@@ -443,6 +480,7 @@ impl Mp4ExportSettings {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn export_nv12_attempt(
         self,
         base: &mut ExporterBase,
@@ -451,6 +489,7 @@ impl Mp4ExportSettings {
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
         mode: ExportNv12Mode,
         hardware_encoder_failed: Arc<AtomicBool>,
+        #[cfg(target_os = "linux")] linux_gpu_input_failed: Arc<AtomicBool>,
     ) -> Result<PathBuf, String> {
         let pipeline_start = std::time::Instant::now();
         let sample_timing = base.sample_timing.clone();
@@ -510,6 +549,42 @@ impl Mp4ExportSettings {
         let software_encoder = mode.software_encoder;
         #[cfg(feature = "test-hooks")]
         let injected_failure_at = base.video_encoder_failure_at.filter(|_| !software_encoder);
+        // After a GPU input restart the export runs as it did before GPU
+        // input existed, so an injected failure does not fire twice.
+        #[cfg(all(feature = "test-hooks", target_os = "linux"))]
+        let injected_failure_at = injected_failure_at.filter(|_| !mode.linux_gpu_input_off);
+
+        #[cfg(target_os = "linux")]
+        let linux_gpu_plan = if mode.linux_gpu_input_off {
+            None
+        } else if let Some(plan) = linux_gpu::test_hooks::forced_plan() {
+            Some(plan)
+        } else if self.optimize_filesize
+            || software_encoder
+            || base.sample_timing.is_some()
+            || base.render_constants.is_software_adapter
+        {
+            None
+        } else {
+            let constants = base.render_constants.clone();
+            let builder = H264Encoder::builder(video_info)
+                .with_bpp(self.effective_bpp())
+                .with_export_priority()
+                .with_export_settings()
+                .with_external_conversion();
+            tokio::task::spawn_blocking(move || linux_gpu::Plan::find(&constants, &builder))
+                .await
+                .ok()
+                .flatten()
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(plan) = &linux_gpu_plan {
+            info!(input = ?plan.input, "Export renders frames into GPU memory for the encoder");
+        }
+        #[cfg(target_os = "linux")]
+        let encoder_gpu_plan = linux_gpu_plan.clone();
+        #[cfg(target_os = "linux")]
+        let encoder_gpu_failed = linux_gpu_input_failed.clone();
         let nv12_render_startup_breakdown_ms = mode.nv12_render_startup_breakdown_ms;
 
         let project_for_audio = base.project_config.clone();
@@ -552,6 +627,33 @@ impl Mp4ExportSettings {
                 encoder_output_path.clone(),
                 true,
                 |o| {
+                    #[cfg(target_os = "linux")]
+                    if let Some(plan) = &encoder_gpu_plan {
+                        let gpu_frames = matches!(
+                            first_frame.as_ref().map(|frame| &frame.payload),
+                            Some(ExportFramePayload::Gpu(_))
+                        );
+                        // Frames read back to the CPU (the GPU ring could not
+                        // be made) take today's encoder below.
+                        if gpu_frames || linux_gpu::test_hooks::fail_open() {
+                            let result = if linux_gpu::test_hooks::fail_open() {
+                                Err(cap_enc_ffmpeg::h264::H264EncoderError::LinuxGpuInput(
+                                    "test hook: GPU input open fails".to_string(),
+                                ))
+                            } else {
+                                H264Encoder::builder(video_info)
+                                    .with_bpp(self.effective_bpp())
+                                    .with_export_priority()
+                                    .with_export_settings()
+                                    .build_linux_gpu_input(o, &plan.input)
+                            };
+                            if result.is_err() {
+                                encoder_gpu_failed.store(true, Ordering::Relaxed);
+                            }
+                            return result;
+                        }
+                    }
+
                     #[cfg(target_os = "macos")]
                     if want_hw_input {
                         match H264Encoder::builder(video_info)
@@ -669,7 +771,24 @@ impl Mp4ExportSettings {
                     worker.request(input.frame_number, input.timeline_frame);
                 }
 
+                #[cfg(target_os = "linux")]
+                let gpu_input = encoder.video().is_linux_gpu_input();
+                #[cfg(target_os = "linux")]
+                if gpu_input != matches!(input.payload, ExportFramePayload::Gpu(_)) {
+                    encoder_gpu_failed.store(true, Ordering::Relaxed);
+                    return Err(Mp4PipelineError::Failure(
+                        "GPU frame input and the renderer's output disagree".to_string(),
+                    ));
+                }
                 match &input.payload {
+                    #[cfg(target_os = "linux")]
+                    ExportFramePayload::Gpu(gpu) => {
+                        linux_gpu::queue_frame(&mut encoder, gpu, &input, &mut converted_frame)
+                            .map_err(|error| {
+                                encoder_gpu_failed.store(true, Ordering::Relaxed);
+                                Mp4PipelineError::Failure(error)
+                            })?;
+                    }
                     ExportFramePayload::Cpu(nv12_data) => {
                         fill_nv12_frame_direct(
                             &mut reusable_frame,
@@ -731,6 +850,13 @@ impl Mp4ExportSettings {
                 encoded_frames += 1;
                 #[cfg(feature = "test-hooks")]
                 if injected_failure_at == Some(encoded_frames) {
+                    #[cfg(target_os = "linux")]
+                    if gpu_input {
+                        encoder_gpu_failed.store(true, Ordering::Relaxed);
+                        return Err(Mp4PipelineError::Failure(
+                            "test hook: GPU input encoder fails".to_string(),
+                        ));
+                    }
                     return Err(video_failure(
                         cap_enc_ffmpeg::h264::QueueFrameError::Encode(ffmpeg::Error::External)
                             .to_string(),
@@ -835,8 +961,32 @@ impl Mp4ExportSettings {
             base.sample_windows
                 .is_none()
                 .then(|| base.project_path.clone()),
-        )
-        .then(move |v| async move {
+        );
+        #[cfg(target_os = "linux")]
+        let render_video_task = {
+            let kind = linux_gpu_plan.as_ref().map(|plan| plan.kind);
+            let gpu_failed = linux_gpu_input_failed.clone();
+            async move {
+                match kind {
+                    Some(kind) => {
+                        let result =
+                            cap_rendering::linux_gpu::with_export_output(kind, render_video_task)
+                                .await;
+                        // No free GPU slot in time: the encoder held on to
+                        // frames. CPU frames do not depend on it.
+                        if matches!(
+                            result,
+                            Err(cap_rendering::RenderingError::BufferMapWaitingFailed)
+                        ) {
+                            gpu_failed.store(true, Ordering::Relaxed);
+                        }
+                        result
+                    }
+                    None => render_video_task.await,
+                }
+            }
+        };
+        let render_video_task = render_video_task.then(move |v| async move {
             let result = v.map_err(|error| match &error {
                 cap_rendering::RenderingError::ImageLoadError(message)
                     if render_result_cancellation.is_some() && message == "Export cancelled" =>
@@ -920,6 +1070,10 @@ enum ExportFramePayload {
     Cpu(SharedNv12Buffer),
     #[cfg(target_os = "macos")]
     Surface(cap_rendering::Nv12Surface),
+    /// NV12 in GPU memory (a CUDA or DMA-BUF ring slot), for an encoder
+    /// that reads it there.
+    #[cfg(target_os = "linux")]
+    Gpu(Arc<cap_rendering::linux_gpu::GpuNv12Output>),
 }
 
 struct ExportFrame {
@@ -952,6 +1106,13 @@ impl ExportFrame {
                     (data, self.width)
                 })
             }
+            #[cfg(target_os = "linux")]
+            ExportFramePayload::Gpu(gpu) => linux_gpu::download(gpu, self.width, self.height)
+                .map_err(
+                    |error| warn!(%error, "Could not read the first GPU frame for the screenshot"),
+                )
+                .ok()
+                .map(|data| (data, self.width)),
         }
     }
 }
@@ -964,6 +1125,18 @@ struct FirstFrameNv12 {
 }
 
 fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
+    #[cfg(target_os = "linux")]
+    if let Some(gpu) = frame.gpu {
+        return ExportFrame {
+            width: frame.width,
+            height: frame.height,
+            y_stride: frame.y_stride,
+            frame_number: frame.frame_number,
+            timeline_frame: frame.frame_number,
+            payload: ExportFramePayload::Gpu(gpu),
+        };
+    }
+
     #[cfg(target_os = "macos")]
     if let Some(surface) = frame.surface {
         return ExportFrame {

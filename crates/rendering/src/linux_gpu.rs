@@ -5,6 +5,10 @@
 //! NV12 output goes back to CUDA for NVENC the same way. Every hop is a
 //! device-to-device copy: no frame crosses PCIe to the CPU. CUDA is loaded at
 //! runtime, so builds without an NVIDIA driver are unaffected.
+//!
+//! Desktop export uses the same output rings without the env var when the
+//! encoder can read GPU frames: CUDA rings for NVENC, and DMA-BUF rings
+//! (`SharedMemoryKind::DmaBuf`, no CUDA) for VA-API.
 
 use ash::vk;
 use std::{
@@ -217,6 +221,49 @@ pub fn copy_plane(
     })
 }
 
+/// Copies a pitched device plane into host memory and waits for it. Used
+/// once per export, for the first-frame screenshot.
+pub fn copy_plane_to_host(
+    src: CuDevicePtr,
+    src_pitch: usize,
+    dst: &mut [u8],
+    dst_pitch: usize,
+    width_bytes: usize,
+    rows: usize,
+) -> Result<(), String> {
+    if rows == 0 {
+        return Ok(());
+    }
+    if dst_pitch < width_bytes || dst.len() < dst_pitch * (rows - 1) + width_bytes {
+        return Err("host buffer too small for the plane".to_string());
+    }
+    let cuda = cuda()?;
+    const CU_MEMORYTYPE_HOST: u32 = 1;
+    let copy = CudaMemcpy2d {
+        src_x_in_bytes: 0,
+        src_y: 0,
+        src_memory_type: CU_MEMORYTYPE_DEVICE,
+        src_host: std::ptr::null(),
+        src_device: src,
+        src_array: std::ptr::null_mut(),
+        src_pitch,
+        dst_x_in_bytes: 0,
+        dst_y: 0,
+        dst_memory_type: CU_MEMORYTYPE_HOST,
+        dst_host: dst.as_mut_ptr().cast(),
+        dst_device: 0,
+        dst_array: std::ptr::null_mut(),
+        dst_pitch,
+        width_in_bytes: width_bytes,
+        height: rows,
+    };
+    cuda.with_context(|| unsafe {
+        let stream = thread_stream(cuda)?;
+        check((cuda.memcpy_2d_async)(&copy, stream), "cuMemcpy2DAsync")?;
+        check((cuda.stream_synchronize)(stream), "cuStreamSynchronize")
+    })
+}
+
 /// One blocking stream per thread: it orders after NVDEC's writes on the
 /// legacy stream, and waiting on it waits only for this thread's copies.
 /// Encoder threads are created per chunk; destroying the stream with the
@@ -283,6 +330,9 @@ pub struct SharedBuffer {
     pub size: u64,
     pub cuda_ptr: CuDevicePtr,
     _memory: vk::DeviceMemory,
+    /// The memory exported as a DMA-BUF (VA-API input). `None` for CUDA
+    /// buffers, which CUDA owns through its import.
+    dma_buf: Option<OwnedFd>,
 }
 
 struct VulkanAllocation {
@@ -453,6 +503,7 @@ impl SharedBuffer {
             size,
             cuda_ptr,
             _memory: memory,
+            dma_buf: None,
         })
     }
 }
@@ -525,17 +576,26 @@ fn pool_size_class(size: u64) -> u64 {
     size.max(4096).next_power_of_two()
 }
 
-fn pooled_buffer(device: &wgpu::Device, size: u64, label: &str) -> Result<SharedBuffer, String> {
+fn pooled_buffer(
+    device: &wgpu::Device,
+    size: u64,
+    label: &str,
+    kind: SharedMemoryKind,
+) -> Result<SharedBuffer, String> {
     let class = pool_size_class(size);
+    let dma_buf = kind == SharedMemoryKind::DmaBuf;
     if let Ok(mut pool) = POOL.lock()
-        && let Some(index) = pool
-            .iter()
-            .position(|(owner, buffer)| owner == device && buffer.size == class)
+        && let Some(index) = pool.iter().position(|(owner, buffer)| {
+            owner == device && buffer.size == class && buffer.dma_buf.is_some() == dma_buf
+        })
     {
         return Ok(pool.swap_remove(index).1);
     }
     ALLOCATED.fetch_add(1, Ordering::Relaxed);
-    SharedBuffer::new(device, class, label)
+    match kind {
+        SharedMemoryKind::Cuda => SharedBuffer::new(device, class, label),
+        SharedMemoryKind::DmaBuf => SharedBuffer::new_dma_buf(device, class, label),
+    }
 }
 
 /// The buffer goes back to the pool when the slot's last reference drops:
@@ -558,9 +618,19 @@ impl SharedRing {
         size: u64,
         label: &str,
     ) -> Result<Self, String> {
+        Self::with_kind(device, count, size, label, SharedMemoryKind::Cuda)
+    }
+
+    pub fn with_kind(
+        device: &wgpu::Device,
+        count: usize,
+        size: u64,
+        label: &str,
+        kind: SharedMemoryKind,
+    ) -> Result<Self, String> {
         let slots = (0..count)
             .map(|_| {
-                pooled_buffer(device, size, label).map(|shared| {
+                pooled_buffer(device, size, label, kind).map(|shared| {
                     Arc::new(RingSlot {
                         shared: std::mem::ManuallyDrop::new(shared),
                         busy: AtomicBool::new(false),
@@ -651,6 +721,17 @@ impl GpuNv12Output {
     pub fn cuda_ptr(&self) -> CuDevicePtr {
         self.slot.shared.cuda_ptr
     }
+
+    /// The slot's DMA-BUF and its size, for VA-API import. `None` for CUDA
+    /// slots.
+    pub fn dma_buf(&self) -> Option<(std::os::fd::BorrowedFd<'_>, u64)> {
+        use std::os::fd::AsFd;
+        self.slot
+            .shared
+            .dma_buf
+            .as_ref()
+            .map(|fd| (fd.as_fd(), self.slot.shared.size))
+    }
 }
 
 impl Drop for GpuNv12Output {
@@ -659,9 +740,220 @@ impl Drop for GpuNv12Output {
     }
 }
 
+tokio::task_local! {
+    static EXPORT_OUTPUT: SharedMemoryKind;
+}
+
+/// Runs an export's render future with its NV12 frames kept on the GPU in a
+/// ring of `kind`. The export renderer reads it when it starts
+/// (`export_output_kind`); other renders are unaffected.
+pub async fn with_export_output<F: std::future::Future>(
+    kind: SharedMemoryKind,
+    render: F,
+) -> F::Output {
+    EXPORT_OUTPUT.scope(kind, render).await
+}
+
+/// The GPU output kind of the export rendering in this task, if any.
+pub fn export_output_kind() -> Option<SharedMemoryKind> {
+    EXPORT_OUTPUT.try_with(|kind| *kind).ok()
+}
+
+/// Where a shared ring's memory goes: CUDA (NVENC input) or a DMA-BUF
+/// (VA-API input).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedMemoryKind {
+    Cuda,
+    DmaBuf,
+}
+
+/// Rows of luma padding before the UV plane in a DMA-BUF slot, and the pitch
+/// alignment. VA-API drivers read whole macroblock rows and need a 256-byte
+/// pitch for linear imports (radeonsi; iHD accepts it too).
+pub const DMA_BUF_PITCH_ALIGNMENT: u32 = 256;
+pub const DMA_BUF_ROW_ALIGNMENT: u32 = 32;
+
+/// Byte layout of an NV12 frame in a DMA-BUF slot: (pitch, UV plane offset,
+/// bytes used including padding).
+pub fn dma_buf_nv12_layout(width: u32, height: u32) -> (u32, u64, u64) {
+    let pitch = width.next_multiple_of(DMA_BUF_PITCH_ALIGNMENT);
+    let rows = height.next_multiple_of(DMA_BUF_ROW_ALIGNMENT) as u64;
+    let uv_offset = pitch as u64 * rows;
+    (pitch, uv_offset, uv_offset + pitch as u64 * (rows / 2))
+}
+
+impl SharedBuffer {
+    /// A device-local Vulkan buffer whose memory is exported as a DMA-BUF,
+    /// for VA-API to import as an encoder input surface. No CUDA.
+    pub fn new_dma_buf(device: &wgpu::Device, size: u64, label: &str) -> Result<Self, String> {
+        let size = size.next_multiple_of(4096);
+        let (mut allocation, fd) = unsafe {
+            device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+                let hal = hal.ok_or("wgpu device is not Vulkan")?;
+                if !hal
+                    .enabled_device_extensions()
+                    .contains(&ash::ext::external_memory_dma_buf::NAME)
+                {
+                    return Err("VK_EXT_external_memory_dma_buf is not enabled".to_string());
+                }
+                let raw = hal.raw_device();
+                let instance = hal.shared_instance().raw_instance();
+                let handle_type = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+                let mut external_info =
+                    vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle_type);
+                let buffer_info = vk::BufferCreateInfo::default()
+                    .size(size)
+                    .usage(
+                        vk::BufferUsageFlags::TRANSFER_SRC
+                            | vk::BufferUsageFlags::TRANSFER_DST
+                            | vk::BufferUsageFlags::STORAGE_BUFFER,
+                    )
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                    .push_next(&mut external_info);
+                let buffer = raw
+                    .create_buffer(&buffer_info, None)
+                    .map_err(|error| format!("vkCreateBuffer: {error}"))?;
+                let mut allocation = VulkanAllocation {
+                    device: raw.clone(),
+                    buffer,
+                    memory: vk::DeviceMemory::null(),
+                };
+                let requirements = raw.get_buffer_memory_requirements(buffer);
+                let properties =
+                    instance.get_physical_device_memory_properties(hal.raw_physical_device());
+                let memory_type = (0..properties.memory_type_count)
+                    .find(|&index| {
+                        requirements.memory_type_bits & (1 << index) != 0
+                            && properties.memory_types[index as usize]
+                                .property_flags
+                                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                    })
+                    .ok_or("no device-local memory type")?;
+                let mut export_info =
+                    vk::ExportMemoryAllocateInfo::default().handle_types(handle_type);
+                let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+                let allocate = vk::MemoryAllocateInfo::default()
+                    .allocation_size(requirements.size)
+                    .memory_type_index(memory_type)
+                    .push_next(&mut export_info)
+                    .push_next(&mut dedicated);
+                allocation.memory = raw
+                    .allocate_memory(&allocate, None)
+                    .map_err(|error| format!("vkAllocateMemory: {error}"))?;
+                raw.bind_buffer_memory(buffer, allocation.memory, 0)
+                    .map_err(|error| format!("vkBindBufferMemory: {error}"))?;
+                let fd_loader = ash::khr::external_memory_fd::Device::new(instance, raw);
+                let fd = fd_loader
+                    .get_memory_fd(
+                        &vk::MemoryGetFdInfoKHR::default()
+                            .memory(allocation.memory)
+                            .handle_type(handle_type),
+                    )
+                    .map_err(|error| format!("vkGetMemoryFdKHR(DMA_BUF): {error}"))?;
+                Ok::<_, String>((allocation, OwnedFd::from_raw_fd(fd)))
+            })?
+        };
+
+        let buffer = unsafe {
+            let hal_buffer = wgpu_hal::vulkan::Device::buffer_from_raw(allocation.buffer);
+            device.create_buffer_from_hal::<wgpu_hal::api::Vulkan>(
+                hal_buffer,
+                &wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            )
+        };
+
+        // Like CUDA buffers, the memory is never freed individually: wgpu
+        // destroys the VkBuffer later and the pool reuses the allocation.
+        let memory = allocation.memory;
+        allocation.buffer = vk::Buffer::null();
+        allocation.memory = vk::DeviceMemory::null();
+        Ok(Self {
+            buffer,
+            size,
+            cuda_ptr: 0,
+            _memory: memory,
+            dma_buf: Some(fd),
+        })
+    }
+}
+
+/// The DRM render node of the GPU behind `device` (VK_EXT_physical_device_drm),
+/// so VA-API can encode on the same GPU that renders.
+pub fn adapter_render_node(device: &wgpu::Device) -> Option<std::path::PathBuf> {
+    unsafe {
+        device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+            let hal = hal?;
+            let instance = hal.shared_instance().raw_instance();
+            let physical = hal.raw_physical_device();
+            let extensions = instance
+                .enumerate_device_extension_properties(physical)
+                .ok()?;
+            let has_drm = extensions.iter().any(|extension| {
+                extension.extension_name_as_c_str().ok()
+                    == Some(ash::ext::physical_device_drm::NAME)
+            });
+            if !has_drm {
+                return None;
+            }
+            let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+            let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+            instance.get_physical_device_properties2(physical, &mut properties);
+            (drm.has_render == vk::TRUE)
+                .then(|| format!("/dev/dri/renderD{}", drm.render_minor).into())
+        })
+    }
+}
+
+/// The Vulkan device's UUID, to match it with CUDA device 0.
+pub fn adapter_device_uuid(device: &wgpu::Device) -> Option<[u8; 16]> {
+    unsafe {
+        device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+            let hal = hal?;
+            let instance = hal.shared_instance().raw_instance();
+            let mut id = vk::PhysicalDeviceIDProperties::default();
+            let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+            instance.get_physical_device_properties2(hal.raw_physical_device(), &mut properties);
+            Some(id.device_uuid)
+        })
+    }
+}
+
+/// UUID of CUDA device 0, the device the shared CUDA context and NVENC use.
+pub fn cuda_device_uuid() -> Result<[u8; 16], String> {
+    let cuda = cuda()?;
+    unsafe {
+        let get_uuid: libloading::Symbol<unsafe extern "C" fn(*mut [u8; 16], i32) -> CuResult> =
+            cuda._library
+                .get(b"cuDeviceGetUuid\0")
+                .map_err(|error| format!("cuDeviceGetUuid: {error}"))?;
+        let mut uuid = [0u8; 16];
+        check(get_uuid(&mut uuid, 0), "cuDeviceGetUuid")?;
+        Ok(uuid)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pool_size_class;
+    use super::{dma_buf_nv12_layout, pool_size_class};
+
+    #[test]
+    fn dma_buf_layout_pads_pitch_and_rows() {
+        let (pitch, uv_offset, used) = dma_buf_nv12_layout(1920, 1080);
+        assert_eq!(pitch, 2048);
+        assert_eq!(uv_offset, 2048 * 1088);
+        assert_eq!(used, 2048 * 1088 + 2048 * 544);
+        let (pitch, uv_offset, _) = dma_buf_nv12_layout(3840, 2160);
+        assert_eq!(pitch, 3840);
+        assert_eq!(uv_offset, 3840 * 2176);
+        let (pitch, uv_offset, used) = dma_buf_nv12_layout(1280, 720);
+        assert_eq!((pitch, uv_offset), (1280, 1280 * 736));
+        assert_eq!(used % 256, 0);
+    }
 
     #[test]
     fn pool_sizes_collapse_into_power_of_two_classes() {

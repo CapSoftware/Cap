@@ -6,6 +6,8 @@ pub mod h264_packet;
 pub mod hardware_crash;
 pub mod hevc;
 pub mod isolated_self_test;
+#[cfg(target_os = "linux")]
+pub mod linux_gpu_input;
 mod packed_yuv;
 pub mod prores;
 #[cfg(windows)]
@@ -23,6 +25,14 @@ pub mod videotoolbox_hw;
 pub(crate) struct HwUpload {
     #[cfg(target_os = "linux")]
     pub(crate) vaapi: Option<vaapi::VaapiFrames>,
+    /// Input surfaces of an encoder that takes frames already on the GPU.
+    /// Those frames go to the encoder as they are.
+    #[cfg(target_os = "linux")]
+    pub(crate) gpu_input: Option<linux_gpu_input::GpuInputFrames>,
+    /// Reports the GPU input path as live to the crash guard. After
+    /// `gpu_input`, so it ends after the surfaces are torn down.
+    #[cfg(target_os = "linux")]
+    pub(crate) _gpu_input_session: Option<hardware_crash::HardwareEncoderSession>,
 }
 
 impl HwUpload {
