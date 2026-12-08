@@ -43,11 +43,14 @@ write_mirrors() {
 		fi
 	done
 	tmp=$(mktemp) || return 0
+	local written=0
 	for mirror in "$@"; do
-		printf '%s\tpriority:%d\n' "$mirror" "$priority"
+		printf '%s\tpriority:%d\n' "$mirror" "$priority" >>"$tmp" || break
 		priority=$((priority + 1))
-	done >"$tmp"
-	if [ ! -s "$tmp" ]; then
+		written=$((written + 1))
+	done
+	# Every line must have been written in full, or the list stays as it was.
+	if [ "$written" -ne "$#" ] || [ "$(wc -l <"$tmp" 2>/dev/null || echo 0)" -ne "$#" ]; then
 		rm -f "$tmp"
 		echo "::warning::could not write a new mirror list; keeping $mirrors as it was"
 		return 0
