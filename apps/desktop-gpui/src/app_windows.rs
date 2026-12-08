@@ -4664,9 +4664,16 @@ pub fn notify_clean_capture_preflight(cx: &mut App) {
 
 #[cfg(target_os = "linux")]
 fn clean_capture_generation_matches(generation: u64, cx: &App) -> bool {
-    cx.try_global::<AppWindows>()
-        .and_then(|windows| windows.clean_capture.as_ref())
-        .is_some_and(|lease| lease.generation == generation)
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows
+            .clean_capture
+            .as_ref()
+            .is_some_and(|lease| lease.generation == generation)
+            || windows
+                .visible_capture
+                .as_ref()
+                .is_some_and(|visible| visible.stop_generation == Some(generation))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -4688,6 +4695,12 @@ pub fn clean_capture_stop_unavailable(
     cx: &mut App,
 ) {
     if !clean_capture_generation_matches(generation, cx) {
+        return;
+    }
+    // A recording with its controls on screen keeps them: losing the extra
+    // Stop control changes nothing else.
+    if cx.global::<AppWindows>().clean_capture.is_none() {
+        tracing::info!(%error, stop_was_ready, "the extra Stop control is gone; the controls still stop the recording");
         return;
     }
     if cx
@@ -5305,6 +5318,8 @@ struct VisibleCapture {
     hidden: Vec<gpui::AnyWindowHandle>,
     /// Wayland outputs and the displays they show.
     outputs: OutputMap,
+    /// The temporary Stop control reserved for this recording, by generation.
+    stop_generation: Option<u64>,
     /// The start as asked for, to run again with Cap hidden if the share
     /// turns out to be the controls' display.
     config: StartConfig,
@@ -5611,6 +5626,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         shared: None,
         hidden: Vec::new(),
         outputs,
+        stop_generation: None,
         config: config.clone(),
     })
 }
@@ -5726,8 +5742,23 @@ fn end_visible_capture(cx: &mut App) {
         return;
     };
     let wayland = visible.x11_recorded.is_none();
-    if !wayland && cx.global::<AppWindows>().clean_capture.is_none() {
-        crate::hotkeys::release_clean_capture_stop(cx);
+    if let Some(generation) = visible.stop_generation
+        && cx.global::<AppWindows>().clean_capture.is_none()
+    {
+        if wayland {
+            let cleanup = crate::hotkeys::begin_wayland_stop_cleanup(cx);
+            let cleanup = gpui_tokio::Tokio::spawn(cx, cleanup);
+            cx.spawn(async move |cx| {
+                let result = cleanup.await.map_err(|error| error.to_string()).and_then(|result| result);
+                if let Err(error) = &result {
+                    tracing::warn!(%error, "the extra Stop control was not cleaned up");
+                }
+                cx.update(|cx| crate::hotkeys::complete_clean_capture_stop(generation, cx));
+            })
+            .detach();
+        } else {
+            crate::hotkeys::release_clean_capture_stop(cx);
+        }
     }
     for window in visible.hidden {
         let shown = window.update(cx, |_, window, cx| {
@@ -6012,6 +6043,37 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
     }
     #[cfg(target_os = "linux")]
     {
+        // The extra Stop control of a recording that kept its controls on
+        // screen is cleaned up after it ends; the next start waits for that.
+        if cx.global::<AppWindows>().clean_capture.is_none()
+            && cx.global::<AppWindows>().visible_capture.is_none()
+            && crate::hotkeys::wayland_stop_reserved(cx)
+        {
+            cx.spawn(async move |cx| {
+                for _ in 0..60 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    if !cx.update(crate::hotkeys::wayland_stop_reserved) {
+                        break;
+                    }
+                }
+                cx.update(|cx| {
+                    if crate::hotkeys::wayland_stop_reserved(cx) {
+                        report_clean_capture_error(
+                            anyhow::anyhow!(tr::dialog::capture::cleanup_incomplete(
+                                "the last recording's Stop control is still being released"
+                            )),
+                            cx,
+                        );
+                    } else {
+                        begin_recording(config, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         if let Some(lease) = cx.global::<AppWindows>().clean_capture.as_ref() {
             if let Some(error) = lease.restoration_error.clone() {
                 session.update(cx, |session, cx| {
@@ -6032,16 +6094,28 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
                 return;
             }
             cx.global_mut::<AppWindows>().visible_capture = Some(visible);
-            // Ctrl+Shift+F9 still stops the recording on X11, as when Cap
-            // hides; the controls' Stop is one more way.
-            if !wayland {
-                let generation = cx
-                    .global::<AppWindows>()
-                    .clean_capture_generation
-                    .wrapping_add(1);
-                cx.global_mut::<AppWindows>().clean_capture_generation = generation;
-                if let Err(error) = crate::hotkeys::reserve_clean_capture_stop(generation, false, cx) {
-                    tracing::warn!(%error, "Ctrl+Shift+F9 is not reserved; the controls' Stop stops the recording");
+            // The Stop control a hidden recording would have stays, as one
+            // more way to stop: Ctrl+Shift+F9 on X11, the tray Stop icon on
+            // Wayland where a hidden recording would use it. Start does not
+            // wait for it.
+            let generation = cx
+                .global::<AppWindows>()
+                .clean_capture_generation
+                .wrapping_add(1);
+            cx.global_mut::<AppWindows>().clean_capture_generation = generation;
+            let reserved = if wayland {
+                crate::hotkeys::reserve_visible_wayland_stop(generation, cx)
+            } else {
+                crate::hotkeys::reserve_clean_capture_stop(generation, false, cx)
+            };
+            match reserved {
+                Ok(()) => {
+                    if let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.as_mut() {
+                        visible.stop_generation = Some(generation);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "no Stop shortcut or tray is reserved; the controls' Stop stops the recording");
                 }
             }
             hide_capture_neighbours(cx);
