@@ -245,20 +245,38 @@ where
 fn portal_file_response(
     request: ashpd::desktop::Request<ashpd::desktop::file_chooser::SelectedFiles>,
 ) -> LinuxFileDialogResult {
+    portal_file_response_and_choice(request, "").0
+}
+
+/// The chosen file, and the value picked for the choice `choice` when the
+/// desktop's dialog showed it. A request's response can be read only once.
+#[cfg(target_os = "linux")]
+fn portal_file_response_and_choice(
+    request: ashpd::desktop::Request<ashpd::desktop::file_chooser::SelectedFiles>,
+    choice: &str,
+) -> (LinuxFileDialogResult, Option<String>) {
     match request.response() {
-        Ok(response) => response
-            .uris()
-            .first()
-            .map(|uri| {
-                uri.to_file_path().map_err(|()| {
-                    LinuxFileDialogError::NativeResponse(
-                        "The selected location is not a local file.".into(),
-                    )
+        Ok(response) => {
+            let picked = response
+                .choices()
+                .iter()
+                .find(|(id, _)| id == choice)
+                .map(|(_, value)| value.clone());
+            let path = response
+                .uris()
+                .first()
+                .map(|uri| {
+                    uri.to_file_path().map_err(|()| {
+                        LinuxFileDialogError::NativeResponse(
+                            "The selected location is not a local file.".into(),
+                        )
+                    })
                 })
-            })
-            .transpose(),
-        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(None),
-        Err(error) => Err(LinuxFileDialogError::NativeResponse(error.to_string())),
+                .transpose();
+            (path, picked)
+        }
+        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => (Ok(None), None),
+        Err(error) => (Err(LinuxFileDialogError::NativeResponse(error.to_string())), None),
     }
 }
 
@@ -332,6 +350,59 @@ async fn linux_save_file_panel(
         portal_file_response(request)
     })
     .await
+}
+
+#[cfg(target_os = "linux")]
+const FORMAT_CHOICE: &str = "format";
+
+/// A save dialog that asks for the name and, in a format choice, the file
+/// type, as the macOS save sheet does. `formats` are (key, label) pairs.
+/// Returns the path and the key picked, when the desktop's dialog shows
+/// choices.
+#[cfg(target_os = "linux")]
+pub(crate) async fn save_file_panel_with_format_async(
+    suggested: &str,
+    directory: Option<std::path::PathBuf>,
+    label: &str,
+    formats: &[(&'static str, String)],
+    initial: &str,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<(std::path::PathBuf, Option<String>)> {
+    let (owner, parent) = cx
+        .update_root(|root, window, _| {
+            (
+                (window.window_handle(), root.entity_id()),
+                LinuxFileDialogParent::from_window(window),
+            )
+        })
+        .ok()?;
+    let name = suggested.to_owned();
+    let choice = formats.iter().fold(
+        ashpd::desktop::file_chooser::Choice::new(FORMAT_CHOICE, label, initial),
+        |choice, (key, label)| choice.insert(key, label),
+    );
+    let picked = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = picked.clone();
+    let result = run_linux_file_dialog(cx, Some(owner), parent, move |identifier| async move {
+        let request = ashpd::desktop::file_chooser::SaveFileRequest::default()
+            .identifier(identifier)
+            .current_name(name.as_str())
+            .current_folder::<&std::path::PathBuf>(directory.as_ref())
+            .map_err(|error| LinuxFileDialogError::BeforeDispatch(error.to_string()))?
+            .choice(choice)
+            .send()
+            .await
+            .map_err(|error| LinuxFileDialogError::Indeterminate(error.to_string()))?;
+        let (result, value) = portal_file_response_and_choice(request, FORMAT_CHOICE);
+        if let Ok(mut slot) = slot.lock() {
+            *slot = value;
+        }
+        result
+    })
+    .await;
+    let path = finish_linux_file_dialog(result, Some(owner), cx).await?;
+    let value = picked.lock().ok().and_then(|mut value| value.take());
+    Some((path, value))
 }
 
 #[cfg(target_os = "linux")]
@@ -3999,13 +4070,15 @@ mod stub {
             }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        apply_x11_always_on_top(window);
+        set_x11_always_on_top(window, true);
         #[cfg(not(any(windows, unix)))]
         let _ = window;
     }
 
+    /// Asks the X11 window manager to keep `window` above other windows, or
+    /// to stop. Does nothing on Wayland, which has no such request.
     #[cfg(all(unix, not(target_os = "macos")))]
-    fn apply_x11_always_on_top(window: &Window) {
+    pub fn set_x11_always_on_top(window: &Window, on_top: bool) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{
@@ -4039,7 +4112,7 @@ mod stub {
             sequence: 0,
             window: window_id,
             type_: state.atom,
-            data: [1, above.atom, 0, 0, 0].into(),
+            data: [u32::from(on_top), above.atom, 0, 0, 0].into(),
         };
         let _ = conn.send_event(
             false,

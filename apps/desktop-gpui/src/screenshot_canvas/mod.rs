@@ -234,6 +234,7 @@ fn record(bundle: &Path, info: CanvasInfo) {
 pub(crate) enum CanvasMenu {
     Zoom,
     AddScreenshot,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     SaveAs,
     CropRatio,
     CropFill,
