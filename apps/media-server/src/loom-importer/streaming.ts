@@ -201,6 +201,7 @@ export interface PrefetchOptions extends Omit<DownloadToFileOptions, "signal"> {
 	globalSemaphore: Semaphore;
 	priority?: boolean;
 	maxBytes: number;
+	expectedDurationSeconds?: number;
 	onProgress?: (progress: PrefetchProgress) => void;
 }
 
@@ -213,6 +214,7 @@ export interface PrefetchResult {
 
 const MISSING_SEGMENT_FRACTION = 0.01;
 const MISSING_SEGMENT_SECONDS = 6;
+const PAST_END_TOLERANCE_SECONDS = 1;
 
 function segmentDuration(lines: string[], lineIndex: number): number {
 	for (let index = lineIndex - 1; index >= 0; index--) {
@@ -241,6 +243,28 @@ export function canSkipMissingSegments(
 		missing <=
 			Math.max(MISSING_SEGMENT_SECONDS, total * MISSING_SEGMENT_FRACTION)
 	);
+}
+
+// Loom can list segments after the end of a recording that it never wrote.
+// Returns the index of the first segment that starts at or after the length
+// Loom reports, so those can be dropped instead of counted as lost media.
+export function firstSegmentPastEnd(
+	segmentDurations: number[],
+	expectedDurationSeconds: number | undefined,
+): number {
+	if (
+		expectedDurationSeconds === undefined ||
+		!Number.isFinite(expectedDurationSeconds) ||
+		expectedDurationSeconds <= 0
+	)
+		return segmentDurations.length;
+	let start = segmentDurations[0] ?? 0;
+	for (let index = 1; index < segmentDurations.length; index++) {
+		if (start >= expectedDurationSeconds - PAST_END_TOLERANCE_SECONDS)
+			return index;
+		start += segmentDurations[index] ?? 0;
+	}
+	return segmentDurations.length;
 }
 
 function removeSegmentLines(lines: string[], lineIndex: number) {
@@ -282,30 +306,41 @@ export async function prefetchMaterializedHls(
 				throw error;
 			}
 			const lines = content.split(/\r?\n/);
+			const durations = resources
+				.filter((resource) => !resource.attribute)
+				.map((resource) => segmentDuration(lines, resource.lineIndex));
 			return {
 				...track,
 				lines,
 				resources,
-				durations: resources
-					.filter((resource) => !resource.attribute)
-					.map((resource) => segmentDuration(lines, resource.lineIndex)),
+				durations,
+				pastEnd: firstSegmentPastEnd(
+					durations,
+					options.expectedDurationSeconds,
+				),
 			};
 		}),
 	);
 	const playlists = loaded.filter((playlist) => playlist !== null);
 	if (playlists.length < loaded.length)
 		selection = withoutAudioRendition(selection);
-	const downloads = playlists.flatMap((playlist) =>
-		playlist.resources.map((resource, index) => ({
-			playlist,
-			resource,
-			duration: segmentDuration(playlist.lines, resource.lineIndex),
-			path: join(
-				workDir,
-				`${playlist.name}-${String(index).padStart(6, "0")}${segmentExtension(resource.url)}`,
-			),
-		})),
-	);
+	const downloads = playlists.flatMap((playlist) => {
+		let segment = 0;
+		return playlist.resources.map((resource, index) => {
+			const pastEnd = !resource.attribute && segment >= playlist.pastEnd;
+			if (!resource.attribute) segment++;
+			return {
+				playlist,
+				resource,
+				duration: segmentDuration(playlist.lines, resource.lineIndex),
+				pastEnd,
+				path: join(
+					workDir,
+					`${playlist.name}-${String(index).padStart(6, "0")}${segmentExtension(resource.url)}`,
+				),
+			};
+		});
+	});
 	const failure = new AbortController();
 	const signal = AbortSignal.any([options.signal, failure.signal]);
 	const progress: PrefetchProgress = {
@@ -337,8 +372,12 @@ export async function prefetchMaterializedHls(
 								throw error;
 							missing.add(download);
 							progress.completedSegments++;
+							if (download.pastEnd) return;
 							const lost = [...missing]
-								.filter((entry) => entry.playlist === download.playlist)
+								.filter(
+									(entry) =>
+										entry.playlist === download.playlist && !entry.pastEnd,
+								)
 								.map((entry) => entry.duration);
 							if (!canSkipMissingSegments(lost, download.playlist.durations)) {
 								const tooMany = new Error(
@@ -377,6 +416,31 @@ export async function prefetchMaterializedHls(
 		options.signal.throwIfAborted();
 		throw failure.signal.reason ?? rejected.reason;
 	}
+	const trimmed = new Set<(typeof downloads)[number]>();
+	for (const playlist of playlists) {
+		const segments = downloads.filter(
+			(download) =>
+				download.playlist === playlist && !download.resource.attribute,
+		);
+		for (let index = segments.length - 1; index >= 0; index--) {
+			const segment = segments[index];
+			if (!segment || !segment.pastEnd || !missing.has(segment)) break;
+			trimmed.add(segment);
+		}
+		const kept = segments.filter((segment) => !trimmed.has(segment));
+		const lost = kept
+			.filter((segment) => missing.has(segment))
+			.map((segment) => segment.duration);
+		if (
+			!canSkipMissingSegments(
+				lost,
+				kept.map((segment) => segment.duration),
+			)
+		)
+			throw new Error(
+				`Loom is missing ${lost.length} of ${kept.length} ${playlist.name} segments`,
+			);
+	}
 	for (const download of downloads) {
 		if (missing.has(download)) {
 			removeSegmentLines(download.playlist.lines, download.resource.lineIndex);
@@ -404,7 +468,9 @@ export async function prefetchMaterializedHls(
 		(playlistBytes.get("audio") ?? 0) > 0;
 	const skippedSeconds = [...missing]
 		.filter(
-			(download) => download.playlist.name === (audioOnly ? "audio" : "video"),
+			(download) =>
+				!trimmed.has(download) &&
+				download.playlist.name === (audioOnly ? "audio" : "video"),
 		)
 		.reduce((sum, download) => sum + download.duration, 0);
 	if (audioOnly && audioPlaylist) {
