@@ -68,11 +68,12 @@ const HEADER_TOOLTIP_OFFSET: f32 = 3.;
 const HEADER_TOOLTIP_SLIDE: f32 = 4.;
 /// The closest the bubble comes to a window edge.
 const HEADER_TOOLTIP_MARGIN: f32 = 6.;
-/// Help first, then the right-hand actions in order. Slots index the label
-/// tooltip's state.
+/// Left group (Editor, Help), then the right-hand actions (Notes, Library,
+/// Settings) in visual left-to-right order. Slots index the label tooltip's
+/// state and keyboard focus order.
 const HEADER_SLOTS: [(&str, &str); 5] = [
-    ("help", "icons/circle-help.svg"),
     ("editor", "icons/header-editor.svg"),
+    ("help", "icons/circle-help.svg"),
     ("notes", "icons/tile-notes.svg"),
     ("library", "icons/header-library.svg"),
     ("settings", "icons/settings.svg"),
@@ -80,8 +81,8 @@ const HEADER_SLOTS: [(&str, &str); 5] = [
 
 fn header_label(slot: usize) -> &'static str {
     match slot {
-        0 => tr::main::header::help(),
-        1 => tr::main::header::editor(),
+        0 => tr::main::header::editor(),
+        1 => tr::main::header::help(),
         2 => tr::main::header::notes(),
         3 => tr::main::header::library(),
         _ => tr::main::header::settings(),
@@ -4836,9 +4837,9 @@ impl MainWindow {
             )
     }
 
-    /// The teleported header content: a help button, a drag spacer, then the
-    /// right-hand cluster. 20px hit targets (`size-5`) 4px apart (`gap-1`),
-    /// 8px from the window edges (`mx-2`).
+    /// The teleported header content: Editor and Help on the left, a drag
+    /// spacer, then Notes, Library and Settings on the right. 20px hit targets
+    /// (`size-5`) 4px apart (`gap-1`), 8px from the window edges (`mx-2`).
     fn render_header_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let library_open = matches!(self.panel, Some(Panel::Library(_)));
         let actions =
@@ -4850,6 +4851,9 @@ impl MainWindow {
                 .mx(px(8.))
                 .min_w_0()
                 .child(self.header_button(0, false, cx).on_click(cx.listener(
+                    |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                )))
+                .child(self.header_button(1, false, cx).on_click(cx.listener(
                     |_, _, _window, cx| {
                         cx.defer(app_windows::open_onboarding);
                     },
@@ -4875,9 +4879,6 @@ impl MainWindow {
                         .items_center()
                         .gap(px(HEADER_BUTTON_GAP))
                         .flex_shrink_0()
-                        .child(self.header_button(1, false, cx).on_click(cx.listener(
-                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
-                        )))
                         .child(self.header_button(2, false, cx).on_click(cx.listener(
                             |_, _, _, cx| Self::open_notes(cx),
                         )))
@@ -10692,11 +10693,11 @@ mod after_screenshot_tests {
     }
 
     #[test]
-    fn header_slots_lead_with_editor_and_keep_library_beside_settings() {
+    fn header_slots_place_editor_far_left_and_notes_with_right_icons() {
         let ids = HEADER_SLOTS.map(|(id, _)| id);
-        assert_eq!(ids, ["help", "editor", "notes", "library", "settings"]);
-        assert_eq!(header_label(0), tr::main::header::help());
-        assert_eq!(header_label(1), tr::main::header::editor());
+        assert_eq!(ids, ["editor", "help", "notes", "library", "settings"]);
+        assert_eq!(header_label(0), tr::main::header::editor());
+        assert_eq!(header_label(1), tr::main::header::help());
         assert_eq!(header_label(2), tr::main::header::notes());
         assert_eq!(header_label(3), tr::main::header::library());
         assert_eq!(header_label(4), tr::main::header::settings());
