@@ -898,6 +898,17 @@ pub(crate) struct PreviewGeometry {
 /// source's `pan - delta` is `pan + delta` here: an AppKit-positive delta --
 /// fingers sweeping down/right on a natural-scroll trackpad -- carries the
 /// content down/right with them.
+/// Whether a pinch over the editor's notice goes on to the image: only with
+/// the preview up (crop mode draws its own canvas there, which does not
+/// zoom) and only where the notice sits over the preview, not a side panel.
+fn notice_pinch_reaches_image(
+    crop_mode: bool,
+    preview: Option<Bounds<Pixels>>,
+    position: Point<Pixels>,
+) -> bool {
+    !crop_mode && preview.is_some_and(|area| area.contains(&position))
+}
+
 fn wheel_pan(pan: (f32, f32), delta: (f32, f32)) -> (f32, f32) {
     (pan.0 + delta.0, pan.1 + delta.1)
 }
@@ -1470,7 +1481,13 @@ impl ScreenshotEditorWindow {
                         .id("screenshot-editor-notice")
                         .block_mouse_except_scroll()
                         .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
-                            this.preview_pinch(event, window, cx);
+                            if notice_pinch_reaches_image(
+                                this.canvas.crop.is_some(),
+                                this.preview_area.get(),
+                                event.position,
+                            ) {
+                                this.preview_pinch(event, window, cx);
+                            }
                         }))
                         .w(px(360.))
                         .flex()
@@ -4875,6 +4892,31 @@ pub(crate) async fn run_renderer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pinch over the notice zooms the image only in the normal editor and
+    /// only where the notice sits over the preview: crop mode's canvas does
+    /// not zoom, and a side panel is not the image.
+    #[test]
+    fn a_notice_pinch_reaches_the_image_only_over_the_preview_outside_crop() {
+        let preview = Some(Bounds {
+            origin: gpui::point(px(250.), px(110.)),
+            size: gpui::size(px(550.), px(400.)),
+        });
+        let over = gpui::point(px(400.), px(140.));
+        assert!(notice_pinch_reaches_image(false, preview, over));
+        assert!(
+            !notice_pinch_reaches_image(true, preview, over),
+            "crop mode"
+        );
+        assert!(
+            !notice_pinch_reaches_image(false, preview, gpui::point(px(230.), px(140.))),
+            "over the side panel"
+        );
+        assert!(
+            !notice_pinch_reaches_image(false, None, over),
+            "no preview drawn"
+        );
+    }
 
     #[test]
     fn only_an_unstyled_still_shows_its_source_before_the_first_render() {
