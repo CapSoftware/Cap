@@ -140,6 +140,35 @@ fn mark_on_disk(bundle: &Path) -> Option<bool> {
     )
 }
 
+/// How many times each capture's edit was replaced this run. A redraw that
+/// began before the latest replacement drew from what that replacement made
+/// out of date, so it never clears its mark.
+fn generations() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    static GENERATIONS: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    GENERATIONS.get_or_init(Default::default)
+}
+
+pub(crate) fn generation(bundle: &Path) -> u64 {
+    generations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(bundle)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// [`clear_superseded`] for a redraw that began at `generation`: only when
+/// the edit was not replaced since. Checked and cleared under one lock, so a
+/// replacement landing meanwhile keeps its mark.
+pub(crate) fn clear_superseded_since(bundle: &Path, generation: u64) {
+    let generations = generations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if generations.get(bundle).copied().unwrap_or(0) == generation {
+        clear_superseded(bundle);
+    }
+}
+
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
 /// disk but is never handed out as current. It is drawn again from the
 /// project first, or refused; `project_saved` is whether the project on disk
@@ -151,6 +180,11 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     if super::output::edited_image(bundle).is_none() {
         return true;
     }
+    *generations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(bundle.to_path_buf())
+        .or_default() += 1;
     set_here(
         bundle,
         Here::Replaced {
@@ -388,6 +422,7 @@ fn sources(bundle: &Path) -> [Option<SystemTime>; 3] {
 }
 
 async fn redraw(bundle: &Path) -> Result<bool, String> {
+    let generation = generation(bundle);
     let check = bundle.to_path_buf();
     let before = tokio::task::spawn_blocking(move || {
         is_stale(&check).then(|| (sources(&check), super::output::project_digest(&check)))
@@ -410,10 +445,13 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
     let written = tokio::task::spawn_blocking(move || {
         // A turn writes the edit under this hold; the redraw waits for it.
         let _held = super::turn::hold(&target);
-        if sources(&target) != before {
+        // Replaced while it rendered (a save failed in the editor): what it
+        // drew is out of date, so it is dropped and the mark stays.
+        if sources(&target) != before || super::stale_edit::generation(&target) != generation {
             return Ok(false);
         }
-        super::output::write_redrawn_edit_from(&image, &target, drawn_from.as_deref()).map(|_| true)
+        super::output::write_redrawn_edit_since(&image, &target, drawn_from.as_deref(), generation)
+            .map(|_| true)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -841,6 +879,37 @@ mod tests {
         forget_here(locked.path());
         assert!(!data_mark(locked.path()).exists());
         assert!(!is_stale(locked.path()), "a written edit clears both");
+    }
+
+    /// A redraw that began before the edit was replaced (both saves failing
+    /// in the editor meanwhile) never clears the newer mark; one that began
+    /// after it does.
+    #[test]
+    fn a_redraw_from_before_a_replacement_keeps_its_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), true);
+        let started = generation(dir.path());
+        assert!(supersede(dir.path(), false));
+        let digest = super::super::output::project_digest(dir.path());
+        super::super::output::write_redrawn_edit_since(
+            &image::RgbaImage::new(4, 4),
+            dir.path(),
+            digest.as_deref(),
+            started,
+        )
+        .unwrap();
+        assert!(is_stale(dir.path()), "the newer mark stays");
+        assert!(!can_redraw(dir.path()));
+
+        let now = generation(dir.path());
+        super::super::output::write_redrawn_edit_since(
+            &image::RgbaImage::new(4, 4),
+            dir.path(),
+            digest.as_deref(),
+            now,
+        )
+        .unwrap();
+        assert!(!is_stale(dir.path()), "a redraw from after it clears it");
     }
 
     /// An older mark in the capture's folder (project saved) and a newer one

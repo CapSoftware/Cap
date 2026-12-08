@@ -291,7 +291,7 @@ pub fn write_edit_from(
     bundle: &Path,
     drawn_from: Option<&str>,
 ) -> Result<PathBuf, String> {
-    write_edit_marked(image, bundle, super::stale_edit::mark, drawn_from)
+    write_edit_marked(image, bundle, super::stale_edit::mark, drawn_from, None)
 }
 
 /// [`write_edit`] for an edit drawn again from its project rather than made
@@ -305,7 +305,30 @@ pub fn write_redrawn_edit_from(
     bundle: &Path,
     drawn_from: Option<&str>,
 ) -> Result<PathBuf, String> {
-    write_edit_marked(image, bundle, super::stale_edit::mark_redrawn, drawn_from)
+    write_edit_marked(
+        image,
+        bundle,
+        super::stale_edit::mark_redrawn,
+        drawn_from,
+        None,
+    )
+}
+
+/// [`write_redrawn_edit_from`] for a redraw that began at `generation`
+/// (`stale_edit::generation`): an edit replaced since keeps its mark.
+pub fn write_redrawn_edit_since(
+    image: &RgbaImage,
+    bundle: &Path,
+    drawn_from: Option<&str>,
+    generation: u64,
+) -> Result<PathBuf, String> {
+    write_edit_marked(
+        image,
+        bundle,
+        super::stale_edit::mark_redrawn,
+        drawn_from,
+        Some(generation),
+    )
 }
 
 /// The project file an edit is drawn from, by content: kept in the edit so
@@ -321,6 +344,7 @@ fn write_edit_marked(
     bundle: &Path,
     mark: fn(Vec<u8>) -> Vec<u8>,
     drawn_from: Option<&str>,
+    since: Option<u64>,
 ) -> Result<PathBuf, String> {
     let (width, height) = image.dimensions();
     let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
@@ -337,7 +361,10 @@ fn write_edit_marked(
             let _ = std::fs::remove_file(&part);
             error.to_string()
         })?;
-    super::stale_edit::clear_superseded(bundle);
+    match since {
+        Some(generation) => super::stale_edit::clear_superseded_since(bundle, generation),
+        None => super::stale_edit::clear_superseded(bundle),
+    }
     Ok(path)
 }
 
