@@ -1,0 +1,83 @@
+name: gate070 Windows cursor check (hosted runner)
+
+# Does the Windows CLI record the pointer, and by which kind of input? Runs gate070/curcheck.py with the CLI
+# artifact named in gate070/win.env: four 6 s Studio takes (pointer moved by SetCursorPos, moved by SendInput,
+# one held click at rest, moves with one held click), then the same four with the Mouse Keys setting on.
+# Text results only. Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-wincc"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    name: Windows cursor check
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read gate070/win.env and lay out C:\rig
+        id: in
+        shell: bash
+        run: |
+          set -euo pipefail
+          for k in HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT EXE_REL; do
+            v="$(grep -E "^$k=[A-Za-z0-9._\\\\-]*$" gate070/win.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing in gate070/win.env"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+            echo "$k=$v"
+          done
+          mkdir -p /c/rig/x /c/rig/dl /c/rig/out /c/rig/bins
+          cp gate070/*.py gate070/*.ps1 /c/rig/x/
+      - name: Download the artifact zip the way the rig does
+        shell: pwsh
+        run: |
+          $run = "${{ steps.in.outputs.HEAD_RUN }}"; $name = "${{ steps.in.outputs.HEAD_ARTIFACT }}"
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" -q ".artifacts[] | select(.name==`"$name`" and .expired==false) | .id" | Select-Object -First 1
+          if (-not $id) { throw "run $run has no live artifact $name" }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -o C:\rig\dl\cli-head.zip "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+          if ($LASTEXITCODE -ne 0) { throw "download failed $LASTEXITCODE" }
+      - name: stage070.ps1 (as on the rig)
+        shell: cmd
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\rig\x\stage070.ps1 -Zip C:\rig\dl\cli-head.zip -Side head -Layout ${{ steps.in.outputs.HEAD_LAYOUT }} -ExeRel "${{ steps.in.outputs.EXE_REL }}" > C:\rig\out\stage070.txt 2>&1
+          type C:\rig\out\stage070.txt
+          findstr /C:"head STAGE OK" C:\rig\out\stage070.txt
+      - name: The four takes, then the four again with Mouse Keys on
+        shell: cmd
+        continue-on-error: true
+        env:
+          CC_MOUSEKEYS: "1"
+        run: |
+          python -I C:\rig\x\curcheck.py C:\rig\out\cc "head=C:\rig\bins\head\${{ steps.in.outputs.EXE_REL }}"
+          echo curcheck exit %ERRORLEVEL%
+      - name: Table
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          mkdir -p res
+          python -I gate070/ccsum.py /c/rig/out/cc/results.json > res/table.md 2> res/table.err
+          cat res/table.md
+          cp /c/rig/out/cc/results.json /c/rig/out/cc/help-*.txt /c/rig/out/stage070.txt res/ 2>/dev/null
+          mkdir -p res/runs
+          (cd /c/rig/out/cc/runs && for d in *; do mkdir -p "$GITHUB_WORKSPACE/res/runs/$d"; cp "$d/cap.stderr.log" "$GITHUB_WORKSPACE/res/runs/$d/" 2>/dev/null; done)
+          cat res/table.md >> "$GITHUB_STEP_SUMMARY"
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wincc-results
+          path: res
+          retention-days: 14
