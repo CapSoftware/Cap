@@ -88,7 +88,7 @@ export const resolveShareWebUrl = async (
 	}
 };
 
-const findVerifiedDomainOrganization = async (hostname: string) => {
+export const findVerifiedDomainOrganization = async (hostname: string) => {
 	const [organization] = await db()
 		.select({
 			id: organizations.id,
@@ -101,10 +101,6 @@ const findVerifiedDomainOrganization = async (hostname: string) => {
 	return organization?.domainVerified ? organization : null;
 };
 
-/**
- * The organization whose verified custom domain served this request, or null
- * on the main origin.
- */
 export const resolveShareDomainOrganization = async (headersList: Headers) => {
 	const hostname = requestShareHostname(headersList);
 	if (

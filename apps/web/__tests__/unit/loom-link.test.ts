@@ -2,7 +2,12 @@ import { Context, Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Access = "allowed" | "denied" | "password";
-type Import = { id: string; orgId: string; access: Access };
+type Import = {
+	id: string;
+	orgId: string;
+	access: Access;
+	title?: string;
+};
 
 const state = vi.hoisted(() => ({
 	isCap: "false",
@@ -36,13 +41,16 @@ vi.mock("@cap/database", async () => {
 					: [],
 			};
 		if (sql.includes("from `imported_videos`")) {
-			const searched = params.slice(0, params.indexOf("loom"));
+			const source = params.indexOf("loom");
+			const searched = params.slice(0, source);
+			const matches = String(params[source + 1]);
 			return {
 				rows: state.imports
 					.filter(
-						({ orgId }) =>
-							!sql.includes("`imported_videos`.`orgId` in (") ||
-							searched.includes(orgId),
+						({ orgId, title }) =>
+							(!sql.includes("`imported_videos`.`orgId` in (") ||
+								searched.includes(orgId)) &&
+							matches.startsWith("%-") === Boolean(title),
 					)
 					.map(({ id }) => [id]),
 			};
@@ -98,11 +106,16 @@ const loomId = "0123456789abcdef0123456789abcdef";
 const loginRedirect = `redirect:/login?next=${encodeURIComponent(`/share/${loomId}`)}`;
 
 const follow = (
-	input: { slug?: string; time?: string | string[]; view?: "s" | "embed" } = {},
+	input: {
+		slug?: string;
+		time?: string | string[];
+		domain?: string;
+		view?: "s" | "embed";
+	} = {},
 ) =>
 	followLoomLink({
 		slug: input.slug ?? loomId,
-		time: input.time,
+		searchParams: { t: input.time, domain: input.domain },
 		view: input.view ?? "s",
 	}).catch((error: Error) => error.message);
 
@@ -195,6 +208,12 @@ describe("Loom links on a self-hosted instance", () => {
 		expect(await follow()).toBe("not-found");
 	});
 
+	it("never scans for stored titles", async () => {
+		state.imports = [];
+		await follow();
+		expect(state.queries).toHaveLength(1);
+	});
+
 	it("rejects a malformed ID before any query", async () => {
 		expect(await follow({ slug: "not-a-loom-id" })).toBe("not-found");
 		expect(state.queries).toEqual([]);
@@ -235,8 +254,66 @@ describe("Loom links on Cap Cloud", () => {
 			{ id: "video-domain", orgId: "org-domain", access: "denied" },
 		];
 		expect(await follow({ time: "80s" })).toBe(
-			`redirect:https://cap.example.com/share/${loomId}?t=80`,
+			`redirect:https://cap.example.com/share/${loomId}?domain=videos.example.com&t=80`,
 		);
 		expect(await follow({ view: "embed" })).toBe("not-found");
+	});
+
+	it("keeps the custom domain through sign-in", async () => {
+		const next = `/share/${loomId}?domain=videos.example.com&t=80`;
+		expect(await follow({ domain: "videos.example.com", time: "80" })).toBe(
+			`redirect:/login?next=${encodeURIComponent(next)}`,
+		);
+		expect(state.queries).toEqual([]);
+	});
+
+	it("opens the domain's copy for a viewer outside its organization", async () => {
+		signIn();
+		state.memberships = ["org-1"];
+		expect(await follow({ domain: "videos.example.com" })).toBe(
+			"redirect:/s/video-domain",
+		);
+	});
+
+	it.each(["videos.example.com", "unknown.example.com"])(
+		"reveals nothing and opens no other copy for the domain %s",
+		async (domain) => {
+			signIn();
+			state.memberships = ["org-1"];
+			state.imports = [
+				{ id: "video-1", orgId: "org-1", access: "allowed" },
+				{ id: "video-domain", orgId: "org-domain", access: "denied" },
+			];
+			expect(await follow({ domain })).toBe("not-found");
+		},
+	);
+
+	it("trusts the host over the domain parameter", async () => {
+		state.host = "videos.example.com";
+		expect(await follow({ domain: "unknown.example.com" })).toBe(
+			"redirect:/s/video-domain",
+		);
+	});
+
+	it.each([loomId, `Demo-${loomId}`, `Renamed-${loomId}`])(
+		"opens an import stored with its title from %s",
+		async (slug) => {
+			signIn();
+			state.memberships = ["org-1"];
+			state.imports = [
+				{ id: "video-1", orgId: "org-1", access: "allowed", title: "Demo" },
+				{ id: "video-2", orgId: "org-2", access: "allowed", title: "Demo" },
+			];
+			expect(await follow({ slug })).toBe("redirect:/s/video-1");
+			expect(state.queries.at(-1)?.params).toContain(`%-${loomId}`);
+		},
+	);
+
+	it("only looks for a stored title when the exact ID has no import", async () => {
+		signIn();
+		state.memberships = ["org-1"];
+		state.imports = [{ id: "video-1", orgId: "org-1", access: "denied" }];
+		expect(await follow()).toBe("not-found");
+		expect(state.queries).toHaveLength(2);
 	});
 });

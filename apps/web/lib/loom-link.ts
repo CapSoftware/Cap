@@ -11,29 +11,70 @@ import {
 import { buildEnv } from "@cap/env";
 import { provideOptionalAuth, VideosPolicy } from "@cap/web-backend";
 import type { Organisation, User, Video } from "@cap/web-domain";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	inArray,
+	isNull,
+	like,
+	type SQL,
+} from "drizzle-orm";
 import { Effect } from "effect";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { parseLoomLinkSlug } from "@/lib/loom-link-path";
 import { runPromise } from "@/lib/server";
-import { resolveShareDomainOrganization } from "@/lib/share-web-url";
+import {
+	findVerifiedDomainOrganization,
+	requestShareHostname,
+	resolveShareDomainOrganization,
+} from "@/lib/share-web-url";
 
 type Viewer = {
 	id: User.UserId;
 	activeOrganizationId: Organisation.OrganisationId;
 };
 
-// Loom writes `80`, `80s` or `1m20s`. Cap's `?t=` only reads whole seconds.
-const startTimeQuery = (value: string | string[] | undefined) => {
-	const time = Array.isArray(value) ? value[0] : value;
-	const match = /^(?:(\d{1,4})m)?(?:(\d{1,6})s?)?$/.exec(time ?? "");
-	const seconds = Number(match?.[1] ?? 0) * 60 + Number(match?.[2] ?? 0);
-	return seconds > 0 ? `?t=${seconds}` : "";
+type SearchParam = string | string[] | undefined;
+
+const firstValue = (value: SearchParam) =>
+	Array.isArray(value) ? value[0] : value;
+
+// Cap's `?t=` would read Loom's `1m20s` as one second.
+const parseStartTime = (value: SearchParam) => {
+	const match = /^(?:(\d{1,4})m)?(?:(\d{1,6})s?)?$/.exec(
+		firstValue(value) ?? "",
+	);
+	return Number(match?.[1] ?? 0) * 60 + Number(match?.[2] ?? 0);
 };
 
-const getMemberOrganizationIds = async (viewer: Viewer | null) => {
+const withQuery = (
+	path: string,
+	{ domain, startTime }: { domain?: string; startTime: number },
+) => {
+	const params = new URLSearchParams();
+	if (domain) params.set("domain", domain);
+	if (startTime > 0) params.set("t", String(startTime));
+	const query = params.toString();
+	return query ? `${path}?${query}` : path;
+};
+
+// Anyone can import a public Loom video, so searching all of Cap Cloud would
+// let one organization answer for another's link. `domain` is the custom domain
+// a viewer left to sign in. Forging it only selects the organization that
+// already answers on that domain. An unknown domain must not fall back to the
+// viewer's organizations, or the answer would show which domains exist.
+const getCloudOrganizationIds = async (
+	viewer: Viewer | null,
+	domain: string | undefined,
+) => {
 	if (!viewer) return [];
+	if (domain) {
+		const organization = await findVerifiedDomainOrganization(domain);
+		return organization ? [organization.id] : [];
+	}
 	const memberships = await db()
 		.select({ organizationId: organizationMembers.organizationId })
 		.from(organizationMembers)
@@ -41,8 +82,8 @@ const getMemberOrganizationIds = async (viewer: Viewer | null) => {
 	return memberships.map(({ organizationId }) => organizationId);
 };
 
-const findImports = (
-	loomVideoId: string,
+const queryImports = (
+	matchesSource: SQL,
 	organizationIds: Organisation.OrganisationId[] | null,
 	viewer: Viewer | null,
 ) =>
@@ -57,7 +98,7 @@ const findImports = (
 					? inArray(importedVideos.orgId, organizationIds)
 					: undefined,
 				eq(importedVideos.source, "loom"),
-				eq(importedVideos.sourceId, loomVideoId),
+				matchesSource,
 				isNull(organizations.tombstoneAt),
 			),
 		)
@@ -68,6 +109,29 @@ const findImports = (
 			asc(videos.createdAt),
 			asc(videos.id),
 		);
+
+const findImports = async (
+	loomVideoId: string,
+	organizationIds: Organisation.OrganisationId[] | null,
+	viewer: Viewer | null,
+) => {
+	if (organizationIds?.length === 0) return [];
+	const imports = await queryImports(
+		eq(importedVideos.sourceId, loomVideoId),
+		organizationIds,
+		viewer,
+	);
+	if (imports.length > 0 || !organizationIds) return imports;
+
+	// A concierge upload, which only Cap Cloud has, stores the title of a titled
+	// Loom link with the ID. A suffix match reads every Loom import of the
+	// searched organizations, so it only runs when the indexed match is empty.
+	return queryImports(
+		like(importedVideos.sourceId, `%-${loomVideoId}`),
+		organizationIds,
+		viewer,
+	);
+};
 
 // A missing password still counts: the share page asks for it.
 const canOpen = (videoId: Video.VideoId) =>
@@ -81,51 +145,52 @@ const canOpen = (videoId: Video.VideoId) =>
 		runPromise,
 	);
 
-/**
- * Cap Cloud only searches the custom domain's organization or the viewer's own
- * ones. Anyone can import a public Loom video, so a wider search would let one
- * organization answer for another's link, and `imported_videos` is only
- * indexed by organization. A self-hosted instance searches all of its own.
- *
- * A video the viewer may not open gets the same answer as one that was never
- * imported, so a Loom link never reveals a private Cap.
- */
+// A video the viewer may not open gets the same answer as one that was never
+// imported, so a Loom link never reveals a private Cap.
 export async function followLoomLink({
 	slug,
-	time,
+	searchParams,
 	view,
 }: {
 	slug: string;
-	time: string | string[] | undefined;
+	searchParams: Record<string, SearchParam>;
 	view: "s" | "embed";
 }): Promise<never> {
 	const loomVideoId = parseLoomLinkSlug(slug);
 	if (!loomVideoId) notFound();
 
+	const headersList = await headers();
 	const [viewer, domainOrganization] = await Promise.all([
 		getCurrentUser(),
-		headers().then(resolveShareDomainOrganization),
+		resolveShareDomainOrganization(headersList),
 	]);
-	const query = startTimeQuery(time);
+	const startTime = parseStartTime(searchParams.t);
+	const domain = firstValue(searchParams.domain);
 
 	let organizationIds: Organisation.OrganisationId[] | null = null;
 	if (domainOrganization) organizationIds = [domainOrganization.id];
 	else if (buildEnv.NEXT_PUBLIC_IS_CAP === "true")
-		organizationIds = await getMemberOrganizationIds(viewer);
+		organizationIds = await getCloudOrganizationIds(viewer, domain);
 
-	if (organizationIds?.length !== 0) {
-		const imports = await findImports(loomVideoId, organizationIds, viewer);
-		for (const { id } of imports) {
-			if (await canOpen(id)) redirect(`/${view}/${id}${query}`);
-		}
+	const imports = await findImports(loomVideoId, organizationIds, viewer);
+	for (const { id } of imports) {
+		if (await canOpen(id)) redirect(withQuery(`/${view}/${id}`, { startTime }));
 	}
 
 	if (view === "embed") notFound();
 
-	const loomPath = `/share/${loomVideoId}${query}`;
+	const loomPath = `/share/${loomVideoId}`;
 	// The session cookie only exists on the main origin.
-	if (domainOrganization)
-		redirect(new URL(loomPath, buildEnv.NEXT_PUBLIC_WEB_URL).toString());
-	if (!viewer) redirect(`/login?next=${encodeURIComponent(loomPath)}`);
+	if (domainOrganization) {
+		const signInPath = withQuery(loomPath, {
+			domain: requestShareHostname(headersList),
+			startTime,
+		});
+		redirect(new URL(signInPath, buildEnv.NEXT_PUBLIC_WEB_URL).toString());
+	}
+	if (!viewer) {
+		const next = withQuery(loomPath, { domain, startTime });
+		redirect(`/login?next=${encodeURIComponent(next)}`);
+	}
 	notFound();
 }

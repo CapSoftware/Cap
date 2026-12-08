@@ -4,6 +4,6 @@ export default async function LoomEmbedPage(
 	props: PageProps<"/share/[slug]/embed">,
 ) {
 	const { slug } = await props.params;
-	const { t } = await props.searchParams;
-	return followLoomLink({ slug, time: t, view: "embed" });
+	const searchParams = await props.searchParams;
+	return followLoomLink({ slug, searchParams, view: "embed" });
 }
