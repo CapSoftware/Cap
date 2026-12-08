@@ -1,15 +1,11 @@
 param(
-    [Parameter(Mandatory = $true)][string]$BaseExe,
-    [Parameter(Mandatory = $true)][string]$HeadExe,
-    [Parameter(Mandatory = $true)][string]$OutDir
+    [string]$BaseExe = "",
+    [string]$HeadExe = "",
+    [string]$OutDir = "",
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = "Stop"
-$BasePath = (Resolve-Path $BaseExe).Path
-$HeadPath = (Resolve-Path $HeadExe).Path
-New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\logs" | Out-Null
-$Out = (Resolve-Path $OutDir).Path
-
 Add-Type -AssemblyName System.Drawing
 
 $helperSrc = @'
@@ -107,8 +103,22 @@ public static class WinMicProbe {
 }
 '@
 
-Add-Type -TypeDefinition $helperSrc -ReferencedAssemblies System.Drawing
+$refs = @(
+    [System.Drawing.Bitmap].Assembly.Location,
+    [System.Drawing.Color].Assembly.Location
+) | Select-Object -Unique
+Add-Type -TypeDefinition $helperSrc -ReferencedAssemblies $refs
 [WinMicProbe]::InitDpi()
+
+if ($CheckOnly) {
+    Write-Host "PREFLIGHT_OK"
+    exit 0
+}
+
+$BasePath = (Resolve-Path $BaseExe).Path
+$HeadPath = (Resolve-Path $HeadExe).Path
+New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\logs" | Out-Null
+$Out = (Resolve-Path $OutDir).Path
 
 $Report = Join-Path $Out "mic-warning-win-report.txt"
 Set-Content -Path $Report -Value "base=e58468961c head=bd3813f5fa`n| case | metrics | file |`n|---|---|---|" -Encoding UTF8
