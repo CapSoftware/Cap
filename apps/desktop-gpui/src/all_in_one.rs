@@ -1140,7 +1140,7 @@ fn take_keyboard(cx: &mut App) {
 pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if cap_recording::screenshot::uses_wayland_portal() {
-        tracing::info!("All-In-One copy is not available on Wayland");
+        wayland_copy_to_clipboard(target, cx);
         return;
     }
     let bar_hold = crate::controls_window::hide_for_capture(cx);
@@ -1183,6 +1183,105 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
                 }
             }
             Err(error) => tracing::error!("capturing the selection to copy failed: {error:#}"),
+        }
+        std::fs::remove_file(&path).ok();
+        cx.update(|cx| {
+            crate::pinned_screenshots::release_chrome_after_capture(cx);
+            let windows = cx.global_mut::<crate::app_windows::AppWindows>();
+            let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
+            let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
+            let idle = crate::session::RecordingSession::global(cx).read(cx).phase
+                == crate::session::Phase::Idle;
+            if hidden && was_visible && idle {
+                crate::app_windows::show_main_window(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Wayland: Quick Capture's copy as the screenshot flow takes a copied
+/// screenshot there. The desktop is asked first, while the picker has the
+/// focus; the picker then draws an empty frame and stays up, empty, until the
+/// copy is written, because only a focused app may set the clipboard.
+#[cfg(target_os = "linux")]
+fn wayland_copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
+    if !crate::screenshot::wayland_screenshots_are_allowed() {
+        let request = gpui_tokio::Tokio::spawn_result(
+            cx,
+            cap_recording::screenshot::request_wayland_screenshot_permission(),
+        );
+        cx.spawn(async move |cx| match request.await {
+            Ok(()) => {
+                crate::screenshot::wayland_screenshots_allowed();
+                tracing::info!("the desktop allows Cap's screenshots");
+                cx.update(|cx| wayland_copy_to_clipboard(target, cx));
+            }
+            // The picker is still up, so the user can try again.
+            Err(error) => tracing::error!("capturing the selection to copy failed: {error:#}"),
+        })
+        .detach();
+        return;
+    }
+    let emptied = crate::app_windows::empty_overlays_for_screenshot(cx);
+    cx.spawn(async move |cx| {
+        if let Some(emptied) = emptied {
+            emptied.await;
+        }
+        cx.update(|cx| wayland_copy_with_held_picker(target, cx));
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_copy_with_held_picker(target: ScreenCaptureTarget, cx: &mut App) {
+    let bar_hold = crate::controls_window::hide_for_capture(cx);
+    crate::pinned_screenshots::hide_chrome_for_capture(cx);
+    let held: Vec<gpui::AnyWindowHandle> = crate::app_windows::hold_picker_for_copy(cx)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "cap-all-in-one-wayland-{}-{copy}.png",
+        std::process::id()
+    ));
+    let written = path.clone();
+    let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        // The pause the screenshot flow keeps for what the compositor draws
+        // around the windows that just left.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let meta = crate::screenshot_output::target_meta(&target);
+        let image = crate::screenshot::capture_screen(target).await?;
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+            let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
+            let file = std::io::BufWriter::new(std::fs::File::create(&written)?);
+            let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
+            image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
+            out.flush()?;
+            anyhow::Ok(())
+        })
+        .await??;
+        anyhow::Ok(())
+    });
+    cx.spawn(async move |cx| {
+        let captured = task.await;
+        cx.update(|cx| crate::controls_window::show_after_capture(bar_hold, cx));
+        match captured {
+            Ok(()) => {
+                crate::app_sounds::AppSound::Notification.play();
+                let copied =
+                    crate::app_windows::copy_with_held_picker(held, path.clone(), cx).await;
+                if let Err(error) = copied {
+                    tracing::error!("copying the selection to the clipboard failed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::error!("capturing the selection to copy failed: {error:#}");
+                cx.update(|cx| crate::app_windows::release_held_picker_after_copy(held, cx));
+            }
         }
         std::fs::remove_file(&path).ok();
         cx.update(|cx| {
