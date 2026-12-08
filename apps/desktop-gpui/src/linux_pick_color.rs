@@ -1,8 +1,3 @@
-//! The screenshot editor's eyedropper on Linux. The Screenshot portal's
-//! PickColor lets a person pick a color anywhere on screen, as the color
-//! sampler does on macOS. Where the desktop's portal has no PickColor, the
-//! editor picks inside the screenshot instead.
-
 use crate::platform::LinuxFileDialogParent;
 
 #[derive(Debug, Clone, PartialEq)]
