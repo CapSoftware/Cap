@@ -1,0 +1,192 @@
+name: gate070 CLI builds (release profile)
+
+# Builds the release-profile cap CLI for the commits named in gate070/build.env:
+# the head (Windows and Linux) and, when asked, the 0.6.3 tag (Linux), plus the
+# head's new-recording project config. Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-cli"]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.p.outputs.head }}
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read gate070/build.env
+        id: p
+        run: |
+          set -euo pipefail
+          val() { grep -E "^$1=[A-Za-z0-9._ -]*$" gate070/build.env | tail -1 | cut -d= -f2-; }
+          head="$(val HEAD_SHA)"
+          sides="$(val SIDES)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::HEAD_SHA must be a full sha"; exit 1; }
+          v063=029aa29a4c1cebf66f585829aef5ff8dbbca908c
+          m='[]'
+          add() { m="$(jq -c --arg side "$1" --arg slug "$2" --arg ref "$3" --arg runner "$4" --arg target "$5" --arg artifact "$6" '. + [{side: $side, slug: $slug, ref: $ref, runner: $runner, target: $target, artifact: $artifact}]' <<< "$m")"; }
+          for s in $sides; do
+            case "$s" in
+              head-windows) add head windows "$head" blacksmith-8vcpu-windows-2025 x86_64-pc-windows-msvc cli-windows ;;
+              head-linux) add head linux "$head" blacksmith-8vcpu-ubuntu-2404 x86_64-unknown-linux-gnu cli-linux ;;
+              v063-linux) add v063 linux "$v063" blacksmith-8vcpu-ubuntu-2404 x86_64-unknown-linux-gnu cli-linux-v063 ;;
+              *) echo "::error::unknown side $s"; exit 1 ;;
+            esac
+          done
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+          echo "head \`$head\`, sides: $sides" >> "$GITHUB_STEP_SUMMARY"
+
+  cli:
+    name: cli ${{ matrix.b.side }} ${{ matrix.b.slug }}
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        b: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.b.runner }}
+    timeout-minutes: 150
+    env:
+      TARGET: ${{ matrix.b.target }}
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - name: Allow long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.b.ref }}
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.b.target }}
+      - name: Native deps
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.b.target }}
+        run: env -u PSModulePath node scripts/setup.js
+      - name: Build release CLI and muxer (as desktop-release.yml)
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          cargo build --release -p cap-muxer --target "$TARGET"
+          cargo build --release -p cap --target "$TARGET"
+          echo "build seconds $(( $(date +%s) - start ))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg"
+          mkdir -p "$pkg/bin"
+          rel="target/$TARGET/release"
+          git rev-parse HEAD > "$pkg/commit.txt"
+          case "$RUNNER_OS" in
+            Windows)
+              cp "$rel/cap.exe" "$rel/cap-muxer.exe" "$pkg/bin/"
+              for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime "$rel"; do
+                if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
+              done
+              ;;
+            Linux)
+              cp "$rel/cap" "$rel/cap-muxer" "$pkg/bin/"
+              mkdir -p "$pkg/lib"
+              cp -a target/native-deps/lib/. "$pkg/lib/"
+              ;;
+          esac
+      # The shader compiler DLLs scripts/setup.js fetches must sit beside cap.exe,
+      # with the FFmpeg DLLs; the build fails here when they do not.
+      - name: Shader compiler and FFmpeg DLLs beside cap.exe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg"
+          for dll in dxcompiler.dll dxil.dll; do
+            if [ ! -f "$pkg/bin/$dll" ]; then
+              src="$(find target -iname "$dll" -type f | head -1)"
+              [ -n "$src" ] || { echo "::error::$dll not found under target/"; exit 1; }
+              cp "$src" "$pkg/bin/$dll"
+              echo "copied $dll from $src"
+            fi
+          done
+          ls "$pkg/bin" | grep -i -E '^avcodec-[0-9]+\.dll$' >/dev/null || { echo "::error::no FFmpeg avcodec DLL beside cap.exe"; exit 1; }
+          for f in cap.exe cap-muxer.exe dxcompiler.dll dxil.dll; do test -f "$pkg/bin/$f"; done
+          {
+            echo "Windows CLI folder (bin/):"
+            echo '```'
+            (cd "$pkg/bin" && ls -la)
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Version, hashes, archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg"
+          cd "$pkg"
+          if [ "$RUNNER_OS" = Windows ]; then
+            (./bin/cap.exe --version || echo "version flag failed") | tee version.txt
+            ./bin/cap.exe version --format json >> version.txt 2>&1 || true
+          else
+            (LD_LIBRARY_PATH="$pkg/lib" ./bin/cap --version || echo "version flag failed") | tee version.txt
+            LD_LIBRARY_PATH="$pkg/lib" ./bin/cap version --format json >> version.txt 2>&1 || true
+          fi
+          find bin -maxdepth 1 -type f | sort | xargs sha256sum > SHA256SUMS
+          {
+            echo "commit \`$(cat commit.txt)\`, version: \`$(head -1 version.txt)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          tar -czf "../${{ matrix.b.artifact }}.tgz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.b.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.b.artifact }}.tgz
+          if-no-files-found: error
+          retention-days: 14
+
+  newcfg:
+    name: head new-recording project config
+    needs: plan
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: gate
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: Native deps
+        continue-on-error: true
+        run: node scripts/setup.js
+      - name: Run the helper
+        run: |
+          set -euo pipefail
+          mkdir -p crates/project/examples
+          cp gate/gate070/gate070_newcfg.rs crates/project/examples/gate070_newcfg.rs
+          cargo run -q -p cap-project --example gate070_newcfg > "$RUNNER_TEMP/newcfg-head.json"
+          python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print("keys", len(c), "screenMotionVersion", c.get("screenMotionVersion"), "padding", c["background"]["padding"], "rounding", c["background"]["rounding"])' "$RUNNER_TEMP/newcfg-head.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: newcfg-head
+          path: ${{ runner.temp }}/newcfg-head.json
+          if-no-files-found: error
+          retention-days: 14
