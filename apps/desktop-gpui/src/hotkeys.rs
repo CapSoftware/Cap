@@ -871,8 +871,8 @@ impl std::fmt::Display for StopTrayNeverRegistered {
 impl std::error::Error for StopTrayNeverRegistered {}
 
 #[cfg(target_os = "linux")]
-fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
-    let image = image::load_from_memory(include_bytes!("../assets/tray/tray-stop-icon.png"))?
+fn wayland_tray_icon(png: &[u8]) -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
+    let image = image::load_from_memory(png)?
         .resize_exact(32, 32, image::imageops::FilterType::Triangle)
         .into_rgba8();
     cap_utils::linux_recording_stop::StopTrayIcon::from_rgba(
@@ -881,6 +881,29 @@ fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTr
         image.as_raw(),
     )
     .map_err(anyhow::Error::msg)
+}
+
+/// The record symbol until the first activation starts the recording, then
+/// the stop symbol.
+#[cfg(target_os = "linux")]
+fn wayland_stop_icons() -> anyhow::Result<(
+    cap_utils::linux_recording_stop::StopTrayIcon,
+    cap_utils::linux_recording_stop::StopTrayIcon,
+)> {
+    Ok((
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-start-icon.png"))?,
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-stop-icon.png"))?,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_labels() -> cap_utils::linux_recording_stop::StopTrayLabels {
+    cap_utils::linux_recording_stop::StopTrayLabels {
+        start_title: tr::dialog::capture::tray_start_title().into(),
+        stop_title: tr::dialog::capture::tray_stop_title().into(),
+        start_entry: tr::dialog::capture::tray_start_entry().into(),
+        stop_entry: tr::dialog::capture::tray_stop_entry().into(),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -900,9 +923,11 @@ async fn run_tray_stop(
     events: &flume::Sender<WaylandStopEvent>,
 ) -> anyhow::Result<()> {
     use cap_utils::linux_recording_stop::{StopTray, StopTrayEvent};
-    let icon = wayland_stop_icon()
+    let (start_icon, stop_icon) = wayland_stop_icons()
         .map_err(|error| anyhow::Error::new(StopTrayNeverRegistered(error.to_string())))?;
-    let tray = StopTray::open(generation, icon).await.map_err(|error| {
+    let tray = StopTray::open(generation, start_icon, stop_icon, wayland_stop_labels())
+        .await
+        .map_err(|error| {
         if error.can_fallback() {
             anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
         } else {
@@ -1804,7 +1829,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn actual_stop_asset_is_resized_for_shared_tray_contract() {
-        assert!(super::wayland_stop_icon().is_ok());
+        assert!(super::wayland_stop_icons().is_ok());
     }
 
     /// A recording start cancelled while the screenshot session is still
