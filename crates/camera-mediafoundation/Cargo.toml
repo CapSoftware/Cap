@@ -24,5 +24,11 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 inquire = "0.7.5"
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
 [lints]
 workspace = true

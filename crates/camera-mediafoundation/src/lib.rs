@@ -8,13 +8,14 @@ use std::{
     fmt::Display,
     mem::MaybeUninit,
     ops::{Deref, DerefMut},
-    os::windows::ffi::OsStringExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     slice::from_raw_parts,
     sync::{
-        OnceLock,
-        mpsc::{Receiver, Sender, channel},
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::Win32::{
     Foundation::{S_FALSE, *},
@@ -24,7 +25,7 @@ use windows::Win32::{
         Performance::QueryPerformanceCounter,
     },
 };
-use windows_core::{ComObjectInner, Interface, PWSTR, implement};
+use windows_core::{ComObjectInner, HRESULT, Interface, PCWSTR, PWSTR, implement};
 
 pub fn initialize_mediafoundation() -> windows_core::Result<()> {
     unsafe { CoInitialize(None) }.ok()?;
@@ -238,7 +239,53 @@ impl Device {
         let media_source = self
             .media_source()
             .map_err(StartCapturingError::ActivateDevice)?;
+        let callback = Arc::new(Mutex::new(callback));
 
+        match Self::start_engine(media_source, Some(requested_format), callback.clone(), None) {
+            Err(StartCapturingError::StartPreview(error)) if camera_in_use(error.code()) => {
+                tracing::warn!(%error, "camera is held by another app, opening it in sharing mode");
+                let shared = self
+                    .shared_media_source()
+                    .map_err(StartCapturingError::ActivateDevice)?;
+                let started = Self::start_engine(&shared, None, callback, Some(shared.clone()));
+                if started.is_err() {
+                    let _ = unsafe { shared.Shutdown() };
+                }
+                started
+            }
+            result => result,
+        }
+    }
+
+    /// A second source on the same camera in Frame Server sharing mode, which
+    /// streams alongside the app that controls the camera, in its format.
+    fn shared_media_source(&self) -> windows_core::Result<IMFMediaSource> {
+        let link: Vec<u16> = self.id()?.encode_wide().chain([0]).collect();
+        let mut attributes = None;
+        unsafe {
+            MFCreateAttributes(&mut attributes, 3)?;
+            let attributes = attributes.ok_or_else(|| windows_core::Error::from(E_FAIL))?;
+            attributes.SetGUID(
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+            )?;
+            attributes.SetString(
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                PCWSTR(link.as_ptr()),
+            )?;
+            attributes.SetUINT32(&FRAMESERVER_SHARE_MODE, 1)?;
+            MFCreateDeviceSource(&attributes)
+        }
+    }
+
+    /// `requested_format: None` is sharing mode: the camera's current media type,
+    /// since a sharing source cannot change it.
+    fn start_engine(
+        media_source: &IMFMediaSource,
+        requested_format: Option<&IMFMediaType>,
+        callback: Arc<Mutex<Box<dyn FnMut(CallbackData)>>>,
+        shared_source: Option<IMFMediaSource>,
+    ) -> Result<CaptureHandle, StartCapturingError> {
         unsafe {
             let capture_engine_factory: IMFCaptureEngineClassFactory = CoCreateInstance(
                 &CLSID_MFCaptureEngineClassFactory,
@@ -252,9 +299,12 @@ impl Device {
                 .map_err(StartCapturingError::CreateEngine)?;
 
             let (event_tx, event_rx) = channel();
+            let delivered = Arc::new(AtomicBool::new(false));
             let video_callback = VideoCallback {
                 event_tx,
-                sample_callback: Mutex::new(callback),
+                sample_callback: callback,
+                media_type: Mutex::new(None),
+                delivered: delivered.clone(),
             }
             .into_object();
 
@@ -267,7 +317,10 @@ impl Device {
                 .SetUINT32(&MF_CAPTURE_ENGINE_USE_VIDEO_DEVICE_ONLY, 1)
                 .map_err(StartCapturingError::ConfigureEngine)?;
 
-            tracing::debug!("Initializing Media Foundation capture engine");
+            tracing::debug!(
+                shared = requested_format.is_none(),
+                "Initializing Media Foundation capture engine"
+            );
 
             engine
                 .Initialize(
@@ -308,6 +361,16 @@ impl Device {
                     continue;
                 }
 
+                let Some(requested_format) = requested_format else {
+                    if let Ok(current) =
+                        retry_on_invalid_request(|| source.GetCurrentDeviceMediaType(stream_index))
+                    {
+                        maybe_format = Some((current, stream_index));
+                        break;
+                    }
+                    continue;
+                };
+
                 let mut media_type_index = 0;
 
                 loop {
@@ -342,9 +405,11 @@ impl Device {
                 ));
             };
 
-            source
-                .SetCurrentDeviceMediaType(stream_index, &format)
-                .map_err(StartCapturingError::ConfigureSource)?;
+            if requested_format.is_some() {
+                source
+                    .SetCurrentDeviceMediaType(stream_index, &format)
+                    .map_err(StartCapturingError::ConfigureSource)?;
+            }
 
             let sink = engine
                 .GetSink(MF_CAPTURE_ENGINE_SINK_TYPE_PREVIEW)
@@ -364,6 +429,7 @@ impl Device {
                     Some(&mut preview_stream_index),
                 )
                 .map_err(StartCapturingError::ConfigureSink)?;
+            *video_callback.media_type.lock() = Some(format.clone());
             preview_sink
                 .SetSampleCallback(preview_stream_index, Some(&video_callback.into_interface()))
                 .map_err(StartCapturingError::ConfigureSink)?;
@@ -375,7 +441,60 @@ impl Device {
             wait_for_event(&event_rx, CaptureEngineEventVariant::PreviewStarted)
                 .map_err(|v| StartCapturingError::StartPreview(v.into()))?;
 
-            Ok(CaptureHandle { engine, event_rx })
+            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT) {
+                let _ = engine.StopPreview();
+                return Err(StartCapturingError::StartPreview(status.into()));
+            }
+
+            Ok(CaptureHandle {
+                engine,
+                event_rx,
+                shared_source,
+            })
+        }
+    }
+}
+
+/// `MF_DEVSOURCE_ATTRIBUTE_FRAMESERVER_SHARE_MODE` (mfidl.h, Windows 11 build
+/// 26100 and later), which the pinned `windows` crate does not define. Older
+/// Windows ignores it and opens the camera in controlling mode.
+const FRAMESERVER_SHARE_MODE: windows_core::GUID =
+    windows_core::GUID::from_u128(0x44d1a9bc_2999_4238_ae43_0730ceb2ab1b);
+
+/// A started preview raises the capture engine's error right after
+/// `PreviewStarted` when another app controls the camera, and then delivers
+/// nothing. Waiting this long for the first sample or that error turns it into
+/// a start failure instead of a silent capture the caller times out on.
+const FIRST_SAMPLE_WAIT: Duration = Duration::from_secs(1);
+
+fn camera_in_use(status: HRESULT) -> bool {
+    status == MF_E_HW_MFT_FAILED_START_STREAMING
+        || status == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED
+        || status == HRESULT::from_win32(ERROR_SHARING_VIOLATION.0)
+}
+
+/// `Ok` once a sample arrived or the wait ran out with no verdict, `Err` with
+/// the status of an engine error raised before the first sample.
+fn wait_for_first_sample(
+    rx: &Receiver<CaptureEngineEvent>,
+    delivered: &AtomicBool,
+    limit: Duration,
+) -> Result<(), HRESULT> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if delivered.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        match rx.recv_timeout(left.min(Duration::from_millis(10))) {
+            Ok(event) if event.variant() == Some(CaptureEngineEventVariant::Error) => {
+                return Err(unsafe { event.0.GetStatus() }.unwrap_or(E_FAIL));
+            }
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
 }
@@ -410,6 +529,7 @@ fn retry_on_invalid_request<T>(
 pub struct CaptureHandle {
     event_rx: Receiver<CaptureEngineEvent>,
     engine: IMFCaptureEngine,
+    shared_source: Option<IMFMediaSource>,
 }
 
 impl CaptureHandle {
@@ -417,8 +537,28 @@ impl CaptureHandle {
         &self.event_rx
     }
 
-    pub fn stop_capturing(self) -> windows_core::Result<()> {
-        unsafe { self.engine.StopPreview() }
+    pub fn stop_capturing(mut self) -> windows_core::Result<()> {
+        let stopped = unsafe { self.engine.StopPreview() };
+        if let Some(source) = self.shared_source.take() {
+            if stopped.is_ok() {
+                let _ = wait_for_event_within(
+                    &self.event_rx,
+                    CaptureEngineEventVariant::PreviewStopped,
+                    Duration::from_secs(2),
+                );
+            }
+            let _ = unsafe { source.Shutdown() };
+        }
+        stopped
+    }
+}
+
+impl Drop for CaptureHandle {
+    fn drop(&mut self) {
+        if let Some(source) = self.shared_source.take() {
+            let _ = unsafe { self.engine.StopPreview() };
+            let _ = unsafe { source.Shutdown() };
+        }
     }
 }
 
@@ -566,6 +706,7 @@ fn get_device_model_id(device_id: &str) -> Option<String> {
 
 pub struct CallbackData {
     pub sample: IMFSample,
+    pub media_type: IMFMediaType,
     pub timestamp: Duration,
     pub perf_counter: i64,
 }
@@ -573,7 +714,9 @@ pub struct CallbackData {
 #[implement(IMFCaptureEngineOnSampleCallback, IMFCaptureEngineOnEventCallback)]
 struct VideoCallback {
     event_tx: Sender<CaptureEngineEvent>,
-    sample_callback: Mutex<Box<dyn FnMut(CallbackData)>>,
+    sample_callback: Arc<Mutex<Box<dyn FnMut(CallbackData)>>>,
+    media_type: Mutex<Option<IMFMediaType>>,
+    delivered: Arc<AtomicBool>,
 }
 
 impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
@@ -584,6 +727,10 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
         let Some(sample) = psample.as_ref() else {
             return Ok(());
         };
+        let Some(media_type) = self.media_type.lock().clone() else {
+            return Ok(());
+        };
+        self.delivered.store(true, Ordering::Release);
 
         let mut callback = self.sample_callback.lock();
 
@@ -591,6 +738,7 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
 
         (callback)(CallbackData {
             sample: sample.clone(),
+            media_type,
             timestamp: Duration::from_micros(sample_time as u64 / 10),
             perf_counter,
         });
@@ -664,6 +812,22 @@ pub enum CaptureEngineEventVariant {
     OutputMediaTypeSet,
 }
 
+fn wait_for_event_within(
+    rx: &Receiver<CaptureEngineEvent>,
+    variant: CaptureEngineEventVariant,
+    limit: Duration,
+) -> bool {
+    let deadline = Instant::now() + limit;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(event) if event.variant() == Some(variant) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 fn wait_for_event(
     rx: &Receiver<CaptureEngineEvent>,
     variant: CaptureEngineEventVariant,
@@ -680,4 +844,57 @@ fn wait_for_event(
             MF_E_INVALIDREQUEST.0 as u32,
         ))
         .and_then(|v| v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine_event(kind: windows_core::GUID, status: HRESULT) -> CaptureEngineEvent {
+        let event =
+            unsafe { MFCreateMediaEvent(MEExtendedType.0 as u32, &kind, status, None) }.unwrap();
+        CaptureEngineEvent(event)
+    }
+
+    #[test]
+    fn a_camera_another_app_holds_fails_the_start_instead_of_staying_silent() {
+        let (tx, rx) = channel();
+        tx.send(engine_event(MF_CAPTURE_ENGINE_PREVIEW_STARTED, HRESULT(0)))
+            .unwrap();
+        tx.send(engine_event(
+            MF_CAPTURE_ENGINE_ERROR,
+            MF_E_HW_MFT_FAILED_START_STREAMING,
+        ))
+        .unwrap();
+        let started = Instant::now();
+        let result = wait_for_first_sample(&rx, &AtomicBool::new(false), Duration::from_secs(5));
+        assert_eq!(result, Err(MF_E_HW_MFT_FAILED_START_STREAMING));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(camera_in_use(result.unwrap_err()));
+    }
+
+    #[test]
+    fn a_delivered_sample_or_no_verdict_keeps_the_start() {
+        let (tx, rx) = channel();
+        assert_eq!(
+            wait_for_first_sample(&rx, &AtomicBool::new(true), Duration::from_secs(5)),
+            Ok(())
+        );
+        assert_eq!(
+            wait_for_first_sample(&rx, &AtomicBool::new(false), Duration::from_millis(50)),
+            Ok(())
+        );
+        drop(tx);
+    }
+
+    #[test]
+    fn only_in_use_errors_open_the_camera_in_sharing_mode() {
+        assert!(camera_in_use(MF_E_HW_MFT_FAILED_START_STREAMING));
+        assert!(camera_in_use(MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED));
+        assert!(camera_in_use(HRESULT::from_win32(
+            ERROR_SHARING_VIOLATION.0
+        )));
+        assert!(!camera_in_use(E_FAIL));
+        assert!(!camera_in_use(MF_E_INVALIDREQUEST));
+    }
 }
