@@ -333,6 +333,9 @@ pub struct SharedBuffer {
     /// The memory exported as a DMA-BUF (VA-API input). `None` for CUDA
     /// buffers, which CUDA owns through its import.
     dma_buf: Option<OwnedFd>,
+    /// CUDA's import of the memory (null for DMA-BUF buffers). Only export
+    /// rings ever release it ([`release_export_buffer`]).
+    cuda_external: CuExternalMemory,
 }
 
 struct VulkanAllocation {
@@ -494,6 +497,7 @@ impl SharedBuffer {
 
         let memory = allocation.memory;
         let cuda_ptr = imported.pointer;
+        let cuda_external = imported.external;
         allocation.buffer = vk::Buffer::null();
         allocation.memory = vk::DeviceMemory::null();
         imported.external = std::ptr::null_mut();
@@ -504,6 +508,7 @@ impl SharedBuffer {
             cuda_ptr,
             _memory: memory,
             dma_buf: None,
+            cuda_external,
         })
     }
 }
@@ -519,6 +524,9 @@ pub struct RingSlot {
     pub shared: std::mem::ManuallyDrop<SharedBuffer>,
     busy: AtomicBool,
     device: wgpu::Device,
+    /// Export rings: the device key and memory kind the buffer returns to
+    /// `EXPORT_POOL` under. `None` for render farm rings (`POOL`).
+    export: Option<(u64, SharedMemoryKind)>,
 }
 
 // Every field is already `Send + Sync` (wgpu handles, atomics and raw
@@ -576,25 +584,127 @@ fn pool_size_class(size: u64) -> u64 {
     size.max(4096).next_power_of_two()
 }
 
-fn pooled_buffer(
+fn pooled_buffer(device: &wgpu::Device, size: u64, label: &str) -> Result<SharedBuffer, String> {
+    let class = pool_size_class(size);
+    if let Ok(mut pool) = POOL.lock()
+        && let Some(index) = pool
+            .iter()
+            .position(|(owner, buffer)| owner == device && buffer.size == class)
+    {
+        return Ok(pool.swap_remove(index).1);
+    }
+    ALLOCATED.fetch_add(1, Ordering::Relaxed);
+    SharedBuffer::new(device, class, label)
+}
+
+/// Export rings' idle buffers, by the raw `VkDevice` they belong to. Each
+/// export makes its own device (and wgpu instance, whose ids start over), so
+/// devices are told apart by their Vulkan handle, which stays unique while
+/// the entry keeps its device alive. Buffers of an earlier device are
+/// released when a ring on another device is made: at most one export's
+/// ring stays allocated between exports.
+struct ExportPooled {
+    device_key: u64,
+    device: wgpu::Device,
+    kind: SharedMemoryKind,
+    buffer: SharedBuffer,
+}
+
+// See the `Send`/`Sync` note on `SharedBuffer`.
+unsafe impl Send for ExportPooled {}
+
+static EXPORT_POOL: std::sync::Mutex<Vec<ExportPooled>> = std::sync::Mutex::new(Vec::new());
+
+fn device_key(device: &wgpu::Device) -> Option<u64> {
+    use ash::vk::Handle;
+    unsafe {
+        device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+            hal.map(|hal| hal.raw_device().handle().as_raw())
+        })
+    }
+}
+
+/// Indices of pool entries that belong to another device than `current`.
+fn stale_entries(keys: &[u64], current: u64) -> Vec<usize> {
+    keys.iter()
+        .enumerate()
+        .filter(|(_, key)| **key != current)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn export_pooled_buffer(
     device: &wgpu::Device,
+    device_key: u64,
     size: u64,
     label: &str,
     kind: SharedMemoryKind,
 ) -> Result<SharedBuffer, String> {
     let class = pool_size_class(size);
-    let dma_buf = kind == SharedMemoryKind::DmaBuf;
-    if let Ok(mut pool) = POOL.lock()
-        && let Some(index) = pool.iter().position(|(owner, buffer)| {
-            owner == device && buffer.size == class && buffer.dma_buf.is_some() == dma_buf
-        })
-    {
-        return Ok(pool.swap_remove(index).1);
+    let mut stale = Vec::new();
+    let mut reused = None;
+    if let Ok(mut pool) = EXPORT_POOL.lock() {
+        let keys = pool
+            .iter()
+            .map(|entry| entry.device_key)
+            .collect::<Vec<_>>();
+        for index in stale_entries(&keys, device_key).into_iter().rev() {
+            stale.push(pool.swap_remove(index));
+        }
+        if let Some(index) = pool
+            .iter()
+            .position(|entry| entry.kind == kind && entry.buffer.size == class)
+        {
+            reused = Some(pool.swap_remove(index).buffer);
+        }
+    }
+    for entry in stale {
+        release_export_buffer(&entry.device, entry.buffer);
+    }
+    if let Some(buffer) = reused {
+        return Ok(buffer);
     }
     ALLOCATED.fetch_add(1, Ordering::Relaxed);
     match kind {
         SharedMemoryKind::Cuda => SharedBuffer::new(device, class, label),
         SharedMemoryKind::DmaBuf => SharedBuffer::new_dma_buf(device, class, label),
+    }
+}
+
+/// Frees an idle export buffer: the wgpu buffer first (after the device has
+/// finished with it), then CUDA's import, then the Vulkan memory. The
+/// DMA-BUF fd closes when `buffer` drops.
+fn release_export_buffer(device: &wgpu::Device, buffer: SharedBuffer) {
+    let SharedBuffer {
+        buffer: wgpu_buffer,
+        cuda_ptr,
+        _memory: memory,
+        dma_buf,
+        cuda_external,
+        ..
+    } = buffer;
+    drop(wgpu_buffer);
+    let _ = device.poll(wgpu::PollType::Wait);
+    if !cuda_external.is_null()
+        && let Ok(cuda) = cuda()
+    {
+        let _ = cuda.with_context(|| unsafe {
+            if cuda_ptr != 0 {
+                check((cuda.mem_free)(cuda_ptr), "cuMemFree")?;
+            }
+            check(
+                (cuda.destroy_external_memory)(cuda_external),
+                "cuDestroyExternalMemory",
+            )
+        });
+    }
+    drop(dma_buf);
+    unsafe {
+        device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+            if let Some(hal) = hal {
+                hal.raw_device().free_memory(memory, None);
+            }
+        });
     }
 }
 
@@ -605,6 +715,17 @@ impl Drop for RingSlot {
     fn drop(&mut self) {
         // SAFETY: `shared` is not touched again after this.
         let shared = unsafe { std::mem::ManuallyDrop::take(&mut self.shared) };
+        if let Some((device_key, kind)) = self.export {
+            if let Ok(mut pool) = EXPORT_POOL.lock() {
+                pool.push(ExportPooled {
+                    device_key,
+                    device: self.device.clone(),
+                    kind,
+                    buffer: shared,
+                });
+            }
+            return;
+        }
         if let Ok(mut pool) = POOL.lock() {
             pool.push((self.device.clone(), shared));
         }
@@ -618,23 +739,39 @@ impl SharedRing {
         size: u64,
         label: &str,
     ) -> Result<Self, String> {
-        Self::with_kind(device, count, size, label, SharedMemoryKind::Cuda)
+        let slots = (0..count)
+            .map(|_| {
+                pooled_buffer(device, size, label).map(|shared| {
+                    Arc::new(RingSlot {
+                        shared: std::mem::ManuallyDrop::new(shared),
+                        busy: AtomicBool::new(false),
+                        device: device.clone(),
+                        export: None,
+                    })
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { slots, next: 0 })
     }
 
-    pub fn with_kind(
+    /// A ring for one export's GPU frames (desktop export), with its own
+    /// pool: see `EXPORT_POOL`.
+    pub fn for_export(
         device: &wgpu::Device,
         count: usize,
         size: u64,
         label: &str,
         kind: SharedMemoryKind,
     ) -> Result<Self, String> {
+        let key = device_key(device).ok_or("wgpu device is not Vulkan")?;
         let slots = (0..count)
             .map(|_| {
-                pooled_buffer(device, size, label, kind).map(|shared| {
+                export_pooled_buffer(device, key, size, label, kind).map(|shared| {
                     Arc::new(RingSlot {
                         shared: std::mem::ManuallyDrop::new(shared),
                         busy: AtomicBool::new(false),
                         device: device.clone(),
+                        export: Some((key, kind)),
                     })
                 })
             })
@@ -878,6 +1015,7 @@ impl SharedBuffer {
             cuda_ptr: 0,
             _memory: memory,
             dma_buf: Some(fd),
+            cuda_external: std::ptr::null_mut(),
         })
     }
 }
@@ -939,7 +1077,14 @@ pub fn cuda_device_uuid() -> Result<[u8; 16], String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{dma_buf_nv12_layout, pool_size_class};
+    use super::{dma_buf_nv12_layout, pool_size_class, stale_entries};
+
+    #[test]
+    fn export_buffers_of_another_device_are_released() {
+        assert_eq!(stale_entries(&[], 7), Vec::<usize>::new());
+        assert_eq!(stale_entries(&[7, 7], 7), Vec::<usize>::new());
+        assert_eq!(stale_entries(&[3, 7, 3, 9], 7), vec![0, 2, 3]);
+    }
 
     #[test]
     fn dma_buf_layout_pads_pitch_and_rows() {

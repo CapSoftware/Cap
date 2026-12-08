@@ -250,6 +250,10 @@ pub struct RgbaToNv12Converter {
     external_output: bool,
     #[cfg(target_os = "linux")]
     external_kind: crate::linux_gpu::SharedMemoryKind,
+    /// Set by `enable_external_output_kind` (desktop export): the ring
+    /// comes from the export pool, not the render farm's.
+    #[cfg(target_os = "linux")]
+    external_for_export: bool,
     export_deadlines: bool,
 }
 
@@ -745,6 +749,8 @@ impl RgbaToNv12Converter {
             external_output: false,
             #[cfg(target_os = "linux")]
             external_kind: crate::linux_gpu::SharedMemoryKind::Cuda,
+            #[cfg(target_os = "linux")]
+            external_for_export: false,
             export_deadlines: false,
         }
     }
@@ -768,6 +774,7 @@ impl RgbaToNv12Converter {
     pub fn enable_external_output_kind(&mut self, kind: crate::linux_gpu::SharedMemoryKind) {
         self.external_output = true;
         self.external_kind = kind;
+        self.external_for_export = true;
     }
 
     #[cfg(target_os = "linux")]
@@ -1111,11 +1118,19 @@ impl RgbaToNv12Converter {
                     SharedMemoryKind::Cuda => ("NV12 CUDA Output", 16),
                     SharedMemoryKind::DmaBuf => ("NV12 DMA-BUF Output", 24),
                 };
-                match crate::linux_gpu::SharedRing::with_kind(device, slots, slot_size, label, kind)
-                {
+                let ring = if self.external_for_export {
+                    crate::linux_gpu::SharedRing::for_export(device, slots, slot_size, label, kind)
+                } else {
+                    crate::linux_gpu::SharedRing::new(device, 16, nv12_size, "NV12 CUDA Output")
+                };
+                match ring {
                     Ok(ring) => self.external_ring = Some(ring),
-                    Err(error) => {
+                    Err(error) if self.external_for_export => {
                         tracing::warn!(%error, ?kind, "GPU output unavailable, reading frames back");
+                        self.external_output = false;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "CUDA output unavailable, reading frames back");
                         self.external_output = false;
                     }
                 }
