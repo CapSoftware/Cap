@@ -1,0 +1,407 @@
+name: Audit Final Proofs (5121 Mac + 5122 Win QR + R4 Win + S7 Win Stills)
+on:
+  push:
+    branches: [shots064-probe/audit-final-fixes]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof-5121-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download ONNX Runtime via setup.js
+        run: |
+          set -euo pipefail
+          node scripts/setup.js
+          ls -la target/native-deps/onnxruntime/lib/ || true
+      - name: Download prebuilt base and pr-5121 Mac binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bins/base/MacOS" "$RUNNER_TEMP/bins/head/MacOS"
+          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-base-54e7 -D "$RUNNER_TEMP/bins/base"
+          mv "$RUNNER_TEMP/bins/base/cap-gpui" "$RUNNER_TEMP/bins/base/MacOS/cap-gpui"
+          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-pr-5121 -D "$RUNNER_TEMP/bins/head"
+          mv "$RUNNER_TEMP/bins/head/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          chmod +x "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins" 2>/dev/null || true
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run probe-5121.sh with ORT_DYLIB_PATH (base vs head)
+        run: |
+          export ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.dylib"
+          ls -la "$ORT_DYLIB_PATH"
+          mkdir -p "$RUNNER_TEMP/out/base" "$RUNNER_TEMP/out/head"
+          set +e
+          echo "================ BASE ================"
+          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
+          base_rc=$?
+          echo "BASE_RC=$base_rc"
+          echo "================ HEAD ================"
+          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" "$RUNNER_TEMP/out/head"
+          head_rc=$?
+          echo "HEAD_RC=$head_rc"
+          echo "base_rc=$base_rc head_rc=$head_rc" > "$RUNNER_TEMP/out/summary.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-proof-5121-ort
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-5122-win-qr:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Save probe script and generate 200 QR frames
+        shell: pwsh
+        run: |
+          Copy-Item audit-proofs/probe-5122-win.ps1 "$env:RUNNER_TEMP\probe-5122-win.ps1"
+          python -m pip install --quiet qrcode pillow
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\qr" | Out-Null
+          python -c '
+          import os, qrcode
+          out = os.environ["RUNNER_TEMP"] + "\\qr"
+          for i in range(200):
+              txt = f"T={i*100:05d}"
+              img = qrcode.make(txt, box_size=12, border=4)
+              img.save(os.path.join(out, f"qr_{i:03d}.png"))
+          print("GENERATED 200 QR FRAMES")
+          '
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (#5111) and head (#5122)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin ddb3d20f0df16f4c014831f34895475b94ecc753 d907bce41fbed640b3bdab15f87dc221fb639839
+          git checkout --force ddb3d20f0df16f4c014831f34895475b94ecc753
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-base.exe"
+          git checkout --force d907bce41fbed640b3bdab15f87dc221fb639839
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
+      - name: Run probe-5122-win.ps1 (base vs head)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out\base", "$env:RUNNER_TEMP\out\head" | Out-Null
+          $ErrorActionPreference = "Continue"
+          Write-Host "================ BASE ================"
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\probe-5122-win.ps1" "$env:RUNNER_TEMP\cap-base.exe" "$env:RUNNER_TEMP\out\base" "$env:RUNNER_TEMP\qr"
+          $baseRc = $LASTEXITCODE
+          Write-Host "BASE_RC=$baseRc"
+          Write-Host "================ HEAD ================"
+          pwsh -NoProfile -File "$env:RUNNER_TEMP\probe-5122-win.ps1" "$env:RUNNER_TEMP\cap-head.exe" "$env:RUNNER_TEMP\out\head" "$env:RUNNER_TEMP\qr"
+          $headRc = $LASTEXITCODE
+          Write-Host "HEAD_RC=$headRc"
+          "base_rc=$baseRc head_rc=$headRc" | Set-Content "$env:RUNNER_TEMP\out\summary.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-proof-5122-win-qr-v2
+          path: ${{ runner.temp }}\out
+          retention-days: 3
+
+  proof-r4-blank-win:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (#5114) and head (#5132)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin aa392bc848bb3fb7b202031e947c02994e941341 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
+          git checkout --force aa392bc848bb3fb7b202031e947c02994e941341
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-base.exe"
+          git checkout --force 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
+      - name: Run Windows R4 Blank Project real-app row (base vs head)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $outDir = "$env:RUNNER_TEMP\out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class WinR4 {
+              [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+              [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+              [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
+              [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+              [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+              [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+              public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+              public static IntPtr FindWindowByTitle(int pid, string substr) {
+                  IntPtr found = IntPtr.Zero;
+                  EnumWindows((hWnd, lParam) => {
+                      if (!IsWindowVisible(hWnd)) return true;
+                      uint wpid; GetWindowThreadProcessId(hWnd, out wpid);
+                      if ((int)wpid != pid) return true;
+                      var sb = new StringBuilder(256);
+                      GetWindowText(hWnd, sb, 256);
+                      string t = sb.ToString();
+                      if (substr == "" || t.Contains(substr)) {
+                          RECT r; GetWindowRect(hWnd, out r);
+                          if ((r.Right - r.Left) > 200 && (r.Bottom - r.Top) > 150) { found = hWnd; return false; }
+                      }
+                      return true;
+                  }, IntPtr.Zero);
+                  return found;
+              }
+              public static void CloseWindow(IntPtr hWnd) { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+              public static void Click(int x, int y) {
+                  SetCursorPos(x, y); System.Threading.Thread.Sleep(60);
+                  mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40);
+                  mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+              }
+          }
+          "@
+          [WinR4]::SetProcessDPIAware() | Out-Null
+
+          $report = @("| build | row | open_count | after_close_count | names_after_close |", "|---|---|---|---|---|")
+          foreach ($pair in @(@("base", "$env:RUNNER_TEMP\cap-base.exe"), @("head", "$env:RUNNER_TEMP\cap-head.exe"))) {
+            $label = $pair[0]; $exe = $pair[1]
+            $prof = "$outDir\prof-$label"
+            New-Item -ItemType Directory -Force -Path "$prof\recordings", "$prof\logs" | Out-Null
+            Set-Content -Path "$prof\store" -Value '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}'
+
+            $env:CAP_GPUI_APP_DATA_DIR = $prof
+            $env:CAP_GPUI_RECORDINGS_DIR = "$prof\recordings"
+            $env:CAP_GPUI_LOG_DIR = "$prof\logs"
+            $env:CAP_GPUI_TAURI_STORE = "$prof\store"
+            $env:CAP_GPUI_AUTO_NO_MIC = "1"
+            $env:CAP_GPUI_NO_TRAY = "1"
+            $env:CAP_GPUI_LOCALE = "en"
+            $env:RUST_LOG = "cap_gpui=info"
+
+            $p = Start-Process -FilePath $exe -RedirectStandardOutput "$outDir\$label-out.log" -RedirectStandardError "$outDir\$label-err.log" -PassThru
+            $mainH = [IntPtr]::Zero
+            for ($i=0; $i -lt 120; $i++) {
+              $mainH = [WinR4]::FindWindowByTitle($p.Id, "")
+              if ($mainH -ne [IntPtr]::Zero) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            Start-Sleep -Milliseconds 1200
+            $r = New-Object WinR4+RECT
+            [WinR4]::GetWindowRect($mainH, [ref]$r) | Out-Null
+            Write-Host "$label main rect: L=$($r.Left) T=$($r.Top) R=$($r.Right) B=$($r.Bottom) W=$($r.Right-$r.Left) H=$($r.Bottom-$r.Top)"
+
+            $bmp = New-Object System.Drawing.Bitmap(($r.Right - $r.Left), ($r.Bottom - $r.Top))
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+            $bmp.Save("$outDir\main-$label.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+
+            # On Windows: close(46)+min(46)=92px + mx(8) + settings(20)+gap(4) => Editor slot 3 center is at Right - 134, Top + 18
+            $edH = [IntPtr]::Zero
+            foreach ($dx in @(134, 128, 140, 118)) {
+              [WinR4]::Click($r.Right - $dx, $r.Top + 18)
+              for ($i=0; $i -lt 30; $i++) {
+                $edH = [WinR4]::FindWindowByTitle($p.Id, "Cap Editor")
+                if ($edH -ne [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 100
+              }
+              if ($edH -ne [IntPtr]::Zero) { Write-Host "$label opened Editor via dx=$dx"; break }
+            }
+            Start-Sleep -Milliseconds 4500
+            $openCaps = @(Get-ChildItem "$prof\recordings" -Directory -Filter "*.cap" -ErrorAction SilentlyContinue)
+            $openCnt = $openCaps.Count
+            if ($edH -ne [IntPtr]::Zero) { [WinR4]::CloseWindow($edH) }
+            Start-Sleep -Milliseconds 3500
+            $afterCaps = @(Get-ChildItem "$prof\recordings" -Directory -Filter "*.cap" -ErrorAction SilentlyContinue)
+            $afterCnt = $afterCaps.Count
+            $afterNames = ($afterCaps | ForEach-Object { $_.Name }) -join ","
+            if (-not $afterNames) { $afterNames = "none" }
+            $line = "| $label | row1: open 5s -> close untouched | $openCnt | $afterCnt | $afterNames |"
+            Write-Host $line
+            $report += $line
+            if (-not $p.HasExited) { $p.Kill() }
+            Start-Sleep -Milliseconds 500
+          }
+          $report | Set-Content "$outDir\r4-win-table.txt"
+          Get-Content "$outDir\r4-win-table.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r4-blank-win-v2
+          path: ${{ runner.temp }}\out
+          retention-days: 3
+
+  proof-s7-win-stills:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build 0.6.3, frozen 54e7, and #5131 on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin 029aa29a4c1cebf66f585829aef5ff8dbbca908c 54e7511f57dc3e858607556cf7299006403c737c e58468961c96371c50f961e44b19a33c8a3a189d
+          node scripts/setup.js
+          for pair in "54e7:54e7511f57dc3e858607556cf7299006403c737c" "5131:e58468961c96371c50f961e44b19a33c8a3a189d" "063:029aa29a4c1cebf66f585829aef5ff8dbbca908c"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            node scripts/sync-desktop-versions.mjs || true
+            ./scripts/prepare-gpui-dependency.sh
+            if cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui; then
+              cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-$k.exe"
+              echo "BUILT $k"
+            else
+              echo "WARN: failed to build $k"
+            fi
+          done
+      - name: Capture Windows S7 main window stills (light & dark, default size)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $outDir = "$env:RUNNER_TEMP\s7-win"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class WinCap {
+              [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+              [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+              [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+              public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+              public static IntPtr FindMain(int pid) {
+                  IntPtr found = IntPtr.Zero;
+                  EnumWindows((hWnd, lParam) => {
+                      if (!IsWindowVisible(hWnd)) return true;
+                      uint wpid; GetWindowThreadProcessId(hWnd, out wpid);
+                      if ((int)wpid != pid) return true;
+                      RECT r; GetWindowRect(hWnd, out r);
+                      if ((r.Right - r.Left) > 250 && (r.Bottom - r.Top) > 250) { found = hWnd; return false; }
+                      return true;
+                  }, IntPtr.Zero);
+                  return found;
+              }
+          }
+          "@
+          [WinCap]::SetProcessDPIAware() | Out-Null
+
+          foreach ($k in @("063", "54e7", "5131")) {
+            $exe = "$env:RUNNER_TEMP\cap-$k.exe"
+            if (-not (Test-Path $exe)) { Write-Host "SKIP $k (not built)"; continue }
+            foreach ($theme in @("light", "dark")) {
+              $prof = "$outDir\prof-$k-$theme"
+              New-Item -ItemType Directory -Force -Path "$prof\recordings", "$prof\logs" | Out-Null
+              Set-Content -Path "$prof\store" -Value "{`"general_settings`":{`"hasCompletedOnboarding`":true,`"hasCompletedStartup`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"recordingCountdown`":0,`"theme`":`"$theme`"}}"
+              $env:CAP_GPUI_APP_DATA_DIR = $prof
+              $env:CAP_GPUI_RECORDINGS_DIR = "$prof\recordings"
+              $env:CAP_GPUI_LOG_DIR = "$prof\logs"
+              $env:CAP_GPUI_TAURI_STORE = "$prof\store"
+              $env:CAP_GPUI_AUTO_NO_MIC = "1"
+              $env:CAP_GPUI_NO_TRAY = "1"
+              $env:CAP_GPUI_LOCALE = "en"
+              $p = Start-Process -FilePath $exe -RedirectStandardOutput "$outDir\$k-$theme.log" -RedirectStandardError "$outDir\$k-$theme.err.log" -PassThru
+              $h = [IntPtr]::Zero
+              for ($i=0; $i -lt 120; $i++) {
+                $h = [WinCap]::FindMain($p.Id)
+                if ($h -ne [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 100
+              }
+              Start-Sleep -Milliseconds 1500
+              if ($h -ne [IntPtr]::Zero) {
+                $r = New-Object WinCap+RECT
+                [WinCap]::GetWindowRect($h, [ref]$r) | Out-Null
+                $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+                Write-Host "win-$k-$theme rect: ${w}x${ht} at ($($r.Left),$($r.Top))"
+                $pad = 16
+                $x = [Math]::Max(0, $r.Left - $pad); $y = [Math]::Max(0, $r.Top - $pad)
+                $bmp = New-Object System.Drawing.Bitmap(($w + 2*$pad), ($ht + 2*$pad))
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+                $bmp.Save("$outDir\win-$k-$theme.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $g.Dispose(); $bmp.Dispose()
+              }
+              if (-not $p.HasExited) { $p.Kill() }
+              Start-Sleep -Milliseconds 400
+            }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-s7-win-stills
+          path: ${{ runner.temp }}\s7-win
+          retention-days: 3
