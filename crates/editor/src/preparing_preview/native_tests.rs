@@ -404,6 +404,7 @@ async fn ordinary_composed_frames(
             &fixture.cursor,
             duration,
             constants.options.screen_size,
+            constants.options.camera_size,
             segment.recording_clip,
         );
         zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / 30.0);
@@ -1761,6 +1762,230 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         .unwrap();
         candidate.dispose().await;
     }
+}
+
+#[derive(Clone, Copy)]
+enum SoundEdit {
+    ClickSoundsOnBeforeAdoption,
+    ClickSoundsOnWhilePlaying,
+    VolumeAsPlaybackStarts,
+    VolumeBeforeOwning,
+}
+
+/// Plays on from the preparing screen with `edit` made, and waits for the
+/// playback to leave the preparing audio for the editor's own.
+async fn adopted_playback_leaves_the_preparing_audio(edit: SoundEdit) {
+    let mut fixture = handoff_fixture();
+    let cap_project::RecordingMetaInner::Studio(studio) = &mut fixture.metadata.inner else {
+        panic!("Expected Studio metadata");
+    };
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+        panic!("Expected indexed metadata");
+    };
+    for segment in &mut inner.segments {
+        segment.display.path = "display".into();
+        segment.camera.as_mut().unwrap().path = "camera".into();
+        segment.cursor = Some("cursor.json".into());
+    }
+    fixture.metadata.save_for_project().unwrap();
+    let click = |time_ms: f64, down: bool| cap_project::CursorClickEvent {
+        active_modifiers: Vec::new(),
+        cursor_num: 0,
+        cursor_id: "arrow".into(),
+        time_ms,
+        down,
+    };
+    std::fs::write(
+        fixture.metadata.project_path.join("cursor.json"),
+        serde_json::to_vec(&CursorEvents {
+            moves: fixture.cursor.moves.clone(),
+            clicks: vec![click(900.0, true), click(980.0, false)],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Arc::new(crate::AudioOutput::new_headless(Box::new(|_, _| {})));
+    let session = crate::PreparingPlaybackSession::spawn(
+        fixture.input(),
+        (0..3)
+            .map(|_| crate::PreparingAudioSegmentInput {
+                mic: Some(
+                    cap_audio::ManagedAudioInput::new(
+                        fixture.source.clone(),
+                        PathBuf::from("mic.aac"),
+                    )
+                    .unwrap(),
+                ),
+                system_audio: None,
+                timing_repair: Default::default(),
+            })
+            .collect(),
+        crate::PreparingPlaybackOptions {
+            preview: PreparingPreviewOptions::default(),
+            fps: 30,
+            resolution: XY::new(320, 240),
+        },
+        output.clone(),
+        Box::new(|_, _, _| {}),
+    )
+    .unwrap();
+    let handoff = session.handoff_handle();
+    let cache = tokio::time::timeout(Duration::from_secs(30), handoff.take_completed_audio())
+        .await
+        .unwrap()
+        .unwrap();
+    let (frames, mut received) = tokio::sync::watch::channel(None);
+    let candidate = crate::EditorInstance::new_with_startup_inputs(
+        fixture.metadata.project_path.clone(),
+        |_| {},
+        Box::new(move |output, _| {
+            let frame = match output {
+                crate::EditorFrameOutput::Rgba(frame) => frame.frame_number,
+                crate::EditorFrameOutput::Nv12(frame) => frame.frame_number,
+                #[cfg(target_os = "macos")]
+                crate::EditorFrameOutput::Surface(frame) => frame.frame_number,
+            };
+            frames.send_replace(Some(frame));
+        }),
+        None,
+        crate::EditorFrameFormat::Rgba,
+        output,
+        crate::EditorStartupInputs {
+            recordings: None,
+            completed_audio: Some(cache),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        candidate
+            .segment_medias
+            .iter()
+            .all(|media| media.cursor.clicks.len() == 2)
+    );
+    candidate.project_config.0.send_modify(|project| {
+        project.audio.improve = false;
+        project.cursor.hide = false;
+        project.cursor.click_sounds = matches!(edit, SoundEdit::ClickSoundsOnBeforeAdoption);
+    });
+    let mut updates = session.updates();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !updates.borrow_and_update().progress.preview_available {
+            updates.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    candidate
+        .preview_tx
+        .send(Some((0, 30, XY::new(320, 240))))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while received.borrow_and_update().is_none() {
+            received.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    session.controller().seek(0.5).await.unwrap();
+    session.controller().set_playing(true).await.unwrap();
+    candidate.install_preparing_handoff(&handoff).await.unwrap();
+    assert!(
+        candidate
+            .start_preparing_handoff(30, XY::new(320, 240))
+            .await
+            .unwrap()
+    );
+    if matches!(
+        edit,
+        SoundEdit::VolumeAsPlaybackStarts | SoundEdit::VolumeBeforeOwning
+    ) {
+        let mut frames_drawn = async |count: usize| {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                for _ in 0..count {
+                    received.changed().await.unwrap();
+                    received.borrow_and_update();
+                }
+            })
+            .await
+            .expect("Adopted playback drew no frames before it was committed");
+        };
+        if matches!(edit, SoundEdit::VolumeBeforeOwning) {
+            // The playback is past its warm-up and drawing.
+            frames_drawn(2).await;
+        }
+        candidate
+            .project_config
+            .0
+            .send_modify(|project| project.audio.mic_volume_db = -6.0);
+        // Frames drawn after the edit, so the playback has most likely read
+        // it, and it does not own the preparing audio yet.
+        frames_drawn(4).await;
+        assert!(!candidate.preparing_adoption().unwrap().is_owner());
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if received
+                .borrow_and_update()
+                .is_some_and(|frame| candidate.commit_preparing_frame(frame, 30))
+            {
+                break;
+            }
+            received.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("Prepared editor did not present a handoff frame");
+    let playback = candidate.state.lock().await.playback_task.clone().unwrap();
+    if matches!(edit, SoundEdit::ClickSoundsOnWhilePlaying) {
+        assert!(!playback.preparing_audio_released());
+        candidate
+            .project_config
+            .0
+            .send_modify(|project| project.cursor.click_sounds = true);
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !playback.preparing_audio_released() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Adopted playback kept the preparing audio");
+    let mut active = candidate.playback_watch();
+    assert!(*active.borrow_and_update());
+    playback.stop();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *active.borrow_and_update() {
+            active.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    candidate.dispose().await;
+}
+
+/// The preparing screen's audio has no key or click sounds, so a project
+/// that has them on leaves it as soon as the editor's playback owns it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_click_sounds_already_on_release_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::ClickSoundsOnBeforeAdoption).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_click_sounds_turned_on_while_playing_release_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::ClickSoundsOnWhilePlaying).await;
+}
+
+/// An audio edit the playback reads before it owns the preparing audio is
+/// still acted on once it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_audio_edit_read_before_owning_releases_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::VolumeBeforeOwning).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_audio_edit_as_adopted_playback_starts_releases_preparing_audio() {
+    adopted_playback_leaves_the_preparing_audio(SoundEdit::VolumeAsPlaybackStarts).await;
 }
 
 /// A project without hover anchors never pays for hover analysis: no analysis
