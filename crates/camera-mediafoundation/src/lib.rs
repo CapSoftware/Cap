@@ -1078,7 +1078,11 @@ mod tests {
 
     fn sample_with(bytes: &[u8], time: i64) -> IMFSample {
         unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+            MFStartup(
+                windows::Win32::Media::MediaFoundation::MF_VERSION,
+                MFSTARTUP_LITE,
+            )
+            .unwrap();
             let buffer = MFCreateMemoryBuffer(bytes.len() as u32).unwrap();
             let mut target = std::ptr::null_mut();
             buffer.Lock(&mut target, None, None).unwrap();
