@@ -57,6 +57,8 @@ pub enum Step {
     /// Probe: picks a background and presses the editor's own Copy in the
     /// same step.
     BackgroundCopy,
+    /// Probe: picks a background and presses Done in the same step.
+    BackgroundDone,
     Wait(u64),
 }
 
@@ -80,6 +82,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "popover" => Step::Popover,
                 "bglistcopy" => Step::BackgroundListCopy(value.parse().unwrap_or(0)),
                 "bgcopy" => Step::BackgroundCopy,
+                "bgdone" => Step::BackgroundDone,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -250,6 +253,11 @@ impl ScreenshotEditorWindow {
                 self.run_harness_step(Step::Background, window, cx);
                 tracing::info!("probe editor copy start");
                 self.copy_output(window, cx);
+            }
+            Step::BackgroundDone => {
+                self.run_harness_step(Step::Background, window, cx);
+                tracing::info!("probe editor done start");
+                self.save_and_close(window, cx);
             }
             Step::Wait(_) => {}
         }

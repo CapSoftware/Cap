@@ -87,28 +87,25 @@ row1() {
     grep -iE "probe|copy|edit|error|panic|warn" "$OUT/$name-app.log" | tail -n 60 > "$OUT/$name-grep.txt"
 }
 
-row1 list300 "wait=12000,bglistcopy=300,wait=6000,done" "probe list copy done"
 row1 listsametick "wait=12000,bglistcopy=0,wait=6000,done" "probe list copy done"
 row1 editorsametick "wait=12000,bgcopy,wait=6000,done" "probe editor copy start"
 
-# Row 2
-B="$OUT/profile/screenshots/Stack shot.cap"
-seed "$B" "Stack shot"
-ls -la "$B" > "$OUT/row2-bundle-before.txt"
-pid=$(launch "$OUT/row2-app.log" CAP_GPUI_PROBE_STACK_OPEN="$B/original.png")
-for _ in $(seq 1 80); do
-    pgrep -x Preview > /dev/null && break
+# Row 3: Done in the same step as the pick; the editor closes.
+C="$OUT/profile/screenshots/donesametick.cap"
+seed "$C" donesametick
+pid=$(launch "$OUT/donesametick-app.log" \
+    CAP_GPUI_AUTO_SCREENSHOT_EDITOR="$C" \
+    CAP_GPUI_AUTO_SCREENSHOT_CANVAS="wait=12000,bgdone")
+for _ in $(seq 1 120); do
+    grep -q "probe editor done start" "$OUT/donesametick-app.log" && [ -f "$C/edited.png" ] && break
+    kill -0 "$pid" 2>/dev/null || break
     sleep 0.5
 done
-sleep 6
-pgrep -x Preview > "$OUT/row2-preview-pid.txt"
-lsof -c Preview 2>/dev/null | grep -E "\.png|\.cap" > "$OUT/row2-preview-files.txt"
-screencapture -x "$OUT/row2-screen.png"
-ls -la "$B" > "$OUT/row2-bundle-after.txt" 2>&1
-cp "$B/edited.png" "$OUT/row2-edited.png" 2>/dev/null
-ocr "$OUT/row2-screen.png"
-ocr "$OUT/row2-edited.png"
-for p in $(pgrep -x Preview); do kill "$p"; done
+sleep 4
+cp "$C/edited.png" "$OUT/donesametick-edited.png" 2>/dev/null || echo "donesametick: no edited.png" >> "$OUT/rows.txt"
+cp "$C/project-config.json" "$OUT/donesametick-project.json" 2>/dev/null
 stop "$pid"
-grep -iE "probe|stale|redraw|edit|error|panic|warn" "$OUT/row2-app.log" | tail -n 80 > "$OUT/row2-grep.txt"
+ocr "$OUT/donesametick-edited.png"
+echo "donesametick mask on disk: $(tr -d ' \n' < "$OUT/donesametick-project.json" | grep -o '"x":[0-9.]*,"y":[0-9.]*' | head -1)" >> "$OUT/rows.txt"
+grep -iE "probe|copy|edit|error|panic|warn" "$OUT/donesametick-app.log" | tail -n 60 > "$OUT/donesametick-grep.txt"
 exit 0
