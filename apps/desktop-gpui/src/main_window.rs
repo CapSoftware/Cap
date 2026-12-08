@@ -51,7 +51,7 @@ const DEVICE_ROW_HEIGHT: f32 = 42.;
 /// so the logo and the mode badge get clear of it there.
 pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(target_os = "windows") { 12. } else { 4. };
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
-/// row, so it is narrower than a two-column tile's. Audio has one too.
+/// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
 const HEADER_BUTTON_SIZE: f32 = 20.;
 const HEADER_ICON_SIZE: f32 = 16.;
@@ -871,7 +871,6 @@ impl TargetType {
         }
     }
 
-    /// The list a split tile's chevron opens. Area has no chevron.
     fn chevron_panel(self) -> Option<Panel> {
         match self {
             Self::Display | Self::Window => Some(Panel::Target(self)),
@@ -882,8 +881,6 @@ impl TargetType {
     }
 }
 
-/// A device picked from the list a tile's chevron opened arms that tile. The
-/// row that turns the device off never does.
 fn device_pick_arms(
     armed_from: Option<TargetType>,
     menu: DeviceMenu,
