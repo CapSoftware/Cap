@@ -1,0 +1,270 @@
+name: ffsw scratch
+
+on:
+  push:
+    branches: ["ci/ffsw-*"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  BASE_SHA: 54e7511f57dc3e858607556cf7299006403c737c
+  HEAD_SHA: afa9033cd3bde33005be6b01bfae2a2d05b1efa6
+  BASE_APP_RUN: "48054908220"
+
+jobs:
+  check:
+    if: contains(github.event.head_commit.message, '[check]')
+    name: tests ${{ matrix.settings.target }}
+    runs-on: ${{ matrix.settings.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+          - target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: ${{ matrix.settings.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 30
+
+      - name: Install Linux desktop dependencies
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/install-desktop-deps
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.settings.target }}
+          components: rustfmt
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.settings.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: The source is the head's
+        shell: bash
+        run: |
+          git diff --stat "$HEAD_SHA" HEAD -- . ':!.github' ':!scratch-ffsw' | tail -3
+          if git diff --quiet "$HEAD_SHA" HEAD -- apps crates Cargo.toml Cargo.lock scripts; then echo "SOURCE same as $HEAD_SHA"; else echo "SOURCE DIFFERS from $HEAD_SHA"; exit 1; fi
+          git diff --stat "$BASE_SHA" "$HEAD_SHA" | tail -12
+
+      - name: Format of the touched files
+        shell: bash
+        run: |
+          set +e
+          cd apps/desktop-gpui
+          rustfmt +1.95.0 --edition 2024 --check src/editor_export.rs src/i18n/tests.rs src/i18n/editor_shell_surface_tests.rs > "$RUNNER_TEMP/fmt.txt" 2>&1
+          rc=$?
+          head -40 "$RUNNER_TEMP/fmt.txt"
+          echo "FMT target=$TARGET exit=$rc"
+          exit $rc
+
+      - name: RED, the base's rule with the new test
+        shell: bash
+        run: |
+          set +e
+          PY=$(command -v python3 || command -v python)
+          "$PY" scratch-ffsw/red.py || exit 1
+          git diff --stat | tail -2
+          bash scratch-ffsw/t.sh --bin cap-gpui -- --exact editor_export::tests::force_ffmpeg_row_is_offered_on_macos_and_windows_only > "$RUNNER_TEMP/red.txt" 2>&1
+          rc=$?
+          grep -E "^test |test result|panicked|left:|right:|assertion|^error" "$RUNNER_TEMP/red.txt" | head -30
+          git checkout -- apps/desktop-gpui/src/editor_export.rs
+          git diff --quiet || { echo "tree not restored"; exit 1; }
+          echo "RED_RUN target=$TARGET exit=$rc $(grep 'test result:' "$RUNNER_TEMP/red.txt" | head -1)"
+          if [ "$RUNNER_OS" = Windows ]; then
+            if [ "$rc" != 0 ] && grep -q "test result: FAILED. 0 passed; 1 failed" "$RUNNER_TEMP/red.txt"; then echo "RED as expected on Windows"; else echo "RED NOT SEEN on Windows"; tail -40 "$RUNNER_TEMP/red.txt"; exit 1; fi
+          else
+            if [ "$rc" = 0 ] && grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/red.txt"; then echo "unchanged off Windows, as expected"; else echo "UNEXPECTED off Windows"; tail -40 "$RUNNER_TEMP/red.txt"; exit 1; fi
+          fi
+
+      - name: GREEN, the new tests on the head
+        shell: bash
+        run: |
+          set +e
+          bash scratch-ffsw/t.sh --bin cap-gpui -- force_ffmpeg editor_shell_surfaces_match every_key_is_used > "$RUNNER_TEMP/green.txt" 2>&1
+          rc=$?
+          grep -E "^test |test result|panicked|left:|right:|^error" "$RUNNER_TEMP/green.txt" | head -30
+          echo "GREEN_RUN target=$TARGET exit=$rc $(grep 'test result:' "$RUNNER_TEMP/green.txt" | head -1)"
+          [ "$rc" = 0 ] || tail -60 "$RUNNER_TEMP/green.txt"
+          exit $rc
+
+      - name: The whole app suite, as CI runs it
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e
+          bash scratch-ffsw/t.sh --bin cap-gpui --tests > "$RUNNER_TEMP/suite.txt" 2>&1
+          rc=$?
+          grep -E "test result|FAILED|failed$|panicked|failures:|Running" "$RUNNER_TEMP/suite.txt" | head -60
+          echo "SUITE target=$TARGET exit=$rc"
+          [ "$rc" = 0 ] || tail -80 "$RUNNER_TEMP/suite.txt"
+          exit $rc
+
+      - name: Catalog build tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e
+          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" -p cap-i18n-build > "$RUNNER_TEMP/i18n.txt" 2>&1
+          rc=$?
+          grep -E "test result|FAILED|panicked" "$RUNNER_TEMP/i18n.txt" | head -10
+          echo "I18N_BUILD target=$TARGET exit=$rc"
+          exit $rc
+
+  app:
+    if: contains(github.event.head_commit.message, '[app]')
+    name: app windows ffsw
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 120
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Setup
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          env -u PSModulePath node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Build release app
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
+          env | grep -E "^CARGO_PROFILE" | sort || true
+          grep -A4 "profile.release" apps/desktop-gpui/Cargo.toml || true
+          start=$(date +%s)
+          cargo +1.95.0 build --release --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          echo "build seconds $(( $(date +%s) - start ))"
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg"
+          mkdir -p "$pkg/bin"
+          rel="apps/desktop-gpui/target/$TARGET/release"
+          git rev-parse HEAD > "$pkg/commit.txt"
+          cp "$rel/cap-gpui.exe" "$pkg/bin/"
+          for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime "$rel"; do
+            if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/bin/" \; ; fi
+          done
+          ls -la "$pkg/bin" > "$pkg/info.txt"
+          cat "$pkg/info.txt" | head -80
+          (cd "$pkg" && tar -czf "../app-windows-ffsw.tgz" .)
+          ls -la "$RUNNER_TEMP"/*.tgz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-windows-ffsw
+          path: ${{ runner.temp }}/app-windows-ffsw.tgz
+          retention-days: 5
+
+  rows:
+    needs: [app]
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, '[rows]') && (needs.app.result == 'success' || needs.app.result == 'skipped') }}
+    name: panel and preference rows (hosted Windows)
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          python -m pip install -q psutil
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "Set-DisplayResolution failed: $_" }
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+          (Get-CimInstance Win32_Processor).Name
+
+      - name: Both apps
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_RESULT: ${{ needs.app.result }}
+        run: |
+          set -uo pipefail
+          if [ "$APP_RESULT" = success ]; then head_run="$GITHUB_RUN_ID"; else head_run="$(tr -d '[:space:]' < scratch-ffsw/app-run)"; fi
+          echo "head app from run $head_run, base app from run $BASE_APP_RUN"
+          fetch() {
+            got=0
+            for i in $(seq 1 20); do
+              if gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D "$RUNNER_TEMP/dl/$3"; then got=1; break; fi
+              sleep 30
+            done
+            [ "$got" = 1 ] || { echo "no artifact $2 in run $1"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/$3"
+            (cd "$RUNNER_TEMP/$3" && tar --force-local -xzf "$RUNNER_TEMP/dl/$3/$2.tgz")
+            echo "$3 commit $(cat "$RUNNER_TEMP/$3/commit.txt")"
+            ls "$RUNNER_TEMP/$3/bin" | tr '\n' ' '; echo
+          }
+          fetch "$BASE_APP_RUN" app-windows-frozen070 base
+          fetch "$head_run" app-windows-ffsw head
+          [ "$(cat "$RUNNER_TEMP/base/commit.txt")" = "$BASE_SHA" ] || { echo "base app is not the frozen head"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/head/commit.txt")" = "$HEAD_SHA" ] || { echo "head app is not the head"; exit 1; }
+
+      - name: Rows
+        shell: bash
+        timeout-minutes: 55
+        run: |
+          set -uo pipefail
+          mkdir -p out
+          python -I -u scratch-ffsw/rows.py --base-dir "$(cygpath -w "$RUNNER_TEMP/base/bin")" --head-dir "$(cygpath -w "$RUNNER_TEMP/head/bin")" \
+            --out "$(cygpath -w "$GITHUB_WORKSPACE/out")" --ocr "$(cygpath -w "$GITHUB_WORKSPACE/scratch-ffsw/ocr.ps1")" \
+            --click-offset "$(tr -d '[:space:]' < scratch-ffsw/click-offset)" $(cat scratch-ffsw/rows-args) || echo "driver exit $?"
+          cat out/summary.md || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ffsw-rows
+          path: |
+            out/results.json
+            out/summary.md
+            out/logs
+            out/stills
+            out/states
+            out/exports
+          retention-days: 5
