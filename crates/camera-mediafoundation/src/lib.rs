@@ -246,8 +246,16 @@ impl Device {
         #[allow(clippy::arc_with_non_send_sync)]
         let callback: SampleCallback = Arc::new(Mutex::new(callback));
 
-        match Self::start_engine(media_source, Some(requested_format), callback.clone(), None) {
+        let controlling =
+            || Self::start_engine(media_source, Some(requested_format), callback.clone(), None);
+        match controlling() {
             Err(StartCapturingError::StartPreview(error)) if camera_in_use(error.code()) => {
+                // Cap's own previous stream on this camera can still be stopping
+                // (a new camera selection), and reads as another app for a moment.
+                std::thread::sleep(OWN_STREAM_RELEASE);
+                if let Ok(handle) = controlling() {
+                    return Ok(handle);
+                }
                 tracing::warn!(%error, "camera is held by another app, opening it in sharing mode");
                 let shared = self
                     .shared_media_source()
@@ -459,7 +467,9 @@ impl Device {
             wait_for_event(&event_rx, CaptureEngineEventVariant::PreviewStarted)
                 .map_err(|v| StartCapturingError::StartPreview(v.into()))?;
 
-            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT) {
+            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT)
+                && camera_in_use(status)
+            {
                 let _ = engine.StopPreview();
                 return Err(StartCapturingError::StartPreview(status.into()));
             }
@@ -484,6 +494,8 @@ const FRAMESERVER_SHARE_MODE: windows_core::GUID =
 /// nothing. Waiting this long for the first sample or that error turns it into
 /// a start failure instead of a silent capture the caller times out on.
 const FIRST_SAMPLE_WAIT: Duration = Duration::from_secs(1);
+
+const OWN_STREAM_RELEASE: Duration = Duration::from_millis(250);
 
 fn camera_in_use(status: HRESULT) -> bool {
     status == MF_E_HW_MFT_FAILED_START_STREAMING
@@ -764,8 +776,18 @@ fn spawn_shared_handoff(callback: SampleCallback) -> std::io::Result<SyncSender<
     std::thread::Builder::new()
         .name("camera-shared-frames".to_string())
         .spawn(move || {
+            let mut reported = false;
             for SharedFrame(data) in frames {
-                callback.call(data);
+                // A frame the callback cannot handle (the other app changed the
+                // camera's format mid-take) must not end the worker, which would
+                // freeze the camera for the rest of the recording.
+                let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback.call(data);
+                }));
+                if handled.is_err() && !reported {
+                    reported = true;
+                    tracing::error!("shared camera frame could not be handled, dropping it");
+                }
             }
         })?;
     Ok(handoff)
