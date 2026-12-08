@@ -1,0 +1,663 @@
+//! Cap's tray on Linux: a StatusNotifierItem with a dbusmenu menu, shown by
+//! Plasma, Ubuntu's GNOME (AppIndicator) and waybar. GNOME without the
+//! AppIndicator extension has no tray host; there the item waits for one and
+//! the main window stays the way into Cap.
+//!
+//! Same seam as `windows.rs`: the bus side only reports which row was
+//! clicked, and a foreground task runs it through [`handle_item`] with a
+//! clean borrow. The rows are [`current_menu_entries`], so they match macOS
+//! and Windows by construction.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+use cap_utils::linux_status_item::{
+    Activation, ItemStatus, MenuRow, MenuToggle, StatusIcon, StatusItem, StatusItemEvent,
+    StatusItemState,
+};
+use gpui::{App, Global};
+
+use super::{
+    Accelerator, Entry, IconState, PreviousItem, TrayItem, capture_running, current_menu_entries,
+    handle_item, icon_state, scan_previous, tooltip,
+};
+use crate::{hotkeys, i18n::tr, main_window::Mode, session::RecordingSession};
+
+const ITEM_ID: &str = "cap";
+const ICON_SIZES: [u32; 6] = [16, 22, 24, 32, 48, 64];
+
+/// What a row does: a shared tray row, or Pause, which only Linux puts in
+/// the menu because a recording that keeps the capture clean has no bar.
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    Tray(TrayItem),
+    TogglePause,
+}
+
+static ICONS: LazyLock<[Vec<StatusIcon>; 3]> = LazyLock::new(|| {
+    [IconState::Idle, IconState::Recording, IconState::Paused].map(|state| status_icons(icon_png(state)))
+});
+
+fn icons(state: IconState) -> Vec<StatusIcon> {
+    let index = match state {
+        IconState::Idle => 0,
+        IconState::Recording => 1,
+        IconState::Paused => 2,
+    };
+    ICONS[index].clone()
+}
+
+/// The Windows set: full-colour tiles that read on light and dark panels.
+/// StatusNotifier hosts draw pixmaps as they are, so a black macOS template
+/// would vanish on a dark panel.
+fn icon_png(state: IconState) -> &'static [u8] {
+    match state {
+        IconState::Idle => include_bytes!("../../assets/tray/tray-default-icon.png"),
+        IconState::Recording => {
+            include_bytes!("../../assets/tray/tray-icon-windows-recording.png")
+        }
+        IconState::Paused => include_bytes!("../../assets/tray/tray-icon-windows-paused.png"),
+    }
+}
+
+fn status_icons(png: &[u8]) -> Vec<StatusIcon> {
+    let Ok(image) = image::load_from_memory(png) else {
+        tracing::warn!("could not decode a tray icon");
+        return Vec::new();
+    };
+    ICON_SIZES
+        .iter()
+        .filter_map(|&size| {
+            let scaled = image
+                .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+                .into_rgba8();
+            StatusIcon::from_rgba(size, size, scaled.as_raw()).ok()
+        })
+        .collect()
+}
+
+struct Open {
+    item: Arc<StatusItem>,
+    updates: tokio::sync::watch::Sender<StatusItemState>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+struct Tray {
+    open: Option<Open>,
+    opening: bool,
+    /// Bumped whenever the item opens or closes, so an open that lands after
+    /// Settings hid the icon is closed again.
+    session: u64,
+    visible: bool,
+    /// Whether a host shows the item; None until the bus has answered.
+    host_shown: Option<bool>,
+    ids: HashMap<String, i32>,
+    next_id: i32,
+    actions: HashMap<i32, Action>,
+    mode: Mode,
+    recording: bool,
+    paused: bool,
+    notes_recording: bool,
+    previous_generation: u64,
+    meeting_title: Option<String>,
+}
+
+impl Global for Tray {}
+
+pub fn init(cx: &mut App) {
+    if cx.has_global::<Tray>() {
+        return;
+    }
+    cx.set_global(Tray {
+        open: None,
+        opening: false,
+        session: 0,
+        visible: false,
+        host_shown: None,
+        ids: HashMap::new(),
+        next_id: 1,
+        actions: HashMap::new(),
+        mode: Mode::from_store(),
+        recording: false,
+        paused: false,
+        notes_recording: false,
+        previous_generation: 0,
+        meeting_title: None,
+    });
+    set_visible(
+        !crate::store::GeneralSettings::load().hide_menu_bar_icon,
+        cx,
+    );
+    refresh_previous(cx);
+}
+
+/// Whether a tray host shows Cap's icon: Some(false) on a desktop with no
+/// tray (plain GNOME), None before the bus has answered or with the icon off.
+pub fn host_shown(cx: &App) -> Option<bool> {
+    cx.try_global::<Tray>()
+        .filter(|tray| tray.visible)
+        .and_then(|tray| tray.host_shown)
+}
+
+pub fn set_visible(visible: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    let tray = cx.global_mut::<Tray>();
+    tray.visible = visible;
+    if visible {
+        open(cx);
+    } else {
+        close(cx);
+    }
+}
+
+fn open(cx: &mut App) {
+    let tray = cx.global_mut::<Tray>();
+    if tray.open.is_some() || tray.opening {
+        return;
+    }
+    tray.opening = true;
+    tray.session = tray.session.wrapping_add(1);
+    let session = tray.session;
+    let state = snapshot(cx);
+    let opened = gpui_tokio::Tokio::spawn(cx, StatusItem::open(ITEM_ID, state));
+    cx.spawn(async move |cx| {
+        let result = opened
+            .await
+            .unwrap_or_else(|error| Err(format!("The tray task failed: {error}")));
+        cx.update(|cx| {
+            cx.global_mut::<Tray>().opening = false;
+            let item = match result {
+                Ok(item) => Arc::new(item),
+                Err(error) => {
+                    tracing::warn!("the tray is not available: {error}");
+                    cx.global_mut::<Tray>().host_shown = Some(false);
+                    cx.refresh_windows();
+                    return;
+                }
+            };
+            let tray = cx.global::<Tray>();
+            if tray.session != session || !tray.visible {
+                close_item(item, None, cx);
+                return;
+            }
+            let events = item.events();
+            let (updates, mut latest) = tokio::sync::watch::channel(snapshot(cx));
+            let worker_item = item.clone();
+            let worker = gpui_tokio::Tokio::handle(cx).spawn(async move {
+                while latest.changed().await.is_ok() {
+                    let state = latest.borrow_and_update().clone();
+                    if let Err(error) = worker_item.update(state).await {
+                        tracing::warn!("{error}");
+                    }
+                }
+            });
+            cx.global_mut::<Tray>().open = Some(Open {
+                item,
+                updates,
+                worker,
+            });
+            tracing::info!("tray item open");
+            cx.spawn(async move |cx| {
+                while let Ok(event) = events.recv_async().await {
+                    let live = cx.update(|cx| {
+                        let live = cx
+                            .try_global::<Tray>()
+                            .is_some_and(|tray| tray.session == session && tray.open.is_some());
+                        if live {
+                            handle_event(event, cx);
+                        }
+                        live
+                    });
+                    if !live {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            push(cx);
+        });
+    })
+    .detach();
+}
+
+fn close(cx: &mut App) {
+    let tray = cx.global_mut::<Tray>();
+    tray.session = tray.session.wrapping_add(1);
+    tray.host_shown = None;
+    let Some(Open {
+        item,
+        updates,
+        worker,
+    }) = tray.open.take()
+    else {
+        return;
+    };
+    drop(updates);
+    close_item(item, Some(worker), cx);
+    tracing::info!("tray item removed");
+}
+
+/// Closes the item's connection, after its update worker has let go of it,
+/// so the host drops the icon at once.
+fn close_item(item: Arc<StatusItem>, worker: Option<tokio::task::JoinHandle<()>>, cx: &App) {
+    gpui_tokio::Tokio::handle(cx).spawn(async move {
+        if let Some(worker) = worker {
+            let _ = worker.await;
+        }
+        match Arc::try_unwrap(item) {
+            Ok(item) => {
+                if let Err(error) = item.close().await {
+                    tracing::warn!("{error}");
+                }
+            }
+            Err(item) => drop(item),
+        }
+    });
+}
+
+fn handle_event(event: StatusItemEvent, cx: &mut App) {
+    match event {
+        StatusItemEvent::Clicked { id, .. } => {
+            let action = cx.global::<Tray>().actions.get(&id).cloned();
+            match action {
+                Some(Action::Tray(item)) => handle_item(item, cx),
+                Some(Action::TogglePause) => {
+                    tracing::info!("tray pause toggled");
+                    RecordingSession::global(cx)
+                        .update(cx, |session, cx| session.toggle_pause(cx));
+                }
+                None => tracing::warn!(id, "tray click with no row behind it"),
+            }
+        }
+        // A host that ignores ItemIsMenu calls Activate on a left click.
+        StatusItemEvent::Activated {
+            kind: Activation::Primary,
+            ..
+        } if !hidden_recording(cx) => handle_item(TrayItem::OpenCap, cx),
+        StatusItemEvent::Activated { kind, .. } => {
+            tracing::debug!(?kind, "tray activation ignored");
+        }
+        StatusItemEvent::HostChanged { shown } => {
+            let tray = cx.global_mut::<Tray>();
+            if tray.host_shown != Some(shown) {
+                tray.host_shown = Some(shown);
+                if shown {
+                    tracing::info!("a tray host shows Cap's icon");
+                } else {
+                    tracing::info!(
+                        "no StatusNotifier host shows Cap's tray; the main window is the way in"
+                    );
+                }
+                cx.refresh_windows();
+            }
+        }
+    }
+}
+
+/// A recording that keeps the capture clean hides every Cap window, so a row
+/// that opens one would put it in the video.
+fn hidden_recording(cx: &App) -> bool {
+    crate::app_windows::clean_capture_owned(cx)
+}
+
+fn push(cx: &mut App) {
+    if cx.global::<Tray>().open.is_none() {
+        return;
+    }
+    let state = snapshot(cx);
+    if let Some(open) = &cx.global::<Tray>().open {
+        open.updates.send_replace(state);
+    }
+}
+
+impl Tray {
+    fn id_for(&mut self, key: String) -> i32 {
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.ids.insert(key, id);
+        id
+    }
+}
+
+/// What the item shows now, and the row ids behind it.
+fn snapshot(cx: &mut App) -> StatusItemState {
+    let (mode, recording, paused, notes_recording, meeting) = {
+        let tray = cx.global::<Tray>();
+        (
+            tray.mode,
+            tray.recording,
+            tray.paused,
+            tray.notes_recording,
+            tray.meeting_title.clone(),
+        )
+    };
+    let entries = menu_entries(mode, cx);
+    let pause = pause_row(paused, cx);
+    let state = icon_state(recording, paused, notes_recording);
+    let tray = cx.global_mut::<Tray>();
+    let mut actions = HashMap::new();
+    let mut menu = rows(&entries, "", tray, &mut actions);
+    if let Some((title, enabled, accelerator)) = pause {
+        let id = tray.id_for("pause".into());
+        actions.insert(id, Action::TogglePause);
+        let row = MenuRow::Item {
+            id,
+            label: title.into(),
+            enabled,
+            toggle: None,
+            icon_png: None,
+            shortcut: accelerator.map(shortcut_keys),
+            children: Vec::new(),
+        };
+        let stop = menu.iter().position(|row| {
+            matches!(row, MenuRow::Item { id, .. }
+                if actions.get(id) == Some(&Action::Tray(TrayItem::StopRecording)))
+        });
+        menu.insert(stop.map_or(0, |index| index + 1), row);
+    }
+    tray.actions = actions;
+    StatusItemState {
+        title: "Cap".into(),
+        tooltip_title: tooltip(mode, state, meeting.as_deref()),
+        tooltip_body: String::new(),
+        icon: icons(state),
+        status: if state == IconState::Idle {
+            ItemStatus::Active
+        } else {
+            // Plasma keeps an item that needs attention out of the overflow,
+            // so the recording control stays one click away.
+            ItemStatus::NeedsAttention
+        },
+        item_is_menu: true,
+        menu,
+    }
+}
+
+/// The macOS rows, or during a recording that hides Cap only the rows that
+/// open no window: Stop and Quit (Pause is added after Stop).
+fn menu_entries(mode: Mode, cx: &App) -> Vec<Entry> {
+    let entries = current_menu_entries(cx, mode);
+    if !hidden_recording(cx) {
+        return entries;
+    }
+    let keep = |entry: &Entry| {
+        matches!(
+            entry,
+            Entry::Item {
+                item: Some(TrayItem::StopRecording | TrayItem::Quit),
+                ..
+            }
+        )
+    };
+    let mut kept: Vec<Entry> = Vec::new();
+    for entry in entries.into_iter().filter(keep) {
+        if matches!(
+            entry,
+            Entry::Item {
+                item: Some(TrayItem::Quit),
+                ..
+            }
+        ) && !kept.is_empty()
+        {
+            kept.push(Entry::Separator);
+        }
+        kept.push(entry);
+    }
+    kept
+}
+
+fn pause_row(paused: bool, cx: &App) -> Option<(&'static str, bool, Option<Accelerator>)> {
+    if !capture_running(cx) {
+        return None;
+    }
+    let session = RecordingSession::global(cx).read(cx);
+    let title = if paused {
+        tr::tray::resume_recording()
+    } else {
+        tr::tray::pause_recording()
+    };
+    let accelerator = hotkeys::accelerator(hotkeys::HotkeyAction::TogglePauseRecording, cx)
+        .map(Into::into);
+    Some((title, !session.pause_unavailable(), accelerator))
+}
+
+fn rows(
+    entries: &[Entry],
+    parent: &str,
+    tray: &mut Tray,
+    actions: &mut HashMap<i32, Action>,
+) -> Vec<MenuRow> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| row(entry, &format!("{parent}/{index}"), tray, actions))
+        .collect()
+}
+
+fn row(
+    entry: &Entry,
+    place: &str,
+    tray: &mut Tray,
+    actions: &mut HashMap<i32, Action>,
+) -> MenuRow {
+    match entry {
+        Entry::Separator => MenuRow::Separator {
+            id: tray.id_for(format!("separator{place}")),
+        },
+        Entry::ModePicker { mode } => row(&super::mode_submenu(*mode), place, tray, actions),
+        Entry::SectionHeader { title } => MenuRow::Item {
+            id: tray.id_for(format!("header{place}:{title}")),
+            label: title.clone(),
+            enabled: false,
+            toggle: None,
+            icon_png: None,
+            shortcut: None,
+            children: Vec::new(),
+        },
+        Entry::Submenu {
+            title,
+            enabled,
+            items,
+            icon,
+        } => MenuRow::Item {
+            id: tray.id_for(format!("submenu{place}:{title}")),
+            label: title.clone(),
+            enabled: *enabled,
+            toggle: None,
+            icon_png: icon.clone(),
+            shortcut: None,
+            children: rows(items, place, tray, actions),
+        },
+        Entry::Item {
+            title,
+            item,
+            enabled,
+            icon,
+            accelerator,
+        } => {
+            let id = match item {
+                // Keyed by the action, so a menu a host opened before a
+                // rebuild still runs what the person clicked.
+                Some(item) => tray.id_for(format!("item:{item:?}")),
+                None => tray.id_for(format!("text{place}:{title}")),
+            };
+            let enabled = *enabled && item.is_some();
+            let (label, toggle) = match item {
+                Some(TrayItem::ModeStudio | TrayItem::ModeInstant | TrayItem::ModeScreenshot) => {
+                    let current = title.starts_with('\u{2713}');
+                    (
+                        title.trim_start_matches('\u{2713}').trim_start().to_owned(),
+                        Some(MenuToggle::Radio(current)),
+                    )
+                }
+                Some(TrayItem::StreamingMode) => (
+                    title.clone(),
+                    Some(MenuToggle::Checkmark(crate::streaming_mode::enabled())),
+                ),
+                _ => (title.clone(), None),
+            };
+            if enabled && let Some(item) = item {
+                actions.insert(id, Action::Tray(item.clone()));
+            }
+            MenuRow::Item {
+                id,
+                label,
+                enabled,
+                toggle,
+                icon_png: icon.clone(),
+                shortcut: accelerator.map(shortcut_keys),
+                children: Vec::new(),
+            }
+        }
+    }
+}
+
+/// A shortcut as dbusmenu spells it: modifier names, then the key.
+fn shortcut_keys(accelerator: Accelerator) -> Vec<String> {
+    use global_hotkey::hotkey::Modifiers;
+    let mut keys = Vec::new();
+    for (modifier, name) in [
+        (Modifiers::CONTROL, "Control"),
+        (Modifiers::ALT, "Alt"),
+        (Modifiers::SHIFT, "Shift"),
+        (Modifiers::SUPER, "Super"),
+    ] {
+        if accelerator.modifiers.contains(modifier) {
+            keys.push(name.to_owned());
+        }
+    }
+    let code = format!("{:?}", accelerator.code);
+    let key = code
+        .strip_prefix("Key")
+        .or_else(|| code.strip_prefix("Digit"))
+        .unwrap_or(&code);
+    keys.push(key.to_owned());
+    keys
+}
+
+pub fn set_recording(recording: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    let tray = cx.global_mut::<Tray>();
+    tray.recording = recording;
+    if !recording {
+        tray.paused = false;
+    }
+    push(cx);
+    tracing::info!(recording, "tray recording state");
+}
+
+pub fn set_paused(paused: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() || cx.global::<Tray>().paused == paused {
+        return;
+    }
+    cx.global_mut::<Tray>().paused = paused;
+    push(cx);
+}
+
+/// Shows a Notes recording on the icon (the menu stays as it is).
+pub fn set_notes_recording(on: bool, cx: &mut App) {
+    if !cx.has_global::<Tray>() || cx.global::<Tray>().notes_recording == on {
+        return;
+    }
+    cx.global_mut::<Tray>().notes_recording = on;
+    push(cx);
+}
+
+/// The next meeting ("Standup in 5 min"), in the hover text as on Windows.
+pub fn set_meeting_title(title: Option<&str>, cx: &mut App) {
+    if !cx.has_global::<Tray>() || cx.global::<Tray>().meeting_title.as_deref() == title {
+        return;
+    }
+    cx.global_mut::<Tray>().meeting_title = title.map(str::to_owned);
+    push(cx);
+}
+
+pub fn mode_changed(mode: Mode, cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    cx.global_mut::<Tray>().mode = mode;
+    push(cx);
+}
+
+/// Rescans the Recent screenshots the menu lists, off the main thread.
+pub fn refresh_previous(cx: &mut App) {
+    if !cx.has_global::<Tray>() {
+        return;
+    }
+    let tray = cx.global_mut::<Tray>();
+    tray.previous_generation = tray.previous_generation.wrapping_add(1);
+    let generation = tray.previous_generation;
+    cx.spawn(async move |cx| {
+        let recent = cx
+            .background_executor()
+            .spawn(async { super::screenshots::scan_recent() })
+            .await;
+        cx.update(|cx| {
+            if !cx.has_global::<Tray>() || cx.global::<Tray>().previous_generation != generation {
+                return;
+            }
+            super::screenshots::set_recent(recent, cx);
+            push(cx);
+        });
+    })
+    .detach();
+}
+
+pub fn refresh_menu(cx: &mut App) {
+    if cx.has_global::<Tray>() {
+        push(cx);
+    }
+}
+
+/// Read on demand, as before Linux had a tray: the harness picks
+/// `previous:N` from it.
+pub fn previous_items(_cx: &App) -> Vec<PreviousItem> {
+    scan_previous(false)
+}
+
+pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
+    let mode = cx
+        .try_global::<Tray>()
+        .map_or_else(Mode::from_store, |tray| tray.mode);
+    current_menu_entries(cx, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use global_hotkey::hotkey::{Code, Modifiers};
+
+    #[test]
+    fn shortcuts_use_dbusmenu_key_names() {
+        let keys = shortcut_keys(Accelerator {
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            code: Code::KeyA,
+        });
+        assert_eq!(keys, ["Control", "Shift", "A"]);
+        let keys = shortcut_keys(Accelerator {
+            modifiers: Modifiers::SUPER,
+            code: Code::Digit4,
+        });
+        assert_eq!(keys, ["Super", "4"]);
+        let keys = shortcut_keys(Accelerator {
+            modifiers: Modifiers::ALT,
+            code: Code::F9,
+        });
+        assert_eq!(keys, ["Alt", "F9"]);
+    }
+
+    #[test]
+    fn every_icon_state_has_every_size() {
+        for state in [IconState::Idle, IconState::Recording, IconState::Paused] {
+            assert_eq!(icons(state).len(), ICON_SIZES.len());
+        }
+    }
+}
