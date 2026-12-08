@@ -610,6 +610,8 @@ pub struct CaptionsLayer {
     has_caption: bool,
     active_layout: Option<CaptionOverlayLayout>,
     frame_box: Option<CaptionFrameBox>,
+    #[cfg(test)]
+    coloured_reference: bool,
 }
 
 impl CaptionsLayer {
@@ -754,6 +756,8 @@ impl CaptionsLayer {
             has_caption: false,
             active_layout: None,
             frame_box: None,
+            #[cfg(test)]
+            coloured_reference: false,
         }
     }
 
@@ -1068,10 +1072,21 @@ impl CaptionsLayer {
 
         self.viewport.update(queue, Resolution { width, height });
 
-        let runs = match colors {
-            CaptionTextColors::Uniform(color) => vec![(None, color)],
-            CaptionTextColors::Spans(spans) => caption_color_runs(&self.text.buffer, &spans),
+        let runs = match &colors {
+            CaptionTextColors::Uniform(color) => vec![(None, *color)],
+            CaptionTextColors::Spans(spans) => caption_color_runs(&self.text.buffer, spans),
         };
+        #[cfg(test)]
+        let reference = self
+            .coloured_reference
+            .then(|| gpu_tests::coloured_buffer(&mut self.font_system, &self.text, &colors));
+        #[cfg(test)]
+        let (buffer, runs) = match &reference {
+            Some(buffer) => (buffer, vec![(None, runs[0].1)]),
+            None => (&self.text.buffer, runs),
+        };
+        #[cfg(not(test))]
+        let buffer = &self.text.buffer;
 
         let mut offsets = Vec::with_capacity(13);
         if caption_data.settings.outline {
@@ -1106,7 +1121,7 @@ impl CaptionsLayer {
                     ((left + end * render_scale).round() as i32).clamp(run_left, bounds.right)
                 });
                 text_areas.push(TextArea {
-                    buffer: &self.text.buffer,
+                    buffer,
                     left,
                     top: text_top + offset_y,
                     scale: render_scale,
@@ -2231,13 +2246,45 @@ mod gpu_tests {
         TimelineConfiguration, XY,
     };
 
-    use super::CaptionsLayer;
+    use super::{CaptionText, CaptionTextColors, CaptionsLayer};
     use crate::{
         DecodedSegmentFrames, ProjectUniforms, RenderOptions, RenderVideoConstants,
         ZoomTransformTimeline,
     };
+    use glyphon::{Attrs, Buffer, FontSystem, Metrics, Shaping};
 
     const FPS: u32 = 60;
+
+    pub(super) fn coloured_buffer(
+        font_system: &mut FontSystem,
+        text: &CaptionText,
+        colors: &CaptionTextColors,
+    ) -> Buffer {
+        let shaped = text.shaped.as_ref().unwrap();
+        let font_size = f32::from_bits(shaped.font_size);
+        let mut buffer = Buffer::new(font_system, Metrics::new(font_size, font_size * 1.2));
+        buffer.set_size(font_system, Some(f32::from_bits(shaped.wrap_width)), None);
+        buffer.set_wrap(font_system, glyphon::Wrap::None);
+        let attrs = Attrs::new().family(shaped.family).weight(shaped.weight);
+        match colors {
+            CaptionTextColors::Uniform(color) => buffer.set_text(
+                font_system,
+                &shaped.text,
+                &attrs.clone().color(*color),
+                Shaping::Advanced,
+            ),
+            CaptionTextColors::Spans(spans) => buffer.set_rich_text(
+                font_system,
+                spans.iter().map(|(range, color)| {
+                    (&shaped.text[range.clone()], attrs.clone().color(*color))
+                }),
+                &attrs,
+                Shaping::Advanced,
+                None,
+            ),
+        }
+        buffer
+    }
 
     fn constants(size: XY<u32>) -> RenderVideoConstants {
         let meta: StudioRecordingMeta = serde_json::from_value(serde_json::json!({
@@ -2560,6 +2607,94 @@ mod gpu_tests {
                 drawn_frames += usize::from(pixels.chunks_exact(4).any(|pixel| pixel[3] != 0));
             }
             assert!(drawn_frames > 60);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn frames_match_shaping_with_each_glyph_coloured() {
+        let size = XY::new(512, 288);
+        let constants = constants(size);
+        let frames = frames(size);
+        let enabled = CaptionSettings {
+            enabled: true,
+            size: 60,
+            active_word_highlight: true,
+            ..Default::default()
+        };
+        let latin = ["Hello there", "Ship it today"];
+        let rtl = ["سلام دنیا", "مرحبا بالعالم", "سلام Cap 123 دنیا"];
+        let fitted = [
+            "Every single word of this rather long caption has to shrink so the whole line fits the frame",
+        ];
+        let variants: [(CaptionSettings, &[&str]); 8] = [
+            (enabled.clone(), &latin),
+            (
+                CaptionSettings {
+                    highlight_color: "#FFD700".to_string(),
+                    outline: true,
+                    uppercase: true,
+                    animation: "pop".to_string(),
+                    ..enabled.clone()
+                },
+                &latin,
+            ),
+            (
+                CaptionSettings {
+                    highlight_color: "#3399FF".to_string(),
+                    word_transition_duration: 0.0,
+                    fade_duration: 0.4,
+                    ..enabled.clone()
+                },
+                &latin,
+            ),
+            (
+                CaptionSettings {
+                    active_word_highlight: false,
+                    outline: true,
+                    ..enabled.clone()
+                },
+                &latin,
+            ),
+            (enabled.clone(), &rtl),
+            (
+                CaptionSettings {
+                    highlight_color: "#FF3366".to_string(),
+                    outline: true,
+                    ..enabled.clone()
+                },
+                &rtl,
+            ),
+            (enabled.clone(), &fitted),
+            (
+                CaptionSettings {
+                    highlight_color: "#33CC66".to_string(),
+                    outline: true,
+                    animation: "pop".to_string(),
+                    ..enabled
+                },
+                &fitted,
+            ),
+        ];
+        for (settings, sentences) in variants {
+            let segments = spoken_segments(sentences);
+            let mut uniforms = uniforms(&constants, settings, &segments, size);
+            let mut layer = CaptionsLayer::new(&constants.device, &constants.queue);
+            let mut reference = CaptionsLayer::new(&constants.device, &constants.queue);
+            reference.coloured_reference = true;
+            let last_frame = (segments.last().unwrap().end + 0.3) * f64::from(FPS);
+            let mut drawn_frames = 0;
+            for frame in 0..last_frame as u32 {
+                uniforms.frame_number = frame;
+                layer.prepare(&uniforms, &frames, size, &constants);
+                reference.prepare(&uniforms, &frames, size, &constants);
+                let pixels = render_pixels(&constants, &layer, size);
+                let expected = render_pixels(&constants, &reference, size);
+                let first_difference = pixels.iter().zip(&expected).position(|(a, b)| a != b);
+                assert_eq!(first_difference, None, "{sentences:?} frame {frame}");
+                drawn_frames += usize::from(pixels.chunks_exact(4).any(|pixel| pixel[3] != 0));
+            }
+            assert!(drawn_frames > 30, "{sentences:?}");
         }
     }
 
