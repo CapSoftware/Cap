@@ -385,6 +385,7 @@ struct PipewireCaptureState {
     crop_bounds: Option<CropBounds>,
     video_crop_meta: bool,
     keep_shape: bool,
+    outside_region_logged: bool,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -438,18 +439,22 @@ async fn create_wayland_source_config(
         LinuxCaptureSource::Window { .. }
     );
     let window_size = if window {
-        match wayland_window_frame_size(&portal).await {
+        let probe_started = Instant::now();
+        let size = wayland_window_frame_size(&portal).await;
+        let probe_ms = probe_started.elapsed().as_millis() as u64;
+        match size {
             Ok((width, height)) => {
                 tracing::info!(
                     width,
                     height,
+                    probe_ms,
                     portal_size = ?portal.stream.size(),
                     "Wayland window recording takes the window's own size"
                 );
                 i32::try_from(width).ok().zip(i32::try_from(height).ok())
             }
             Err(error) => {
-                tracing::warn!(%error, "Wayland window size unknown; using the portal's");
+                tracing::warn!(%error, probe_ms, "Wayland window size unknown; using the portal's");
                 None
             }
         }
@@ -801,6 +806,7 @@ fn capture_pipewire_node(
         crop_bounds: input.crop_bounds,
         video_crop_meta: input.video_crop_meta,
         keep_shape: input.keep_shape,
+        outside_region_logged: false,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -1172,7 +1178,17 @@ fn process_pipewire_frame(
     };
     let crop_bounds = if state.keep_shape {
         let size = state.format.size();
-        even_region(crop_bounds, size.width, size.height)
+        let inside = region_inside(crop_bounds, size.width, size.height);
+        if crop_bounds.is_some() && inside.is_none() && !state.outside_region_logged {
+            state.outside_region_logged = true;
+            tracing::warn!(
+                region = ?crop_bounds,
+                width = size.width,
+                height = size.height,
+                "Wayland window region is outside its buffer; recording the whole buffer"
+            );
+        }
+        even_region(inside, size.width, size.height)
     } else {
         crop_bounds
     };
@@ -1230,6 +1246,22 @@ fn process_pipewire_frame(
         "linux-wayland-video",
         &state.health_tx,
     )))
+}
+
+/// A region that starts outside its buffer would end the recording when read,
+/// so a window recording drops it and reads the whole buffer.
+fn region_inside(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    crop_bounds.filter(|crop| {
+        let (x, y) = (crop.position().x(), crop.position().y());
+        x.is_finite()
+            && y.is_finite()
+            && x.max(0.0).floor() < f64::from(source_width)
+            && y.max(0.0).floor() < f64::from(source_height)
+    })
 }
 
 /// The region of a buffer to read, cut to whole even sizes: the video takes
@@ -5601,7 +5633,8 @@ mod shm_publish_tests {
 mod wayland_window_frame_tests {
     use super::{
         CropBounds, PhysicalPosition, PhysicalSize, VideoInfo, bgrz_frame_to_rgb, even_region,
-        fit_pipewire_frame, fitted_placement, native_size_video_info, prepare_pipewire_frame,
+        fit_pipewire_frame, fitted_placement, native_size_video_info, pipewire_crop,
+        prepare_pipewire_frame, region_inside,
     };
 
     fn white_frame(width: u32, height: u32) -> ffmpeg::frame::Video {
@@ -5665,6 +5698,23 @@ mod wayland_window_frame_tests {
         assert_eq!(fitted_placement(400, 200, 200, 200), (200, 100, 0, 50));
         assert_eq!(fitted_placement(900, 540, 540, 900), (540, 324, 0, 288));
         assert_eq!(fitted_placement(541, 901, 540, 900), (540, 898, 0, 1));
+    }
+
+    #[test]
+    fn a_window_region_outside_its_buffer_is_dropped_not_fatal() {
+        let region = |x: f64, y: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(540.0, 900.0),
+            ))
+        };
+        assert!(region_inside(region(1920.0, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(0.0, 1080.0), 1920, 1080).is_none());
+        assert!(region_inside(region(f64::NAN, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(10.0, 20.0), 1920, 1080).is_some());
+        assert!(region_inside(None, 1920, 1080).is_none());
+        let read = even_region(region_inside(region(1920.0, 0.0), 1920, 1080), 1920, 1080);
+        assert_eq!(pipewire_crop(1920, 1080, read).unwrap(), (0, 0, 1920, 1080));
     }
 
     #[test]
