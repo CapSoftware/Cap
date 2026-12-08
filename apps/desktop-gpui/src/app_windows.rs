@@ -2169,7 +2169,7 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
         if before == Mode::Screenshot {
             crate::capture_overlay::clear_frozen(cx);
             crate::desktop_icons::picker_left_screenshot(cx);
-            restore_captures_after_cancel(cx);
+            restore_cards_for_recording_picker(cx);
         }
         arm_camera_park(TargetType::Area, cx);
         let overlays: Vec<_> = cx
@@ -2684,10 +2684,14 @@ pub fn restore_captures_after_capture(cx: &mut App) {
     take_picker_cleared_history(cx);
 }
 
-/// A cancelled screenshot picker puts back what it cleared.
-fn restore_captures_after_cancel(cx: &mut App) {
+fn restore_cards_for_recording_picker(cx: &mut App) {
     crate::recordings_overlay::show_after(crate::recordings_overlay::Capture::Screenshot, cx);
     crate::screenshot_card::show_after(crate::screenshot_card::Capture::Screenshot, cx);
+}
+
+/// A cancelled screenshot picker puts back what it cleared.
+fn restore_captures_after_cancel(cx: &mut App) {
+    restore_cards_for_recording_picker(cx);
     if take_picker_cleared_history(cx) {
         crate::capture_history::open(cx);
     }
@@ -3541,6 +3545,7 @@ fn start_recording_from_overlay_now(target: ScreenCaptureTarget, cx: &mut App) {
     {
         return;
     }
+    take_picker_cleared_history(cx);
     // Collected before the windows go away: the capture starts a beat after
     // this, and an overlay that has not finished closing must not end up in
     // the recording.
