@@ -420,3 +420,29 @@ fn nv12_4k_plane_copy_benchmark() {
         mib / borrow.as_secs_f64(),
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_decodes_on_vaapi_when_a_render_node_exists() {
+    use ffmpeg::sys::AVHWDeviceType::{AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VAAPI};
+
+    assert_eq!(
+        linux_hw_device_type(None, true),
+        Some(AV_HWDEVICE_TYPE_VAAPI)
+    );
+    assert_eq!(linux_hw_device_type(None, false), None);
+    assert_eq!(linux_hw_device_type(Some(""), false), None);
+    assert_eq!(
+        linux_hw_device_type(Some("vaapi"), true),
+        Some(AV_HWDEVICE_TYPE_VAAPI)
+    );
+    // Render farm workers opt in to NVDEC, which wins over an integrated GPU.
+    assert_eq!(
+        linux_hw_device_type(Some("cuda"), true),
+        Some(AV_HWDEVICE_TYPE_CUDA)
+    );
+    assert_eq!(
+        linux_hw_device_type(Some("cuda"), false),
+        Some(AV_HWDEVICE_TYPE_CUDA)
+    );
+}
