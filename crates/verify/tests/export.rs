@@ -1002,6 +1002,13 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
     }
     let video_spread = spread(&video_offsets);
     case.note(format!("video timing spread {:.2} ms", video_spread * 1e3));
+    if let Some(built) = emitted.built {
+        case.note(format!("Instant pipelines built in {:.2} ms", built * 1e3));
+        eprintln!(
+            "[cap-verify] instant start: pipelines built in {:.2} ms",
+            built * 1e3
+        );
+    }
     // What was stamped before the gate opened is neither in the file nor
     // expected, so a slow pipeline start-up shows here and only here.
     if let Some((planned, armed)) = emitted.gate {
@@ -1010,6 +1017,10 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
             "start gate armed {:.2} ms after its planned time",
             late * 1e3
         ));
+        eprintln!(
+            "[cap-verify] instant start: gate armed {:.2} ms after its planned time",
+            late * 1e3
+        );
         if late > START_GATE_LATE_LIMIT {
             case.count("start-gate", "late-ms", late * 1e3);
             case.problem(

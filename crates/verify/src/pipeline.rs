@@ -605,6 +605,10 @@ pub struct Emitted {
     /// arms it late.
     #[serde(default)]
     pub gate: Option<(f64, f64)>,
+    /// When both pipeline builds had returned, after the pipeline epoch: the
+    /// Instant start-up time.
+    #[serde(default)]
+    pub built: Option<f64>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
@@ -787,6 +791,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     } else {
         None
     };
+    emitted.built = Some(base.elapsed().as_secs_f64());
 
     if let (Some(gate), Some(arm_at)) = (&gate, spec.arm_at) {
         tokio::time::sleep_until((base + Duration::from_secs_f64(arm_at)).into()).await;
