@@ -15,7 +15,9 @@ use gpui::App;
 use crate::i18n::tr;
 
 const KEYWORD: &str = "Cap render";
-const VERSION: &str = "2";
+/// Raised when redactions draw differently, so edits made before are drawn
+/// again: 3 keeps a pixelate block's colour.
+const VERSION: &str = "3";
 const REDRAWN: &str = "Cap redrawn";
 
 pub fn mark(png: Vec<u8>) -> Vec<u8> {
@@ -495,6 +497,13 @@ mod tests {
         }
         let empty = tempfile::tempdir().unwrap();
         assert!(!is_stale(empty.path()));
+
+        let older = tempfile::tempdir().unwrap();
+        bundle_with(older.path(), Some(RedactStyle::Pixelate), false);
+        let edited = super::super::output::edited_path(older.path());
+        let png = std::fs::read(&edited).unwrap();
+        std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
+        assert!(is_stale(older.path()), "an edit marked by an older version is drawn again");
 
         let unreadable = tempfile::tempdir().unwrap();
         bundle_with(unreadable.path(), Some(RedactStyle::Pixelate), false);
