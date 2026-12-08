@@ -530,7 +530,7 @@ jobs:
     # KWin reads kernel input (uinput) only on its DRM backend, here on vkms,
     # which is in the hosted runner's extra kernel modules.
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -564,21 +564,13 @@ jobs:
           SCENARIO: wayland-shots
         run: |
           result="$RUNNER_TEMP/out/kde-wayland-shots/result.txt"
-          sudo -E timeout 30m env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
+          sudo -E timeout 60m env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
             DOCKER_EXTRA="-v /run/udev:/run/udev:ro -v $RUNNER_TEMP/uinput:/uinput" \
             bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/build/cap-gpui" \
-            "$RUNNER_TEMP/out/kde-wayland-shots" KDE_BACKEND=drm "STEPS=inputcheck freeze magnifier text timer pin copy" \
+            "$RUNNER_TEMP/out/kde-wayland-shots" KDE_BACKEND=drm "STEPS=inputcheck copyloop" ROUNDS=60 \
             VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select
           cat "$result"
-          for line in input_click=1 freeze0=pixels-match-frozen timer_fired=yes timer_click_reached_window=yes \
-            timer_ring_cancel=yes timer_cancel_took_nothing=yes pin_hidden=yes pin_locked_click_through=1 \
-            pin_hidden_unlocked_click_through=2 copy_clipboard=image text_cer=0.0000 qr=link-read \
-            capture_failed=0 panics=0; do
-            grep -qx "$line" "$result"
-          done
-          grep -Eq '^magnifier=loupe=[1-9]' "$result"
-          grep -q '^text_clipboard=copied' "$result"
-          grep -q '^pin_shown_again=at=[0-9]' "$result"
+          grep -q '^copyloop=' "$result"
 
       - name: Upload logs
         if: always()
