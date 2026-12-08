@@ -46,7 +46,8 @@ jobs:
     timeout-minutes: 80
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
-      BASE_SHA: 54e7511f57
+      BASE_SHA: fa64e1392a
+      LAYER17: shots064-probe/layer17
       PREV_SHA: cfe9f3de2f
       NEW_HEAD: ded003dd32
       FULL_ROWS: "1"
@@ -55,6 +56,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Merge layer17 (what ships) under the head and the probe driver
+        run: |
+          git fetch -q origin "$LAYER17"
+          git -c user.name=probe -c user.email=probe@localhost merge --no-edit FETCH_HEAD
+          git log --oneline -3
 
       - name: Install Linux desktop dependencies
         uses: ./.github/actions/install-desktop-deps
@@ -150,7 +157,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/prev" && cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/prev/"
           git checkout apps/desktop-gpui/src/hotkeys.rs apps/desktop-gpui/src/wayland_shortcuts.rs
 
-      - name: Build base (release head hotkeys.rs + wayland_shortcuts.rs, same probe driver)
+      - name: Build layer17 base (its own hotkeys.rs + wayland_shortcuts.rs, same probe driver)
         run: |
           git show "$BASE_SHA:apps/desktop-gpui/src/hotkeys.rs" > apps/desktop-gpui/src/hotkeys.rs
           git show "$BASE_SHA:apps/desktop-gpui/src/wayland_shortcuts.rs" > apps/desktop-gpui/src/wayland_shortcuts.rs
@@ -162,10 +169,21 @@ jobs:
 
       - name: Fetch package (desktop file and runtime dependencies only)
         run: |
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/Cap_0.6.3_amd64.deb" https://cdn.crabnebula.app/asset/01M768AXCBH9C5TJD3K8J3HG2N
+          dpkg-deb -f "$RUNNER_TEMP/Cap_0.6.3_amd64.deb" Version
           curl --fail --location --retry 3 -o "$RUNNER_TEMP/Cap_amd64.deb" "$CAP_DEB_URL"
           echo "$CAP_DEB_SHA256  $RUNNER_TEMP/Cap_amd64.deb" | sha256sum -c
 
-      - name: Base, screenshot shortcuts set, two launches of two recordings
+      - name: Released 0.6.3, screenshot shortcuts set, three launches
+        if: env.FULL_ROWS == '1'
+        continue-on-error: true
+        env:
+          SCENARIO: shortcut-sets
+        run: |
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/Cap_0.6.3_amd64.deb" \
+            "$RUNNER_TEMP/out/rel063-shots" LAUNCH=dock SHOTS=1 LAUNCHES=3 ROUNDS=2 P1_ROWS=0
+
+      - name: Layer17 base, screenshot shortcuts set, three launches of two recordings
         if: env.FULL_ROWS == '1'
         continue-on-error: true
         env:
@@ -174,9 +192,9 @@ jobs:
           DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/Cap_amd64.deb" \
-            "$RUNNER_TEMP/out/base-shots" LAUNCH=dock SHOTS=1 LAUNCHES=2 ROUNDS=2
+            "$RUNNER_TEMP/out/base-shots" LAUNCH=dock SHOTS=1 LAUNCHES=3 ROUNDS=2
 
-      - name: Head, screenshot shortcuts set, two launches of two recordings
+      - name: Layer17 + head, screenshot shortcuts set, three launches of two recordings
         if: env.FULL_ROWS == '1'
         continue-on-error: true
         env:
@@ -185,7 +203,7 @@ jobs:
           DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/Cap_amd64.deb" \
-            "$RUNNER_TEMP/out/head-shots" LAUNCH=dock SHOTS=1 LAUNCHES=2 ROUNDS=2
+            "$RUNNER_TEMP/out/head-shots" LAUNCH=dock SHOTS=1 LAUNCHES=3 ROUNDS=2
 
       - name: Base, no screenshot shortcut
         if: env.FULL_ROWS == '1'

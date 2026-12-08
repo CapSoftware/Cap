@@ -168,6 +168,7 @@ for launch in $(seq "$launches"); do
     result "${p}_launch_state" "$(grep -ao "screenshot shortcuts approved by the desktop\|approved only some\|were not approved\|stay with the X11 grabs only" "$log" | tail -1 | tr ' ' '_')"
     sleep 1
     result "${p}_pin_key_at_launch" "$(pin_key)"
+    result "${p}_dialog_after_first_shortcut" "$(dialog 3)"
   else
     result "${p}_launch_registered" "$(count "registering screenshot shortcuts")"
   fi
