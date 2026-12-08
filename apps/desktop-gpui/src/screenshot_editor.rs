@@ -1136,11 +1136,19 @@ impl ScreenshotEditorWindow {
         }
         this.init_annotation_inputs(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active()
-                && let Some(dialog) = this.crop.as_mut()
-                && dialog.state.keys.release()
-            {
-                cx.notify();
+            if !window.is_window_active() {
+                let mut changed = false;
+                if let Some(dialog) = this.crop.as_mut()
+                    && dialog.state.keys.release()
+                {
+                    changed = true;
+                }
+                if std::mem::take(&mut this.canvas.space_held) {
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -6244,6 +6252,30 @@ mod tests {
             Err(error) => panic!("expected export render request: {error}"),
         }
         drop(export_rx);
+        drop(project);
+    }
+
+    #[gpui::test]
+    fn deactivating_the_window_clears_space_held(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            ScreenshotEditorWindow::new(bundle.clone(), window, cx)
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            window.activate_window();
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("space").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(editor.canvas_key_down(&event, window, cx));
+            assert!(editor.canvas.space_held);
+        });
+        cx.deactivate_window();
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.canvas.space_held);
+        });
         drop(project);
     }
 }
