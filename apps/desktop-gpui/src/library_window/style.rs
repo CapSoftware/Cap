@@ -16,7 +16,7 @@ pub const MIN_HEIGHT: f32 = 480.;
 pub const MATERIAL_RADIUS: f64 = 16.;
 pub const PLAIN_WINDOW_RADIUS: f32 = 12.;
 
-pub const SIDEBAR_WIDTH: f32 = 236.;
+pub const SIDEBAR_WIDTH: f32 = if cfg!(target_os = "macos") { 236. } else { 244. };
 /// Rows in the sidebar's source list.
 pub const ROW_HEIGHT: f32 = 28.;
 pub const ROW_RADIUS: f32 = 8.;

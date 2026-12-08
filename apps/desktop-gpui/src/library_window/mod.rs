@@ -708,6 +708,25 @@ fn library_key_action(keystroke: &gpui::Keystroke, ctx: LibraryKeyContext) -> Li
     LibraryKeyAction::None
 }
 
+fn section_shortcut_for(section: &Section, macos: bool) -> Option<&'static str> {
+    match section {
+        Section::Home => Some(if macos { "⌘1" } else { "Ctrl+1" }),
+        Section::Kind(KindView::Recordings) => Some(if macos { "⌘2" } else { "Ctrl+2" }),
+        Section::Kind(KindView::Screenshots) => Some(if macos { "⌘3" } else { "Ctrl+3" }),
+        Section::Kind(KindView::Notes) => Some(if macos { "⌘4" } else { "Ctrl+4" }),
+        Section::Pinned | Section::Folder(_) | Section::Smart(_) | Section::Trash => None,
+    }
+}
+
+fn section_shortcut(section: &Section) -> Option<&'static str> {
+    section_shortcut_for(section, cfg!(target_os = "macos"))
+}
+
+fn grid_columns_for_width(width: f32) -> usize {
+    (((width + style::GRID_GAP) / (style::GRID_MIN_TILE + style::GRID_GAP)).floor() as usize)
+        .clamp(1, 6)
+}
+
 fn step_nav_section(sections: &[Section], current: &Section, delta: isize) -> Option<Section> {
     if sections.is_empty() || delta == 0 {
         return None;
@@ -2193,12 +2212,16 @@ impl LibraryWindow {
                    icon: &'static str,
                    label: SharedString,
                    count: Option<usize>,
-                   section: Section| Row::Nav {
-            id,
-            icon,
-            label,
-            count,
-            section,
+                   section: Section| {
+            let shortcut = section_shortcut(&section);
+            Row::Nav {
+                id,
+                icon,
+                label,
+                count,
+                shortcut,
+                section,
+            }
         };
         let mut rows = vec![nav(
             "nav-home".into(),
@@ -3303,8 +3326,7 @@ impl LibraryWindow {
     }
 
     fn columns(&self, width: f32) -> usize {
-        (((width + style::GRID_GAP) / (style::GRID_MIN_TILE + style::GRID_GAP)).floor() as usize)
-            .clamp(1, 6)
+        grid_columns_for_width(width)
     }
 
     fn grid_rows(&self, indexes: &[u32], width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -4631,6 +4653,51 @@ mod save_tests {
             let mut frame = div().rounded(px(radius));
             let mut thumb = picture_image(image.clone(), radius);
             assert_eq!(thumb.style().corner_radii, frame.style().corner_radii);
+        }
+    }
+
+    #[test]
+    fn primary_nav_sections_have_platform_aware_shortcut_hints() {
+        let expected_mac = [
+            (Section::Home, Some("⌘1")),
+            (Section::Kind(KindView::Recordings), Some("⌘2")),
+            (Section::Kind(KindView::Screenshots), Some("⌘3")),
+            (Section::Kind(KindView::Notes), Some("⌘4")),
+        ];
+        let expected_other = [
+            (Section::Home, Some("Ctrl+1")),
+            (Section::Kind(KindView::Recordings), Some("Ctrl+2")),
+            (Section::Kind(KindView::Screenshots), Some("Ctrl+3")),
+            (Section::Kind(KindView::Notes), Some("Ctrl+4")),
+        ];
+        for (section, hint) in expected_mac {
+            assert_eq!(section_shortcut_for(&section, true), hint);
+        }
+        for (section, hint) in expected_other {
+            assert_eq!(section_shortcut_for(&section, false), hint);
+        }
+        let without_hints = [
+            Section::Pinned,
+            Section::Folder("folder-1".into()),
+            Section::Smart("smart-1".into()),
+            Section::Trash,
+        ];
+        for section in without_hints {
+            assert_eq!(section_shortcut_for(&section, true), None);
+            assert_eq!(section_shortcut_for(&section, false), None);
+        }
+        assert_eq!(
+            section_shortcut(&Section::Home),
+            section_shortcut_for(&Section::Home, cfg!(target_os = "macos"))
+        );
+    }
+
+    #[test]
+    fn min_width_keeps_two_grid_columns_for_both_sidebar_widths() {
+        for sidebar_width in [236., 244.] {
+            let content_width =
+                (style::MIN_WIDTH - sidebar_width - style::CONTENT_PAD * 2.).max(320.);
+            assert_eq!(grid_columns_for_width(content_width), 2);
         }
     }
 }
