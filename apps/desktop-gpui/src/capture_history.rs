@@ -1801,7 +1801,10 @@ impl HistoryView {
             .map(|(_, image)| image.clone());
         match (ready, path) {
             (Some(image), _) => cx.defer(move |cx| open_preview(&display, image, cx)),
-            (None, Some(_)) => self.prepare_preview(false, cx),
+            (None, Some(_)) => {
+                cx.defer(close_preview);
+                self.prepare_preview(false, cx);
+            }
             (None, None) => {
                 self.preview_decode = None;
                 cx.defer(close_preview);
@@ -1850,13 +1853,15 @@ impl HistoryView {
                     Some(image) => {
                         view.preview_failed = None;
                         view.preview_image = Some((source, image.clone()));
-                        if view.preview {
+                        // Not once the band has started hiding: the
+                        // preview would open over whatever the band closed for.
+                        if view.preview && is_open(cx) {
                             cx.defer(move |cx| open_preview(&display, image, cx));
                         }
                     }
                     None => {
                         view.preview_failed = Some(source);
-                        if view.preview {
+                        if view.preview && is_open(cx) {
                             cx.defer(close_preview);
                         }
                     }
