@@ -1,0 +1,190 @@
+name: gate070 Linux plain export, why it differs from 0.6.3
+
+# One job on the image of the gate's Linux row. Arms (all release-profile CLIs):
+#   shipped = the CLI inside the released 0.6.3 Linux package (when it runs here)
+#   v063    = 0.6.3 rebuilt from the tag by the gate's own build
+#   head    = the frozen head, the kit's build
+#   headfb  = the frozen head, the gate's own build (same route as v063)
+# It identifies the encoder of every binary and every output, exports the plain project with each arm and the
+# old-zoom project with motion blur off with v063 and head, and compares on luma, all frames and keyframes.
+# Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-linwhy"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  why:
+    name: Linux plain export, encoder and baseline check
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read gate070/why.env
+        id: in
+        run: |
+          set -euo pipefail
+          for k in V063_RUN KIT_RUN KIT_ARTIFACT FB_RUN FROZEN_SHA TAG; do
+            v="$(grep -E "^$k=[A-Za-z0-9._-]*$" gate070/why.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"; echo "$k=$v"
+          done
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.in.outputs.FROZEN_SHA }}
+          persist-credentials: false
+          path: src
+          sparse-checkout: .github/actions
+      - name: Install Linux desktop dependencies
+        uses: ./src/.github/actions/install-desktop-deps
+      - name: Rig packages
+        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers binutils python3-numpy
+      - uses: actions/download-artifact@v4
+        with: { name: cli-linux-v063, run-id: "${{ steps.in.outputs.V063_RUN }}", github-token: "${{ github.token }}", path: dl/v063 }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ steps.in.outputs.KIT_ARTIFACT }}", run-id: "${{ steps.in.outputs.KIT_RUN }}", github-token: "${{ github.token }}", path: dl/head }
+      - uses: actions/download-artifact@v4
+        with: { name: cli-linux, run-id: "${{ steps.in.outputs.FB_RUN }}", github-token: "${{ github.token }}", path: dl/headfb }
+      - uses: actions/download-artifact@v4
+        with: { name: newcfg-head, run-id: "${{ steps.in.outputs.FB_RUN }}", github-token: "${{ github.token }}", path: dl/newcfg }
+      - name: Unpack the three built CLIs
+        run: |
+          set -euo pipefail
+          mkdir -p bins/v063 bins/head bins/headfb out keep
+          tar -xzf dl/v063/*.tgz -C bins/v063
+          tar -xzf dl/head/cap-bin.tar.gz -C bins/head
+          tar -xzf dl/headfb/*.tgz -C bins/headfb
+          for s in v063 head headfb; do
+            d="$PWD/bins/$s"
+            printf '#!/bin/sh\nexport LD_LIBRARY_PATH=%s/lib:%s/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec %s/bin/cap "$@"\n' "$d" "$d" "$d" > "$d/cap.sh"
+            chmod +x "$d/cap.sh"
+            echo "$s: $("$d/cap.sh" --version 2>&1 | head -1); commit $(cat "$d/commit.txt" 2>/dev/null || python3 -c 'import json;print(json.load(open("dl/head/manifest.json")).get("sha"))')" | tee -a out/arms.txt
+          done
+          cp dl/newcfg/newcfg-head.json gate070/newcfg-head.json
+      - name: The released 0.6.3 Linux package and its CLI
+        id: shipped
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          tag="${{ steps.in.outputs.TAG }}"
+          mkdir -p shipped/dl shipped/root
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size)"' | tee out/release-assets.txt
+          asset="$(grep -i -E '\.deb ' out/release-assets.txt | grep -i -E 'amd64|x86_64|x64' | head -1 | cut -d' ' -f1)"
+          kind=deb
+          if [ -z "$asset" ]; then asset="$(grep -i -E '\.AppImage ' out/release-assets.txt | grep -i -E 'amd64|x86_64|x64' | head -1 | cut -d' ' -f1)"; kind=appimage; fi
+          if [ -z "$asset" ]; then asset="$(grep -i -E 'linux.*\.(tar\.gz|tgz|zip) ' out/release-assets.txt | head -1 | cut -d' ' -f1)"; kind=archive; fi
+          echo "chosen asset: ${asset:-NONE} ($kind)" | tee -a out/shipped.txt
+          [ -n "$asset" ] || { echo "shipped: no Linux asset found in the release" | tee -a out/shipped.txt; exit 0; }
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$asset" -D shipped/dl
+          case "$kind" in
+            deb) dpkg-deb -x shipped/dl/"$asset" shipped/root ;;
+            appimage) chmod +x shipped/dl/"$asset"; (cd shipped && ./dl/"$asset" --appimage-extract >/dev/null && mv squashfs-root/* root/) ;;
+            archive) (cd shipped/root && (tar -xzf ../dl/"$asset" 2>/dev/null || unzip -q ../dl/"$asset")) ;;
+          esac
+          cli="$(find shipped/root -type f \( -name 'cap-cli' -o -name 'cap' \) | head -5 | tr '\n' ' ')"
+          echo "CLI candidates: $cli" | tee -a out/shipped.txt
+          find shipped/root -maxdepth 4 | head -60 > out/shipped-tree.txt
+          bin="$(find shipped/root -type f -name 'cap-cli' | head -1)"
+          [ -n "$bin" ] || { echo "shipped: no cap-cli in the package" | tee -a out/shipped.txt; exit 0; }
+          libs="$(find shipped/root -type f -name 'libavcodec.so*' -exec dirname {} \; | sort -u | tr '\n' ':')"
+          printf '#!/bin/sh\nexport LD_LIBRARY_PATH=%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec %s "$@"\n' "$(echo "$libs" | sed "s#shipped/#$PWD/shipped/#g")" "$PWD/$bin" > shipped/cap.sh
+          chmod +x shipped/cap.sh "$bin"
+          v="$(shipped/cap.sh --version 2>&1 | head -3 | tr '\n' ' ')"
+          echo "shipped --version: $v (library folders: ${libs:-none found})" | tee -a out/shipped.txt
+          if echo "$v" | grep -q "cap 0.6.3"; then echo "ok=yes" >> "$GITHUB_OUTPUT"; echo "shipped: $v" >> out/arms.txt; else echo "shipped: does not run here or is not 0.6.3" | tee -a out/shipped.txt; fi
+      - name: Which libraries each binary links (libav, x264) and their hashes
+        run: |
+          set -uo pipefail
+          for s in v063 head headfb shipped; do
+            case $s in shipped) [ -x shipped/cap.sh ] || continue; b="$(find shipped/root -type f -name cap-cli | head -1)"; w=shipped/cap.sh ;; *) b="bins/$s/bin/cap"; w="bins/$s/cap.sh" ;; esac
+            echo "== $s ($b)" | tee -a out/libs.txt
+            ld="$(sed -n 's/^export LD_LIBRARY_PATH=\([^$]*\).*/\1/p' "$w")"
+            LD_LIBRARY_PATH="$ld" ldd "$b" 2>&1 | grep -i -E 'avcodec|avformat|avutil|swscale|x264|openh264|vpx' | tee -a out/libs.txt
+            for lib in $(LD_LIBRARY_PATH="$ld" ldd "$b" 2>/dev/null | grep -i -E 'avcodec|x264' | awk '{print $3}'); do
+              echo "  $(sha256sum "$lib" | cut -c1-16) $(stat -L -c %s "$lib") bytes $lib" | tee -a out/libs.txt
+              strings -n 6 "$lib" | grep -m2 -E 'x264 - core|^Lavc[0-9]|FFmpeg version|x264 core' | sed 's/^/    says: /' | cut -c1-200 | tee -a out/libs.txt
+            done
+            av="$(LD_LIBRARY_PATH="$ld" ldd "$b" 2>/dev/null | grep -i avcodec | awk '{print $3}' | head -1)"
+            [ -n "$av" ] && { strings -n 6 "$av" | grep -m1 -E 'x264 - core [0-9]+' | sed 's/^/    x264 inside libavcodec: /' | cut -c1-160 | tee -a out/libs.txt; LD_LIBRARY_PATH="$ld" ldd "$av" 2>/dev/null | grep -i -E 'x264|openh264' | sed 's/^/    libavcodec links: /' | tee -a out/libs.txt; }
+          done
+          true
+      - name: Record the fixture with the 0.6.3 rebuild and build the projects
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2; openbox >/tmp/openbox.log 2>&1 &
+          sleep 1
+          ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
+          sleep 3
+          ( for i in $(seq 1 700); do x=$(( 960 + 700 * (i % 40 - 20) / 20 )); y=$(( 540 + 380 * ((i / 3) % 20 - 10) / 10 )); xdotool mousemove $x $y; [ $((i % 45)) -eq 0 ] && xdotool click 1; sleep 0.033; done ) &
+          sid=$(bins/v063/cap.sh targets screens --format json | python3 -c 'import json,sys; t=sys.stdin.read(); a=json.loads(t[t.index("["):]); print(([s for s in a if s.get("primary")] or a)[0]["id"])')
+          mkdir -p proj
+          bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path proj/motion.cap --format json | tail -2
+          python3 gate070/mkmotion.py proj/motion.cap /none gate070 proj v063 head | tee out/mkmotion.txt
+          cp -a proj/motion.cap proj/plain.cap
+          ls proj
+      - name: Exports (one each, kept) and exptime7's own compare
+        run: |
+          set -uo pipefail
+          B=$PWD/bins
+          A="--arm v063=$B/v063/cap.sh --arm head=$B/head/cap.sh --arm headfb=$B/headfb/cap.sh"
+          [ "${{ steps.shipped.outputs.ok }}" = yes ] && A="--arm shipped=$PWD/shipped/cap.sh $A"
+          python3 gate070/exptime7.py out/plain $A --proj plain=proj/plain.cap --kinds p1080 --reps 1 --ff /usr/bin | tail -12
+          python3 gate070/exptime7.py out/oldnb $A --proj oldnb=proj/oldnb.cap --kinds p1080 --reps 1 --ff /usr/bin | tail -12
+          python3 gate070/exptime7.py out/oldzoom $A --proj old=proj/old.cap --kinds p1080 --reps 1 --ff /usr/bin | tail -12
+          for d in plain oldnb oldzoom; do cp out/$d/keep/*.mp4 keep/ 2>/dev/null; done
+          ls -l keep
+          true
+      - name: Encoder and muxer of every output
+        run: |
+          set -uo pipefail
+          for f in keep/*.mp4; do
+            echo "== $(basename "$f")" | tee -a out/outputs.txt
+            ffprobe -v error -show_entries format_tags=encoder,major_brand,compatible_brands:stream=codec_name,profile,level,pix_fmt,width,height,r_frame_rate,bit_rate:stream_tags=encoder,handler_name,vendor_id -of default=nw=1 "$f" 2>&1 | tr '\n' ' ' | cut -c1-600 | tee -a out/outputs.txt
+            echo | tee -a out/outputs.txt
+            strings -n 12 "$f" | grep -m1 -a -E 'x264 - core|x264 core|Lavc[0-9]+\.[0-9]+\.[0-9]+ ' | cut -c1-900 | sed 's/^/  encoder string: /' | tee -a out/outputs.txt
+          done
+          true
+      - name: Luma compare, all frames and keyframes
+        run: |
+          set -uo pipefail
+          k() { [ -f "keep/$1" ] && [ -f "keep/$2" ] && python3 gate070/kfcmp.py --json out/kf.json "keep/$1" "keep/$2" "$3" | tee -a out/kf.txt; }
+          for p in plain oldnb old; do
+            k $p-p1080-shipped-0.mp4 $p-p1080-v063-0.mp4 "$p: shipped 0.6.3 against the 0.6.3 rebuild"
+            k $p-p1080-shipped-0.mp4 $p-p1080-head-0.mp4 "$p: shipped 0.6.3 against the head (kit build)"
+            k $p-p1080-v063-0.mp4 $p-p1080-head-0.mp4 "$p: 0.6.3 rebuild against the head (kit build)"
+            k $p-p1080-v063-0.mp4 $p-p1080-headfb-0.mp4 "$p: 0.6.3 rebuild against the head built by the same route"
+            k $p-p1080-head-0.mp4 $p-p1080-headfb-0.mp4 "$p: head, kit build against the same-route build"
+          done
+          true
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '```'
+            for f in arms.txt shipped.txt libs.txt outputs.txt kf.txt; do echo "==== $f"; cat out/$f 2>/dev/null | cut -c1-400; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p res && cp -r out/*.txt out/*.json res/ 2>/dev/null; for d in plain oldnb oldzoom; do mkdir -p res/$d; cp out/$d/*.json res/$d/ 2>/dev/null; done; true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linwhy-text
+          path: res
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linwhy-exports
+          path: keep
+          compression-level: 0
+          retention-days: 5
