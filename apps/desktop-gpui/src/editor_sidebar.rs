@@ -2859,6 +2859,9 @@ impl EditorWindow {
             SidebarTab::Captions => self.render_captions_tab(cx),
         };
 
+        let scroll = self.sidebar.scroll.clone();
+        let fade = self.panel_bg();
+
         // Block, not flex columns, for the scroll region and its padding: each
         // holds one child, which lays out the same, and a flex column sizes an
         // auto-height child in a pass of its own before laying it out, which
@@ -2879,6 +2882,21 @@ impl EditorWindow {
                     .px(px(SIDEBAR_INSET))
                     .pb(px(20.))
                     .child(content),
+            )
+            // Painted, not built: the scroll's own repaint reads the handle
+            // after this frame's clamp, so the fades follow the offset with
+            // no rebuild of their own. Sized to nothing so the scrolled
+            // content's extent is unchanged, and with no hitbox, so clicks
+            // and the wheel pass through.
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| paint_scroll_edge_fades(&scroll, fade, window),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_0(),
             )
             .into_any_element()
     }
@@ -2937,6 +2955,69 @@ fn settle_caption_style_scroll(
             settle_caption_style_scroll(top, scroll, last, still, frames_left - 1, window);
         }
     });
+}
+
+const SCROLL_FADE_HEIGHT: f32 = 24.;
+
+/// How far content has to run past an edge before that edge fades: the
+/// scroll's own extent is rounded, so less than this is at the edge.
+const SCROLL_FADE_EPSILON: f32 = 0.5;
+
+/// How strongly the top and bottom edges of a scroll region fade, `scrolled`
+/// into content it can scroll `max` through: not at all at an edge with
+/// nothing past it, rising to full over the fade's own height, so a fade
+/// arrives with the content it covers and never all at once.
+fn scroll_edge_fades(scrolled: f32, max: f32) -> (f32, f32) {
+    let strength = |hidden: f32| {
+        if hidden > SCROLL_FADE_EPSILON {
+            (hidden / SCROLL_FADE_HEIGHT).min(1.)
+        } else {
+            0.
+        }
+    };
+    (strength(scrolled), strength(max - scrolled))
+}
+
+/// The sidebar's scroll region meets the card's bottom edge, so the bottom
+/// fade takes the card's inner corners; the top one sits under the tab rail.
+fn paint_scroll_edge_fades(scroll: &gpui::ScrollHandle, color: Hsla, window: &mut Window) {
+    let bounds = scroll.bounds();
+    let (top, bottom) = scroll_edge_fades(
+        f32::from(-scroll.offset().y),
+        f32::from(scroll.max_offset().y),
+    );
+    let size = gpui::size(bounds.size.width, px(SCROLL_FADE_HEIGHT));
+    if top > 0. {
+        window.paint_quad(gpui::fill(
+            Bounds::new(bounds.origin, size),
+            linear_gradient(
+                180.,
+                linear_color_stop(color.opacity(top), 0.),
+                linear_color_stop(color.opacity(0.), 1.),
+            ),
+        ));
+    }
+    if bottom > 0. {
+        let radius = px(crate::theme::EDITOR_CARD_RADIUS - 1.);
+        window.paint_quad(
+            gpui::fill(
+                Bounds::new(
+                    gpui::point(bounds.left(), bounds.bottom() - size.height),
+                    size,
+                ),
+                linear_gradient(
+                    180.,
+                    linear_color_stop(color.opacity(0.), 0.),
+                    linear_color_stop(color.opacity(bottom), 1.),
+                ),
+            )
+            .corner_radii(gpui::Corners {
+                bottom_left: radius,
+                bottom_right: radius,
+                ..Default::default()
+            }),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4573,6 +4654,31 @@ mod tests {
                     .is_some_and(|(path, _)| *path == image_path)
             );
         });
+    }
+
+    #[test]
+    fn a_scroll_edge_fades_only_while_content_runs_past_it() {
+        let shown = |scrolled, max| {
+            let (top, bottom) = scroll_edge_fades(scrolled, max);
+            (top > 0., bottom > 0.)
+        };
+        assert_eq!(shown(0., 0.), (false, false));
+        assert_eq!(shown(0., 400.), (false, true));
+        assert_eq!(shown(200., 400.), (true, true));
+        assert_eq!(shown(400., 400.), (true, false));
+        assert_eq!(shown(SCROLL_FADE_EPSILON, 400.), (false, true));
+        assert_eq!(shown(400. - SCROLL_FADE_EPSILON, 400.), (true, false));
+        assert_eq!(shown(0., SCROLL_FADE_EPSILON), (false, false));
+    }
+
+    #[test]
+    fn a_scroll_edge_fade_grows_with_the_content_past_it() {
+        assert_eq!(scroll_edge_fades(200., 400.), (1., 1.));
+        assert_eq!(scroll_edge_fades(SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
+        assert_eq!(
+            scroll_edge_fades(400. - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
     }
 
     #[test]
