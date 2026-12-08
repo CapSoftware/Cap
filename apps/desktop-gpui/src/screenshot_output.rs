@@ -814,10 +814,22 @@ fn copies_as_captured(bundle: &Path) -> bool {
 
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
-    after_open_edits(open, bundle, cx, copy_bundle_now)
+    claimed_copy(open, bundle, cx, copy_bundle_now)
 }
 
-fn copy_bundle_now(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
+/// The copy takes its place in line at the click, so one that waits for an
+/// editor never lands over a copy made after it.
+fn claimed_copy(
+    open: bool,
+    bundle: PathBuf,
+    cx: &mut App,
+    then: impl FnOnce(PathBuf, u64, &mut App) -> Task<Result<(), String>> + 'static,
+) -> Task<Result<(), String>> {
+    let copy = clipboard::begin_copy();
+    after_open_edits(open, bundle, cx, move |bundle, cx| then(bundle, copy, cx))
+}
+
+fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
     let plain = copies_as_captured(&bundle);
@@ -827,6 +839,9 @@ fn copy_bundle_now(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
         && settings.clipboard_format == ClipboardFormat::Image
         && let Some(png) = crate::screenshot_editor::bundle_image_path(&bundle)
     {
+        if !clipboard::is_latest(copy) {
+            return Task::ready(Ok(()));
+        }
         return crate::platform::copy_image_to_clipboard(png, cx);
     }
     // A capture's own 8-bit RGB PNG is byte for byte what encoding its pixels
@@ -836,7 +851,7 @@ fn copy_bundle_now(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     // follow-up work take the main thread.
     if untouched
         && settings.file_format == FileFormat::Png
-        && let Some(result) = copy_capture_png(&bundle, &settings, &info, cx)
+        && let Some(result) = copy_capture_png(&bundle, copy, &settings, &info, cx)
     {
         return Task::ready(result);
     }
@@ -846,14 +861,15 @@ fn copy_bundle_now(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     });
     cx.spawn(async move |cx| {
         let image = pixels.await.map_err(|error| format!("{error:#}"))?;
-        copy_pixels(image, settings, info, Some(source), cx).await
+        copy_pixels(image, copy, settings, info, Some(source), cx).await
     })
 }
 
 pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = bundle.as_deref().map(CaptureInfo::load).unwrap_or_default();
-    cx.spawn(async move |cx| copy_pixels(image, settings, info, bundle, cx).await)
+    let copy = clipboard::begin_copy();
+    cx.spawn(async move |cx| copy_pixels(image, copy, settings, info, bundle, cx).await)
 }
 
 /// The copy of a capture whose own PNG is the file and the image: the file is
@@ -861,6 +877,7 @@ pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Ta
 /// image is not an 8-bit RGB PNG, for the decoding path to handle.
 fn copy_capture_png(
     bundle: &Path,
+    copy: u64,
     settings: &OutputSettings,
     info: &CaptureInfo,
     cx: &App,
@@ -871,7 +888,6 @@ fn copy_capture_png(
         return None;
     }
     let format = settings.clipboard_format;
-    let copy = clipboard::begin_copy();
     let name = file_name(settings, info, settings.increment_next, &naming::random_characters());
     let file = if format.includes_file() {
         match clipboard::clone_clipboard_file(copy, &name, &path) {
@@ -881,6 +897,9 @@ fn copy_capture_png(
     } else {
         None
     };
+    if !clipboard::is_latest(copy) {
+        return Some(Ok(()));
+    }
     Some(match file {
         Some(file) if format.includes_image() => clipboard::write_file_and_image(&file, &png, cx),
         Some(file) => crate::platform::copy_file_to_clipboard(&file, cx),
@@ -891,13 +910,13 @@ fn copy_capture_png(
 
 async fn copy_pixels(
     image: RgbaImage,
+    copy: u64,
     settings: OutputSettings,
     info: CaptureInfo,
     bundle: Option<PathBuf>,
     cx: &mut gpui::AsyncApp,
 ) -> Result<(), String> {
     let format = settings.clipboard_format;
-    let copy = clipboard::begin_copy();
     let name = file_name(&settings, &info, settings.increment_next, &naming::random_characters());
     let (png, file) = cx
         .background_executor()
@@ -996,6 +1015,35 @@ mod tests {
             cx.run_until_parked();
             assert!(ran.get(), "editor open: {open}");
         }
+    }
+
+    /// A copy held back by an open editor and then a copy of another
+    /// capture: the later click is the one that reaches the clipboard.
+    #[gpui::test]
+    fn a_copy_waiting_for_an_editor_yields_to_a_later_copy(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let ran = Rc::new(RefCell::new(Vec::new()));
+        let mut copies = Vec::new();
+        for (name, open) in [("A", true), ("B", false)] {
+            let ran = ran.clone();
+            let bundle = PathBuf::from(format!("/nowhere/{name}.cap"));
+            copies.push(cx.update(|cx| {
+                claimed_copy(open, bundle, cx, move |_, copy, _| {
+                    ran.borrow_mut().push((name, copy, clipboard::is_latest(copy)));
+                    Task::ready(Ok(()))
+                })
+            }));
+        }
+        cx.run_until_parked();
+        let ran = ran.borrow();
+        let [(b, b_copy, _), (a, a_copy, a_lands)] = ran.as_slice() else {
+            panic!("both copies run: {ran:?}");
+        };
+        assert_eq!((*b, *a), ("B", "A"));
+        assert!(a_copy < b_copy);
+        assert!(!a_lands);
     }
 
     #[test]
