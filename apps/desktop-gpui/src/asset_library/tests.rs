@@ -254,12 +254,13 @@ impl Fixture {
     }
 
     /// Returns once `condition` holds, checking it after each change the
-    /// library signals.
+    /// library signals. The ceiling only bounds a hang: a loaded CI runner
+    /// can take several seconds over transfers that take one here.
     fn wait_until(&self, condition: impl Fn(&Library) -> bool) {
         let mut changes = self.library.subscribe();
         let library = self.library.clone();
         let met = self.runtime.block_on(async move {
-            tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::time::timeout(Duration::from_secs(20), async {
                 loop {
                     if condition(&library) {
                         return;
