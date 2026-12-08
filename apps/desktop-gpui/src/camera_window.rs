@@ -1875,6 +1875,11 @@ impl X11Move {
             crate::x11_query::move_unmanaged_window(self.window, self.origin_for(pointer));
         }
     }
+
+    fn end_origin(&self, allowed: bool, pointer: Option<(f64, f64)>) -> Option<(i32, i32)> {
+        allowed.then_some(())?;
+        pointer.map(|pointer| self.origin_for(pointer))
+    }
 }
 
 pub struct CameraWindow {
@@ -3338,9 +3343,16 @@ impl CameraWindow {
         let _ = (dragging, cx);
     }
 
+    /// The last motion can come in with the release, already without the
+    /// button: the drag ends where the pointer is.
     fn end_move(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if self.x11_move.take().is_some() {
+        if let Some(drag) = self.x11_move.take() {
+            let allowed = crate::camera_picture::can_change(cx);
+            let pointer = allowed.then(crate::x11_query::pointer).flatten();
+            if let Some(origin) = drag.end_origin(allowed, pointer) {
+                crate::x11_query::move_unmanaged_window(drag.window, origin);
+            }
             cx.notify();
         }
         #[cfg(not(target_os = "linux"))]
@@ -3818,6 +3830,17 @@ mod x11_move_tests {
         assert_eq!(drag.grab, (115, 190));
         assert_eq!(drag.origin_for((1477.0, 710.0)), (1362, 520));
         assert_eq!(drag.origin_for((977.4, 409.6)), (862, 220));
+    }
+
+    #[test]
+    fn a_drag_ends_at_the_pointer_unless_a_recording_started() {
+        let drag = X11Move::new(7, (1360, 520, 230, 286), (1475.0, 711.0), Vec::new());
+        assert_eq!(
+            drag.end_origin(true, Some((1175.0, 511.0))),
+            Some((1060, 320))
+        );
+        assert_eq!(drag.end_origin(false, Some((1175.0, 511.0))), None);
+        assert_eq!(drag.end_origin(true, None), None);
     }
 
     #[test]
