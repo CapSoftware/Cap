@@ -73,6 +73,7 @@ jobs:
         id: shipped
         continue-on-error: true
         run: |
+          set +e
           set -uo pipefail
           tag="${{ steps.in.outputs.TAG }}"
           mkdir -p shipped/dl shipped/root
@@ -102,6 +103,7 @@ jobs:
           if echo "$v" | grep -q "cap 0.6.3"; then echo "ok=yes" >> "$GITHUB_OUTPUT"; echo "shipped: $v" >> out/arms.txt; else echo "shipped: does not run here or is not 0.6.3" | tee -a out/shipped.txt; fi
       - name: Which libraries each binary links (libav, x264) and their hashes
         run: |
+          set +e
           set -uo pipefail
           for s in v063 head headfb shipped; do
             case $s in shipped) [ -x shipped/cap.sh ] || continue; b="$(find shipped/root -type f -name cap-cli | head -1)"; w=shipped/cap.sh ;; *) b="bins/$s/bin/cap"; w="bins/$s/cap.sh" ;; esac
@@ -134,6 +136,7 @@ jobs:
           ls proj
       - name: Exports (one each, kept) and exptime7's own compare
         run: |
+          set +e
           set -uo pipefail
           B=$PWD/bins
           A="--arm v063=$B/v063/cap.sh --arm head=$B/head/cap.sh --arm headfb=$B/headfb/cap.sh"
@@ -146,6 +149,7 @@ jobs:
           true
       - name: Encoder and muxer of every output
         run: |
+          set +e
           set -uo pipefail
           for f in keep/*.mp4; do
             echo "== $(basename "$f")" | tee -a out/outputs.txt
@@ -156,6 +160,7 @@ jobs:
           true
       - name: Luma compare, all frames and keyframes
         run: |
+          set +e
           set -uo pipefail
           k() { [ -f "keep/$1" ] && [ -f "keep/$2" ] && python3 gate070/kfcmp.py --json out/kf.json "keep/$1" "keep/$2" "$3" | tee -a out/kf.txt; }
           for p in plain oldnb old; do
@@ -169,6 +174,7 @@ jobs:
       - name: Summary
         if: always()
         run: |
+          set +e
           {
             echo '```'
             for f in arms.txt shipped.txt libs.txt outputs.txt kf.txt; do echo "==== $f"; cat out/$f 2>/dev/null | cut -c1-400; done
