@@ -98,6 +98,19 @@ describe("First view in Slack setting", () => {
 		);
 	});
 
+	it("shows off while either view alert is paused, and turns on in one click", async () => {
+		mocks.notifications = { ...mocks.notifications, pauseAnonViews: false };
+		await render(true);
+
+		expect(toggle("First view in Slack")?.getAttribute("aria-checked")).toBe(
+			"false",
+		);
+		await act(async () => toggle("First view in Slack")?.click());
+
+		const [{ notifications }] = mocks.updatePreferences.mock.calls[0] ?? [];
+		expect(notifications.pauseSlackFirstView).toBe(false);
+	});
+
 	it("does not save a Slack choice when another alert changes", async () => {
 		await render(true);
 		await act(async () => toggle("Comments")?.click());

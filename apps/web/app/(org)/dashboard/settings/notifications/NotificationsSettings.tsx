@@ -93,7 +93,7 @@ export const NotificationsSettings = ({
 	const isPaused = (key: keyof NotificationPreferences) =>
 		key === "pauseSlackFirstView"
 			? (preferences.pauseSlackFirstView ??
-				(preferences.pauseViews && preferences.pauseAnonViews))
+				(preferences.pauseViews || preferences.pauseAnonViews))
 			: preferences[key] === true;
 
 	const toggle = (key: keyof NotificationPreferences) => {
