@@ -12,8 +12,10 @@ use std::{
     slice::from_raw_parts,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{
+            Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
+        },
     },
     time::{Duration, Instant},
 };
@@ -305,9 +307,10 @@ impl Device {
             let delivered = Arc::new(AtomicBool::new(false));
             let video_callback = VideoCallback {
                 event_tx,
-                sample_callback: callback,
-                shared_media_type: Mutex::new(None),
+                sample_callback: callback.clone(),
+                shared: Mutex::new(None),
                 delivered: delivered.clone(),
+                dropped: AtomicU64::new(0),
             }
             .into_object();
 
@@ -433,7 +436,16 @@ impl Device {
                 )
                 .map_err(StartCapturingError::ConfigureSink)?;
             if requested_format.is_none() {
-                *video_callback.shared_media_type.lock() = Some(format.clone());
+                let handoff = spawn_shared_handoff(callback).map_err(|error| {
+                    StartCapturingError::ConfigureSink(windows_core::Error::new(
+                        E_FAIL,
+                        error.to_string(),
+                    ))
+                })?;
+                *video_callback.shared.lock() = Some(SharedStream {
+                    media_type: format.clone(),
+                    handoff,
+                });
             }
             preview_sink
                 .SetSampleCallback(preview_stream_index, Some(&video_callback.into_interface()))
@@ -720,12 +732,85 @@ pub struct CallbackData {
     pub perf_counter: i64,
 }
 
+/// A shared camera's samples belong to Frame Server, which holds back the app
+/// controlling the camera while any client keeps one. So each sample is
+/// copied and handed to a worker, and dropped when the worker is still busy.
+struct SharedStream {
+    media_type: IMFMediaType,
+    handoff: SyncSender<SharedFrame>,
+}
+
+struct SharedFrame(CallbackData);
+
+// Media Foundation samples and media types are free-threaded objects.
+unsafe impl Send for SharedFrame {}
+
+struct SharedCallback(SampleCallback);
+
+// The callback already runs on Media Foundation's own threads in
+// controlling mode; the worker only moves where it runs, under the same lock.
+unsafe impl Send for SharedCallback {}
+
+impl SharedCallback {
+    fn call(&self, data: CallbackData) {
+        (self.0.lock())(data);
+    }
+}
+
+fn spawn_shared_handoff(callback: SampleCallback) -> std::io::Result<SyncSender<SharedFrame>> {
+    let (handoff, frames) = sync_channel::<SharedFrame>(1);
+    let callback = SharedCallback(callback);
+    std::thread::Builder::new()
+        .name("camera-shared-frames".to_string())
+        .spawn(move || {
+            for SharedFrame(data) in frames {
+                callback.call(data);
+            }
+        })?;
+    Ok(handoff)
+}
+
+fn copy_sample(sample: &IMFSample) -> windows_core::Result<IMFSample> {
+    unsafe {
+        let source = sample.ConvertToContiguousBuffer()?;
+        let mut bytes = std::ptr::null_mut();
+        let mut length = 0u32;
+        source.Lock(&mut bytes, None, Some(&mut length))?;
+        let copied = MFCreateMemoryBuffer(length).and_then(|buffer| {
+            let mut target = std::ptr::null_mut();
+            buffer.Lock(&mut target, None, None)?;
+            std::ptr::copy_nonoverlapping(bytes, target, length as usize);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(length)?;
+            Ok(buffer)
+        });
+        source.Unlock()?;
+        let owned = MFCreateSample()?;
+        owned.AddBuffer(&copied?)?;
+        owned.SetSampleTime(sample.GetSampleTime()?)?;
+        if let Ok(duration) = sample.GetSampleDuration() {
+            owned.SetSampleDuration(duration)?;
+        }
+        Ok(owned)
+    }
+}
+
 #[implement(IMFCaptureEngineOnSampleCallback, IMFCaptureEngineOnEventCallback)]
 struct VideoCallback {
     event_tx: Sender<CaptureEngineEvent>,
     sample_callback: SampleCallback,
-    shared_media_type: Mutex<Option<IMFMediaType>>,
+    shared: Mutex<Option<SharedStream>>,
     delivered: Arc<AtomicBool>,
+    dropped: AtomicU64,
+}
+
+impl Drop for VideoCallback {
+    fn drop(&mut self) {
+        let dropped = self.dropped.load(Ordering::Relaxed);
+        if dropped > 0 {
+            tracing::info!(dropped, "shared camera frames dropped while Cap was busy");
+        }
+    }
 }
 
 impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
@@ -736,17 +821,34 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
         let Some(sample) = psample.as_ref() else {
             return Ok(());
         };
-        let shared_media_type = self.shared_media_type.lock().clone();
         self.delivered.store(true, Ordering::Release);
+
+        let sample_time = unsafe { sample.GetSampleTime() }?;
+        let timestamp = Duration::from_micros(sample_time as u64 / 10);
+
+        if let Some(shared) = &*self.shared.lock() {
+            let Ok(copy) = copy_sample(sample) else {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            };
+            let frame = SharedFrame(CallbackData {
+                sample: copy,
+                shared_media_type: Some(shared.media_type.clone()),
+                timestamp,
+                perf_counter,
+            });
+            if let Err(TrySendError::Full(_)) = shared.handoff.try_send(frame) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            return Ok(());
+        }
 
         let mut callback = self.sample_callback.lock();
 
-        let sample_time = unsafe { sample.GetSampleTime() }?;
-
         (callback)(CallbackData {
             sample: sample.clone(),
-            shared_media_type,
-            timestamp: Duration::from_micros(sample_time as u64 / 10),
+            shared_media_type: None,
+            timestamp,
             perf_counter,
         });
 
@@ -892,6 +994,75 @@ mod tests {
             Ok(())
         );
         drop(tx);
+    }
+
+    fn sample_with(bytes: &[u8], time: i64) -> IMFSample {
+        unsafe {
+            MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+            let buffer = MFCreateMemoryBuffer(bytes.len() as u32).unwrap();
+            let mut target = std::ptr::null_mut();
+            buffer.Lock(&mut target, None, None).unwrap();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+            buffer.Unlock().unwrap();
+            buffer.SetCurrentLength(bytes.len() as u32).unwrap();
+            let sample = MFCreateSample().unwrap();
+            sample.AddBuffer(&buffer).unwrap();
+            sample.SetSampleTime(time).unwrap();
+            sample
+        }
+    }
+
+    fn sample_bytes(sample: &IMFSample) -> Vec<u8> {
+        unsafe {
+            let buffer = sample.ConvertToContiguousBuffer().unwrap();
+            let mut bytes = std::ptr::null_mut();
+            let mut length = 0u32;
+            buffer.Lock(&mut bytes, None, Some(&mut length)).unwrap();
+            let copy = std::slice::from_raw_parts(bytes, length as usize).to_vec();
+            buffer.Unlock().unwrap();
+            copy
+        }
+    }
+
+    #[test]
+    fn a_shared_sample_is_copied_out_of_the_camera_buffer() {
+        let original = sample_with(&[1, 2, 3, 4, 5], 1234);
+        let copy = copy_sample(&original).unwrap();
+        assert_eq!(sample_bytes(&copy), vec![1, 2, 3, 4, 5]);
+        assert_eq!(unsafe { copy.GetSampleTime() }.unwrap(), 1234);
+        let original_buffer = unsafe { original.GetBufferByIndex(0) }.unwrap();
+        let copy_buffer = unsafe { copy.GetBufferByIndex(0) }.unwrap();
+        assert_ne!(original_buffer.as_raw(), copy_buffer.as_raw());
+    }
+
+    #[test]
+    fn a_busy_consumer_never_holds_up_a_shared_camera() {
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let callback: SampleCallback = Arc::new(Mutex::new(Box::new(move |_| {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        })));
+        let handoff = spawn_shared_handoff(callback).unwrap();
+        let frame = || {
+            SharedFrame(CallbackData {
+                sample: sample_with(&[0], 0),
+                shared_media_type: None,
+                timestamp: Duration::ZERO,
+                perf_counter: 0,
+            })
+        };
+        handoff.try_send(frame()).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        handoff.try_send(frame()).unwrap();
+        let started = Instant::now();
+        assert!(matches!(
+            handoff.try_send(frame()),
+            Err(TrySendError::Full(_))
+        ));
+        assert!(started.elapsed() < Duration::from_millis(50));
+        drop(release_tx);
     }
 
     #[test]
