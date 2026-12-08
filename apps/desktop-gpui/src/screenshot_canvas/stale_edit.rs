@@ -352,12 +352,11 @@ pub fn is_stale(bundle: &Path) -> bool {
     if key.0.is_some() && superseded(bundle) {
         return true;
     }
-    if let Some((at, stale)) = seen()
-        .lock()
-        .ok()
-        .and_then(|seen| seen.get(&edited).cloned())
-        && at == key
-    {
+    if let Some(stale) = seen().lock().ok().and_then(|seen| {
+        seen.get(&edited)
+            .filter(|(at, _)| *at == key)
+            .map(|(_, stale)| *stale)
+    }) {
         return stale;
     }
     // Kept only when nothing changed while it was judged, so a verdict is
