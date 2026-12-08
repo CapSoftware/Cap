@@ -334,9 +334,14 @@ pub fn write_redrawn_edit_since(
 /// The project file an edit is drawn from, by content: kept in the edit so
 /// a project changed after it was drawn is told apart from it.
 pub fn project_digest(bundle: &Path) -> Option<String> {
-    use sha2::Digest as _;
     let bytes = std::fs::read(bundle.join("project-config.json")).ok()?;
-    Some(format!("{:x}", sha2::Sha256::digest(&bytes)))
+    Some(digest(&bytes))
+}
+
+/// [`project_digest`] of bytes already read.
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
 fn write_edit_marked(

@@ -312,30 +312,42 @@ pub fn redacted_edit(bundle: &Path) -> Option<PathBuf> {
     masked.then_some(edited)
 }
 
-/// The edit's and the project's modification times.
-type Seen = (Option<SystemTime>, Option<SystemTime>);
+/// The edit's modification time and size, and the project by content:
+/// `None` when there is none, `Some(None)` when it is there but does not
+/// read. Two writes can share one modification time, so the project is told
+/// apart by what it holds.
+type Seen = (Option<(SystemTime, u64)>, Option<Option<String>>);
 
 fn seen() -> &'static Mutex<HashMap<PathBuf, (Seen, bool)>> {
     static SEEN: OnceLock<Mutex<HashMap<PathBuf, (Seen, bool)>>> = OnceLock::new();
     SEEN.get_or_init(Default::default)
 }
 
+fn seen_now(bundle: &Path, edited: &Path) -> Seen {
+    let edit = std::fs::metadata(edited)
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    let project = match std::fs::read(bundle.join("project-config.json")) {
+        Ok(bytes) => Some(Some(super::output::digest(&bytes))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(None),
+    };
+    (edit, project)
+}
+
+#[cfg(test)]
+thread_local! {
+    static JUDGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The capture's edit predates the marker and covers a redaction (or its
 /// project was lost), so handing it out would hand out a redaction drawn the
 /// old way; or no edit was drawn yet while the project hides something (or
 /// cannot be read), so the capture itself would be handed out. Remembered per
-/// edit and project modification time: history asks while it draws.
+/// edit and project: history asks while it draws.
 pub fn is_stale(bundle: &Path) -> bool {
     let edited = super::output::edited_path(bundle);
-    let modified = |path: &Path| {
-        std::fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .ok()
-    };
-    let key = (
-        modified(&edited),
-        modified(&bundle.join("project-config.json")),
-    );
+    let mut key = seen_now(bundle, &edited);
     // A newer edit failed to save over this one: stale whatever it covers.
     if key.0.is_some() && superseded(bundle) {
         return true;
@@ -343,31 +355,47 @@ pub fn is_stale(bundle: &Path) -> bool {
     if let Some((at, stale)) = seen()
         .lock()
         .ok()
-        .and_then(|seen| seen.get(&edited).copied())
+        .and_then(|seen| seen.get(&edited).cloned())
         && at == key
     {
         return stale;
     }
-    let stale = match key {
-        (Some(_), _) if !marked(&edited) => {
+    // Kept only when nothing changed while it was judged, so a verdict is
+    // never remembered for a project it was not drawn from.
+    for _ in 0..3 {
+        let stale = judge(bundle, &edited, &key);
+        let after = seen_now(bundle, &edited);
+        if after == key {
+            if let Ok(mut seen) = seen().lock() {
+                seen.insert(edited, (key, stale));
+            }
+            return stale;
+        }
+        key = after;
+    }
+    true
+}
+
+fn judge(bundle: &Path, edited: &Path, (edit, project): &Seen) -> bool {
+    #[cfg(test)]
+    JUDGED.with(|judged| judged.set(judged.get() + 1));
+    match (edit, project) {
+        (Some(_), _) if !marked(edited) => {
             lost_project(bundle) || has_redaction(bundle) != Some(false)
         }
         // Drawn from another project than the one there now (changed with
         // no edit written after it), while the project hides something.
         (Some(_), project) => {
             project.is_some()
-                && head_text(&edited, DRAWN_FROM) != super::output::project_digest(bundle)
+                && head_text(edited, DRAWN_FROM).as_ref()
+                    != project.as_ref().and_then(Option::as_ref)
                 && hides_anything(bundle, false) != Some(false)
         }
         (None, project) => {
             lost_project(bundle)
                 || (project.is_some() && hides_anything(bundle, false) != Some(false))
         }
-    };
-    if let Ok(mut seen) = seen().lock() {
-        seen.insert(edited, (key, stale));
     }
-    stale
 }
 
 /// Draws a stale edit again from the project and writes it in place, marked.
@@ -1107,6 +1135,110 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
         super::super::output::write_edit(&image, dir.path()).unwrap();
         assert!(!is_stale(dir.path()));
+    }
+
+    /// Sets the project's modification time to one fixed instant, as two
+    /// writes in one file system time tick would leave it.
+    fn same_tick(dir: &Path) {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("project-config.json"))
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    fn masked(config: &mut ProjectConfiguration, x: f32) {
+        config.annotations = vec![cap_project::Annotation {
+            id: "mask".into(),
+            annotation_type: AnnotationType::Mask,
+            x: x.into(),
+            y: 0.,
+            width: 4.,
+            height: 4.,
+            stroke_color: "#000000".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(4.),
+            points: None,
+            style: None,
+        }];
+    }
+
+    /// A project written again within one modification time tick is told
+    /// apart by what it holds: a mask added to it is never shown uncovered.
+    #[test]
+    fn a_project_changed_in_the_same_tick_is_checked_again() {
+        // No edit yet: the capture itself is shown until a mask is added.
+        let unedited = tempfile::tempdir().unwrap();
+        let mut config = crate::screenshot_output::capture_config();
+        config.write(unedited.path()).unwrap();
+        same_tick(unedited.path());
+        assert!(!is_stale(unedited.path()));
+        masked(&mut config, 0.);
+        config.write(unedited.path()).unwrap();
+        same_tick(unedited.path());
+        assert!(is_stale(unedited.path()), "a mask added in the same tick");
+        assert!(super::super::output::display_image(unedited.path()).is_none());
+
+        // An edit drawn from the project before a mask was added to it.
+        let edited = tempfile::tempdir().unwrap();
+        let mut config = crate::screenshot_output::capture_config();
+        config.write(edited.path()).unwrap();
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        super::super::output::write_edit(&image, edited.path()).unwrap();
+        same_tick(edited.path());
+        assert!(!is_stale(edited.path()));
+        masked(&mut config, 0.);
+        config.write(edited.path()).unwrap();
+        same_tick(edited.path());
+        assert!(is_stale(edited.path()), "a mask added in the same tick");
+        assert!(super::super::output::display_image(edited.path()).is_none());
+
+        // Moved, with the project's size unchanged: an edit drawn from the
+        // project before the move does not show where the mask is now.
+        super::super::output::write_edit(&image, edited.path()).unwrap();
+        same_tick(edited.path());
+        let before = std::fs::metadata(edited.path().join("project-config.json")).unwrap();
+        assert!(!is_stale(edited.path()), "drawn from the project there");
+        masked(&mut config, 1.);
+        config.write(edited.path()).unwrap();
+        same_tick(edited.path());
+        let after = std::fs::metadata(edited.path().join("project-config.json")).unwrap();
+        assert_eq!(
+            (before.len(), before.modified().unwrap()),
+            (after.len(), after.modified().unwrap())
+        );
+        assert!(is_stale(edited.path()), "the mask moved in the same tick");
+    }
+
+    /// Asked again with nothing changed, the verdict is remembered: a list
+    /// drawn every frame does not load each capture's project again.
+    #[test]
+    fn an_unchanged_capture_is_not_judged_again() {
+        let judged = || JUDGED.with(std::cell::Cell::get);
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), true);
+        let start = judged();
+        assert!(!is_stale(dir.path()));
+        assert_eq!(judged(), start + 1);
+        for _ in 0..10 {
+            assert!(!is_stale(dir.path()));
+        }
+        assert_eq!(judged(), start + 1, "remembered");
+
+        let mut config = ProjectConfiguration::load(dir.path()).unwrap();
+        masked(&mut config, 2.);
+        config.write(dir.path()).unwrap();
+        assert!(is_stale(dir.path()));
+        assert_eq!(judged(), start + 2, "judged again once it changed");
+        assert!(is_stale(dir.path()));
+        assert_eq!(judged(), start + 2);
     }
 
     #[test]
