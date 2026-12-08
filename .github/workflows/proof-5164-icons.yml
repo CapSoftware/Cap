@@ -23,6 +23,10 @@ jobs:
           cp scripts/proof-5164/linux-gnome-icons.sh "$RUNNER_TEMP/probe-5164/linux-gnome-icons.sh"
           chmod +x "$RUNNER_TEMP/probe-5164/linux-gnome-icons.sh"
       - name: Patch Cap.deb with PR 5164 icons and capture GNOME App Grid
+        env:
+          SCENARIO: none
+          KEEP_CONTAINER: "1"
+          DOCKER_EXTRA: -v ${{ runner.temp }}/probe-5164:/probe:ro
         run: |
           set -euo pipefail
           git fetch origin "$PR_HEAD"
@@ -38,12 +42,16 @@ jobs:
           cp apps/desktop-gpui/icons/128x128@2x.png "$deb_work/root/usr/share/icons/hicolor/256x256/apps/Cap.png"
           cp apps/desktop-gpui/icons/128x128@2x.png "$deb_work/root/usr/share/icons/hicolor/256x256@2/apps/Cap.png"
           dpkg-deb --build "$deb_work/root" "$RUNNER_TEMP/cap-5164.deb"
-          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap-5164.deb"             "$RUNNER_TEMP/out-grid" SCENARIO=none KEEP_CONTAINER=1 GNOME_UNSAFE=1
-          cname="$(docker ps --format "{{.Names}}" | grep -E "cap-desktop-gnome|gnome" | head -n 1)"
-          docker cp "$RUNNER_TEMP/probe-5164/linux-gnome-icons.sh" "$cname:/tmp/linux-gnome-icons.sh"
-          docker exec --user test "$cname" env HARNESS_OUT=/out bash /tmp/linux-gnome-icons.sh
-          docker rm -f "$cname" >/dev/null 2>&1 || true
-          ls -la "$RUNNER_TEMP/out-grid"
+          out_gnome="$RUNNER_TEMP/out-grid"
+          mkdir -p "$out_gnome"
+          up_log="$RUNNER_TEMP/gnome-up.log"
+          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap-5164.deb"             "$out_gnome" GNOME_UNSAFE=1 | tee "$up_log"
+          cname="$(awk '/^kept container /{print $3}' "$up_log" | tail -n 1)"
+          cleanup() { sudo docker rm -f "$cname" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          sudo docker exec "$cname" sh -c 'gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true'
+          sudo docker exec -u tester -e HARNESS_OUT=/out -e DESKTOP=gnome "$cname" bash /probe/linux-gnome-icons.sh
+          ls -la "$out_gnome"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
