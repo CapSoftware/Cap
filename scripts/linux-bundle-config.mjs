@@ -70,6 +70,8 @@ export function createLinuxBundleConfig(libraryNames, debDependencies = []) {
 					files: {
 						...files,
 						"/usr/bin/pactl": "/usr/bin/pactl",
+						// Notes records the other people in a call with parec.
+						"/usr/bin/parec": "/usr/bin/parec",
 						"/usr/lib/alsa-lib/libasound_module_pcm_pulse.so": `${root}/target/native-deps/cap-appimage-libs/libasound_module_pcm_pulse.so`,
 						"/usr/lib/cap/alsa-pulse.conf": `${root}/packaging/linux/alsa-pulse.conf`,
 						// Set alone as ALSA_CONFIG_PATH: openSUSE's alsa-lib ignores a list of files.
