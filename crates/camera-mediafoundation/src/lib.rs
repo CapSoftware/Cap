@@ -311,6 +311,7 @@ impl Device {
                 shared: Mutex::new(None),
                 delivered: delivered.clone(),
                 dropped: AtomicU64::new(0),
+                worker_gone: AtomicBool::new(false),
             }
             .into_object();
 
@@ -802,6 +803,7 @@ struct VideoCallback {
     shared: Mutex<Option<SharedStream>>,
     delivered: Arc<AtomicBool>,
     dropped: AtomicU64,
+    worker_gone: AtomicBool,
 }
 
 impl Drop for VideoCallback {
@@ -837,8 +839,17 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
                 timestamp,
                 perf_counter,
             });
-            if let Err(TrySendError::Full(_)) = shared.handoff.try_send(frame) {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+            match shared.handoff.try_send(frame) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    if !self.worker_gone.swap(true, Ordering::Relaxed) {
+                        tracing::warn!("shared camera frame worker stopped, dropping frames");
+                    }
+                }
             }
             return Ok(());
         }
