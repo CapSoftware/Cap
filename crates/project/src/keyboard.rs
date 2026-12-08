@@ -246,26 +246,29 @@ pub fn is_manual_shortcut_segment(segment: &KeyboardTrackSegment) -> bool {
 }
 
 /// Whether the keys of `segment` are presses of one combination rather than
-/// characters typed one by one, by the rule the overlay draws with: a
-/// shortcut, or one key struck again whose label is not that character
-/// repeated.
+/// characters typed one by one. A key made by hand is one only as a
+/// shortcut. A recorded one is a shortcut struck once or again, or one key
+/// struck again whose label is not that character repeated; letters typed
+/// with a modifier held are still one key per character.
 fn is_one_combination(segment: &KeyboardTrackSegment) -> bool {
-    if segment.display_text.contains(['⌃', '⌥', '⌘']) || is_manual_shortcut_segment(segment) {
-        return true;
+    if is_manual_keyboard_segment(segment) {
+        return is_manual_shortcut_text(&segment.display_text);
     }
-    let repeated = segment.keys.len() > 1
+    let one_key = segment.keys.len() > 1
         && segment
             .keys
             .iter()
             .all(|key| key.key == segment.keys[0].key);
-    if !repeated {
+    let key_per_character = segment.display_text.chars().count() == segment.keys.len();
+    if segment.display_text.contains(['⌃', '⌥', '⌘']) {
+        return one_key || !key_per_character;
+    }
+    if !one_key {
         return false;
     }
     let mut chars = segment.display_text.chars();
     let first = chars.next();
-    let typed = segment.display_text.chars().count() == segment.keys.len()
-        && chars.all(|c| Some(c) == first);
-    !typed
+    !(key_per_character && chars.all(|c| Some(c) == first))
 }
 
 /// `text` as the characters a reader sees, so an accent, a skin tone, a flag
@@ -550,8 +553,6 @@ impl KeyboardTrackSegment {
         if self.keys.is_empty() {
             return Some((left, right));
         }
-        // Each half of a shortcut keeps the whole label; typed text divides
-        // with its keys.
         let combination = is_one_combination(self);
         let chars: Vec<char> = self.display_text.chars().collect();
         if !combination && chars.len() != self.keys.len() {
@@ -2934,6 +2935,60 @@ mod timing_tests {
         assert_eq!(right.display_text, "bc");
         assert_eq!(right.keys[0].time_offset, 0.0);
         assert_eq!(right.keys[1].time_offset, 1000.0);
+    }
+
+    /// Text typed by hand is typing whatever its letters: one letter in both
+    /// cases divides with its keys.
+    #[test]
+    fn hand_typed_text_of_one_letter_in_both_cases_divides_with_its_keys() {
+        let typed = || {
+            let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+                "id": format!("{MANUAL_KEYBOARD_PREFIX}1"),
+                "start": 2.0,
+                "end": 3.0,
+                "displayText": "Mmm",
+                "keys": []
+            }))
+            .unwrap();
+            segment.keys = manual_key_presses(&segment.display_text);
+            segment
+        };
+        let (left, right) = typed().split_at(2.05).unwrap();
+        assert_eq!(left.display_text, "M");
+        assert_eq!(right.display_text, "mm");
+
+        let mut cut = typed();
+        assert!(cut.ripple_delete(2.0, 2.05, 0.05));
+        assert_eq!(cut.display_text, "mm");
+        assert_eq!(cut.keys.len(), 2);
+    }
+
+    /// Letters typed with a modifier held are typing under that modifier's
+    /// mark: one key per character, dividing with its keys.
+    #[test]
+    fn typing_with_a_modifier_held_divides_with_its_keys() {
+        let held = || {
+            let mut segment = typed_segment();
+            segment.start = 10.0;
+            segment.end = 14.0;
+            segment.display_text = "⌥abc".into();
+            segment.keys = [("LAlt", 0.0), ("a", 500.0), ("b", 1500.0), ("c", 2500.0)]
+                .into_iter()
+                .map(|(key, time_offset)| KeyPressDisplay {
+                    key: key.into(),
+                    time_offset,
+                })
+                .collect();
+            segment
+        };
+        let (left, right) = held().split_at(12.0).unwrap();
+        assert_eq!(left.display_text, "⌥ab");
+        assert_eq!(right.display_text, "c");
+
+        let mut cut = held();
+        assert!(cut.ripple_delete(11.0, 12.0, 1.0));
+        assert_eq!(cut.display_text, "⌥ac");
+        assert_eq!(cut.keys.len(), 3);
     }
 
     /// One shortcut struck at each of `times_ms`, as the recording groups it.
