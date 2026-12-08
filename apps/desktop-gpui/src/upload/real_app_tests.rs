@@ -673,7 +673,8 @@ async fn real_app_recording_start_behaviour_minimises_or_hides_main_window() {
 #[ignore]
 #[tokio::test(flavor = "multi_thread")]
 async fn real_app_linux_main_window_follows_the_after_recording_settings() {
-    let cases: &[(&str, &str, &[(&str, Value)], bool, bool)] = &[
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, Value)], bool, bool);
+    let cases: &[Case] = &[
         ("instant-default", "instant:3", &[], false, true),
         (
             "instant-open-link-chosen",
