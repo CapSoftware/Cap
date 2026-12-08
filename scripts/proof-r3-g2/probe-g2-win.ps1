@@ -333,7 +333,7 @@ function Read-Header([string]$exe) {
 
 $Table = Join-Path $Out "g2-win-table.md"
 @(
-    "# G2 Windows rows (base 9d60d4196f vs head bb6862d87e), windows-2022 run host $env:COMPUTERNAME, screen ${SW}x${SH}",
+    "# G2 Windows rows (base 637e5963e7 vs head 2ed2973fd5), windows-2022 run host $env:COMPUTERNAME, screen ${SW}x${SH}",
     "",
     "base: $(Read-Header $BaseBin)",
     "head: $(Read-Header $HeadBin)",

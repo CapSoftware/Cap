@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BASE_SHA: 9d60d4196f4ae8d6723c569fea2aa59471f0e0cb
-  HEAD_SHA: bb6862d87e851ca5d4b94d779d2707658ef809e6
+  BASE_SHA: 637e5963e707c5930828ca6caae0fb8b81a80cc3
+  HEAD_SHA: 2ed2973fd5e59eccc83b876a12aec7b7fe820dc3
 
 jobs:
   build-g2-win:
