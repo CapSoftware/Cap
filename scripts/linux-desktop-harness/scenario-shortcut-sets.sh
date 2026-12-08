@@ -132,6 +132,9 @@ if [[ ${CANCEL_ONLY:-0} == 1 ]]; then
       ended=no
       [[ $restored == yes && $a == "$b" && $b -gt 0 ]] && ended=yes
       result C_second_ended "$ended (restored=$restored media=${b}B)"
+      sleep 4
+      result C_after_dialog "$(dialog 6)"
+      result C_pin_key_after "$(pin_key)"
     else
       result C_second_started no
     fi

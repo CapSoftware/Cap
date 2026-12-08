@@ -48,7 +48,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       BASE_SHA: 54e7511f57
       PREV_SHA: cfe9f3de2f
-      FULL_ROWS: "0"
+      NEW_HEAD: ded003dd32
+      FULL_ROWS: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -110,6 +111,28 @@ jobs:
           j = fixed.index(marker)
           k = prev.index(marker)
           open("apps/desktop-gpui/src/hotkeys.rs", "w").write(prev[:k] + fixed[i:j] + prev[k:])
+          PY
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui \
+            --config 'profile.dev.package.wgpu-types.debug-assertions=false' -- a_start_cancelled_during_the_handoff 2>&1 | tail -25
+          cp /tmp/fixed.rs apps/desktop-gpui/src/hotkeys.rs
+
+      - name: Unit test without the hand-back (687617af43 hotkeys.rs + the new test, expected to FAIL)
+        continue-on-error: true
+        run: |
+          cp apps/desktop-gpui/src/hotkeys.rs /tmp/fixed.rs
+          git show 687617af43:apps/desktop-gpui/src/hotkeys.rs > apps/desktop-gpui/src/hotkeys.rs
+          python3 - <<'PY'
+          prev = open("apps/desktop-gpui/src/hotkeys.rs").read()
+          fixed = open("/tmp/fixed.rs").read()
+          start = "    /// A recording start cancelled while the screenshot session is still"
+          marker = "    #[cfg(target_os = \"linux\")]\n    #[tokio::test]\n    async fn wayland_stop_join_preserves_close_failure()"
+          i = fixed.index(start)
+          j = fixed.index(marker)
+          a = prev.index(start)
+          b = prev.index(marker)
+          open("apps/desktop-gpui/src/hotkeys.rs", "w").write(prev[:a] + fixed[i:j] + prev[b:])
           PY
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug"
           xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
