@@ -62,6 +62,7 @@ const FORMATTED: &[&str] = &[
     "dialog.startup.failed",
     "dialog.update.already_getting",
     "dialog.update.available",
+    "dialog.update.available_elsewhere",
     "dialog.update.check_failed",
     "dialog.update.download_failed",
     "dialog.update.failed",
@@ -256,6 +257,11 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::capture::window_unavailable(),
             "The selected window is no longer available. Select it again.",
         ),
+        (
+            tr::dialog::linux::picker_window(),
+            "Select window when recording",
+        ),
+        (tr::dialog::linux::picker_window_source(), "Wayland Portal"),
         (
             tr::dialog::clipboard::copy_file_failed(),
             "Failed to copy file to clipboard",
@@ -1040,6 +1046,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::dialog::update::download(), "Download"),
         (tr::dialog::update::not_now(), "Not now"),
+        (tr::dialog::update::open_download_page(), "Open download page"),
         (tr::dialog::update::restart_now(), "Restart now"),
         (tr::dialog::update::later(), "Later"),
         (
@@ -1413,6 +1420,10 @@ fn update_and_quit_messages_format_like_the_code_they_replaced() {
         (
             tr::dialog::update::already_getting(&version),
             format!("Cap is already getting version {version} ready."),
+        ),
+        (
+            tr::dialog::update::available_elsewhere(&version, error),
+            format!("Version {version} of Cap is available. {error}"),
         ),
         (
             tr::dialog::update::available(&version),
