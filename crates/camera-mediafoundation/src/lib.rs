@@ -313,6 +313,7 @@ impl Device {
 
             let (event_tx, event_rx) = channel();
             let delivered = Arc::new(AtomicBool::new(false));
+            let mut shared_worker = None;
             let video_callback = VideoCallback {
                 event_tx,
                 sample_callback: callback.clone(),
@@ -446,12 +447,13 @@ impl Device {
                 )
                 .map_err(StartCapturingError::ConfigureSink)?;
             if requested_format.is_none() {
-                let handoff = spawn_shared_handoff(callback).map_err(|error| {
+                let (handoff, worker) = spawn_shared_handoff(callback).map_err(|error| {
                     StartCapturingError::ConfigureSink(windows_core::Error::new(
                         E_FAIL,
                         error.to_string(),
                     ))
                 })?;
+                shared_worker = Some(worker);
                 *video_callback.shared.lock() = Some(SharedStream {
                     min_frame_bytes: min_frame_bytes(&format),
                     media_type: format.clone(),
@@ -469,9 +471,7 @@ impl Device {
             wait_for_event(&event_rx, CaptureEngineEventVariant::PreviewStarted)
                 .map_err(|v| StartCapturingError::StartPreview(v.into()))?;
 
-            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT)
-                && camera_in_use(status)
-            {
+            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT) {
                 let _ = engine.StopPreview();
                 return Err(StartCapturingError::StartPreview(status.into()));
             }
@@ -480,6 +480,7 @@ impl Device {
                 engine,
                 event_rx,
                 shared_source,
+                shared_worker,
             })
         }
     }
@@ -562,6 +563,7 @@ pub struct CaptureHandle {
     event_rx: Receiver<CaptureEngineEvent>,
     engine: IMFCaptureEngine,
     shared_source: Option<IMFMediaSource>,
+    shared_worker: Option<Arc<SharedWorker>>,
 }
 
 impl CaptureHandle {
@@ -579,6 +581,9 @@ impl CaptureHandle {
                     Duration::from_secs(2),
                 );
             }
+            if let Some(worker) = self.shared_worker.take() {
+                worker.halt();
+            }
             let _ = unsafe { source.Shutdown() };
         }
         stopped
@@ -589,6 +594,9 @@ impl Drop for CaptureHandle {
     fn drop(&mut self) {
         if let Some(source) = self.shared_source.take() {
             let _ = unsafe { self.engine.StopPreview() };
+            if let Some(worker) = self.shared_worker.take() {
+                worker.halt();
+            }
             let _ = unsafe { source.Shutdown() };
         }
     }
@@ -773,17 +781,43 @@ impl SharedCallback {
     }
 }
 
-fn spawn_shared_handoff(callback: SampleCallback) -> std::io::Result<SyncSender<SharedFrame>> {
+/// Lets a stopping capture discard queued frames and wait out a callback that is
+/// already running, so no frame of a stopped camera reaches the feed afterwards.
+#[derive(Default)]
+struct SharedWorker {
+    stopped: AtomicBool,
+    busy: AtomicBool,
+}
+
+impl SharedWorker {
+    fn halt(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.busy.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+fn spawn_shared_handoff(
+    callback: SampleCallback,
+) -> std::io::Result<(SyncSender<SharedFrame>, Arc<SharedWorker>)> {
     let (handoff, frames) = sync_channel::<SharedFrame>(1);
     let callback = SharedCallback(callback);
+    let worker = Arc::new(SharedWorker::default());
+    let state = worker.clone();
     std::thread::Builder::new()
         .name("camera-shared-frames".to_string())
         .spawn(move || {
             for SharedFrame(data) in frames {
-                callback.call(data);
+                state.busy.store(true, Ordering::SeqCst);
+                if !state.stopped.load(Ordering::SeqCst) {
+                    callback.call(data);
+                }
+                state.busy.store(false, Ordering::SeqCst);
             }
         })?;
-    Ok(handoff)
+    Ok((handoff, worker))
 }
 
 /// `None` when the sample is smaller than `min_bytes`: described with the shared
@@ -1145,7 +1179,7 @@ mod tests {
             let _ = entered_tx.send(());
             let _ = release_rx.lock().unwrap().recv();
         })));
-        let handoff = spawn_shared_handoff(callback).unwrap();
+        let (handoff, _) = spawn_shared_handoff(callback).unwrap();
         let frame = || {
             SharedFrame(CallbackData {
                 sample: sample_with(&[0], 0),
@@ -1164,6 +1198,47 @@ mod tests {
         ));
         assert!(started.elapsed() < Duration::from_millis(50));
         drop(release_tx);
+    }
+
+    #[test]
+    fn a_stopped_shared_camera_hands_on_no_more_frames() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let seen = calls.clone();
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        #[allow(clippy::arc_with_non_send_sync)]
+        let callback: SampleCallback = Arc::new(Mutex::new(Box::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = entered_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        })));
+        let (handoff, worker) = spawn_shared_handoff(callback).unwrap();
+        let frame = || {
+            SharedFrame(CallbackData {
+                sample: sample_with(&[0], 0),
+                shared_media_type: None,
+                timestamp: Duration::ZERO,
+                perf_counter: 0,
+            })
+        };
+        handoff.try_send(frame()).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        handoff.try_send(frame()).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = release_tx.send(());
+        });
+        let started = Instant::now();
+        worker.halt();
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        releaser.join().unwrap();
+        drop(handoff);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
