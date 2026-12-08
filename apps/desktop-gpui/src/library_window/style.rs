@@ -148,3 +148,17 @@ pub fn wave_ink(p: &Palette) -> Hsla {
         ..p.text
     }
 }
+
+pub fn active_nav_bg(p: &Palette) -> Hsla {
+    Hsla {
+        a: if p.dark { 0.20 } else { 0.12 },
+        ..p.accent
+    }
+}
+
+pub fn active_nav_border(p: &Palette) -> Hsla {
+    Hsla {
+        a: if p.dark { 0.30 } else { 0.22 },
+        ..p.accent
+    }
+}
