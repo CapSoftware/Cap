@@ -143,23 +143,48 @@ export async function recordingLimitStillApplies(
 	return (await getFreePlanRecordingLimit(video.ownerId, video.orgId)) !== null;
 }
 
-// Recordings published by the desktop recording pipeline are only held once
-// the desktop release that stops free recordings at the limit is out, and
-// never ones made before it. Anything else, including other desktop uploads,
-// is held as soon as it is measured.
-export function desktopLimitAppliesTo(video: {
+type DesktopLimitVideo = {
 	id: string;
 	ownerId: string;
 	source: { type: string; outputKey?: string };
 	createdAt: Date;
-}): boolean {
+	metadata?: unknown;
+};
+
+const onOrAfter = (date: Date, from: string | undefined) =>
+	from !== undefined && date >= new Date(from);
+
+// Set at creation only for a desktop build that stops free recordings at the
+// limit. Videos without it, including every older one, were never stopped.
+export function stoppedAtFreeLimit(metadata: unknown): boolean {
+	if (typeof metadata !== "object" || metadata === null) return false;
+	const client = (metadata as { desktopClient?: unknown }).desktopClient;
+	return (
+		typeof client === "object" &&
+		client !== null &&
+		(client as { stopsAtFreeLimit?: unknown }).stopsAtFreeLimit === true
+	);
+}
+
+// Recordings published by the desktop recording pipeline are only held once
+// CAP_FREE_PLAN_DESKTOP_LIMIT_FROM is set, never ones made before it, and only
+// when the build that made them stopped at the limit, until the optional
+// CAP_FREE_PLAN_DESKTOP_LIMIT_ALL_BUILDS_FROM also covers builds that never
+// update. Anything else, including other desktop uploads, is held as soon as
+// it is measured.
+export function desktopLimitAppliesTo(video: DesktopLimitVideo): boolean {
 	const fromRecordingPipeline =
 		video.source.type === "desktopSegments" ||
 		(video.source.type === "desktopMP4" &&
 			getPublishedRecordingOutputKey(video) !== undefined);
 	if (!fromRecordingPipeline) return true;
-	const from = serverEnv().CAP_FREE_PLAN_DESKTOP_LIMIT_FROM;
-	return from !== undefined && video.createdAt >= new Date(from);
+	const env = serverEnv();
+	if (!onOrAfter(video.createdAt, env.CAP_FREE_PLAN_DESKTOP_LIMIT_FROM))
+		return false;
+	return (
+		stoppedAtFreeLimit(video.metadata) ||
+		onOrAfter(video.createdAt, env.CAP_FREE_PLAN_DESKTOP_LIMIT_ALL_BUILDS_FROM)
+	);
 }
 
 // An upload started on or after this date is new content, even for an
@@ -186,7 +211,10 @@ export async function getFreePlanDurationLimit(video: {
 	orgId: Organisation.OrganisationId;
 	source: { type: string; outputKey?: string };
 	createdAt: Date;
-	metadata?: { loomDeferredProcessing?: unknown } | null;
+	metadata?: {
+		loomDeferredProcessing?: unknown;
+		desktopClient?: unknown;
+	} | null;
 }): Promise<number | null> {
 	if (
 		!buildEnv.NEXT_PUBLIC_IS_CAP ||

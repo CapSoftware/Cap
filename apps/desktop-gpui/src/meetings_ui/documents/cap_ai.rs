@@ -321,7 +321,7 @@ pub fn card_title(kind: CardKind, people: Option<String>) -> String {
     match kind {
         CardKind::Spent => tr::cap_ai::card::spent_title().into(),
         CardKind::Unavailable => tr::cap_ai::card::unavailable_title().into(),
-        _ => match people {
+        _ => match people.filter(|_| !crate::streaming_mode::enabled()) {
             Some(names) => tr::cap_ai::card::title_people(names),
             None => tr::cap_ai::card::title().into(),
         },

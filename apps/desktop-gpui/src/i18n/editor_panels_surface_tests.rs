@@ -261,6 +261,7 @@ fn editor_panels_match_the_literals_they_replaced() {
         (tr::editor::panel::mask::blur(), "Blur"),
         (tr::editor::panel::mask::pixelate(), "Pixelate"),
         (tr::editor::panel::mask::pixel_size(), "Pixel Size"),
+        (tr::editor::panel::mask::solid(), "Solid"),
         (
             tr::editor::panel::mask::outside_darkness(),
             "Outside Darkness",

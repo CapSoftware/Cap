@@ -14,6 +14,10 @@ import {
 import { toast } from "sonner";
 import { deleteDeveloperVideo } from "@/actions/developers/delete-video";
 import {
+	testVideoIsTooLong,
+	testVideoTooLongMessage,
+} from "@/lib/infra-test-mode";
+import {
 	COMPLETION_IN_PROGRESS,
 	completeRetryPlan,
 	EMPTY_FILE_MESSAGE,
@@ -70,6 +74,7 @@ export type UploadFailure = {
 
 type Uploads = {
 	appId: string;
+	test: boolean;
 	active: ActiveUpload | null;
 	waiting: number;
 	failures: UploadFailure[];
@@ -309,6 +314,7 @@ async function uploadFile(
 	file: File,
 	signal: AbortSignal,
 	report: (upload: ActiveUpload, videoId: string | null) => void,
+	test: boolean,
 ): Promise<UploadOutcome> {
 	const name = file.name.replace(/\.[^.]+$/, "") || "Untitled";
 	let videoId: string | null = null;
@@ -330,11 +336,16 @@ async function uploadFile(
 		if (meta.duration > MAX_UPLOAD_DURATION_SECS) {
 			throw new UploadError(VIDEO_TOO_LONG_MESSAGE);
 		}
+		if (test && testVideoIsTooLong(meta.duration)) {
+			throw new UploadError(testVideoTooLongMessage(meta.duration));
+		}
 		stopIfCancelled();
 		show(0, "Starting the upload");
 		const created = await call<{ videoId: string }>(
 			"/create",
-			{ appId, name: name.slice(0, 255) },
+			test
+				? { appId, name: name.slice(0, 255), test: true }
+				: { appId, name: name.slice(0, 255) },
 			signal,
 			false,
 		);
@@ -528,6 +539,11 @@ export function UploadsProvider({
 	const controller = useRef<AbortController | null>(null);
 	const nextFailureId = useRef(0);
 	const balance = useRef(balanceMicroCredits);
+	// With no credit, the console uploads test videos so a first video can
+	// still be watched.
+	const test = balanceMicroCredits <= 0;
+	const testRef = useRef(test);
+	testRef.current = test;
 	const [active, setActive] = useState<ActiveUpload | null>(null);
 	const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
 	const [sentVideoIds, setSentVideoIds] = useState<ReadonlySet<string>>(
@@ -575,6 +591,7 @@ export function UploadsProvider({
 							router.refresh();
 						}
 					},
+					testRef.current,
 				);
 				if (controller.current === abort) controller.current = null;
 				const failed = (
@@ -640,6 +657,7 @@ export function UploadsProvider({
 	const uploads = useMemo<Uploads>(
 		() => ({
 			appId,
+			test,
 			active,
 			waiting,
 			// A refusal for credit stops being true once the balance has grown.
@@ -650,7 +668,7 @@ export function UploadsProvider({
 			add,
 			cancel,
 		}),
-		[appId, active, waiting, failures, balanceMicroCredits, add, cancel],
+		[appId, test, active, waiting, failures, balanceMicroCredits, add, cancel],
 	);
 
 	const local = useMemo<LocalUploads>(

@@ -137,7 +137,7 @@ export const developerDocumentationVideosContent: SeoPageContent = {
 		{
 			title: "Developer Onboarding and Internal Tooling Docs",
 			description:
-				"Record walkthroughs of internal tools, deployment systems, and development workflows for new engineers joining the team. A library of video recordings replaces the traditional onboarding buddy pairing for standard procedures. New hires can watch, pause, and rewatch at their own pace. <a href='/solutions/employee-onboarding-platform'>See how Cap supports developer onboarding</a>.",
+				"Record walkthroughs of internal tools, deployment systems, and development workflows for new engineers joining the team. A library of video recordings replaces the traditional onboarding buddy pairing for standard procedures. New hires can watch, pause, and rewatch at their own pace. Team workspaces come with every Cap plan, including Free, and <a href='/pricing#pro'>Cap Pro</a> is priced per user, with seats assigned to members of your Cap organization. <a href='/solutions/employee-onboarding-platform'>See how Cap supports developer onboarding</a>.",
 		},
 	],
 

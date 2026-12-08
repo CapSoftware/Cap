@@ -895,13 +895,7 @@ impl EditorWindow {
                         .tooltip(&theme, tr::editor::clips::record_new())
                         .disabled(importing)
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            if !this.begin_editor_recording(cx) {
-                                return;
-                            }
-                            let project_path = this.project_path.clone();
-                            cx.defer(move |cx| {
-                                app_windows::open_editor_recording_main(project_path, cx);
-                            });
+                            this.record_new_clip(cx);
                         })),
                 )
                 .child(
@@ -1271,6 +1265,20 @@ impl EditorWindow {
                     ),
             )
             .into_any_element()
+    }
+
+    pub(crate) fn clip_import_running(&self) -> bool {
+        self.clips.importing
+    }
+
+    pub(crate) fn record_new_clip(&mut self, cx: &mut Context<Self>) {
+        if !self.begin_editor_recording(cx) {
+            return;
+        }
+        let project_path = self.project_path.clone();
+        cx.defer(move |cx| {
+            app_windows::open_editor_recording_main(project_path, cx);
+        });
     }
 
     fn begin_editor_recording(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2135,6 +2143,7 @@ fn show_import_error(message: &str) {
             message: description.to_string(),
             accept: tr::common::ok().to_string(),
             cancel: None,
+            cancel_filled: false,
         })
         .is_some()
     {
@@ -3158,10 +3167,12 @@ fn studio_segments_for_import(studio_meta: &StudioRecordingMeta) -> Vec<Multiple
 fn full_timeline_for_source_segments(
     source_meta: &RecordingMeta,
     segments: &[MultipleSegment],
+    canvas: Option<u32>,
 ) -> Result<Vec<TimelineSegment>, String> {
     segments
         .iter()
         .enumerate()
+        .filter(|(index, _)| canvas != Some(*index as u32))
         .map(|(index, segment)| {
             let duration = get_source_video_duration_secs(source_meta, &segment.display)?;
             Ok(TimelineSegment {
@@ -3224,14 +3235,15 @@ fn imported_markers(
 fn source_timeline_segments_for_import(
     source_meta: &RecordingMeta,
     source_segments: &[MultipleSegment],
+    canvas: Option<u32>,
 ) -> Result<Vec<TimelineSegment>, String> {
     let source_config = ProjectConfiguration::load(&source_meta.project_path).unwrap_or_default();
     let Some(timeline) = source_config.timeline else {
-        return full_timeline_for_source_segments(source_meta, source_segments);
+        return full_timeline_for_source_segments(source_meta, source_segments, canvas);
     };
 
     if timeline.segments.is_empty() {
-        return full_timeline_for_source_segments(source_meta, source_segments);
+        return full_timeline_for_source_segments(source_meta, source_segments, canvas);
     }
 
     let mut duration_cache = HashMap::new();
@@ -3239,6 +3251,9 @@ fn source_timeline_segments_for_import(
 
     for segment in timeline.segments {
         let source_index = segment.recording_clip;
+        if canvas == Some(source_index) {
+            continue;
+        }
         let Some(source_segment) = source_segments.get(source_index as usize) else {
             continue;
         };
@@ -3289,7 +3304,10 @@ fn source_timeline_segments_for_import(
     }
 
     if imported_segments.is_empty() {
-        full_timeline_for_source_segments(source_meta, source_segments)
+        if canvas.is_some() {
+            return Err(tr::editor::clips::error::blank_source().to_string());
+        }
+        full_timeline_for_source_segments(source_meta, source_segments, canvas)
     } else {
         Ok(imported_segments)
     }
@@ -3431,9 +3449,12 @@ pub(crate) fn append_cap_project_to_editor(
         }
         StudioRecordingStatus::Complete | StudioRecordingStatus::NeedsRemux => {}
     }
-    // A blank project's only recording is its hidden placeholder canvas;
-    // copied in as a clip it would play as a stretch of black.
-    if source_studio_meta.is_blank() {
+    let source_segments = studio_segments_for_import(source_studio_meta);
+    // A blank project's first recording is its hidden placeholder canvas;
+    // copied in as a clip it would play as a stretch of black, so only the
+    // recordings added to it since are taken.
+    let canvas = source_studio_meta.is_blank().then_some(0);
+    if canvas.is_some() && source_segments.len() < 2 {
         return Err(tr::editor::clips::error::blank_source().to_string());
     }
 
@@ -3445,12 +3466,12 @@ pub(crate) fn append_cap_project_to_editor(
         return Err(tr::editor::clips::error::audio_only_mix().to_string());
     }
 
-    let source_segments = studio_segments_for_import(source_studio_meta);
     if source_segments.is_empty() {
         return Err(tr::editor::clips::error::source_empty().to_string());
     }
 
-    let source_timeline = source_timeline_segments_for_import(&source_meta, &source_segments)?;
+    let source_timeline =
+        source_timeline_segments_for_import(&source_meta, &source_segments, canvas)?;
     let source_cursors = match source_studio_meta.as_ref() {
         StudioRecordingMeta::MultipleSegments { inner } => Some(inner.cursors.clone()),
         StudioRecordingMeta::SingleSegment { .. } => None,
@@ -3495,6 +3516,9 @@ pub(crate) fn append_cap_project_to_editor(
         let mut source_to_target_index = HashMap::new();
 
         for (source_index, source_segment) in source_segments.iter().enumerate() {
+            if canvas == Some(source_index as u32) {
+                continue;
+            }
             let target_index = base_index + copied_segments.len() as u32;
             let (_, target_relative_dir) = unique_segment_dir(target_project_path, target_index)?;
             let copied_segment = copy_source_segment(
@@ -4864,6 +4888,60 @@ mod tests {
             std::fs::read(target.project.join("recording-meta.json")).unwrap(),
             before,
             "the target project is untouched"
+        );
+    }
+
+    #[test]
+    fn a_blank_project_holding_a_recording_gives_that_recording_as_a_clip() {
+        let target = ImportFixture::new(MP4_WITHOUT_AUDIO);
+        let (source, _) = blank_target(&target.root, true);
+        append_cap_project_to_editor(&source, &target.project).unwrap();
+        assert_eq!(clip_order(&source), vec![0, 1]);
+
+        assert_eq!(
+            append_cap_project_to_editor(&target.project, &source).unwrap(),
+            1
+        );
+
+        assert_eq!(clip_order(&target.project), vec![0, 1]);
+        let timeline = ProjectConfiguration::load(&target.project)
+            .unwrap()
+            .timeline
+            .unwrap();
+        assert!(
+            timeline.segments[1].end < cap_export::audio_project::BLANK_PROJECT_CLIP.as_secs_f64(),
+            "{}",
+            timeline.segments[1].end
+        );
+        let meta = RecordingMeta::load_for_project(&target.project).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap() else {
+            panic!("target is not multi-segment");
+        };
+        assert_eq!(inner.segments.len(), 2);
+    }
+
+    #[test]
+    fn a_blank_project_whose_recording_left_its_timeline_gives_no_clip() {
+        let target = ImportFixture::new(MP4_WITHOUT_AUDIO);
+        let (source, _) = blank_target(&target.root, true);
+        append_cap_project_to_editor(&source, &target.project).unwrap();
+        let mut config = ProjectConfiguration::load(&source).unwrap();
+        config
+            .timeline
+            .as_mut()
+            .unwrap()
+            .segments
+            .retain(|segment| segment.recording_clip == 0);
+        config.write(&source).unwrap();
+        assert_eq!(clip_order(&source), vec![0]);
+        let before = std::fs::read(target.project.join("recording-meta.json")).unwrap();
+
+        let error = append_cap_project_to_editor(&target.project, &source).unwrap_err();
+
+        assert_eq!(error, tr::editor::clips::error::blank_source());
+        assert_eq!(
+            std::fs::read(target.project.join("recording-meta.json")).unwrap(),
+            before
         );
     }
 

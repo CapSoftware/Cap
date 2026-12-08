@@ -2244,7 +2244,7 @@ fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(),
 }
 
 /// `import_current_desktop_background` (`recording.rs:181-224`).
-fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
     let source = crate::platform::desktop_picture_path()
         .ok_or_else(|| "Current desktop background path not found".to_string())?;
     import_desktop_background_from_source(project_path, &source)
@@ -4529,9 +4529,52 @@ mod tests {
     use super::*;
 
     /// A style segment's own background image is decoded when its Background
-    /// group opens, so the Image swatch and preview show it rather than the
-    /// empty folder.
+    /// group opens, so the preview shows it rather than the empty folder.
     #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn opening_a_style_background_decodes_its_own_image(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let image_path = project.path().join("style-background.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 90, 200, 255]))
+            .save(&image_path)
+            .unwrap();
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            crate::editor_window::EditorWindow::new(project_path.clone(), window, cx)
+        });
+        let style_image = image_path.to_string_lossy().into_owned();
+        editor.update_in(cx, |editor, window, cx| {
+            let mut timeline: cap_project::TimelineConfiguration =
+                serde_json::from_value(serde_json::json!({ "segments": [], "zoomSegments": [] }))
+                    .unwrap();
+            timeline.style_segments = vec![cap_project::StyleSegment {
+                overrides: cap_project::StyleOverrides {
+                    background: Some(cap_project::BackgroundConfiguration {
+                        source: BackgroundSource::Image {
+                            path: Some(style_image.clone()),
+                        },
+                        padding: 10.,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }];
+            editor.project.timeline = Some(timeline);
+            editor.open_style_group(0, StyleGroup::Background, window, cx);
+        });
+        cx.run_until_parked();
+        editor.update(cx, |editor, _| {
+            assert!(
+                editor
+                    .sidebar
+                    .preview
+                    .as_ref()
+                    .is_some_and(|(path, _)| *path == image_path)
+            );
+        });
+    }
+
     #[test]
     fn a_new_grain_step_retires_the_old_texture_for_atlas_eviction() {
         let mut noise = NoiseCache::default();

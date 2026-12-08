@@ -8,6 +8,9 @@ app. Needs GNOME_UNSAFE=1 for window lookups.
 Usage: mutter-pointer.py, then one command per line on stdin:
   click <window title regex> <x fraction> <y fraction> [dx dy]
   click-at <x> <y>
+  move-to <x> <y>    (moves without clicking)
+  drag <x1> <y1> <x2> <y2>
+  scroll <x> <y> <steps> <ms between steps>   (wheel steps down at x, y)
 Each command prints one line. Stays up until stdin closes.
 """
 import json
@@ -65,6 +68,32 @@ def main() -> int:
     for line in sys.stdin:
         parts = line.split()
         if not parts:
+            continue
+        if parts[0] == "scroll" and len(parts) == 5:
+            x, y, steps, gap = float(parts[1]), float(parts[2]), int(parts[3]), int(parts[4]) / 1000
+            remote("NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, x, y)))
+            time.sleep(0.2)
+            for _ in range(steps):
+                remote("NotifyPointerAxisDiscrete", GLib.Variant("(ui)", (0, 1)))
+                time.sleep(gap)
+            print(f"scrolled {steps} steps at {x:.0f},{y:.0f}", flush=True)
+            continue
+        if parts[0] == "drag" and len(parts) == 5:
+            x1, y1, x2, y2 = (float(value) for value in parts[1:])
+            remote("NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, x1, y1)))
+            time.sleep(0.2)
+            remote("NotifyPointerButton", GLib.Variant("(ib)", (BTN_LEFT, True)))
+            for step in range(1, 11):
+                time.sleep(0.03)
+                x, y = x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10
+                remote("NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, x, y)))
+            time.sleep(0.2)
+            remote("NotifyPointerButton", GLib.Variant("(ib)", (BTN_LEFT, False)))
+            print(f"dragged {x1:.0f},{y1:.0f} to {x2:.0f},{y2:.0f}", flush=True)
+            continue
+        if parts[0] == "move-to" and len(parts) == 3:
+            remote("NotifyPointerMotionAbsolute", GLib.Variant("(sdd)", (stream, float(parts[1]), float(parts[2]))))
+            print(f"moved to {parts[1]},{parts[2]}", flush=True)
             continue
         if parts[0] == "click-at" and len(parts) == 3:
             x, y = float(parts[1]), float(parts[2])

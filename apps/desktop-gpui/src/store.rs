@@ -120,6 +120,9 @@ pub struct PersistedState {
     /// shared store reads as a device.
     #[serde(default)]
     pub camera_picture: Option<CameraPictureChoice>,
+    /// Settings > General > Pinned screenshots. Absent means the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_screenshots: Option<crate::pinned_screenshots::PinSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -185,8 +188,6 @@ pub struct ExportPrefs {
     pub advanced_open: bool,
     #[serde(default)]
     pub organization_id: Option<String>,
-    /// New users start with Turbo on (see `ExportUi::load`); prefs saved
-    /// before the toggle existed keep it off, as they were.
     #[serde(default)]
     pub turbo: bool,
     #[serde(default)]
@@ -276,6 +277,9 @@ fn bundled_resource_dirs_for(
             && let Some(prefix) = parent.parent()
         {
             directories.push(prefix.join("lib").join("cap"));
+            // The Linux packages (deb, rpm, AppImage) install bundled
+            // resources under the product name, `/usr/lib/Cap/assets`.
+            directories.push(prefix.join("lib").join("Cap"));
         }
         directories.push(parent.join("resources"));
         directories.push(parent.to_path_buf());
@@ -1157,6 +1161,7 @@ pub struct GeneralSettings {
     /// GPUI-only key; the Tauri app keeps it as an unknown field.
     pub ui_language: Option<String>,
     pub hide_dock_icon: bool,
+    pub hide_menu_bar_icon: bool,
     pub enable_notifications: bool,
     pub instant_mode_max_resolution: u32,
     pub disable_auto_open_links: bool,
@@ -1194,6 +1199,9 @@ pub struct GeneralSettings {
     /// GPUI-only `keepDrawingsOnScreen`: strokes drawn on screen while
     /// recording stay until cleared instead of fading out.
     pub keep_drawings: bool,
+    /// GPUI-only `streamingMode`: hide titles, emails, names and stills in
+    /// what the app draws. See [`crate::streaming_mode`].
+    pub streaming_mode: bool,
     pub max_fps: u32,
     pub max_fps_match_display: bool,
     pub recordings_path: Option<String>,
@@ -1220,9 +1228,6 @@ pub struct GeneralSettings {
     /// `!!settings.outOfProcessMuxer` in experimental.tsx).
     pub enable_native_camera_preview: bool,
     pub out_of_process_muxer: bool,
-    /// Experimental: the header Library button opens the Library window
-    /// instead of the panel. Off until the window is proven.
-    pub library_window: bool,
     /// Not part of `general_settings` at all: the mic-confirmation toggle
     /// lives in the store's own `recording_start_safety` section
     /// (`RECORDING_START_SAFETY_DEFAULTS`), and the page renders it in the
@@ -1638,6 +1643,39 @@ pub fn set_has_completed_onboarding(value: bool) -> bool {
     set_onboarding_progress("hasCompletedOnboarding", value)
 }
 
+/// Whether `general` (the `general_settings` section) belongs to an install
+/// that used Cap before: startup or onboarding was completed. The one test
+/// every "keep what existing users had" migration uses, so they all agree.
+pub fn is_existing_install(general: &Map<String, Value>) -> bool {
+    let flag = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
+    flag("hasCompletedStartup") || flag("hasCompletedOnboarding")
+}
+
+/// The install states each screenshot migration is tested against: name,
+/// `general_settings`, and whether it counts as an existing install.
+#[cfg(test)]
+pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
+    let section = |value: Value| value.as_object().cloned().unwrap_or_default();
+    [
+        ("fresh", Map::new(), false),
+        (
+            "onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            true,
+        ),
+        (
+            "started, not onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            true,
+        ),
+    ]
+}
+
+/// [`is_existing_install`] for the stored settings.
+pub fn existing_install_now() -> bool {
+    is_existing_install(&store_section(GENERAL_SETTINGS))
+}
+
 /// `should_show_onboarding` (`lib.rs:463-477`): first-run flags or missing
 /// macOS screen-recording + accessibility.
 pub fn should_show_onboarding() -> bool {
@@ -1645,6 +1683,8 @@ pub fn should_show_onboarding() -> bool {
         || !has_completed_onboarding()
         || !crate::permissions::necessary_granted()
 }
+
+pub const HIDE_MENU_BAR_ICON_KEY: &str = "hideMenuBarIcon";
 
 impl Default for GeneralSettings {
     fn default() -> Self {
@@ -1717,11 +1757,20 @@ impl GeneralSettings {
         let store = cached_store(&tauri_store_path()).unwrap_or_default();
         let empty = Map::new();
         let section = |name: &str| store.get(name).and_then(Value::as_object).unwrap_or(&empty);
-        Self::from_sections(
+        let mut settings = Self::from_sections(
             section(GENERAL_SETTINGS),
             section(RECORDING_START_SAFETY),
             section(AUDIO_ENHANCEMENT),
-        )
+        );
+        // Once the after-capture settings exist (written at launch), they
+        // decide what a screenshot does; this older field follows them for
+        // the readers that still describe it.
+        if let Some(after) = crate::screenshot_card::settings::after_capture_in(section(
+            crate::screenshot_card::settings::SECTION,
+        )) {
+            settings.post_screenshot_behaviour = after.legacy();
+        }
+        settings
     }
 
     fn from_sections(
@@ -1733,6 +1782,7 @@ impl GeneralSettings {
             theme: enum_at(general, "theme"),
             ui_language: opt_string_at(general, crate::i18n::SETTING_KEY),
             hide_dock_icon: bool_at(general, "hideDockIcon", false),
+            hide_menu_bar_icon: bool_at(general, HIDE_MENU_BAR_ICON_KEY, false),
             enable_notifications: bool_at(general, "enableNotifications", true),
             instant_mode_max_resolution: u32_at(general, "instantModeMaxResolution", 1920),
             disable_auto_open_links: bool_at(general, "disableAutoOpenLinks", false),
@@ -1771,6 +1821,7 @@ impl GeneralSettings {
             macbook_notch_overlay: bool_at(general, "macbookNotchOverlay", false),
             recording_marker_sound: bool_at(general, RECORDING_MARKER_SOUND_KEY, false),
             keep_drawings: bool_at(general, KEEP_DRAWINGS_KEY, false),
+            streaming_mode: bool_at(general, crate::streaming_mode::STORE_KEY, false),
             max_fps: u32_at(general, "maxFps", 60),
             max_fps_match_display: bool_at(general, MAX_FPS_MATCH_DISPLAY_KEY, false),
             recordings_path: opt_string_at(general, "recordingsPath"),
@@ -1802,7 +1853,6 @@ impl GeneralSettings {
             editor_preview_enhance: bool_at(general, EDITOR_PREVIEW_ENHANCE_KEY, false),
             enable_native_camera_preview: bool_at(general, "enableNativeCameraPreview", false),
             out_of_process_muxer: bool_at(general, "outOfProcessMuxer", false),
-            library_window: bool_at(general, "libraryWindow", false),
             confirm_without_microphone: bool_at(
                 safety,
                 "confirmBeforeRecordingWithoutMicrophone",
@@ -3469,6 +3519,25 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_bar_icon_shows_unless_hidden() {
+        let store = TempStore::new(
+            "menu-bar-icon",
+            Some(r#"{"general_settings":{"hasCompletedStartup":true}}"#),
+        );
+        assert!(!GeneralSettings::load().hide_menu_bar_icon);
+        assert!(super::set_store_setting(
+            GENERAL_SETTINGS,
+            HIDE_MENU_BAR_ICON_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().hide_menu_bar_icon);
+        assert_eq!(
+            store.read()["general_settings"]["hasCompletedStartup"],
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
     fn ui_language_round_trips_without_touching_other_keys() {
         let store = TempStore::new(
             "ui-language",
@@ -3894,9 +3963,26 @@ mod tests {
             super::bundled_resource_dirs_for(Some(executable), None),
             vec![
                 std::path::PathBuf::from("/usr/lib/cap"),
+                std::path::PathBuf::from("/usr/lib/Cap"),
                 std::path::PathBuf::from("/usr/bin/resources"),
                 std::path::PathBuf::from("/usr/bin"),
             ]
+        );
+    }
+
+    #[test]
+    fn bundled_resources_resolve_in_the_linux_package_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("usr/bin/Cap");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"").unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib/Cap/assets/backgrounds/macOS")).unwrap();
+
+        assert!(
+            super::bundled_resource_dirs_for(Some(&executable), None)
+                .iter()
+                .any(|directory| directory.join("assets/backgrounds").is_dir()),
+            "no resource directory holds the packaged backgrounds"
         );
     }
 
@@ -4070,6 +4156,18 @@ mod tests {
         ));
         assert!(recording_marker_sound_enabled());
         assert!(GeneralSettings::load().recording_marker_sound);
+    }
+
+    #[test]
+    fn streaming_mode_is_off_until_turned_on() {
+        let _store = TempStore::new("streaming-mode", Some(r#"{ "general_settings": {} }"#));
+        assert!(!GeneralSettings::load().streaming_mode);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            crate::streaming_mode::STORE_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().streaming_mode);
     }
 
     /// The automations model against the JSON `crates/automation/src/types.rs`

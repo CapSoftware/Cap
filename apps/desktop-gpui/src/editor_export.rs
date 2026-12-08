@@ -519,7 +519,7 @@ impl ExportUi {
             force_ffmpeg_decoder: false,
             advanced_open: false,
             organization_id: None,
-            turbo: true,
+            turbo: false,
             gif_quality: None,
             excluded_tracks: None,
             resolution_from_source: true,
@@ -946,6 +946,17 @@ fn decode_jpeg_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 }
 
 impl EditorWindow {
+    /// The project's name as the export page draws it, never as it saves.
+    fn shown_pretty_name(&self) -> Option<String> {
+        self.summary().map(|summary| {
+            crate::streaming_mode::title(
+                crate::streaming_mode::TitleKind::Recording,
+                &summary.pretty_name,
+            )
+            .into_owned()
+        })
+    }
+
     pub(crate) fn render_reupload_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .rounded(px(8.))
@@ -1106,6 +1117,26 @@ impl EditorWindow {
 
     fn normalize_export_options(&self, ui: &mut ExportUi) {
         normalize_export_options(ui, has_transparent_background(&self.project));
+    }
+
+    /// Always the video format's options, even when GIF is the saved format:
+    /// a still has no GIF size cap.
+    pub(crate) fn still_export_settings(&self) -> crate::frame_image::StillSettings {
+        let mut ui = ExportUi::load();
+        ui.enhance_quality = self.preview_enhance;
+        ui.source = self.export_source();
+        ui.format = ExportFormatKind::Mp4;
+        ui.cursor_only = false;
+        self.normalize_export_options(&mut ui);
+        let (width, height) = ui.resolution.size();
+        let mut project = self.project.clone();
+        project.screen_enhancement = screen_enhancement(ui.enhance_quality);
+        crate::frame_image::StillSettings {
+            project,
+            fps: ui.fps,
+            resolution_base: XY::new(width, height),
+            force_ffmpeg_decoder: ui.force_ffmpeg,
+        }
     }
 
     fn export_source(&self) -> ExportSource {
@@ -2005,9 +2036,10 @@ impl EditorWindow {
         let theme = self.theme;
         let editor = theme.editor;
         let duration = self.total_duration();
+        let shown = self.shown_pretty_name();
         let name = export_file_name(
-            self.summary()
-                .map(|summary| summary.pretty_name.as_str())
+            shown
+                .as_deref()
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or("Cap Recording"),
             ui.audio_format.extension(),
@@ -2738,9 +2770,10 @@ impl EditorWindow {
         let theme = self.theme;
         let editor = theme.editor;
         let duration = self.total_duration();
+        let shown = self.shown_pretty_name();
         let folder = export_name_stem(
-            self.summary()
-                .map(|summary| summary.pretty_name.as_str())
+            shown
+                .as_deref()
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or("Cap Recording"),
             0,
@@ -3341,7 +3374,7 @@ impl EditorWindow {
                         .iter()
                         .find(|org| Some(org.id.as_str()) == selected.as_deref())
                         .or(orgs.first())
-                        .map(|org| org.name.clone())
+                        .map(|org| crate::streaming_mode::text(&org.name).into_owned())
                         .unwrap_or_else(|| tr::editor::export::organization().into());
                     this.child(
                         div()
@@ -3949,7 +3982,7 @@ impl EditorWindow {
                     cx.notify();
                 }),
             ))
-            // A quiet note, not an alert: Turbo is on by default.
+            // A quiet note, not an alert.
             .when(ui.turbo, |this| {
                 this.child(
                     div()
@@ -5450,11 +5483,10 @@ mod tests {
         assert_eq!(chosen(&ui), (ExportResolution::P1080, 60));
     }
 
-    /// Turbo is on for someone exporting for the first time; whoever saved
-    /// export settings before the toggle existed keeps it off, and a choice
-    /// either way is kept.
+    /// Turbo stays off until someone turns it on: settings saved before the
+    /// toggle existed read as off, and a choice either way is kept.
     #[test]
-    fn turbo_starts_on_only_for_new_users() {
+    fn turbo_stays_off_until_chosen() {
         let saved_before_turbo: ExportPrefs = serde_json::from_str(
             r#"{"format":"Mp4","fps":30,"export_to":"file","resolution":"720p","compression":"Maximum","custom_bpp":null}"#,
         )

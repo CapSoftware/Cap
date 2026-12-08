@@ -479,7 +479,7 @@ impl Pane {
             cx.subscribe_in(&title, window, Self::on_title_event),
             // The summary shows everyone the transcript names as pills.
             cx.observe(&transcript, |this, transcript, cx| {
-                let people = transcript.read(cx).people();
+                let people = transcript.read(cx).summary_people();
                 this.enhanced.update(cx, |e, cx| e.set_people(people, cx));
                 if this.page_mode {
                     this.sync_links(cx);
@@ -3086,12 +3086,10 @@ impl Pane {
             PaneAction::Microphone(name) => {
                 if let Some(meetings) = Meetings::try_global(cx) {
                     meetings.update(cx, |m, cx| {
-                        m.update_settings(
-                            |s| {
-                                s.recording.microphone = match name {
-                                    Some(name) => Microphone::Named(name),
-                                    None => Microphone::Auto,
-                                }
+                        m.pick_microphone(
+                            match name {
+                                Some(name) => Microphone::Named(name),
+                                None => Microphone::Auto,
                             },
                             cx,
                         )
@@ -3129,24 +3127,125 @@ impl Pane {
     }
 }
 
+fn mic_entries(
+    current: &Microphone,
+    microphones: &[String],
+    next_note_only: bool,
+) -> Vec<Entry<PaneAction>> {
+    let mut entries = vec![
+        Entry::new(
+            tr::documents::panel::mic_auto(),
+            PaneAction::Microphone(None),
+        )
+        .checked(*current == Microphone::Auto),
+    ];
+    for name in microphones {
+        entries.push(
+            Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
+                .checked(*current == Microphone::Named(name.clone())),
+        );
+    }
+    if next_note_only {
+        entries.push(Entry::separator());
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+    }
+    entries
+}
+
+#[cfg(test)]
+mod mic_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_says_a_pick_waits_for_the_next_note_only_where_it_does() {
+        let mics = ["HD Pro Webcam C920".to_string()];
+        let current = Microphone::Named(mics[0].clone());
+        let recording = mic_entries(&current, &mics, true);
+        let last = recording.last().unwrap();
+        assert_eq!(
+            last.label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(last.action.is_none(), "a line, not a choice");
+        assert!(recording[1].checked);
+        let moves = mic_entries(&current, &mics, false);
+        assert_eq!(moves.len(), 2, "Automatic and the one input");
+        assert_eq!(
+            mic_entries(&current, &mics, !crate::meetings::MIC_FOLLOWS_SETTING).len(),
+            if cfg!(target_os = "macos") { 2 } else { 4 },
+            "this computer's picker while a note records"
+        );
+        let pick_moves_note = crate::meetings::pick_moves_note;
+        assert!(pick_moves_note(true, true));
+        assert!(
+            !pick_moves_note(true, false),
+            "a screen recording holds the microphone"
+        );
+        assert!(!pick_moves_note(false, true));
+        assert!(!pick_moves_note(false, false));
+        let pick_retries = crate::meetings::pick_retries;
+        let other = Microphone::Named("MacBook Pro Microphone".into());
+        assert!(
+            pick_retries(&current, &current),
+            "the same microphone picked again"
+        );
+        assert!(!pick_retries(&other, &current), "another microphone");
+        assert!(!pick_retries(&current, &Microphone::Auto));
+        assert!(!pick_retries(&Microphone::Auto, &Microphone::Auto));
+    }
+}
+
+/// A running note keeps the language it started with, so while one records
+/// the picker says so above the list (which is long).
+fn language_entries(current: &Language, next_note_only: bool) -> Vec<Entry<PaneAction>> {
+    let mut entries = Vec::new();
+    if next_note_only {
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+        entries.push(Entry::separator());
+    }
+    entries.extend(crate::editor_tabs::CAPTION_LANGUAGES.iter().map(|(code, label)| {
+        let checked = match current {
+            Language::Auto => *code == "auto",
+            Language::Code(c) => c == code,
+        };
+        Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
+    }));
+    entries
+}
+
+#[cfg(test)]
+mod language_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_language_picker_says_a_pick_waits_for_the_next_note_while_one_records() {
+        let current = Language::Code("de".into());
+        let all = crate::editor_tabs::CAPTION_LANGUAGES.len();
+        let recording = language_entries(&current, true);
+        assert_eq!(
+            recording[0].label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(recording[0].action.is_none(), "a line, not a choice");
+        assert_eq!(recording.len(), all + 2);
+        let idle = language_entries(&current, false);
+        assert_eq!(idle.len(), all, "no line between notes");
+        assert!(idle.iter().all(|e| e.action.is_some()));
+        let checked: Vec<_> = idle.iter().filter(|e| e.checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert!(matches!(&checked[0].action, Some(PaneAction::Language(code)) if code == "de"));
+        assert_eq!(recording.iter().filter(|e| e.checked).count(), 1);
+    }
+}
+
 impl Pane {
     fn open_mic_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().recording.microphone.clone())
             .unwrap_or_default();
-        let mut entries = vec![
-            Entry::new(
-                tr::documents::panel::mic_auto(),
-                PaneAction::Microphone(None),
-            )
-            .checked(current == Microphone::Auto),
-        ];
-        for name in &self.microphones {
-            entries.push(
-                Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
-                    .checked(current == Microphone::Named(name.clone())),
-            );
-        }
+        let next_note_only = self.bar.read(cx).recording(cx)
+            && !Meetings::try_global(cx).is_some_and(|m| m.read(cx).mic_pick_moves_note(cx));
+        let entries = mic_entries(&current, &self.microphones, next_note_only);
         self.menu = Some(OpenMenu {
             id: "documents-mic-menu",
             position,
@@ -3177,16 +3276,7 @@ impl Pane {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().transcription.language.clone())
             .unwrap_or_default();
-        let entries = crate::editor_tabs::CAPTION_LANGUAGES
-            .iter()
-            .map(|(code, label)| {
-                let checked = match &current {
-                    Language::Auto => *code == "auto",
-                    Language::Code(c) => c == code,
-                };
-                Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
-            })
-            .collect();
+        let entries = language_entries(&current, self.bar.read(cx).recording(cx));
         self.menu = Some(OpenMenu {
             id: "documents-language-menu",
             position,
@@ -3424,7 +3514,7 @@ impl Pane {
             let mut names = people
                 .iter()
                 .take(2)
-                .cloned()
+                .map(|person| crate::streaming_mode::contact(person).into_owned())
                 .collect::<Vec<_>>()
                 .join(", ");
             if people.len() > 2 {
@@ -3553,17 +3643,25 @@ impl Pane {
         };
         // Everyone the transcript heard, as the same badges its lines carry;
         // a click renames or merges them.
-        let people_row =
-            meeting
-                .then(|| self.transcript.read(cx).people())
-                .filter(|people| !people.is_empty())
-                .map(|people| {
-                    div().flex().flex_wrap().gap(px(6.)).children(
-                        people.into_iter().enumerate().map(|(i, (name, color))| {
+        let people_row = meeting
+            .then(|| self.transcript.read(cx).people())
+            .filter(|people| !people.is_empty())
+            .map(|people| {
+                let transcript = self.transcript.read(cx);
+                let shown: Vec<String> = people
+                    .iter()
+                    .map(|(name, _)| transcript.shown_name(name))
+                    .collect();
+                div().flex().flex_wrap().gap(px(6.)).children(
+                    people
+                        .into_iter()
+                        .zip(shown)
+                        .enumerate()
+                        .map(|(i, ((name, color), shown))| {
                             let clicked = name.clone();
                             super::transcript::speaker_badge(
                                 SharedString::from(format!("page-person-{i}")),
-                                name,
+                                shown,
                                 None,
                                 color,
                                 false,
@@ -3628,15 +3726,49 @@ impl Pane {
                             .items_center()
                             .gap(px(12.))
                             .child({
-                                let title = div().flex_1().min_w_0().child(
-                                    TextInput::bare(&theme, "document-title", &self.title)
-                                        .text_size(px(30.))
-                                        .line_height(px(38.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.text)
-                                        .placeholder_color(palette.faint)
-                                        .height(px(40.)),
-                                );
+                                let title = if crate::streaming_mode::enabled() {
+                                    let kind = if meeting {
+                                        crate::streaming_mode::TitleKind::Meeting
+                                    } else {
+                                        crate::streaming_mode::TitleKind::Note
+                                    };
+                                    let real = self.title.read(cx).text().to_string();
+                                    div().flex_1().min_w_0().child(
+                                        div()
+                                            .id("document-title-hidden")
+                                            .h(px(40.))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(30.))
+                                            .line_height(px(38.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text)
+                                            .truncate()
+                                            .child(
+                                                crate::streaming_mode::title(kind, &real)
+                                                    .into_owned(),
+                                            )
+                                            .tooltip(|_, cx| {
+                                                crate::ui::Tooltip::new(
+                                                    &crate::theme::Theme::new(
+                                                        crate::theme::Appearance::Dark,
+                                                    ),
+                                                    tr::streaming_mode::rename_blocked(),
+                                                )
+                                                .view(cx)
+                                            }),
+                                    )
+                                } else {
+                                    div().flex_1().min_w_0().child(
+                                        TextInput::bare(&theme, "document-title", &self.title)
+                                            .text_size(px(30.))
+                                            .line_height(px(38.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text)
+                                            .placeholder_color(palette.faint)
+                                            .height(px(40.)),
+                                    )
+                                };
                                 // The title Cap writes fades in once, when it
                                 // arrives; every other render is static.
                                 if self.title_landed > 0 && !style::reduce_motion() {
@@ -4261,7 +4393,13 @@ impl Pane {
                             div()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(event.title.clone()),
+                                .child(
+                                    crate::streaming_mode::title(
+                                        crate::streaming_mode::TitleKind::Meeting,
+                                        &event.title,
+                                    )
+                                    .into_owned(),
+                                ),
                         )
                         .when(!when.is_empty(), |el| {
                             el.child(
@@ -4275,7 +4413,7 @@ impl Pane {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(palette.muted)
-                                .child(name)
+                                .child(crate::streaming_mode::contact(&name).into_owned())
                         }))
                         .child(
                             div()
@@ -4329,16 +4467,21 @@ impl Pane {
                             .flex_col()
                             .py(px(4.))
                             .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child(name.clone().or(email.clone()).unwrap_or_default()),
+                                div().text_size(px(13.)).child(
+                                    crate::streaming_mode::contact(
+                                        &name.clone().or(email.clone()).unwrap_or_default(),
+                                    )
+                                    .into_owned(),
+                                ),
                             )
                             .when(name.is_some() && email.is_some(), |el| {
                                 el.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.muted)
-                                        .child(email.clone().unwrap_or_default()),
+                                    div().text_size(px(12.)).text_color(palette.muted).child(
+                                        crate::streaming_mode::email(
+                                            &email.clone().unwrap_or_default(),
+                                        )
+                                        .into_owned(),
+                                    ),
                                 )
                             })
                             .into_any_element(),
@@ -4360,7 +4503,11 @@ impl Pane {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(13.)).child(person.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .child(crate::streaming_mode::contact(person).into_owned()),
+                            )
                             .child(
                                 div()
                                     .id(("participant-remove", i))
@@ -4600,7 +4747,7 @@ impl Pane {
                         .size(px(12.))
                         .text_color(palette.faint),
                 )
-                .child(name)
+                .child(crate::streaming_mode::contact(&name).into_owned())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| this.insert_mention(label.clone(), cx)))
         });
