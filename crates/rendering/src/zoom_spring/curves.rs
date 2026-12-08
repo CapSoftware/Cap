@@ -855,6 +855,89 @@ fn a_cut_on_one_side_leaves_the_other_side_eased() {
     }
 }
 
+/// Instant on the way out cuts to the full frame even when an early start
+/// already aims the camera at the next zoom, which then moves in from the
+/// full frame at its own speed. Only a stored `instantOut` gets here, so no
+/// project saved by a released version can.
+#[test]
+fn an_instant_out_cuts_before_an_early_zoom_takes_over() {
+    for (name, spring) in SPRINGS {
+        let spring = ScreenMovementSpring {
+            start_zooms_early: true,
+            ..spring
+        };
+        let run = |into: Speed, gap: f64| {
+            let segments = [
+                segment(Shot {
+                    start: 1.0,
+                    end: 3.0,
+                    amount: 2.0,
+                    spot: (0.3, 0.4),
+                    into: Speed::Normal,
+                    out: Speed::Instant,
+                }),
+                segment(Shot {
+                    start: 3.0 + gap,
+                    end: 6.5,
+                    amount: 1.8,
+                    spot: (0.7, 0.6),
+                    into,
+                    out: Speed::Normal,
+                }),
+            ];
+            curve(&segments, spring, 9.0)
+        };
+        let left = (3.0 * 1000.0 / STEP_MS).round() as usize;
+        for (into, gap) in [
+            (Speed::Slow, 0.5),
+            (Speed::Slow, 0.1),
+            (Speed::Normal, 0.3),
+            (Speed::Normal, 0.1),
+            (Speed::Fast, 0.1),
+        ] {
+            let label = format!("{name} into {into:?} after a {gap} s gap");
+            let curve = run(into, gap);
+            let cut_steps: Vec<usize> = curve
+                .step_cuts
+                .iter()
+                .enumerate()
+                .filter_map(|(step, cut)| cut.then_some(step))
+                .collect();
+            assert_eq!(cut_steps, vec![left + 1], "{label}: cut steps");
+            assert!(
+                curve.step_amounts[left] > 1.99 && curve.step_amounts[left + 1] == 1.0,
+                "{label}: the cut moved {} to {}",
+                curve.step_amounts[left],
+                curve.step_amounts[left + 1]
+            );
+            let fell = curve.step_amounts[left + 1..left + 300]
+                .windows(2)
+                .map(|pair| pair[0] - pair[1])
+                .fold(f64::MIN, f64::max);
+            assert!(fell < 1e-4, "{label}: fell {fell} while moving in");
+            assert!(
+                curve.step_amounts[left + 300] > 1.79,
+                "{label}: reached {}",
+                curve.step_amounts[left + 300]
+            );
+        }
+
+        let touching = run(Speed::Slow, 0.0);
+        assert!(
+            !touching.step_cuts.iter().any(|cut| *cut),
+            "{name}: touching zooms cut"
+        );
+        let lowest = touching.step_amounts[left..left + 300]
+            .iter()
+            .copied()
+            .fold(f64::MAX, f64::min);
+        assert!(
+            lowest > 1.8 - 2e-3,
+            "{name}: touching zooms dipped to {lowest}"
+        );
+    }
+}
+
 /// Prints curves as CSV for plotting when `CAP_ZOOM_CURVES` is set:
 /// `CURVE,<case>,<spring>,<frame>,<secs>,<amount>,<centre x>,<centre y>,<cut>`.
 #[test]
