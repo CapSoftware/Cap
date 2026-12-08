@@ -1246,6 +1246,19 @@ mod tests {
                 "{ink:?} on {ground:?}"
             );
         }
+        // Faint text: one channel 24 apart (12 for green) is the least that
+        // counts; less is taken for flat ground.
+        for (ink, counts) in [
+            ([128, 128, 152], true),
+            ([128, 128, 151], false),
+            ([152, 128, 128], true),
+            ([128, 140, 128], true),
+            ([128, 139, 128], false),
+        ] {
+            let rgba = recolour(ink, [128, 128, 128]);
+            let measured = ink_height(&rgba, width as usize * 4, (0, 0, width, height));
+            assert_eq!(measured, if counts { want } else { 0 }, "{ink:?}");
+        }
     }
 
     #[test]
