@@ -59,6 +59,7 @@ pub use capture::{CaptureStats, HealthIssue, SourceHealth};
 pub use cloud::Capabilities;
 pub use engine::EngineStatus;
 pub use generate::{AskAnswer, AskTurn, GenerateOptions, NotesError};
+pub use input_kind::{pickable_input, pickable_inputs};
 
 use capture::{CaptureConfig, CaptureEvent, MeetingCapture, MicInput};
 use engine::{

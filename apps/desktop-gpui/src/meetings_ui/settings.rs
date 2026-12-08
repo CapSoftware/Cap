@@ -424,7 +424,9 @@ impl SettingsWindow {
                 .spawn(async {
                     (
                         shared::sweep_permissions(),
-                        cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        crate::meetings::pickable_inputs(
+                            cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        ),
                     )
                 })
                 .await;
