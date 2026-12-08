@@ -4577,21 +4577,30 @@ impl EditorWindow {
                 cx,
             ))
             .child(
-                ui::Field::section(&theme, tr::editor::panel::zoom::mode()).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.))
-                        .child(self.zoom_mode_tabs(
-                            manual,
-                            cx,
-                            move |this, want_manual, window, cx| {
-                                this.set_zoom_mode(index, want_manual, window, cx);
-                            },
-                        ))
-                        .child(self.zoom_mode_helper(manual, cx))
-                        .children(manual.then(|| self.render_pad(PadKey::ZoomManual(index), cx))),
-                ),
+                ui::Field::section(&theme, tr::editor::panel::zoom::mode())
+                    .value(self.zoom_mode_helper_toggle(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.zoom_mode_tabs(
+                                        manual,
+                                        cx,
+                                        move |this, want_manual, window, cx| {
+                                            this.set_zoom_mode(index, want_manual, window, cx);
+                                        },
+                                    ))
+                                    .child(self.zoom_mode_helper(manual)),
+                            )
+                            .children(
+                                manual.then(|| self.render_pad(PadKey::ZoomManual(index), cx)),
+                            ),
+                    ),
             )
             .child(self.zoom_speed_field(vec![index], cx))
             .child(self.zoom_start_early_field(cx))
@@ -4599,8 +4608,10 @@ impl EditorWindow {
     }
 
     fn zoom_speed_field(&self, indices: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
-        ui::Field::section(&theme, tr::editor::panel::zoom::speed())
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
             .child(self.zoom_speed_row(ZoomSide::In, indices.clone(), cx))
             .child(self.zoom_speed_row(ZoomSide::Out, indices, cx))
             .into_any_element()
@@ -4773,21 +4784,37 @@ impl EditorWindow {
                         field
                     })
                     .child({
-                        let mut field = ui::Field::section(&theme, tr::editor::panel::zoom::mode())
+                        let trailing = if mixed_mode {
+                            zoom_mixed_badge(&theme)
+                        } else {
+                            self.zoom_mode_helper_toggle(cx)
+                        };
+                        ui::Field::section(&theme, tr::editor::panel::zoom::mode())
+                            .value(trailing)
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .gap(px(16.))
-                                    .child(self.zoom_mode_tabs(
-                                        manual && !mixed_mode,
-                                        cx,
-                                        |this, want_manual, window, cx| {
-                                            this.set_all_zoom_modes(want_manual, window, cx);
-                                        },
-                                    ))
-                                    .children(
-                                        (!mixed_mode).then(|| self.zoom_mode_helper(manual, cx)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(self.zoom_mode_tabs(
+                                                manual && !mixed_mode,
+                                                cx,
+                                                |this, want_manual, window, cx| {
+                                                    this.set_all_zoom_modes(
+                                                        want_manual,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .children(
+                                                (!mixed_mode)
+                                                    .then(|| self.zoom_mode_helper(manual)),
+                                            ),
                                     )
                                     .children((manual && !mixed_mode).then(|| {
                                         div()
@@ -4806,11 +4833,7 @@ impl EditorWindow {
                                             }))
                                             .into_any_element()
                                     })),
-                            );
-                        if mixed_mode {
-                            field = field.value(zoom_mixed_badge(&theme));
-                        }
-                        field
+                            )
                     })
                     .child(self.zoom_speed_field(indices.to_vec(), cx)),
             )
@@ -4958,114 +4981,110 @@ impl EditorWindow {
             .into_any_element()
     }
 
-    /// `ZoomModeHelper` (`ZoomModeHelper.tsx`): a collapsible "How does it
-    /// work?" with an animated illustration. The illustration's cursor path is
-    /// a CSS keyframe animation, which this rev has no hook for, so the card
-    /// draws the two static viewports the animation moves between.
-    fn zoom_mode_helper(&self, manual: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The "How does it work?" trigger of `ZoomModeHelper`
+    /// (`ZoomModeHelper.tsx`). It sits in the Zoom mode title row so the
+    /// speed rows below stay above the fold at the editor's opening size.
+    fn zoom_mode_helper_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let state = self.sidebar.section(PanelSection::ZoomHelper);
-        let open = state.is_open();
+        let open = self.sidebar.section(PanelSection::ZoomHelper).is_open();
 
         div()
+            .id("zoom-mode-helper")
             .flex()
-            .flex_col()
+            .flex_row()
+            .gap(px(6.))
+            .items_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(Hsla::from(theme.gray_11))
+            .cursor_pointer()
             .child(
-                div()
-                    .id("zoom-mode-helper")
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.))
-                    .items_center()
-                    .w_full()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(Hsla::from(theme.gray_11))
-                    .cursor_pointer()
-                    .child(
-                        svg()
-                            .path("icons/info.svg")
-                            .size(px(14.))
-                            .text_color(Hsla::from(theme.gray_11)),
-                    )
-                    .child(tr::editor::panel::zoom::how_it_works())
-                    .child(
-                        div().ml_auto().child(
-                            svg()
-                                .path(if open {
-                                    "icons/chevron-down.svg"
-                                } else {
-                                    "icons/chevron-right.svg"
-                                })
-                                .size(px(14.))
-                                .text_color(Hsla::from(theme.gray_11)),
-                        ),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.sidebar.section(PanelSection::ZoomHelper).toggle();
-                        this.animate_collapsibles(window, cx);
-                    })),
+                svg()
+                    .path("icons/info.svg")
+                    .size(px(14.))
+                    .text_color(Hsla::from(theme.gray_11)),
             )
-            .child(collapsible(
-                &state,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .pt(px(8.))
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(88.))
-                            .rounded(px(8.))
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(Hsla::from(theme.gray_4))
-                            .bg(Hsla::from(theme.gray_3))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(gpui::relative(if manual { 0.5 } else { 0.26 }))
-                                    .top(gpui::relative(if manual { 0.5 } else { 0.36 }))
-                                    .ml(px(-80.))
-                                    .mt(px(-24.))
-                                    .w(px(160.))
-                                    .h(px(48.))
-                                    .rounded(px(6.))
-                                    .border_2()
-                                    .border_color(crate::editor_sidebar::with_alpha(
-                                        theme.blue_9,
-                                        0.6,
-                                    ))
-                                    .bg(crate::editor_sidebar::with_alpha(theme.blue_9, 0.1)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(gpui::relative(0.26))
-                                    .top(gpui::relative(0.36))
-                                    .child(
-                                        svg()
-                                            .path("icons/cursor.svg")
-                                            .size(px(14.))
-                                            .text_color(Hsla::from(theme.gray_12)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(Hsla::from(theme.gray_11))
-                            .child(if manual {
-                                tr::editor::panel::zoom::manual_help()
-                            } else {
-                                tr::editor::panel::zoom::auto_help()
-                            }),
-                    )
-                    .into_any_element(),
-            ))
+            .child(tr::editor::panel::zoom::how_it_works())
+            .child(
+                svg()
+                    .path(if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    })
+                    .size(px(14.))
+                    .text_color(Hsla::from(theme.gray_11)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar.section(PanelSection::ZoomHelper).toggle();
+                this.animate_collapsibles(window, cx);
+            }))
             .into_any_element()
+    }
+
+    /// The illustration `ZoomModeHelper` opens. Its cursor path is a CSS
+    /// keyframe animation, which this rev has no hook for, so the card draws
+    /// the two static viewports the animation moves between.
+    fn zoom_mode_helper(&self, manual: bool) -> AnyElement {
+        let theme = self.theme;
+        let state = self.sidebar.section(PanelSection::ZoomHelper);
+
+        collapsible(
+            &state,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pt(px(10.))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(88.))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(Hsla::from(theme.gray_4))
+                        .bg(Hsla::from(theme.gray_3))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(if manual { 0.5 } else { 0.26 }))
+                                .top(gpui::relative(if manual { 0.5 } else { 0.36 }))
+                                .ml(px(-80.))
+                                .mt(px(-24.))
+                                .w(px(160.))
+                                .h(px(48.))
+                                .rounded(px(6.))
+                                .border_2()
+                                .border_color(crate::editor_sidebar::with_alpha(theme.blue_9, 0.6))
+                                .bg(crate::editor_sidebar::with_alpha(theme.blue_9, 0.1)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(0.26))
+                                .top(gpui::relative(0.36))
+                                .child(
+                                    svg()
+                                        .path("icons/cursor.svg")
+                                        .size(px(14.))
+                                        .text_color(Hsla::from(theme.gray_12)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(Hsla::from(theme.gray_11))
+                        .child(if manual {
+                            tr::editor::panel::zoom::manual_help()
+                        } else {
+                            tr::editor::panel::zoom::auto_help()
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn set_zoom_mode(
