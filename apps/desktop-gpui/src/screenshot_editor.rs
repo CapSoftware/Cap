@@ -1319,7 +1319,7 @@ impl ScreenshotEditorWindow {
         let mut project = self.project.clone();
         if let (Some(image_size), Some(previous)) = (self.image_size, self.previous_transform.as_ref()) {
             let (frame, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &project);
-            rescale_into_frame(&mut project, image_size, Some(previous), frame);
+            let _ = rescale_into_frame(&mut project, image_size, Some(previous), frame);
         }
         project
     }
