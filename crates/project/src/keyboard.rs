@@ -245,6 +245,29 @@ pub fn is_manual_shortcut_segment(segment: &KeyboardTrackSegment) -> bool {
     is_manual_keyboard_segment(segment) && is_manual_shortcut_text(&segment.display_text)
 }
 
+/// Whether the keys of `segment` are presses of one combination rather than
+/// characters typed one by one, by the rule the overlay draws with: a
+/// shortcut, or one key struck again whose label is not that character
+/// repeated.
+fn is_one_combination(segment: &KeyboardTrackSegment) -> bool {
+    if segment.display_text.contains(['⌃', '⌥', '⌘']) || is_manual_shortcut_segment(segment) {
+        return true;
+    }
+    let repeated = segment.keys.len() > 1
+        && segment
+            .keys
+            .iter()
+            .all(|key| key.key == segment.keys[0].key);
+    if !repeated {
+        return false;
+    }
+    let mut chars = segment.display_text.chars();
+    let first = chars.next();
+    let typed = segment.display_text.chars().count() == segment.keys.len()
+        && chars.all(|c| Some(c) == first);
+    !typed
+}
+
 /// `text` as the characters a reader sees, so an accent, a skin tone, a flag
 /// or a joined emoji never becomes a key of its own.
 pub fn typed_characters(text: &str) -> Vec<String> {
@@ -467,11 +490,11 @@ impl KeyboardTrackSegment {
             .collect();
         let removes_keys = retained.iter().any(|keep| !keep);
         let chars: Vec<char> = self.display_text.chars().collect();
-        // A shortcut added by hand is one combination, not typed text: a cut
-        // through some of its presses keeps its label, and it goes only when
-        // no key besides its modifiers is left.
-        let manual_shortcut = is_manual_shortcut_segment(self);
-        if removes_keys && manual_shortcut {
+        // A shortcut is one combination, not typed text: a cut through some
+        // of its presses keeps its label, and it goes only when no key
+        // besides its modifiers is left.
+        let combination = is_one_combination(self);
+        if removes_keys && combination {
             let key_left = self
                 .keys
                 .iter()
@@ -483,7 +506,7 @@ impl KeyboardTrackSegment {
         } else if removes_keys && chars.len() != self.keys.len() {
             return false;
         }
-        if removes_keys && !manual_shortcut {
+        if removes_keys && !combination {
             self.display_text = chars
                 .into_iter()
                 .zip(&retained)
@@ -527,28 +550,40 @@ impl KeyboardTrackSegment {
         if self.keys.is_empty() {
             return Some((left, right));
         }
+        // Each half of a shortcut keeps the whole label; typed text divides
+        // with its keys.
+        let combination = is_one_combination(self);
         let chars: Vec<char> = self.display_text.chars().collect();
-        if chars.len() != self.keys.len() {
+        if !combination && chars.len() != self.keys.len() {
             return None;
         }
         left.keys.clear();
         right.keys.clear();
-        left.display_text.clear();
-        right.display_text.clear();
-        for (key, ch) in self.keys.iter().zip(chars) {
+        if !combination {
+            left.display_text.clear();
+            right.display_text.clear();
+        }
+        for (index, key) in self.keys.iter().enumerate() {
             let absolute = self.start + key.time_offset / 1000.0;
-            if absolute < at {
+            let half = if absolute < at {
                 left.keys.push(key.clone());
-                left.display_text.push(ch);
+                &mut left
             } else {
                 right.keys.push(KeyPressDisplay {
                     key: key.key.clone(),
                     time_offset: (absolute - at) * 1000.0,
                 });
-                right.display_text.push(ch);
+                &mut right
+            };
+            if !combination {
+                half.display_text.push(chars[index]);
             }
         }
+        let struck = |half: &Self| half.keys.iter().any(|key| !is_modifier_key(&key.key));
         if left.keys.is_empty() || right.keys.is_empty() {
+            return None;
+        }
+        if combination && !(struck(&left) && struck(&right)) {
             return None;
         }
         Some((left, right))
@@ -2901,12 +2936,93 @@ mod timing_tests {
         assert_eq!(right.keys[1].time_offset, 1000.0);
     }
 
+    /// One shortcut struck at each of `times_ms`, as the recording groups it.
+    fn repeated_shortcut(modifiers: &[&str], key: &str, times_ms: &[f64]) -> KeyboardTrackSegment {
+        let event = |key: &str, time_ms: f64, down: bool| KeyPressEvent {
+            key: key.into(),
+            key_code: key.into(),
+            time_ms,
+            down,
+        };
+        let mut presses = Vec::new();
+        for &time_ms in times_ms {
+            for modifier in modifiers {
+                presses.push(event(modifier, time_ms - 20.0, true));
+            }
+            presses.push(event(key, time_ms, true));
+            presses.push(event(key, time_ms + 80.0, false));
+            for modifier in modifiers {
+                presses.push(event(modifier, time_ms + 100.0, false));
+            }
+        }
+        let mut segments = group_shortcuts(&KeyboardEvents { presses }, 1500.0, false);
+        assert_eq!(segments.len(), 1);
+        let segment = segments.remove(0);
+        assert_eq!(segment.keys.len(), times_ms.len());
+        segment
+    }
+
+    /// A shortcut struck twice is two presses of one combination: split
+    /// between them, each half shows the whole shortcut.
     #[test]
-    fn atomic_shortcuts_are_preserved_or_removed_without_corruption() {
-        let mut segment = typed_segment();
-        segment.display_text = "⌘W".into();
-        assert!(segment.split_at(11.0).is_none());
-        assert!(!segment.ripple_delete(10.5, 11.5, 1.0));
+    fn a_repeated_shortcut_keeps_its_label_on_both_sides_of_a_split() {
+        let segment = repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0]);
+        assert_eq!(segment.display_text, "⌘C");
+        let (left, right) = segment.split_at(1.6).unwrap();
+        assert_eq!(left.display_text, "⌘C");
+        assert_eq!(right.display_text, "⌘C");
+        assert_eq!(left.keys.len(), 1);
+        assert_eq!(right.keys.len(), 1);
+        assert!((right.keys[0].time_offset - 600.0).abs() < 1e-6);
+        // Nothing is struck after the last press, so there is nothing to split off.
+        assert!(segment.split_at(3.0).is_none());
+    }
+
+    /// Cutting one press of a repeated shortcut leaves the shortcut, and
+    /// cutting them all removes it.
+    #[test]
+    fn a_cut_through_a_repeated_shortcut_keeps_its_label_while_a_press_is_left() {
+        let mut segment = repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0]);
+        assert!(segment.ripple_delete(0.95, 1.05, 0.1));
+        assert_eq!(segment.display_text, "⌘C");
+        assert_eq!(segment.keys.len(), 1);
+
+        let mut gone = repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0]);
+        assert!(!gone.ripple_delete(0.95, 2.25, 1.3));
+    }
+
+    /// As many presses as the label has characters is still one combination.
+    #[test]
+    fn three_presses_of_a_three_character_shortcut_stay_whole() {
+        let segment = repeated_shortcut(&["LShift", "LMeta"], "p", &[1000.0, 2200.0, 3400.0]);
+        assert_eq!(segment.display_text, "⇧⌘P");
+        let (left, right) = segment.split_at(1.6).unwrap();
+        assert_eq!(left.display_text, "⇧⌘P");
+        assert_eq!(right.display_text, "⇧⌘P");
+        assert_eq!((left.keys.len(), right.keys.len()), (1, 2));
+
+        let mut cut = segment.clone();
+        assert!(cut.ripple_delete(2.15, 2.25, 0.1));
+        assert_eq!(cut.display_text, "⇧⌘P");
+        assert_eq!(cut.keys.len(), 2);
+    }
+
+    /// More presses than the label has characters: the shortcut splits and
+    /// survives a cut like any other repeated one, rather than refusing the
+    /// split and going whole with the cut.
+    #[test]
+    fn a_shortcut_struck_more_often_than_its_label_is_long_splits_and_survives_a_cut() {
+        let segment = repeated_shortcut(&["LMeta"], "w", &[1000.0, 2200.0, 3400.0]);
+        assert_eq!(segment.display_text, "⌘W");
+        let (left, right) = segment.split_at(1.6).unwrap();
+        assert_eq!(left.display_text, "⌘W");
+        assert_eq!(right.display_text, "⌘W");
+        assert_eq!((left.keys.len(), right.keys.len()), (1, 2));
+
+        let mut cut = segment.clone();
+        assert!(cut.ripple_delete(2.15, 2.25, 0.1));
+        assert_eq!(cut.display_text, "⌘W");
+        assert_eq!(cut.keys.len(), 2);
     }
 
     #[test]
