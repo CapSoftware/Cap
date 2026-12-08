@@ -2862,17 +2862,14 @@ impl SettingsWindow {
     fn render_screenshots(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = div()
             .debug_selector(|| "screenshots-settings".into())
-            .child(
-                self.button(
-                    "screenshots-settings",
-                    (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
-                    tr::settings::screenshots::screenshot_settings(),
-                    false,
-                    cx,
-                    |this, window, cx| this.show_screenshot_settings(window, cx),
-                )
-                .radius(px(8.)),
-            )
+            .child(self.button(
+                "screenshots-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::settings::screenshots::screenshot_settings(),
+                false,
+                cx,
+                |this, window, cx| this.show_screenshot_settings(window, cx),
+            ))
             .into_any_element();
 
         let empty_library = self
@@ -2918,8 +2915,7 @@ impl SettingsWindow {
                 cx,
                 |_, _, cx| crate::import::pick_and_import_image(cx),
             )
-            .height(px(32.))
-            .radius(px(8.));
+            .height(px(32.));
         div()
             .debug_selector(|| "screenshots-import".into())
             .child(button)
