@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=panics.sh
+source "$here/panics.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 out=${HARNESS_OUT:-/out}
@@ -159,5 +161,5 @@ if [[ -z $shot ]]; then
   journalctl --user --no-pager -n 300 2>/dev/null | grep -iE "access dialog|screenshot|portal-(gtk|hyprland|gnome)\[" | tail -8 >>"$out/actions.log"
 fi
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(grep -ac 'panicked at' "$out/cap.log")"
+result panics "$(cap_panics "$out/cap.log" "$out/profile/logs")"
 cat "$out/result.txt"

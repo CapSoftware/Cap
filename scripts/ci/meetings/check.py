@@ -2,6 +2,7 @@
 Reads the saved document (doc.json, transcript.jsonl, files), the auto-meeting summary, the stub
 server's request log and the app log."""
 import collections, json, os, re, sys
+from panics import scan as panic_scan
 R, DOC, ENGINE = sys.argv[1], sys.argv[2], sys.argv[3]
 TRUTH = json.load(open(os.path.join(sys.argv[4], "truth.json"))) if len(sys.argv) > 4 else {}
 truth_tracks = collections.Counter(u["track"] for u in TRUTH.get("utterances", []))
@@ -97,5 +98,6 @@ if app_names and ENGINE == "local":
         from_app = [int(n) for n in re.findall(r"from_app=(\d+)", clean)]
         named = {"Ana Ruiz", "Ben Okafor"} & set(renamed)
         check("no voice named from the meeting app", not named and not any(from_app), f"{renamed} from_app={from_app}")
-check("no panics", "panicked" not in clean, str(clean.count("panicked")))
+found = panic_scan(R)
+check("no panics", not found, f"{len(found)} {found[0][:200]}" if found else "0")
 print("ALL_PASS" if ok_all else "SOME_FAILED")

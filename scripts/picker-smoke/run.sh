@@ -3,6 +3,10 @@ set -euo pipefail
 
 APP=$1
 OUT=$2
+harness="$(dirname "$0")/../linux-desktop-harness"
+# shellcheck source=../linux-desktop-harness/panics.sh
+source "$harness/panics.sh"
+bash "$harness/panics-test.sh" >/dev/null
 mkdir -p "$OUT/profile/recordings" "$OUT/profile/logs"
 cat > "$OUT/profile/store" <<'JSON'
 {"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}
@@ -25,6 +29,12 @@ for _ in $(seq 1 "${PICKER_SMOKE_POLLS:-240}"); do
     sleep 0.5
 done
 kill "$pid" 2>/dev/null || true
+for _ in $(seq 1 20); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+done
+
+cap_panic_check "$OUT/app.log" "$OUT/profile/logs"
 
 if [ ! -s "$report" ]; then
     echo "picker probe wrote no report" >&2

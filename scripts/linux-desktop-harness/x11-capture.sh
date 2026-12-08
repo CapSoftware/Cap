@@ -9,6 +9,8 @@ if [[ -z ${X11_CAPTURE_BUS:-} ]]; then
   exec env X11_CAPTURE_BUS=1 dbus-run-session -- bash "$0" "$@"
 fi
 bin=$1 libs=$2 out=$3
+# shellcheck source=panics.sh
+source "$(dirname "$0")/panics.sh"
 mkdir -p "$out" && : >"$out/result.txt" || { echo "x11-capture: cannot write to $out" >&2; exit 2; }
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 unset WAYLAND_DISPLAY
@@ -126,7 +128,7 @@ finish() {
   local name=$1 pid
   pid=$(cat "$out/$name/pid")
   result "${name}_cap_alive" "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-  result "${name}_panics" "$(grep -ac 'panicked at' "$out/$name/cap.log")"
+  result "${name}_panics" "$(cap_panics "$out/$name/cap.log" "$out/$name/logs")"
   kill "$pid" 2>/dev/null
   for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
   kill -9 "$pid" 2>/dev/null
