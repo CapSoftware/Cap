@@ -40,8 +40,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin e58468961c820df45a6511c724628c16a468b525 bd3813f5faf001266c8735fff2ac9b6a5d6e67b4
-          git checkout --force e58468961c820df45a6511c724628c16a468b525
+          git fetch origin e58468961c96371c50f961e44b19a33c8a3a189d bd3813f5faf001266c8735fff2ac9b6a5d6e67b4
+          git checkout --force e58468961c96371c50f961e44b19a33c8a3a189d
           RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
