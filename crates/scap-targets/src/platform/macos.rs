@@ -403,6 +403,69 @@ impl WindowImpl {
         }
     }
 
+    /// How the window server describes this window, shown or not, in one
+    /// round trip. `None` when it gave no answer. Asked by id, because the
+    /// window list leaves out a minimized or hidden window just as it does a
+    /// closed one.
+    pub fn listing(&self) -> Option<WindowListing> {
+        use core_foundation::array::CFArrayCreate;
+
+        unsafe extern "C" {
+            fn CGWindowListCreateDescriptionFromArray(
+                windows: core_foundation::array::CFArrayRef,
+            ) -> core_foundation::array::CFArrayRef;
+        }
+
+        let ids = [self.0 as usize as *const c_void];
+        let described = unsafe {
+            let ids = CFArray::<*const c_void>::wrap_under_create_rule(CFArrayCreate(
+                std::ptr::null(),
+                ids.as_ptr(),
+                1,
+                std::ptr::null(),
+            ));
+            let described = CGWindowListCreateDescriptionFromArray(ids.as_concrete_TypeRef());
+            if described.is_null() {
+                return None;
+            }
+            CFArray::<*const c_void>::wrap_under_create_rule(described)
+        };
+
+        let Some(window) = described.get(0) else {
+            return Some(WindowListing::Closed);
+        };
+        let window_dict = unsafe { CFDictionary::<CFString, *const c_void>::from_void(*window) };
+
+        let on_screen_key = CFString::from_static_string("kCGWindowIsOnscreen");
+        let alpha_key = CFString::from_static_string("kCGWindowAlpha");
+        let on_screen = core_foundation::boolean::CFBoolean::true_value();
+        let shown = window_dict
+            .find(on_screen_key.as_concrete_TypeRef())
+            .is_some_and(|value| *value == on_screen.as_CFTypeRef());
+        if !shown {
+            return Some(WindowListing::NotShown);
+        }
+
+        Some(WindowListing::Shown {
+            alpha: window_dict
+                .find(alpha_key.as_concrete_TypeRef())
+                .and_then(|value| unsafe { CFNumber::from_void(*value) }.to_f64())
+                .unwrap_or(1.0),
+            area: window_dict
+                .find(unsafe { kCGWindowBounds })
+                .and_then(|value| unsafe {
+                    CGRect::from_dict_representation(&CFDictionary::from_void(*value))
+                })
+                .map_or(0.0, |rect| rect.size.width * rect.size.height),
+        })
+    }
+
+    /// Which Space the window is on. `None` when the window server does not
+    /// say.
+    pub fn space(&self) -> Option<WindowSpace> {
+        spaces::window_space(spaces::api(), self.0)
+    }
+
     pub fn bundle_identifier(&self) -> Option<String> {
         let pid = self.owner_pid()?;
 
@@ -665,5 +728,299 @@ impl FromStr for WindowIdImpl {
         s.parse()
             .map(Self)
             .map_err(|_| "Invalid window ID".to_string())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WindowListing {
+    /// A closing window fades out: `alpha` falls before it stops being shown.
+    /// A window being minimized shrinks toward the Dock: `area` falls.
+    Shown { alpha: f64, area: f64 },
+    /// Minimized, hidden with its app, closed with its app keeping it, on a
+    /// Space that is not showing, or on its way between Spaces.
+    NotShown,
+    /// Gone: closed for good, or its app quit.
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowSpace {
+    /// A Space some display is showing. A minimized, hidden or closed window
+    /// stays on its Space.
+    Showing,
+    Elsewhere,
+    /// On no Space: on its way into or out of full screen.
+    Between,
+}
+
+/// Whether the app with this process id is hidden.
+pub fn app_is_hidden(pid: i32) -> bool {
+    use objc::rc::autoreleasepool;
+
+    autoreleasepool(|| unsafe {
+        use cocoa::base::id;
+        use objc::{class, msg_send, sel, sel_impl};
+
+        let app: id = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationWithProcessIdentifier: pid
+        ];
+        if app.is_null() {
+            return false;
+        }
+        let hidden: objc::runtime::BOOL = msg_send![app, isHidden];
+        hidden != objc::runtime::NO
+    })
+}
+
+/// Which Space a window is on is not public API, so the calls are looked up
+/// when first used and every answer is checked for its shape before it is
+/// read: anything unexpected is no answer.
+mod spaces {
+    use super::*;
+    use core_foundation::{
+        array::{CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef},
+        base::{CFGetTypeID, CFRelease, CFTypeRef},
+        dictionary::{CFDictionaryGetTypeID, CFDictionaryGetValue, CFDictionaryRef},
+        number::{CFNumberGetTypeID, CFNumberRef},
+    };
+    use std::{
+        ffi::{CStr, c_char, c_int},
+        sync::OnceLock,
+    };
+
+    type MainConnection = unsafe extern "C" fn() -> c_int;
+    type CopySpacesForWindows = unsafe extern "C" fn(c_int, c_int, CFArrayRef) -> CFTypeRef;
+    type CopyManagedDisplaySpaces = unsafe extern "C" fn(c_int) -> CFTypeRef;
+
+    const ALL_SPACES: c_int = 7;
+    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    pub(super) struct Api {
+        main_connection: MainConnection,
+        spaces_for_windows: CopySpacesForWindows,
+        display_spaces: CopyManagedDisplaySpaces,
+    }
+
+    /// An answer the caller owns, of whatever type it turns out to be.
+    struct Answer(CFTypeRef);
+
+    impl Drop for Answer {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn symbol(name: &CStr) -> Option<*mut c_void> {
+        let address = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+        (!address.is_null()).then_some(address)
+    }
+
+    fn resolve(
+        main_connection: &CStr,
+        spaces_for_windows: &CStr,
+        display_spaces: &CStr,
+    ) -> Option<Api> {
+        let main_connection = symbol(main_connection)?;
+        let spaces_for_windows = symbol(spaces_for_windows)?;
+        let display_spaces = symbol(display_spaces)?;
+        unsafe {
+            Some(Api {
+                main_connection: std::mem::transmute::<*mut c_void, MainConnection>(
+                    main_connection,
+                ),
+                spaces_for_windows: std::mem::transmute::<*mut c_void, CopySpacesForWindows>(
+                    spaces_for_windows,
+                ),
+                display_spaces: std::mem::transmute::<*mut c_void, CopyManagedDisplaySpaces>(
+                    display_spaces,
+                ),
+            })
+        }
+    }
+
+    pub(super) fn api() -> Option<&'static Api> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        API.get_or_init(|| {
+            resolve(
+                c"CGSMainConnectionID",
+                c"CGSCopySpacesForWindows",
+                c"CGSCopyManagedDisplaySpaces",
+            )
+        })
+        .as_ref()
+    }
+
+    fn is_a(value: CFTypeRef, type_id: core_foundation::base::CFTypeID) -> bool {
+        !value.is_null() && unsafe { CFGetTypeID(value) } == type_id
+    }
+
+    fn number(value: CFTypeRef) -> Option<i64> {
+        if !is_a(value, unsafe { CFNumberGetTypeID() }) {
+            return None;
+        }
+        unsafe { CFNumber::wrap_under_get_rule(value as CFNumberRef) }.to_i64()
+    }
+
+    fn items(array: CFTypeRef) -> Option<Vec<CFTypeRef>> {
+        if !is_a(array, unsafe { CFArrayGetTypeID() }) {
+            return None;
+        }
+        let array = array as CFArrayRef;
+        Some(
+            (0..unsafe { CFArrayGetCount(array) })
+                .map(|index| unsafe { CFArrayGetValueAtIndex(array, index) })
+                .collect(),
+        )
+    }
+
+    /// The Spaces a window is on: an array of numbers.
+    fn window_spaces(answer: CFTypeRef) -> Option<Vec<i64>> {
+        items(answer)?.into_iter().map(number).collect()
+    }
+
+    /// The Space each display shows: an array of dictionaries, each with a
+    /// "Current Space" dictionary that carries the Space's id.
+    fn showing_spaces(answer: CFTypeRef) -> Option<Vec<i64>> {
+        let current_space_key = CFString::from_static_string("Current Space");
+        let id_keys = [
+            CFString::from_static_string("id64"),
+            CFString::from_static_string("ManagedSpaceID"),
+        ];
+        let dictionary = unsafe { CFDictionaryGetTypeID() };
+        let value = |of: CFTypeRef, key: &CFString| unsafe {
+            CFDictionaryGetValue(of as CFDictionaryRef, key.as_CFTypeRef())
+        };
+
+        let mut showing = Vec::new();
+        for display in items(answer)? {
+            if !is_a(display, dictionary) {
+                return None;
+            }
+            let current = value(display, &current_space_key);
+            if current.is_null() {
+                continue;
+            }
+            if !is_a(current, dictionary) {
+                return None;
+            }
+            for key in &id_keys {
+                let id = value(current, key);
+                if !id.is_null() {
+                    showing.push(number(id)?);
+                }
+            }
+        }
+        (!showing.is_empty()).then_some(showing)
+    }
+
+    /// `None` without the calls, or when an answer is not shaped as expected.
+    pub(super) fn window_space(api: Option<&Api>, window: CGWindowID) -> Option<WindowSpace> {
+        let api = api?;
+
+        let (on, showing) = unsafe {
+            let connection = (api.main_connection)();
+            let windows = CFArray::from_CFTypes(&[CFNumber::from(i64::from(window))]);
+            (
+                Answer((api.spaces_for_windows)(
+                    connection,
+                    ALL_SPACES,
+                    windows.as_concrete_TypeRef(),
+                )),
+                Answer((api.display_spaces)(connection)),
+            )
+        };
+        space_of(window_spaces(on.0)?, showing_spaces(showing.0))
+    }
+
+    fn space_of(on: Vec<i64>, showing: Option<Vec<i64>>) -> Option<WindowSpace> {
+        if on.is_empty() {
+            return Some(WindowSpace::Between);
+        }
+        let showing = showing?;
+        Some(if on.iter().any(|space| showing.contains(space)) {
+            WindowSpace::Showing
+        } else {
+            WindowSpace::Elsewhere
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use core_foundation::{base::CFType, dictionary::CFDictionary as Dictionary};
+
+        #[test]
+        fn a_missing_call_is_no_answer() {
+            assert!(
+                resolve(
+                    c"CGSMainConnectionID",
+                    c"CapNoSuchWindowServerCall",
+                    c"CGSCopyManagedDisplaySpaces",
+                )
+                .is_none()
+            );
+            assert_eq!(window_space(None, 1), None);
+        }
+
+        #[test]
+        fn an_answer_of_another_shape_is_no_answer() {
+            let text = CFString::from_static_string("7");
+            let numbers = CFArray::from_CFTypes(&[CFNumber::from(7i64), CFNumber::from(9i64)]);
+            let texts = CFArray::from_CFTypes(&[text.clone()]);
+
+            assert_eq!(window_spaces(std::ptr::null()), None);
+            assert_eq!(window_spaces(text.as_CFTypeRef()), None);
+            assert_eq!(window_spaces(texts.as_CFTypeRef()), None);
+            assert_eq!(window_spaces(numbers.as_CFTypeRef()), Some(vec![7, 9]));
+
+            assert_eq!(showing_spaces(std::ptr::null()), None);
+            assert_eq!(showing_spaces(text.as_CFTypeRef()), None);
+            assert_eq!(showing_spaces(numbers.as_CFTypeRef()), None);
+
+            let current = |id: CFType| {
+                let space = Dictionary::from_CFType_pairs(&[(
+                    CFString::from_static_string("id64").as_CFType(),
+                    id,
+                )]);
+                CFArray::from_CFTypes(&[Dictionary::from_CFType_pairs(&[(
+                    CFString::from_static_string("Current Space").as_CFType(),
+                    space.as_CFType(),
+                )])])
+            };
+            assert_eq!(
+                showing_spaces(current(CFNumber::from(7i64).as_CFType()).as_CFTypeRef()),
+                Some(vec![7])
+            );
+            assert_eq!(
+                showing_spaces(current(text.as_CFType()).as_CFTypeRef()),
+                None
+            );
+            let not_a_space = CFArray::from_CFTypes(&[Dictionary::from_CFType_pairs(&[(
+                CFString::from_static_string("Current Space").as_CFType(),
+                text.as_CFType(),
+            )])]);
+            assert_eq!(showing_spaces(not_a_space.as_CFTypeRef()), None);
+        }
+
+        #[test]
+        fn a_window_is_placed_by_the_spaces_it_is_on() {
+            assert_eq!(space_of(vec![], None), Some(WindowSpace::Between));
+            assert_eq!(space_of(vec![3], None), None);
+            assert_eq!(
+                space_of(vec![3], Some(vec![1, 3])),
+                Some(WindowSpace::Showing)
+            );
+            assert_eq!(
+                space_of(vec![3], Some(vec![1])),
+                Some(WindowSpace::Elsewhere)
+            );
+        }
     }
 }
