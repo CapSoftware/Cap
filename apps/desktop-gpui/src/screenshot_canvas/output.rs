@@ -2491,7 +2491,7 @@ mod tests {
                     editor.frame_size, old_frame,
                     "the alignment keeps the frame's size"
                 );
-                for step in 0..33u8 {
+                for step in 0..33 {
                     editor.edit_project(
                         move |project| {
                             project.background.source = cap_project::BackgroundSource::Color {
