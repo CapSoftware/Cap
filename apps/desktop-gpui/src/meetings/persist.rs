@@ -695,12 +695,20 @@ pub fn settle_and_sweep_at_launch(
         tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
     }
     let pending = pending_repairs(library);
-    let mut needed = pending.clone();
-    needed.extend(holding_scratch(library));
-    let removed = drop_stale_scratch_in(root, |id| {
-        needed
-            .iter()
-            .any(|p| scratch_dir_in(Path::new(""), p).as_os_str() == id)
+    // A list that could not be read says nothing about what is still
+    // needed: nothing is deleted on its word.
+    let Some((needed, done)) = scratch_needs(library) else {
+        return (settled, pending);
+    };
+    let removed = drop_stale_scratch_in(root, |name| {
+        let among = |ids: &[String]| {
+            ids.iter()
+                .any(|id| scratch_dir_in(Path::new(""), id).as_os_str() == name)
+        };
+        // Nothing was learnt about this one's note: kept while a note may
+        // stand there, and not for good.
+        let unsure = || !(note_is_gone(library, name) || unsure_too_long(&root.join(name)));
+        among(&pending) || among(&needed) || (!among(&done) && unsure())
     });
     if !removed.is_empty() {
         tracing::info!(count = removed.len(), "deleted scratch audio nothing needs any more");
@@ -708,26 +716,58 @@ pub fn settle_and_sweep_at_launch(
     (settled, pending)
 }
 
-fn holding_scratch(library: &Library) -> Vec<String> {
-    let Ok(listing) = library.list(&ListFilter {
-        kind: Some(DocKind::Meeting),
+/// What the notes that were read say of their scratch audio: the ones that
+/// still need it (waiting for a repair, or still listing some), then the
+/// ones that need none. A note whose record could not be read, or that the
+/// list passed over, is in neither (what it needs is unknown). `None` when
+/// the notes could not be listed at all.
+fn scratch_needs(library: &Library) -> Option<(Vec<String>, Vec<String>)> {
+    let listing = match library.list(&ListFilter {
+        kind: None,
         trash: TrashFilter::Include,
         folder_id: None,
-    }) else {
-        return Vec::new();
+    }) {
+        Ok(listing) => listing,
+        Err(error) => {
+            tracing::warn!(%error, "the notes could not be listed; scratch audio is left as it is");
+            return None;
+        }
     };
-    listing
-        .docs
-        .into_iter()
-        .filter(|meta| {
-            flag(meta, SCRATCH_KEY)
-                && meta
-                    .meeting
-                    .as_ref()
-                    .is_some_and(|m| !parts_list(m, SCRATCH_PARTS_KEY).is_empty())
-        })
-        .map(|meta| meta.id)
-        .collect()
+    let (needed, done): (Vec<DocMeta>, Vec<DocMeta>) = listing.docs.into_iter().partition(|meta| {
+        let repair = flag(meta, REPAIR_KEY) && !meta.is_trashed();
+        let listed = flag(meta, SCRATCH_KEY)
+            && meta
+                .meeting
+                .as_ref()
+                .is_some_and(|m| !parts_list(m, SCRATCH_PARTS_KEY).is_empty());
+        repair || listed
+    });
+    let ids = |docs: Vec<DocMeta>| docs.into_iter().map(|meta| meta.id).collect();
+    Some((ids(needed), ids(done)))
+}
+
+/// No note stands where the note of this scratch folder would be: no
+/// folder, or a folder with no record in it (what a delete that did not
+/// finish leaves). Not knowing counts as still there.
+fn note_is_gone(library: &Library, name: &str) -> bool {
+    match library.doc_dir(name) {
+        Ok(dir) => matches!(
+            dir.join(cap_meetings::library::DOC_FILE).try_exists(),
+            Ok(false)
+        ),
+        // No note can have this name.
+        Err(_) => true,
+    }
+}
+
+/// Scratch audio of a note nothing could be learnt about is kept this long
+/// after it was last written (as long as Trash keeps a note), not for good.
+const SCRATCH_UNSURE_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
+fn unsure_too_long(scratch: &Path) -> bool {
+    newest_write(scratch)
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age > SCRATCH_UNSURE_FOR)
 }
 
 /// Meetings whose ledger still holds audio to transcribe again.
