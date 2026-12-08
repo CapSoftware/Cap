@@ -1592,20 +1592,23 @@ fn linux_menu_entries(rows: &[MenuRow]) -> Vec<crate::linux_menu::Entry> {
     rows.iter()
         .map(|row| match row {
             MenuRow::Item {
+                id,
                 title,
                 checked,
                 key,
-                ..
             } => Entry::Item {
                 label: title.clone().into(),
-                keys: key.map(|key| {
-                    let letter = key.key.to_uppercase();
-                    if key.command {
-                        format!("Ctrl+{letter}").into()
-                    } else {
-                        letter.into()
-                    }
-                }),
+                // Ctrl+W leaves pins open on Linux (see `on_key`).
+                keys: key
+                    .filter(|_| MenuAction::from_id(*id) != Some(MenuAction::Close))
+                    .map(|key| {
+                        let letter = key.key.to_uppercase();
+                        if key.command {
+                            format!("Ctrl+{letter}").into()
+                        } else {
+                            letter.into()
+                        }
+                    }),
                 checked: *checked,
             },
             MenuRow::Header(title) => Entry::Header(title.clone().into()),
@@ -2169,7 +2172,10 @@ impl PinView {
             return;
         }
         match (keystroke.key.as_str(), command) {
-            ("escape", _) | ("w", true) => self.close(window, cx),
+            ("escape", _) => self.close(window, cx),
+            // On Linux Ctrl+W leaves pins open: pins sit over other apps,
+            // and Ctrl+W is the key that closes those.
+            ("w", true) if !cfg!(target_os = "linux") => self.close(window, cx),
             ("c", true) => self.copy(cx),
             ("u", true) => self.upload(cx),
             ("s", true) => self.save(window, cx),

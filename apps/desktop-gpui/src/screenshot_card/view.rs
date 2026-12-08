@@ -807,7 +807,7 @@ impl CardView {
                                 index.push(Some((row, None)));
                                 entries.push(crate::linux_menu::Entry::Item {
                                     label: label.clone().into(),
-                                    keys: key.map(|key| {
+                                    keys: key.filter(|key| !key.chips().is_empty()).map(|key| {
                                         key.chips()
                                             .iter()
                                             .map(|chip| match *chip {
