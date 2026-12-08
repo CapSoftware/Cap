@@ -2012,6 +2012,10 @@ pub fn insert_zoom_segment(
             glide_direction: Default::default(),
             glide_speed: 0.5,
             instant_animation: false,
+            in_speed: 1.0,
+            out_speed: 1.0,
+            instant_in: false,
+            instant_out: false,
             edge_snap_ratio: 0.25,
         },
     );
@@ -5987,6 +5991,10 @@ mod tests {
             glide_direction: Default::default(),
             glide_speed: 1.0,
             instant_animation: false,
+            in_speed: 1.0,
+            out_speed: 1.0,
+            instant_in: false,
+            instant_out: false,
             edge_snap_ratio: 0.0,
         }];
         timeline.camera3d_segments = serde_json::from_value(serde_json::json!([
