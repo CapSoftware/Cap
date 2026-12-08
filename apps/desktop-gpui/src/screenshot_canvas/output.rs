@@ -222,6 +222,37 @@ pub fn sheet_destination(chosen: &Path, format: SaveFormat) -> PathBuf {
     unique_path(dir, &stem, extension)
 }
 
+/// The format and file a Linux save dialog answer becomes: the format the
+/// dialog's choice names, else the typed extension, else PNG. A typed
+/// ".jpeg" stays as typed for a JPEG.
+#[cfg(target_os = "linux")]
+pub fn dialog_destination(chosen: &Path, picked: Option<&str>) -> (SaveFormat, PathBuf) {
+    let formats = SaveFormat::all();
+    let by_key = |key: &str| {
+        formats
+            .iter()
+            .copied()
+            .find(|format| format.extension().eq_ignore_ascii_case(key))
+    };
+    let typed = chosen.extension().and_then(|ext| ext.to_str());
+    let format = picked
+        .and_then(by_key)
+        .or_else(|| {
+            typed.and_then(|ext| {
+                if ext.eq_ignore_ascii_case("jpeg") {
+                    Some(SaveFormat::Jpeg)
+                } else {
+                    by_key(ext)
+                }
+            })
+        })
+        .unwrap_or(SaveFormat::Png);
+    if format == SaveFormat::Jpeg && typed.is_some_and(|ext| ext.eq_ignore_ascii_case("jpeg")) {
+        return (format, chosen.to_path_buf());
+    }
+    (format, sheet_destination(chosen, format))
+}
+
 pub fn save_as_menu_items() -> Vec<ui::MenuItem> {
     SaveFormat::all()
         .into_iter()
@@ -987,8 +1018,50 @@ impl ScreenshotEditorWindow {
                 self.open_save_sheet(window, cx);
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            if window.modifiers().alt {
+                self.save_as_quick(SaveFormat::Png, window, cx);
+            } else {
+                self.open_save_dialog(window, cx);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         self.toggle_canvas_menu(super::CanvasMenu::SaveAs, super::CanvasAnchor::SaveAs, window, cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_save_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.output.prompt_open {
+            return;
+        }
+        self.canvas.menu = None;
+        let formats: Vec<(&'static str, String)> = SaveFormat::all()
+            .into_iter()
+            .map(|format| (format.extension(), format.sheet_label()))
+            .collect();
+        let name = self.output_name();
+        self.canvas.output.prompt_open = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = crate::platform::save_file_panel_with_format_async(
+                &name,
+                Some(default_save_dir()),
+                tr::screenshot_canvas::save::format_label(),
+                &formats,
+                SaveFormat::Png.extension(),
+                cx,
+            )
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                this.canvas.output.prompt_open = false;
+                if let Some((chosen, picked)) = answer {
+                    let (format, dest) = dialog_destination(&chosen, picked.as_deref());
+                    this.save_to(format, dest, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     #[cfg(target_os = "macos")]
@@ -1641,6 +1714,23 @@ fn write_temp_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_save_dialog_answer_takes_the_picked_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        assert_eq!(dialog_destination(&at("Shot"), Some("jpg")), (SaveFormat::Jpeg, at("Shot.jpg")));
+        assert_eq!(dialog_destination(&at("Shot.png"), Some("webp")), (SaveFormat::WebP, at("Shot.webp")));
+        assert_eq!(dialog_destination(&at("Shot"), Some("cap")), (SaveFormat::Project, at("Shot.cap")));
+        assert_eq!(dialog_destination(&at("Shot.jpg"), None), (SaveFormat::Jpeg, at("Shot.jpg")));
+        assert_eq!(dialog_destination(&at("Shot.jpeg"), Some("jpg")), (SaveFormat::Jpeg, at("Shot.jpeg")));
+        assert_eq!(dialog_destination(&at("Shot"), None), (SaveFormat::Png, at("Shot.png")));
+        assert_eq!(
+            dialog_destination(&at("Display 1 07.47 PM"), Some("png")),
+            (SaveFormat::Png, at("Display 1 07.47 PM.png"))
+        );
+    }
 
     struct SaveShell(gpui::Entity<ScreenshotEditorWindow>);
 

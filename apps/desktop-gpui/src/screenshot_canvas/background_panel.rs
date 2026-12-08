@@ -136,6 +136,14 @@ pub(crate) struct PanelState {
     value_press: Option<(PanelSlider, f32)>,
     /// The preset last applied or saved; its name shows in the popup.
     pub(crate) active_preset: Option<String>,
+    /// Linux: "Save as preset" asks for the name in a field that takes the
+    /// preset row's place (macOS asks in a dialog).
+    #[cfg(target_os = "linux")]
+    pub(crate) naming_preset: bool,
+    #[cfg(target_os = "linux")]
+    preset_name: Option<gpui::Entity<ui::TextInputState>>,
+    #[cfg(target_os = "linux")]
+    preset_name_subscription: Option<gpui::Subscription>,
     /// The tab picked while the panel is open; unset, the panel shows the
     /// current background's tab.
     pub(crate) tab: Option<PanelTab>,
@@ -487,8 +495,8 @@ impl ScreenshotEditorWindow {
         );
     }
 
-    /// "+" / Add New Preset…: asks for a name (macOS), then saves the current
-    /// background under it.
+    /// "+" / Add New Preset…: asks for a name (macOS dialog, Linux field),
+    /// then saves the current background under it.
     pub(crate) fn add_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let suggested = self
             .canvas
@@ -517,11 +525,110 @@ impl ScreenshotEditorWindow {
             })
             .detach();
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            self.canvas.menu = None;
+            self.start_preset_name(suggested, window, cx);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = window;
             self.save_preset_named(suggested, cx);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_preset_name(&mut self, suggested: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match self.canvas.panel.preset_name.clone() {
+            Some(input) => input,
+            None => {
+                let input = cx.new(|cx| {
+                    let mut input = ui::TextInputState::single_line(window, cx);
+                    input.set_placeholder(tr::screenshot_canvas::background::preset_name_prompt());
+                    input
+                });
+                self.canvas.panel.preset_name_subscription = Some(cx.subscribe_in(
+                    &input,
+                    window,
+                    |this, _input, event: &ui::TextInputEvent, _window, cx| match event {
+                        ui::TextInputEvent::Confirmed => this.commit_preset_name(cx),
+                        ui::TextInputEvent::Cancelled => {
+                            this.canvas.panel.naming_preset = false;
+                            cx.notify();
+                        }
+                        ui::TextInputEvent::Blurred | ui::TextInputEvent::Changed => {}
+                    },
+                ));
+                self.canvas.panel.preset_name = Some(input.clone());
+                input
+            }
+        };
+        self.canvas.panel.naming_preset = true;
+        input.update(cx, |input, cx| {
+            input.set_text(suggested, cx);
+            input.select_all_text(cx);
+        });
+        let focus = input.read(cx).focus_handle();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Return or the check button: saves under the typed name; an empty name
+    /// saves nothing, as on macOS.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn commit_preset_name(&mut self, cx: &mut Context<Self>) {
+        if !self.canvas.panel.naming_preset {
+            return;
+        }
+        self.canvas.panel.naming_preset = false;
+        cx.notify();
+        let Some(input) = self.canvas.panel.preset_name.clone() else {
+            return;
+        };
+        let name = input.read(cx).text().to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        let name = self.canvas.presets.unused_name(&name);
+        self.save_preset_named(name, cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn preset_name_row(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.canvas.panel.naming_preset {
+            return None;
+        }
+        let input = self.canvas.panel.preset_name.clone()?;
+        let theme = self.theme;
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    ui::TextInput::plain(&theme, "screenshot-canvas-preset-name", &input)
+                        .width(px(200.))
+                        .height(px(24.))
+                        .padding_x(px(8.))
+                        .radius(px(6.))
+                        .text_size(px(12.))
+                        .bg(Hsla::from(theme.gray_4))
+                        .border(Hsla::from(theme.blue_9)),
+                )
+                .child(
+                    ui::EditorButton::plain(&theme, "screenshot-canvas-name-preset")
+                        .left_icon("icons/check.svg")
+                        .icon_size(px(13.))
+                        .width(px(18.))
+                        .height(px(24.))
+                        .tooltip(&theme, tr::screenshot_canvas::background::add_preset_tooltip())
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            cx.stop_propagation();
+                            this.commit_preset_name(cx);
+                        })),
+                ),
+        )
     }
 
     fn save_preset_named(&mut self, name: String, cx: &mut Context<Self>) {
@@ -1096,6 +1203,8 @@ impl ScreenshotEditorWindow {
                         this.add_preset(window, cx);
                     })),
             );
+        #[cfg(target_os = "linux")]
+        let presets = self.preset_name_row(cx).unwrap_or(presets);
 
         let none = ring(none_selected)(
             div()
@@ -1738,5 +1847,48 @@ mod tests {
         let shift = alignment_shift((-150., 0.), (300., 200.), (600., 400.), (-200., 0.));
         assert_eq!(shift, (100., 0.));
         assert_eq!(alignment_shift((-150., 20.), (300., 200.), (300., 200.), (-150., 20.)), (0., 0.));
+    }
+
+    #[cfg(target_os = "linux")]
+    struct PanelShell(gpui::Entity<ScreenshotEditorWindow>);
+
+    #[cfg(target_os = "linux")]
+    impl gpui::Render for PanelShell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn save_as_preset_asks_for_a_name_before_saving(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            PanelShell(cx.new(|cx| ScreenshotEditorWindow::new(bundle.clone(), window, cx)))
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            let before = editor.canvas.presets.presets.len();
+            editor.add_preset(window, cx);
+            assert!(editor.canvas.panel.naming_preset);
+            assert_eq!(editor.canvas.presets.presets.len(), before, "nothing saved before a name");
+            let input = editor.canvas.panel.preset_name.clone().unwrap();
+            assert!(!input.read(cx).text().is_empty(), "the field starts with a suggested name");
+
+            input.update(cx, |input, cx| input.set_text("   ", cx));
+            editor.commit_preset_name(cx);
+            assert!(!editor.canvas.panel.naming_preset);
+            assert_eq!(editor.canvas.presets.presets.len(), before, "an empty name saves nothing");
+
+            editor.add_preset(window, cx);
+            input.update(cx, |input, cx| input.set_text("Named on Linux", cx));
+            editor.commit_preset_name(cx);
+            assert!(!editor.canvas.panel.naming_preset);
+            assert_eq!(editor.canvas.presets.presets.len(), before + 1);
+            let active = editor.canvas.panel.active_preset.clone().unwrap();
+            assert!(active.starts_with("Named on Linux"), "{active}");
+            assert!(editor.canvas.presets.find(&active).is_some());
+        });
     }
 }

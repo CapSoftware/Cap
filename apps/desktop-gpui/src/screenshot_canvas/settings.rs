@@ -168,16 +168,29 @@ pub fn auto_expand_row(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) 
     )
 }
 
+/// Whether "Always on top" can work here. Wayland gives a window no way to
+/// keep itself above others, so the row is not shown there.
+pub fn always_on_top_offered(wayland: bool) -> bool {
+    !(cfg!(target_os = "linux") && wayland)
+}
+
 /// The reference's "Window" section: Always on top, and the Dock icon on macOS.
 pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Option<AnyElement> {
-    let mut rows = vec![toggle_row(
-        view,
-        "screenshot-editor-always-on-top",
-        tr::screenshot_canvas::settings::always_on_top(),
-        None,
-        Field::AlwaysOnTop,
-        cx,
-    )];
+    #[cfg(target_os = "linux")]
+    let wayland = crate::app_windows::uses_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    let mut rows = Vec::new();
+    if always_on_top_offered(wayland) {
+        rows.push(toggle_row(
+            view,
+            "screenshot-editor-always-on-top",
+            tr::screenshot_canvas::settings::always_on_top(),
+            None,
+            Field::AlwaysOnTop,
+            cx,
+        ));
+    }
     if cfg!(target_os = "macos") {
         rows.push(toggle_row(
             view,
@@ -187,6 +200,9 @@ pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Optio
             Field::ShowDockIcon,
             cx,
         ));
+    }
+    if rows.is_empty() {
+        return None;
     }
     Some(
         view.section(
@@ -236,5 +252,12 @@ mod tests {
         settings.write_section(&mut section);
         assert_eq!(EditorSettings::from_section(&section), settings);
         assert!(settings.opens_background_tool());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn always_on_top_is_offered_on_x11_but_not_wayland() {
+        assert!(always_on_top_offered(false));
+        assert!(!always_on_top_offered(true));
     }
 }
