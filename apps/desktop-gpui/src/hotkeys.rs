@@ -631,6 +631,11 @@ fn shortcut_change<'a>(
     }
 }
 
+/// GNOME and KDE remember an approved shortcut by its id, so every recording
+/// asks for the same one and the approval dialog appears only the first time.
+#[cfg(any(target_os = "linux", test))]
+const RECORDING_STOP_SHORTCUT_ID: &str = "cap-recording-stop";
+
 #[cfg(target_os = "linux")]
 fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -719,8 +724,7 @@ async fn run_wayland_stop(
 ) -> Result<(), String> {
     let mut ready = false;
     let mut fallback_safe = true;
-    let result =
-        run_portal_stop(generation, &cancel, &events, &mut ready, &mut fallback_safe).await;
+    let result = run_portal_stop(&cancel, &events, &mut ready, &mut fallback_safe).await;
     if cancel.is_disconnected() || !cancel.is_empty() {
         return result.map_err(|error| error.to_string());
     }
@@ -835,7 +839,6 @@ async fn run_tray_stop(
 
 #[cfg(target_os = "linux")]
 async fn run_portal_stop(
-    generation: u64,
     cancel: &flume::Receiver<()>,
     events: &flume::Sender<WaylandStopEvent>,
     ready: &mut bool,
@@ -854,13 +857,13 @@ async fn run_portal_stop(
     *fallback_safe = false;
     let outcome = async {
         let session_path = serde_json::to_value(&session)?.as_str().ok_or_else(|| anyhow::anyhow!("Invalid shortcut session identity"))?.to_owned();
-        let shortcut_id = format!("cap-recording-stop-{generation}");
+        let shortcut_id = RECORDING_STOP_SHORTCUT_ID;
         let activated = portal.receive_activated().await?;
         let deactivated = portal.receive_deactivated().await?;
         let changed = portal.receive_shortcuts_changed().await?;
         let closed = session.receive_closed().await?;
         futures_util::pin_mut!(activated, deactivated, changed, closed);
-        let shortcuts = [NewShortcut::new(&shortcut_id, tr::dialog::capture::shortcut_description()).preferred_trigger("CTRL+SHIFT+F9")];
+        let shortcuts = [NewShortcut::new(shortcut_id, tr::dialog::capture::shortcut_description()).preferred_trigger("CTRL+SHIFT+F9")];
         let bind = portal.bind_shortcuts(&session, &shortcuts, None);
         let response = tokio::select! {
             _ = cancel.recv_async() => return Ok(()),
@@ -887,7 +890,7 @@ async fn run_portal_stop(
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut change stream closed"))?;
                     if event.session_handle().as_str() != session_path { continue; }
                     let shortcuts = event.shortcuts().iter().map(|shortcut| (shortcut.id(), shortcut.trigger_description()));
-                    match shortcut_change(shortcuts, &shortcut_id) {
+                    match shortcut_change(shortcuts, shortcut_id) {
                         ShortcutChange::Relabel(label) => events.send(WaylandStopEvent::Ready(clean_capture_shortcut_label(&label)))?,
                         ShortcutChange::Unchanged => {}
                         ShortcutChange::Removed => anyhow::bail!("The recording shortcut was removed. Recording has stopped."),
@@ -2058,7 +2061,7 @@ mod tests {
     /// every Wayland recording on GNOME 50.
     #[test]
     fn shortcuts_changed_after_bind_keeps_the_stop_control() {
-        let id = "cap-recording-stop-1";
+        let id = RECORDING_STOP_SHORTCUT_ID;
         assert_eq!(
             shortcut_change([(id, "Shift+Ctrl+F9")], id),
             ShortcutChange::Relabel("Shift+Ctrl+F9".into())
@@ -2073,6 +2076,14 @@ mod tests {
             shortcut_change([("other", "F8"), (id, "F9")], id),
             ShortcutChange::Relabel("F9".into())
         );
+    }
+
+    /// GNOME stores an approval under the shortcut's id. 0.6.3 asked for a
+    /// new id on every recording, so GNOME showed its approval dialog before
+    /// each one; the id must not change between recordings or releases.
+    #[test]
+    fn every_recording_asks_for_the_already_approved_stop_shortcut() {
+        assert_eq!(RECORDING_STOP_SHORTCUT_ID, "cap-recording-stop");
     }
 
     #[test]
