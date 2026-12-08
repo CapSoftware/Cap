@@ -1,0 +1,104 @@
+name: Probe D4 settings stills
+# Scratch probe for #5233: Settings > General on macOS and Windows, real app,
+# base 54e7511f57 vs head 1111644b67, built and captured on the same runner.
+# Two launches per side give the noise floor. No secrets, no uploads elsewhere.
+
+on:
+  push:
+    branches: [probe/d4-settings]
+
+permissions:
+  contents: read
+
+jobs:
+  stills:
+    name: Settings stills (${{ matrix.settings.name }})
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - name: macOS
+            slug: macos
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+          - name: Windows
+            slug: windows
+            target: x86_64-pc-windows-msvc
+            runner: windows-2022
+    runs-on: ${{ matrix.settings.runner }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BASE_SHA: 54e7511f57dc3e858607556cf7299006403c737c
+      HEAD_SHA: 1111644b674d4fe3f59499384a6afe65ebb51781
+      TARGET: ${{ matrix.settings.target }}
+    steps:
+      - name: Checkout the probe
+        uses: actions/checkout@v4
+        with:
+          path: probe
+
+      - name: Checkout base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: cap
+          fetch-depth: 0
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.settings.target }}
+
+      - uses: ./cap/.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.settings.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: cap/apps/desktop-gpui -> target
+
+      - name: Pillow
+        shell: bash
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          "$PYTHON" -m pip install --quiet pillow
+
+      - name: Screen capture permission
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          app="$GITHUB_WORKSPACE/cap/apps/desktop-gpui/target/$TARGET/debug/cap-gpui"
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for client in "$app" /bin/bash /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener; do
+            sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','$client',1,2,4,1,'UNUSED',0,$now);"
+          done
+          sudo killall tccd || true
+          sleep 2
+
+      - name: Base build and stills
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/probe/.github/probe-d4/side.sh" base "$BASE_SHA"
+
+      - name: Head build and stills
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/probe/.github/probe-d4/side.sh" head "$HEAD_SHA"
+
+      - name: Compare
+        shell: bash
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          "$PYTHON" "$GITHUB_WORKSPACE/probe/.github/probe-d4/compare.py" "$RUNNER_TEMP/d4" "${{ matrix.settings.name }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload stills
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d4-settings-${{ matrix.settings.slug }}
+          path: |
+            ${{ runner.temp }}/d4/*.png
+            ${{ runner.temp }}/d4/*.txt
+            ${{ runner.temp }}/d4/*.log
+          retention-days: 7
