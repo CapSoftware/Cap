@@ -39,6 +39,11 @@ on:
         required: false
         type: string
         default: ""
+      rpm_update_feed:
+        description: "Put the rpm in the updater feed as linux-x86_64-rpm"
+        required: false
+        type: boolean
+        default: true
       pacman_update_feed:
         description: "Also put the Arch package in the updater feed as linux-x86_64-pacman"
         required: false
@@ -1106,7 +1111,7 @@ jobs:
         if: ${{ runner.os == 'Linux' && !contains(inputs.version, '-') }}
         uses: crabnebula-dev/cloud-release@v0
         with:
-          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_rpm }}" --signature "${{ steps.assets.outputs.cap_rpm }}.sig" --public-platform rpm-x86_64 --update-platform linux-x86_64-rpm ${{ env.CN_CHANNEL_FLAG }}
+          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_rpm }}" --public-platform rpm-x86_64${{ inputs.rpm_update_feed && format(' --signature "{0}.sig" --update-platform linux-x86_64-rpm', steps.assets.outputs.cap_rpm) || '' }} ${{ env.CN_CHANNEL_FLAG }}
           api-key: ${{ secrets.CN_API_KEY }}
 
       - name: Upload Cap Arch Linux package
