@@ -1961,9 +1961,11 @@ impl ZoomTransformTimeline {
 
 /// Works out each segment's moves in and out.
 ///
-/// A slowed move in that the segment is too short for speeds back up just
-/// enough to land inside it, never past normal. A segment that cuts on both
-/// sides plays as released versions play it and has no speeds of its own.
+/// A slowed move in that has no room to land by the end of its segment
+/// speeds back up just enough to land inside it, never past normal. An early
+/// start counts as room, as far back as the zoom before it leaves free. A
+/// segment that cuts on both sides plays as released versions play it and has
+/// no speeds of its own.
 ///
 /// A zoom-out that a slower zoom catches before it could land runs at that
 /// zoom's speed from the start: the faster speed would only pull the picture
@@ -1982,16 +1984,26 @@ fn segment_transitions(
     let mut landing_secs =
         || *normal_landing_secs.get_or_insert_with(|| spring_landing_secs(spring));
 
+    let mut free_from = 0.0f64;
     let mut transitions: Vec<SegmentTransition> = zoom_segments
         .iter()
         .map(|segment| {
             let cut_in = segment.cuts(ZoomSide::In);
             let cut_out = segment.cuts(ZoomSide::Out);
             let length = segment.end - segment.start;
+            let room_before = if lead_in_secs > 0.0 {
+                (segment.start - free_from).max(0.0)
+            } else {
+                0.0
+            };
+            free_from = free_from.max(segment.end);
             let into = match segment.transition_speed(ZoomSide::In) {
                 _ if cut_in => 1.0,
                 speed if speed < 1.0 && length.is_finite() && length > 0.0 => {
-                    speed.max((landing_secs() / length).min(1.0))
+                    let landing = landing_secs();
+                    let with_full_lead = (landing - lead_in_secs).max(0.0) / length;
+                    let with_room_before = landing / (length + room_before);
+                    speed.max(with_full_lead.max(with_room_before).min(1.0))
                 }
                 speed => speed,
             };
@@ -4986,6 +4998,53 @@ mod tests {
             assert_eq!(into_speed(tiny, spring), 1.0);
             let fast = speed_segment(1.0, 1.05, 2.0, ZoomSegment::TRANSITION_SPEED_FAST);
             assert_eq!(into_speed(fast, spring), 2.0);
+        }
+    }
+
+    #[test]
+    fn an_early_start_is_room_for_a_short_slow_zoom_to_land() {
+        let slow = ZoomSegment::TRANSITION_SPEED_SLOW;
+        let lead = ScreenMovementSpring::EARLY_START_SECS;
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let landing = spring_landing_secs(spring);
+            let short = speed_segment(3.0, 3.2, 2.0, slow);
+            let into = |segments: &[ZoomSegment], lead_in_secs: f64| {
+                f64::from(
+                    segment_transitions(segments, spring, lead_in_secs)
+                        .last()
+                        .unwrap()
+                        .into,
+                )
+            };
+            assert_eq!(into(&[short.clone()], 0.0), 1.0);
+            assert_eq!(into(&[short.clone()], lead), slow);
+
+            let before = |end: f64| speed_segment(1.0, end, 2.0, 1.0);
+            assert_eq!(into(&[before(3.0), short.clone()], lead), 1.0);
+            let some_room = into(&[before(2.9), short.clone()], lead);
+            let expected = (landing / 0.3).min(1.0);
+            assert!(
+                (some_room - expected).abs() < 1e-6 && some_room > slow,
+                "{some_room} with 0.1 s free before, expected {expected}"
+            );
+
+            let timeline = precomputed(&[short], early(spring), 6.0);
+            let at_end = amount_at(&timeline, 3.2);
+            assert!(at_end >= 1.9, "short early slow zoom reached {at_end}");
+            let moving_at = timeline
+                .samples
+                .iter()
+                .position(|sample| sample.amount > 1.0)
+                .unwrap() as f64
+                * STEP_MS
+                / 1000.0;
+            assert!(
+                (moving_at - (3.0 - lead / slow)).abs() <= 2.0 * STEP_MS / 1000.0,
+                "started moving at {moving_at}"
+            );
         }
     }
 
