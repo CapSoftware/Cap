@@ -3854,7 +3854,11 @@ pub fn close_unplugged_overlays(cx: &mut App) {
     // hand its id to another display. The output's name stays with it.
     #[cfg(target_os = "linux")]
     let unplugged = if uses_wayland() {
-        wayland_gone_overlays(&open, &remembered_overlay_outputs(cx), &wayland_output_names())
+        wayland_gone_overlays(
+            &open,
+            &remembered_overlay_outputs(cx),
+            &wayland_output_names(),
+        )
     } else {
         unplugged
     };
@@ -9915,9 +9919,18 @@ mod tests {
         // The first output goes. Wayland ids are places in the list, so the
         // display left is now id 0: the overlay made for "a" must close,
         // not the one on the display still there.
-        assert_eq!(wayland_gone_overlays(&open, &remembered, &["b".to_string()]), vec![id("0")]);
-        assert_eq!(wayland_gone_overlays(&open, &remembered, &["a".to_string()]), vec![id("1")]);
-        assert!(wayland_gone_overlays(&open, &remembered, &["a".to_string(), "b".to_string()]).is_empty());
+        assert_eq!(
+            wayland_gone_overlays(&open, &remembered, &["b".to_string()]),
+            vec![id("0")]
+        );
+        assert_eq!(
+            wayland_gone_overlays(&open, &remembered, &["a".to_string()]),
+            vec![id("1")]
+        );
+        assert!(
+            wayland_gone_overlays(&open, &remembered, &["a".to_string(), "b".to_string()])
+                .is_empty()
+        );
         // A failed read closes nothing.
         assert!(wayland_gone_overlays(&open, &remembered, &[]).is_empty());
         // An overlay with no known output is left alone.
