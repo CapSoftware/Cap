@@ -375,6 +375,7 @@ impl ScreenshotEditorWindow {
 
         let bundle = self.bundle.clone();
         let save_edit = next.clone();
+        let combine = self.canvas.pending_combine.take();
         let task = cx.spawn_in(window, async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -388,8 +389,12 @@ impl ScreenshotEditorWindow {
                     Ok::<_, String>((source, info))
                 })
                 .await;
+            let combined = combine.map(|combine| (combine, loaded.is_ok()));
             this.update_in(cx, |this, window, cx| {
                 this.canvas.reloading = false;
+                if let Some((combine, ok)) = combined {
+                    combine.settle_then_refresh(ok, cx);
+                }
                 match loaded {
                     Ok((source, new_info)) => {
                         this.canvas_source_reloaded(source, info, new_info, mode, window, cx)

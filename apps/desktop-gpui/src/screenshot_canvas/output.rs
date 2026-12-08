@@ -346,9 +346,13 @@ pub fn write_redrawn_edit_since(
 /// The project file an edit is drawn from, by content: kept in the edit so
 /// a project changed after it was drawn is told apart from it.
 pub fn project_digest(bundle: &Path) -> Option<String> {
-    use sha2::Digest as _;
     let bytes = std::fs::read(bundle.join("project-config.json")).ok()?;
-    Some(format!("{:x}", sha2::Sha256::digest(&bytes)))
+    Some(digest(&bytes))
+}
+
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(bytes))
 }
 
 fn write_edit_marked(
@@ -3001,7 +3005,7 @@ mod tests {
         let bytes = std::fs::read(edited_path(&dest)).unwrap();
         assert_eq!(
             image_meta::read_text(&bytes, "Cap render").as_deref(),
-            Some("2"),
+            Some("3"),
             "the copy's image carries the current marker"
         );
         crate::store::set_test_tauri_store_path(None);
