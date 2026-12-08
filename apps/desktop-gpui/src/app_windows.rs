@@ -468,7 +468,7 @@ pub struct AppWindows {
     /// the dock and the shortcuts still reach it.
     main_closed_by_user: bool,
     /// Whether the main window was on screen when Settings took its place.
-    /// Closing Settings over an editor brings it back only when it was.
+    /// Closing Settings over a video editor brings it back only when it was.
     main_showing_before_settings: bool,
     /// `hiddenForPicker` in the editor's record modal
     /// (`ClipsSidebar.tsx:311-341, 413-426`): the editor window that hid
@@ -1642,7 +1642,7 @@ pub fn open_settings(page: Page, cx: &mut App) {
         return;
     }
     // A window brought back from the Dock leaves `main_hidden_by_app` set,
-    // so the window system is asked as well.
+    // so the window system is asked as well. Only macOS reads the answer.
     let on_screen = cfg!(target_os = "macos") && main_on_screen(cx);
     let windows = cx.global_mut::<AppWindows>();
     windows.main_showing_before_settings = main_showing_as_settings_opens(
@@ -2004,6 +2004,7 @@ fn restore_after_settings(cx: &mut App) {
         windows.main_closed_by_user,
         windows.main_showing_before_settings,
         windows.editors.len(),
+        windows.screenshot_editors.len(),
     );
     if reveal {
         show_main_window(cx);
@@ -2038,19 +2039,20 @@ fn main_showing_as_settings_opens(
 /// deliberately hidden then, and the session observer brings it back when
 /// the recording ends. Not over a video editor it was not covering when
 /// Settings opened: it floats above the editor, and the editor's own close
-/// brings it back. A screenshot editor keeps the old answer, since nothing
-/// else brings the camera preview back beside it. Only macOS takes the
-/// editor rule so far: it is the one platform it was checked on.
+/// brings it back. With a screenshot editor open the old answer stands,
+/// since nothing else brings the camera preview back beside it. Only macOS
+/// takes the editor rule so far: it is the one platform it was checked on.
 fn reveal_main_after_settings_close(
     notes_open: bool,
     idle: bool,
     main_closed_by_user: bool,
     main_showing_before_settings: bool,
-    editors_open: usize,
+    video_editors: usize,
+    screenshot_editors: usize,
 ) -> bool {
     let wanted = !notes_open && idle && !main_closed_by_user;
     if cfg!(target_os = "macos") {
-        wanted && (main_showing_before_settings || editors_open == 0)
+        wanted && (main_showing_before_settings || video_editors == 0 || screenshot_editors > 0)
     } else {
         wanted
     }
@@ -11204,52 +11206,64 @@ mod tests {
         assert!(!show_cap_after_notes(true, true, false, false, false));
     }
 
-    /// Settings opened from an editor closes back onto the editor: the main
+    /// Settings opened from a video editor closes back onto it: the main
     /// window was hidden by the editor, so it stays away. Opened from the
-    /// main window, or with no editor open, it comes back as before.
+    /// main window, with no video editor open, or with a screenshot editor
+    /// open, it comes back as before.
     #[test]
-    fn settings_closing_leaves_an_editor_in_front() {
+    fn settings_closing_leaves_a_video_editor_in_front() {
         let over_an_editor = !cfg!(target_os = "macos");
         assert_eq!(
-            reveal_main_after_settings_close(false, true, false, false, 1),
+            reveal_main_after_settings_close(false, true, false, false, 1, 0),
             over_an_editor
         );
         assert_eq!(
-            reveal_main_after_settings_close(false, true, false, false, 3),
+            reveal_main_after_settings_close(false, true, false, false, 3, 0),
             over_an_editor
         );
         assert!(reveal_main_after_settings_close(
-            false, true, false, true, 1
+            false, true, false, true, 1, 0
         ));
         assert!(reveal_main_after_settings_close(
-            false, true, false, true, 0
+            false, true, false, true, 0, 0
         ));
         assert!(reveal_main_after_settings_close(
-            false, true, false, false, 0
+            false, true, false, false, 0, 0
         ));
-        for editors_open in [0, 1] {
-            for showing in [false, true] {
-                assert!(!reveal_main_after_settings_close(
-                    true,
-                    true,
-                    false,
-                    showing,
-                    editors_open
-                ));
-                assert!(!reveal_main_after_settings_close(
-                    false,
-                    false,
-                    false,
-                    showing,
-                    editors_open
-                ));
-                assert!(!reveal_main_after_settings_close(
-                    false,
-                    true,
-                    true,
-                    showing,
-                    editors_open
-                ));
+        assert!(reveal_main_after_settings_close(
+            false, true, false, false, 0, 1
+        ));
+        assert!(reveal_main_after_settings_close(
+            false, true, false, false, 1, 1
+        ));
+        for video_editors in [0, 1] {
+            for screenshot_editors in [0, 1] {
+                for showing in [false, true] {
+                    assert!(!reveal_main_after_settings_close(
+                        true,
+                        true,
+                        false,
+                        showing,
+                        video_editors,
+                        screenshot_editors
+                    ));
+                    assert!(!reveal_main_after_settings_close(
+                        false,
+                        false,
+                        false,
+                        showing,
+                        video_editors,
+                        screenshot_editors
+                    ));
+                    assert!(!reveal_main_after_settings_close(
+                        false,
+                        true,
+                        true,
+                        showing,
+                        video_editors,
+                        screenshot_editors
+                    ));
+                }
             }
         }
     }
@@ -11259,19 +11273,20 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn settings_closing_is_unchanged_off_macos() {
-        for bits in 0..32u8 {
-            let [notes_open, idle, closed_by_user, showing, editor_open] =
-                [0, 1, 2, 3, 4].map(|bit| bits & (1 << bit) != 0);
+        for bits in 0..64u8 {
+            let [notes_open, idle, closed_by_user, showing, video, screenshot] =
+                [0, 1, 2, 3, 4, 5].map(|bit| bits & (1 << bit) != 0);
             assert_eq!(
                 reveal_main_after_settings_close(
                     notes_open,
                     idle,
                     closed_by_user,
                     showing,
-                    usize::from(editor_open)
+                    usize::from(video),
+                    usize::from(screenshot)
                 ),
                 !notes_open && idle && !closed_by_user,
-                "{bits:05b}"
+                "{bits:06b}"
             );
         }
     }
@@ -11301,6 +11316,13 @@ mod tests {
         // Brought back over Settings since, then Settings asked for again.
         assert!(main_showing_as_settings_opens(
             false, true, false, false, false
+        ));
+        assert!(main_showing_as_settings_opens(
+            false, true, true, false, true
+        ));
+        // On screen wins over a close the app still remembers.
+        assert!(main_showing_as_settings_opens(
+            false, false, false, true, true
         ));
     }
 
