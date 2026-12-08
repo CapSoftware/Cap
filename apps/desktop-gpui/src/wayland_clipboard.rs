@@ -301,3 +301,199 @@ mod tests {
         assert_eq!(entries[2].1, b"copy\nfile:///tmp/a.png");
     }
 }
+
+/// The activation token the desktop sent with the latest press of the
+/// recording Stop shortcut, and when it came. GNOME has no data control, so
+/// the share link copied after that Stop needs a focused window of Cap's,
+/// and this token is what lets Cap take focus there.
+static STOP_ACTIVATION: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// How long a Stop press's activation token is offered to the copy after it.
+const STOP_ACTIVATION_FRESH: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The longest a link copy waits for one of Cap's windows to be focused.
+const LINK_FOCUS_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// When the main window is raised with the token, in ms after the copy. It
+/// maps a moment after it is shown, and a raise sent before then is lost.
+const LINK_RAISE_AT_MS: [u64; 4] = [0, 150, 400, 1000];
+
+/// The newest link copy; an older one still waiting for focus gives way.
+static LATEST_LINK_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Keeps the activation token of a recording Stop shortcut press.
+pub fn remember_stop_activation(token: Option<&str>) {
+    let Some(token) = token.filter(|token| !token.is_empty()) else {
+        return;
+    };
+    *STOP_ACTIVATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((token.to_owned(), std::time::Instant::now()));
+}
+
+fn take_fresh_activation(
+    slot: &mut Option<(String, std::time::Instant)>,
+    now: std::time::Instant,
+) -> Option<String> {
+    let (token, at) = slot.take()?;
+    (now.saturating_duration_since(at) <= STOP_ACTIVATION_FRESH).then_some(token)
+}
+
+/// How a link is copied on this desktop at this moment.
+#[derive(Debug, PartialEq, Eq)]
+enum LinkCopy {
+    /// Not Wayland: gpui's own write, as before.
+    Gpui,
+    /// One of Cap's windows has the keyboard, so the usual write works.
+    Focused,
+    /// Data control where the desktop has it, else once Cap is focused.
+    Unfocused,
+}
+
+fn link_copy(wayland: bool, focused: bool) -> LinkCopy {
+    match (wayland, focused) {
+        (false, _) => LinkCopy::Gpui,
+        (true, true) => LinkCopy::Focused,
+        (true, false) => LinkCopy::Unfocused,
+    }
+}
+
+/// Copies a share link made after a recording. On Wayland no window of
+/// Cap's has focus then: data control takes it on Plasma and the wlroots
+/// desktops; on GNOME the main window, shown again after the recording, is
+/// raised with the Stop press's activation token and the link is written
+/// once it has focus.
+pub fn copy_link(link: String, cx: &mut gpui::App) {
+    let item = ClipboardItem::new_string(link);
+    match link_copy(
+        cap_recording::screenshot::uses_wayland_portal(),
+        cx.active_window().is_some(),
+    ) {
+        LinkCopy::Gpui => cx.write_to_clipboard(item),
+        LinkCopy::Focused => {
+            if let Err(error) = write(item, cx) {
+                tracing::warn!("copying the share link failed: {error:#}");
+            }
+        }
+        LinkCopy::Unfocused => copy_link_unfocused(item, cx),
+    }
+}
+
+fn copy_link_unfocused(item: ClipboardItem, cx: &mut gpui::App) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    match set(data_control_entries(&item)) {
+        Ok(()) => {
+            tracing::info!("share link copied through the desktop's data control");
+            return;
+        }
+        Err(error) => {
+            tracing::info!("{error:#}; the share link waits for a window of Cap's to be focused");
+        }
+    }
+    let token = take_fresh_activation(
+        &mut STOP_ACTIVATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        Instant::now(),
+    );
+    let copy = LATEST_LINK_COPY.fetch_add(1, Ordering::SeqCst) + 1;
+    let main: gpui::AnyWindowHandle = cx.global::<crate::app_windows::AppWindows>().main.into();
+    cx.spawn(async move |cx| {
+        let started = Instant::now();
+        let mut raises = LINK_RAISE_AT_MS.iter().peekable();
+        loop {
+            if LATEST_LINK_COPY.load(Ordering::SeqCst) != copy {
+                return;
+            }
+            if cx.update(|cx| cx.active_window().is_some()) {
+                match cx.update(|cx| write(item.clone(), cx)) {
+                    Ok(()) => tracing::info!(
+                        waited_ms = started.elapsed().as_millis() as u64,
+                        "share link copied once a window of Cap's was focused"
+                    ),
+                    Err(error) => tracing::warn!("copying the share link failed: {error:#}"),
+                }
+                return;
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= LINK_FOCUS_LIMIT {
+                tracing::warn!(
+                    had_activation_token = token.is_some(),
+                    "share link not copied: no window of Cap's was focused in time"
+                );
+                return;
+            }
+            if let Some(token) = &token
+                && raises
+                    .next_if(|at| elapsed >= Duration::from_millis(**at))
+                    .is_some()
+            {
+                let token = token.clone();
+                if main
+                    .update(cx, |_, window, _| window.activate_window_with_token(token))
+                    .is_err()
+                {
+                    tracing::warn!("the main window was gone before it could be raised");
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod link_copy_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_link_waits_for_focus_only_on_wayland_with_no_window_of_caps_focused() {
+        assert_eq!(link_copy(false, false), LinkCopy::Gpui);
+        assert_eq!(link_copy(false, true), LinkCopy::Gpui);
+        assert_eq!(link_copy(true, true), LinkCopy::Focused);
+        assert_eq!(link_copy(true, false), LinkCopy::Unfocused);
+    }
+
+    #[test]
+    fn a_stop_press_token_is_used_once_and_only_while_fresh() {
+        let at = Instant::now();
+        let mut slot = Some(("token".to_string(), at));
+        assert_eq!(
+            take_fresh_activation(&mut slot, at + Duration::from_secs(2)).as_deref(),
+            Some("token")
+        );
+        assert_eq!(take_fresh_activation(&mut slot, at), None);
+
+        let mut stale = Some(("token".to_string(), at));
+        assert_eq!(
+            take_fresh_activation(
+                &mut stale,
+                at + STOP_ACTIVATION_FRESH + Duration::from_millis(1)
+            ),
+            None
+        );
+        assert!(stale.is_none());
+    }
+
+    #[test]
+    fn an_empty_or_missing_token_is_not_kept() {
+        remember_stop_activation(Some("kept"));
+        remember_stop_activation(None);
+        remember_stop_activation(Some(""));
+        let mut slot = STOP_ACTIVATION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            take_fresh_activation(&mut slot, Instant::now()).as_deref(),
+            Some("kept")
+        );
+    }
+}

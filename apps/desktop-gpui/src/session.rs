@@ -1726,6 +1726,9 @@ impl RecordingSession {
                                     instant_rules_hold,
                                 );
                             }
+                            #[cfg(target_os = "linux")]
+                            crate::wayland_clipboard::copy_link(link, cx);
+                            #[cfg(not(target_os = "linux"))]
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
                         }
                     }

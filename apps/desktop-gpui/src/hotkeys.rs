@@ -1015,7 +1015,7 @@ async fn run_portal_stop(
                 event = activated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut activation stream closed"))?;
                     if event.session_handle().as_str() != session_path { continue; }
-                    if event.shortcut_id() == shortcut_id { events.send(WaylandStopEvent::Key(HotKeyState::Pressed))?; }
+                    if event.shortcut_id() == shortcut_id { crate::wayland_clipboard::remember_stop_activation(event.options().get("activation_token").and_then(|token| token.downcast_ref::<&str>().ok())); events.send(WaylandStopEvent::Key(HotKeyState::Pressed))?; }
                     else if screenshots.iter().any(|shortcut| shortcut.id == event.shortcut_id()) { events.send(WaylandStopEvent::Screenshot(event.shortcut_id().to_owned()))?; }
                 }
                 event = deactivated.next() => {
