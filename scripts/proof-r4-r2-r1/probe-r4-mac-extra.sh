@@ -451,6 +451,8 @@ for entry in "base|$BASE_BIN" "head|$HEAD_BIN"; do
 	mwin="$("$PROBE" wait-win "$pid" main 15000)"
 	read -r _ _ mx my mw _ _ <<< "$mwin"
 	read -r ex ey <<< "$(editor_button_xy "$mx" "$my" "$mw")"
+	"$PROBE" activate "$pid"
+	sleep 1.0
 	"$PROBE" click "$ex" "$ey"
 	ewin="$("$PROBE" wait-win "$pid" "title:Cap Editor" 15000 1)"
 	read -r _ ewid exx eyy eww ehh _ <<< "$ewin"
@@ -466,7 +468,7 @@ for entry in "base|$BASE_BIN" "head|$HEAD_BIN"; do
 		sleep 0.25
 		"$PROBE" key 0 cmd
 		sleep 0.15
-		"$PROBE" type "Renamed Demo Project"
+		printf "Renamed Demo Project" | pbcopy; sleep 0.1; "$PROBE" key 9 cmd
 		sleep 0.2
 		"$PROBE" key 36
 		sleep 1.0
@@ -491,6 +493,8 @@ for entry in "base|$BASE_BIN" "head|$HEAD_BIN"; do
 	mwin="$("$PROBE" wait-win "$pid" main 15000)"
 	read -r _ _ mx my mw _ _ <<< "$mwin"
 	read -r ex ey <<< "$(editor_button_xy "$mx" "$my" "$mw")"
+	"$PROBE" activate "$pid"
+	sleep 1.0
 	"$PROBE" click "$ex" "$ey"
 	"$PROBE" wait-win "$pid" "title:Cap Editor" 15000 1 > /dev/null
 	sleep 2.0
@@ -551,7 +555,7 @@ for entry in "base|$BASE_BIN" "head|$HEAD_BIN"; do
 			sleep 0.25
 			"$PROBE" key 0 cmd
 			sleep 0.15
-			"$PROBE" type "Second Kept Project"
+			printf "Second Kept Project" | pbcopy; sleep 0.1; "$PROBE" key 9 cmd
 			sleep 0.2
 			"$PROBE" key 36
 			sleep 1.0

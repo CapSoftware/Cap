@@ -241,6 +241,7 @@ function Start-Cap([string]$exe, [string]$prof, [string]$logBase, [hashtable]$ex
     $env:CAP_GPUI_AUTO_NO_MIC = "1"
     $env:CAP_GPUI_NO_TRAY = "1"
     $env:CAP_GPUI_LOCALE = "en"
+    $env:CAP_RENDER_FORCE_SOFTWARE_ADAPTER = "1"
     $env:RUST_LOG = "cap_gpui=info"
     Remove-Item Env:CAP_GPUI_AUTO_ADD_TRACK -ErrorAction SilentlyContinue
     Remove-Item Env:CAP_GPUI_AUTO_DESKTOP_BACKGROUND -ErrorAction SilentlyContinue
