@@ -703,7 +703,9 @@ pub fn rewrite_saved_file(
 }
 
 /// Finishes and encodes `image` per the settings and writes it to `path`,
-/// with the extension the format needs.
+/// with the extension the format needs. The bytes go to a temp file beside
+/// `path` that is then renamed over it, so a write that fails part way never
+/// leaves a cut-short image where a good one was.
 pub fn write_to(
     path: PathBuf,
     image: RgbaImage,
@@ -714,7 +716,7 @@ pub fn write_to(
     let path = with_extension(path, settings.file_format);
     let (image, meta) = finish_with_meta(image, settings, info, bundle);
     let bytes = encode_file(&image, settings, &meta)?;
-    std::fs::write(&path, &bytes)
+    crate::meetings::persist::atomic_write(&path, &bytes)
         .map(|()| path.clone())
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
 }
@@ -1436,6 +1438,55 @@ mod tests {
             output_meta(&srgb, &info(), None).colour,
             image_meta::Colour::Srgb
         );
+    }
+
+    #[test]
+    fn a_rewrite_replaces_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shot.png");
+        let settings = OutputSettings::default();
+        let red = RgbaImage::from_pixel(8, 4, image::Rgba([200, 40, 40, 255]));
+        let blue = RgbaImage::from_pixel(4, 8, image::Rgba([40, 40, 200, 255]));
+        write_to(path.clone(), red, &settings, &info(), None).unwrap();
+        let first = std::fs::read(&path).unwrap();
+
+        let written = write_to(path.clone(), blue.clone(), &settings, &info(), None).unwrap();
+
+        assert_eq!(written, path);
+        let second = std::fs::read(&path).unwrap();
+        assert_ne!(second, first);
+        let decoded = image::load_from_memory(&second).unwrap().to_rgba8();
+        assert_eq!(decoded, blue);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rewrite_keeps_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shot.png");
+        let settings = OutputSettings::default();
+        let red = RgbaImage::from_pixel(8, 4, image::Rgba([200, 40, 40, 255]));
+        write_to(path.clone(), red, &settings, &info(), None).unwrap();
+        let good = std::fs::read(&path).unwrap();
+
+        // The temp file vanishes before its bytes land, so the write fails.
+        crate::meetings::persist::watch_temp_files(Some(Box::new(|tmp: &Path| {
+            std::fs::remove_file(tmp).unwrap();
+        })));
+        let failed = write_to(path.clone(), RgbaImage::new(4, 8), &settings, &info(), None);
+        crate::meetings::persist::watch_temp_files(None);
+
+        let error = failed.unwrap_err();
+        assert!(
+            error.starts_with(&format!("Could not write {}: ", path.display())),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("Shot.png")]);
     }
 
     fn info() -> CaptureInfo {
