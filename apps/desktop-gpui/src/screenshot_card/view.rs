@@ -43,7 +43,6 @@ const DIVIDER: f32 = 1.;
 /// A pressed control's fill and icon shrink to this; words stay put.
 const PRESS_SCALE: f32 = 0.97;
 
-/// How far a `length` side moves in when its control is pressed.
 fn press_inset(length: f32) -> f32 {
     length * (1. - PRESS_SCALE) / 2.
 }
@@ -80,7 +79,6 @@ fn control_face(
         })
 }
 
-/// An icon that shrinks with its control while `group` is pressed.
 fn control_icon(
     id: impl Into<gpui::ElementId>,
     group: &SharedString,
@@ -100,8 +98,6 @@ fn control_icon(
         })
 }
 
-/// A strip cell's fill: none at rest, as the strip's hover and press fills
-/// were. `width` is the cell's when it is fixed.
 fn strip_face(
     group: &SharedString,
     width: Option<f32>,
