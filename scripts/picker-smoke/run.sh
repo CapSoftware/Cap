@@ -3,6 +3,14 @@ set -euo pipefail
 
 APP=$1
 OUT=$2
+# Scratch-only (S3 update dialogs): local-feed update rows, once per job, macOS and Windows only.
+case "$(uname -s)" in
+  Darwin|MINGW*|MSYS*)
+    if [ ! -e "${RUNNER_TEMP:-/tmp}/s3upd.done" ]; then
+      touch "${RUNNER_TEMP:-/tmp}/s3upd.done"
+      bash "$(dirname "$0")/s3upd.sh" "$APP" "$OUT/s3upd" || echo "S3U probe failed"
+    fi ;;
+esac
 mkdir -p "$OUT/profile/recordings" "$OUT/profile/logs"
 cat > "$OUT/profile/store" <<'JSON'
 {"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}
