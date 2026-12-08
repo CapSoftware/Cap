@@ -507,13 +507,16 @@ fn autostart_entry(program: &str) -> String {
 }
 
 /// The AppImage when Cap runs from one, else the binary. A package upgrade
-/// that replaces the running binary leaves " (deleted)" on its path.
+/// that replaces the running binary leaves " (deleted)" on the binary's path.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn running_program(
     appimage: Option<std::path::PathBuf>,
     executable: Option<std::path::PathBuf>,
 ) -> Option<String> {
-    let path = appimage.or(executable)?;
+    if let Some(path) = appimage {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    let path = executable?;
     let path = path.to_string_lossy();
     Some(path.strip_suffix(" (deleted)").unwrap_or(&path).to_string())
 }
@@ -676,6 +679,12 @@ mod tests {
         assert_eq!(
             running_program(None, Some(PathBuf::from("/usr/bin/Cap"))).as_deref(),
             Some("/usr/bin/Cap")
+        );
+        assert_eq!(
+            running_program(Some(PathBuf::from("/home/me/Cap.AppImage (deleted)")), None)
+                .as_deref(),
+            Some("/home/me/Cap.AppImage (deleted)"),
+            "an AppImage's own name is kept as it is"
         );
         assert_eq!(running_program(None, None), None);
     }
