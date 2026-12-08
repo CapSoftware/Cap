@@ -862,7 +862,11 @@ impl Overlay {
                     }
                 }
                 MediaKind::Screenshot => {
-                    let copied = cx.update(|cx| platform::copy_image_to_clipboard(path, cx));
+                    let bundle = crate::screenshot_editor::resolve_bundle(&path);
+                    let copied = cx.update(|cx| match bundle {
+                        Some(bundle) => crate::screenshot_editor::copy_list_screenshot(bundle, cx),
+                        None => platform::copy_image_to_clipboard(path, cx),
+                    });
                     copied.await
                 }
             };
@@ -901,15 +905,23 @@ impl Overlay {
                 )
                 .await
                 .map(|_| ()),
-                MediaKind::Screenshot => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            std::fs::copy(&path, &destination)
-                                .map(|_| ())
-                                .map_err(|error| error.to_string())
+                MediaKind::Screenshot => match crate::screenshot_editor::resolve_bundle(&path) {
+                    Some(bundle) => {
+                        cx.update(|cx| {
+                            crate::screenshot_editor::save_list_screenshot(bundle, destination, cx)
                         })
                         .await
-                }
+                    }
+                    None => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                std::fs::copy(&path, &destination)
+                                    .map(|_| ())
+                                    .map_err(|error| error.to_string())
+                            })
+                            .await
+                    }
+                },
             };
             finish(&this, id, ActionKind::Save, result, &cancel, cx);
         });
@@ -1284,20 +1296,25 @@ async fn share_recording(
     }
 }
 
-/// The screenshot as captured, the Tauri overlay's `upload_screenshot` of the
-/// file itself. The link is saved on the bundle without a content hash, so a
-/// later share from the screenshot editor re-uploads its render under the
-/// same record and link.
+/// The screenshot as a list's Save writes it. The link is saved on the bundle
+/// without a content hash, so a later share from the screenshot editor
+/// re-uploads its render under the same record and link.
 async fn share_screenshot(
     png: PathBuf,
     bundle: PathBuf,
     cx: &mut AsyncApp,
 ) -> Result<ShareOutcome, String> {
-    let bytes = cx
-        .background_executor()
-        .spawn(async move { std::fs::read(&png) })
-        .await
-        .map_err(|error| format!("Could not read the screenshot: {error}"))?;
+    let bytes = match crate::screenshot_editor::resolve_bundle(&png) {
+        Some(bundle) => {
+            cx.update(|cx| crate::screenshot_editor::shared_list_screenshot(bundle, cx))
+                .await?
+        }
+        None => cx
+            .background_executor()
+            .spawn(async move { std::fs::read(&png) })
+            .await
+            .map_err(|error| format!("Could not read the screenshot: {error}"))?,
+    };
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
         crate::upload::upload_rendered_screenshot(bytes, "image/png", None, None).await
     });

@@ -538,6 +538,34 @@ pub(crate) fn export_in_flight(cx: &App) -> bool {
     })
 }
 
+/// The pending project saves of any screenshot editor open on `bundle`.
+pub(crate) fn screenshot_editor_saves(
+    bundle: &Path,
+    cx: &mut App,
+) -> Vec<std::rc::Rc<std::cell::RefCell<screenshot_editor::PendingConfigSave>>> {
+    if !cx.has_global::<AppWindows>() {
+        return Vec::new();
+    }
+    let same = |key: &Path| {
+        key == bundle
+            || matches!(
+                (key.canonicalize(), bundle.canonicalize()),
+                (Ok(a), Ok(b)) if a == b
+            )
+    };
+    let handles: Vec<_> = cx
+        .global::<AppWindows>()
+        .screenshot_editors
+        .iter()
+        .filter(|(key, _)| same(key))
+        .map(|(_, handle)| *handle)
+        .collect();
+    handles
+        .into_iter()
+        .filter_map(|handle| handle.update(cx, |editor, _, _| editor.pending_save()).ok())
+        .collect()
+}
+
 pub(crate) fn flush_pending_editor_saves(cx: &mut App) -> Result<(), String> {
     if !cx.has_global::<AppWindows>() {
         return Ok(());

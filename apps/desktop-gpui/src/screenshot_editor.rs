@@ -166,6 +166,225 @@ pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
     })
 }
 
+pub enum ListImage {
+    Capture(PathBuf),
+    Render(ProjectConfiguration),
+}
+
+/// The capture only while its project is the one a capture writes (see
+/// [`as_captured`]), or there is none; any other project renders, and one
+/// that cannot be read is refused. Reads the bundle, so off the main thread.
+pub fn list_image(bundle: &Path) -> Result<ListImage, String> {
+    let capture = bundle_image_path(bundle)
+        .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
+    let text = match std::fs::read_to_string(bundle.join("project-config.json")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ListImage::Capture(capture));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if as_captured(&text)? {
+        return Ok(ListImage::Capture(capture));
+    }
+    ProjectConfiguration::load(bundle)
+        .map(ListImage::Render)
+        .map_err(|error| error.to_string())
+}
+
+/// Whether a project file is the one a capture writes, by this version or an
+/// earlier one: every key in it is a key this version writes for a capture,
+/// with the same value, and read by this version it is the capture's project.
+/// A file from before `interactionAnchors`, `hoverAnchors` and
+/// `clipAlignmentVersion` existed reads them differently; none of them
+/// changes a still. Anything else, an unknown key included, counts as an edit.
+fn as_captured(text: &str) -> Result<bool, String> {
+    let written = crate::screenshot::capture_project_text().map_err(|error| error.to_string())?;
+    if text == written {
+        return Ok(true);
+    }
+    let Ok(mut read) = serde_json::from_str::<ProjectConfiguration>(text) else {
+        return Ok(false);
+    };
+    let Ok(found) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Ok(false);
+    };
+    let known: serde_json::Value =
+        serde_json::from_str(&written).map_err(|error| error.to_string())?;
+    if !written_by_capture(&found, &known) {
+        return Ok(false);
+    }
+    let capture = crate::screenshot::capture_config();
+    read.cursor.interaction_anchors = capture.cursor.interaction_anchors;
+    read.cursor.hover_anchors = capture.cursor.hover_anchors;
+    read.clip_alignment_version = capture.clip_alignment_version;
+    let as_read = serde_json::to_value(&read).map_err(|error| error.to_string())?;
+    let as_written = serde_json::to_value(&capture).map_err(|error| error.to_string())?;
+    Ok(as_read == as_written)
+}
+
+fn written_by_capture(found: &serde_json::Value, known: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (found, known) {
+        (Value::Object(found), Value::Object(known)) => found.iter().all(|(key, value)| {
+            known
+                .get(key)
+                .is_some_and(|known| written_by_capture(value, known))
+        }),
+        (Value::Array(found), Value::Array(known)) => {
+            found.len() == known.len()
+                && found
+                    .iter()
+                    .zip(known)
+                    .all(|(found, known)| written_by_capture(found, known))
+        }
+        _ => found == known,
+    }
+}
+
+/// An open editor writes its project a moment after each change; a hand-out
+/// right after a change must include it.
+fn write_pending_edits(pending: &[Rc<RefCell<PendingConfigSave>>]) -> Result<(), String> {
+    for save in pending {
+        let mut save = save.borrow_mut();
+        save.flush();
+        if save.config.is_some() {
+            return Err("The screenshot's latest edit could not be saved".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The editor's export render and annotation composite, without a window.
+/// Runs on Tokio.
+pub async fn render_bundle(
+    bundle: PathBuf,
+    config: ProjectConfiguration,
+) -> Result<crate::screenshot_export::Composited, String> {
+    let source = tokio::task::spawn_blocking(move || load_source(&bundle))
+        .await
+        .map_err(|error| error.to_string())??;
+    let options = RenderOptions {
+        screen_size: cap_project::XY::new(source.width, source.height),
+        camera_size: None,
+        preserve_screen_alpha: true,
+    };
+    let constants = match crate::app_windows::shared_wgpu_device().await {
+        Some(shared) => Ok(RenderVideoConstants::from_shared_device(
+            shared,
+            options,
+            source.studio_meta,
+            source.meta,
+            Arc::new(cap_rendering::BackgroundTextureCache::default()),
+        )),
+        None => {
+            RenderVideoConstants::new_with_options(options, source.meta, source.studio_meta).await
+        }
+    }
+    .map_err(tr::screenshot_editor::error::renderer_failed)?;
+    let decoded = DecodedFrame::new_with_arc(Arc::new(source.rgba), source.width, source.height);
+    let mut frame_renderer = FrameRenderer::new(&constants);
+    let mut layers = RendererLayers::new_with_options(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+    );
+    let raw = render_export_rgba(
+        &constants,
+        &mut frame_renderer,
+        &mut layers,
+        &decoded,
+        &config,
+    )
+    .await?;
+    tokio::task::spawn_blocking(move || crate::screenshot_export::composite(&raw, &config))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+thread_local! {
+    static LIST_RENDERS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// PNG bytes a list hands out: the capture file as it is, or the render
+/// encoded the way the editor's Copy (`for_copy`) or Save encodes it.
+fn list_bytes(
+    bundle: PathBuf,
+    for_copy: bool,
+    cx: &mut App,
+) -> gpui::Task<Result<Vec<u8>, String>> {
+    let pending = crate::app_windows::screenshot_editor_saves(&bundle, cx);
+    if let Err(error) = write_pending_edits(&pending) {
+        return gpui::Task::ready(Err(error));
+    }
+    let decide = bundle.clone();
+    let decided = cx
+        .background_executor()
+        .spawn(async move { list_image(&decide) });
+    cx.spawn(async move |cx| match decided.await? {
+        ListImage::Capture(png) => {
+            cx.background_executor()
+                .spawn(async move { std::fs::read(&png).map_err(|error| error.to_string()) })
+                .await
+        }
+        ListImage::Render(config) => {
+            #[cfg(test)]
+            LIST_RENDERS.with(|renders| renders.set(renders.get() + 1));
+            tracing::info!(
+                bundle = %bundle.display(),
+                for_copy,
+                "rendering a screenshot for a list hand-out"
+            );
+            let encode = config.clone();
+            let rendered =
+                cx.update(|cx| gpui_tokio::Tokio::spawn(cx, render_bundle(bundle, config)));
+            let out = rendered.await.map_err(|error| error.to_string())??;
+            cx.background_executor()
+                .spawn(async move {
+                    if for_copy {
+                        crate::screenshot_export::encode_for_copy(&out, &encode)
+                    } else {
+                        crate::screenshot_export::encode_for_save(&out)
+                    }
+                })
+                .await
+        }
+    })
+}
+
+pub fn copy_list_screenshot(bundle: PathBuf, cx: &mut App) -> gpui::Task<Result<(), String>> {
+    let bytes = list_bytes(bundle, true, cx);
+    crate::platform::copy_image_bytes_to_clipboard(bytes, cx)
+}
+
+pub fn save_list_screenshot(
+    bundle: PathBuf,
+    dest: PathBuf,
+    cx: &mut App,
+) -> gpui::Task<Result<(), String>> {
+    let bytes = list_bytes(bundle, false, cx);
+    cx.spawn(async move |cx| {
+        let bytes = bytes.await?;
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                std::fs::write(&dest, bytes).map_err(|error| error.to_string())
+            })
+            .await
+    })
+}
+
+/// What a share uploads: the same image as a Save.
+pub fn shared_list_screenshot(
+    bundle: PathBuf,
+    cx: &mut App,
+) -> gpui::Task<Result<Vec<u8>, String>> {
+    list_bytes(bundle, false, cx)
+}
+
 // ---------------------------------------------------------------------------
 // The still renderer
 // ---------------------------------------------------------------------------
@@ -5002,6 +5221,462 @@ fn aspect_eq(a: &Option<cap_project::AspectRatio>, b: &Option<cap_project::Aspec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A capture with a pattern a mask visibly changes, and no project.
+    fn list_bundle() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbaImage::from_fn(200, 100, |x, y| {
+            image::Rgba([
+                ((x * 37) ^ (y * 91)) as u8,
+                (x * 3) as u8,
+                (y * 5) as u8,
+                255,
+            ])
+        })
+        .save(dir.path().join("original.png"))
+        .unwrap();
+        dir
+    }
+
+    fn captured_bundle() -> tempfile::TempDir {
+        let dir = list_bundle();
+        crate::screenshot::write_capture_files(dir.path(), "Shot".into()).unwrap();
+        dir
+    }
+
+    /// A mask as the editor's Mask tool makes one.
+    fn mask(width: f64, height: f64) -> cap_project::Annotation {
+        cap_project::Annotation {
+            id: "mask".into(),
+            annotation_type: cap_project::AnnotationType::Mask,
+            x: 0.,
+            y: 0.,
+            width,
+            height,
+            stroke_color: "transparent".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(7.),
+            points: None,
+        }
+    }
+
+    fn edit_project(bundle: &Path, change: impl FnOnce(&mut ProjectConfiguration)) {
+        let mut config = ProjectConfiguration::load(bundle).unwrap();
+        change(&mut config);
+        config.write(bundle).unwrap();
+    }
+
+    #[test]
+    fn a_list_hands_out_the_capture_only_while_its_project_is_as_captured() {
+        let captured = captured_bundle();
+        let none = list_bundle();
+        for dir in [&captured, &none] {
+            match list_image(dir.path()) {
+                Ok(ListImage::Capture(path)) => assert_eq!(path, dir.path().join("original.png")),
+                _ => panic!("an unedited capture is handed out as it is"),
+            }
+        }
+
+        let masked = captured_bundle();
+        edit_project(masked.path(), |config| {
+            config.annotations.push(mask(60., 100.))
+        });
+        assert!(matches!(
+            list_image(masked.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let padded = captured_bundle();
+        edit_project(padded.path(), |config| config.background.padding += 1.);
+        assert!(matches!(
+            list_image(padded.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        // A field the project reader ignores still makes the file differ.
+        let extra = captured_bundle();
+        let path = extra.path().join("project-config.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        value["notAField"] = serde_json::json!(1);
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        assert!(matches!(list_image(extra.path()), Ok(ListImage::Render(_))));
+    }
+
+    /// The project file the released 0.6.3 app writes for a display capture.
+    const EARLIER_CAPTURE_PROJECT: &str = r#"{
+  "aspectRatio": null,
+  "background": {
+    "source": {
+      "type": "color",
+      "value": [
+        255,
+        255,
+        255
+      ],
+      "alpha": 0
+    },
+    "blur": 0.0,
+    "padding": 0.0,
+    "rounding": 0.0,
+    "roundingType": "squircle",
+    "inset": 0,
+    "crop": null,
+    "displayPosition": null,
+    "shadow": 0.0,
+    "advancedShadow": {
+      "size": 14.4,
+      "opacity": 68.1,
+      "blur": 3.8
+    },
+    "border": null,
+    "frame": null,
+    "notch": null
+  },
+  "camera": {
+    "hide": false,
+    "mirror": false,
+    "position": {
+      "x": "right",
+      "y": "bottom"
+    },
+    "manualPosition": null,
+    "size": 30.0,
+    "zoomSize": 60.0,
+    "rounding": 100.0,
+    "shadow": 62.5,
+    "advancedShadow": {
+      "size": 33.9,
+      "opacity": 44.2,
+      "blur": 10.5
+    },
+    "shape": "square",
+    "roundingType": "squircle",
+    "scaleDuringZoom": 0.7,
+    "backgroundBlur": {
+      "mode": "off"
+    }
+  },
+  "audio": {
+    "mute": false,
+    "improve": false,
+    "isolation": "balanced",
+    "micVolumeDb": 0.0,
+    "micStereoMode": "stereo",
+    "systemVolumeDb": 0.0
+  },
+  "cursor": {
+    "hide": false,
+    "hideWhenIdle": false,
+    "hideWhenIdleDelay": 2.0,
+    "size": 100,
+    "type": "auto",
+    "animationStyle": "mellow",
+    "tension": 470.0,
+    "mass": 3.0,
+    "friction": 70.0,
+    "raw": false,
+    "motionBlur": 1.0,
+    "useSvg": true,
+    "rotationAmount": 0.15,
+    "baseRotation": 0.0,
+    "clickSpring": null,
+    "stopMovementInLastSeconds": null,
+    "ripple": {
+      "enabled": false,
+      "color": [
+        71,
+        133,
+        255
+      ],
+      "strength": 0.7,
+      "size": 1.0,
+      "duration": 0.6
+    }
+  },
+  "hotkeys": {
+    "show": false
+  },
+  "timeline": null,
+  "captions": null,
+  "keyboard": null,
+  "clips": [],
+  "annotations": [],
+  "screenMotionBlur": 1.0,
+  "screenMovementSpring": {
+    "stiffness": 200.0,
+    "damping": 40.0,
+    "mass": 2.25
+  },
+  "colorCorrection": {
+    "screen": {
+      "preset": "none",
+      "intensity": 1.0,
+      "exposure": 0.0,
+      "contrast": 0.0,
+      "saturation": 0.0,
+      "temperature": 0.0,
+      "tint": 0.0,
+      "fade": 0.0,
+      "splitTone": 0.0,
+      "vignette": 0.0,
+      "grain": 0.0
+    },
+    "camera": {
+      "preset": "none",
+      "intensity": 1.0,
+      "exposure": 0.0,
+      "contrast": 0.0,
+      "saturation": 0.0,
+      "temperature": 0.0,
+      "tint": 0.0,
+      "fade": 0.0,
+      "splitTone": 0.0,
+      "vignette": 0.0,
+      "grain": 0.0
+    },
+    "gradeCursor": true
+  },
+  "textSizeVersion": 1,
+  "textAnimVersion": 1
+}"#;
+
+    #[test]
+    fn a_capture_from_an_earlier_version_is_handed_out_as_it_is() {
+        let earlier = list_bundle();
+        let path = earlier.path().join("project-config.json");
+        std::fs::write(&path, EARLIER_CAPTURE_PROJECT).unwrap();
+        match list_image(earlier.path()) {
+            Ok(ListImage::Capture(path)) => assert_eq!(path, earlier.path().join("original.png")),
+            _ => panic!("an earlier version's untouched capture is handed out as it is"),
+        }
+
+        let mut styled: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        styled["background"]["rounding"] = serde_json::json!(12.0);
+        std::fs::write(&path, serde_json::to_string_pretty(&styled).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let mut cropped: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        cropped["background"]["crop"] =
+            serde_json::json!({ "position": { "x": 0, "y": 0 }, "size": { "x": 10, "y": 10 } });
+        std::fs::write(&path, serde_json::to_string_pretty(&cropped).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let mut unknown: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        unknown["background"]["notAField"] = serde_json::json!(true);
+        std::fs::write(&path, serde_json::to_string_pretty(&unknown).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let mut masked: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        masked["annotations"] = serde_json::to_value(vec![mask(60., 100.)]).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&masked).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+    }
+
+    /// A key whose absence reads as something other than what a capture
+    /// writes is not a capture's project.
+    #[test]
+    fn a_project_missing_what_a_capture_writes_renders() {
+        let bundle = list_bundle();
+        let path = bundle.path().join("project-config.json");
+        let without = |strip: &dyn Fn(&mut serde_json::Value)| {
+            let mut project: serde_json::Value =
+                serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+            strip(&mut project);
+            serde_json::to_string_pretty(&project).unwrap()
+        };
+        let cases = [
+            "{}".to_string(),
+            without(&|project| {
+                project.as_object_mut().unwrap().remove("background");
+            }),
+            without(&|project| {
+                project["background"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("source");
+            }),
+            without(&|project| {
+                project["background"]["source"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("alpha");
+            }),
+            without(&|project| {
+                project["background"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("shadow");
+            }),
+        ];
+        for case in cases {
+            std::fs::write(&path, &case).unwrap();
+            assert!(
+                !matches!(list_image(bundle.path()), Ok(ListImage::Capture(_))),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_refuses_a_project_it_cannot_read() {
+        let broken = list_bundle();
+        std::fs::write(broken.path().join("project-config.json"), "{ not json").unwrap();
+        assert!(list_image(broken.path()).is_err());
+        let folder = list_bundle();
+        std::fs::create_dir(folder.path().join("project-config.json")).unwrap();
+        assert!(list_image(folder.path()).is_err());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(list_image(empty.path()).is_err());
+    }
+
+    /// An edit the open editor has not written yet is written before a list
+    /// decides what to hand out.
+    #[test]
+    fn a_list_includes_an_edit_the_editor_has_not_written_yet() {
+        let bundle = captured_bundle();
+        let mut config = ProjectConfiguration::load(bundle.path()).unwrap();
+        config.annotations.push(mask(60., 100.));
+        let pending = Rc::new(RefCell::new(PendingConfigSave {
+            path: Some(bundle.path().to_path_buf()),
+            config: Some(config),
+        }));
+        assert!(matches!(
+            list_image(bundle.path()),
+            Ok(ListImage::Capture(_))
+        ));
+        write_pending_edits(&[pending.clone()]).unwrap();
+        assert!(pending.borrow().config.is_none());
+        assert!(matches!(
+            list_image(bundle.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let unwritable = Rc::new(RefCell::new(PendingConfigSave {
+            path: Some(bundle.path().join("missing").join("deeper")),
+            config: Some(ProjectConfiguration::default()),
+        }));
+        assert!(write_pending_edits(&[unwritable]).is_err());
+    }
+
+    #[test]
+    fn a_render_without_a_capture_is_refused() {
+        let empty = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let rendered = runtime.block_on(render_bundle(
+            empty.path().to_path_buf(),
+            ProjectConfiguration::default(),
+        ));
+        assert!(rendered.is_err());
+    }
+
+    /// The render a list hands out for an edited project carries the edit:
+    /// pixels under the mask change and pixels away from it do not. A runner
+    /// whose GPU renderer cannot start says so and checks nothing.
+    #[test]
+    fn an_edited_project_renders_with_its_mask() {
+        let bundle = captured_bundle();
+        let plain = ProjectConfiguration::load(bundle.path()).unwrap();
+        let mut masked = plain.clone();
+        masked.annotations.push(mask(60., 100.));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let path = bundle.path().to_path_buf();
+        let (before, after) = runtime.block_on(async move {
+            let before = render_bundle(path.clone(), plain).await;
+            let after = render_bundle(path, masked).await;
+            (before, after)
+        });
+        let (before, after) = match (before, after) {
+            (Ok(before), Ok(after)) => (before, after),
+            (Err(error), _) | (_, Err(error)) => {
+                let no_renderer = tr::screenshot_editor::error::renderer_failed("");
+                assert!(error.starts_with(no_renderer.trim_end()), "{error}");
+                eprintln!("the GPU renderer cannot start here, not checked: {error}");
+                return;
+            }
+        };
+        assert_eq!((before.width, before.height), (after.width, after.height));
+        let (width, height) = (before.width as usize, before.height as usize);
+        let changed = |from: usize, to: usize| {
+            (0..height)
+                .flat_map(|y| (from..to).map(move |x| (y * width + x) * 4))
+                .filter(|&i| before.rgba[i..i + 4] != after.rgba[i..i + 4])
+                .count()
+        };
+        let under = changed(0, width * 2 / 10);
+        let away = changed(width * 3 / 4, width);
+        assert!(
+            under > height * width / 20,
+            "the mask changed {under} pixels"
+        );
+        assert_eq!(away, 0, "pixels away from the mask stay as captured");
+    }
+
+    fn list_save(
+        cx: &mut gpui::TestAppContext,
+        bundle: &Path,
+        dest: &Path,
+    ) -> Option<Result<(), String>> {
+        let result = Rc::new(RefCell::new(None));
+        let (bundle, dest, out) = (bundle.to_path_buf(), dest.to_path_buf(), result.clone());
+        cx.update(|cx| {
+            let saved = save_list_screenshot(bundle, dest, cx);
+            cx.spawn(async move |_| *out.borrow_mut() = Some(saved.await))
+                .detach();
+        });
+        cx.run_until_parked();
+        result.take()
+    }
+
+    #[gpui::test]
+    fn a_list_save_writes_the_capture_bytes_or_nothing(cx: &mut gpui::TestAppContext) {
+        let renders = LIST_RENDERS.with(Cell::get);
+        let captured = captured_bundle();
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("saved.png");
+        assert_eq!(list_save(cx, captured.path(), &dest), Some(Ok(())));
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            std::fs::read(captured.path().join("original.png")).unwrap()
+        );
+        assert_eq!(
+            LIST_RENDERS.with(Cell::get),
+            renders,
+            "no render for an unedited capture"
+        );
+
+        let broken = list_bundle();
+        std::fs::write(broken.path().join("project-config.json"), "{ not json").unwrap();
+        let refused = out.path().join("refused.png");
+        assert!(matches!(
+            list_save(cx, broken.path(), &refused),
+            Some(Err(_))
+        ));
+        assert!(!refused.exists());
+    }
 
     #[test]
     fn background_preview_jpeg_scaling_starts_above_the_size_boundary() {
