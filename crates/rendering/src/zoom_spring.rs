@@ -1955,7 +1955,7 @@ impl ZoomTransformTimeline {
         spring: ScreenMovementSpring,
     ) {
         let moves = &cursor_events.moves;
-        if moves.is_empty()
+        if moves.len() < usize::MAX
             || !self.transitions.iter().any(|next| next.hold_secs > 0.0)
             || !moves.is_sorted_by(|a, b| a.time_ms <= b.time_ms)
         {
@@ -2250,7 +2250,7 @@ fn segment_transitions(
         let mut out_rate = f64::from(transitions[index - 1].after);
         let moves_from = after.start - transitions[index].lead_secs.max(0.0);
         let free_secs = moves_from - before.end;
-        if paced && can_play(before) && can_play(after) {
+        if paced && can_play(after) {
             let settled =
                 *settled_secs.get_or_insert_with(|| spring_secs_to_cover(spring, SETTLED_FRACTION));
             let to_rest = settled / out_rate + REST_SECS;
