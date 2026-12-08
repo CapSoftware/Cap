@@ -457,6 +457,7 @@ pub fn editing_blocked(cx: &App) -> bool {
     if cx
         .try_global::<Hotkeys>()
         .is_some_and(|hotkeys| hotkeys.capture_stop.is_some())
+        || crate::wayland_shortcuts::held_by_recording(cx)
     {
         return true;
     }
@@ -544,6 +545,7 @@ struct WaylandStop {
     label: String,
     ready: bool,
     cancel: flume::Sender<()>,
+    ended: flume::Sender<()>,
     worker: Option<tokio::task::JoinHandle<Result<(), String>>>,
     cleanup: Option<futures_util::future::Shared<gpui::Task<Result<(), String>>>>,
 }
@@ -557,6 +559,9 @@ enum WaylandStopEvent {
     Key(HotKeyState),
     Activate,
     Unavailable(String),
+    PortalApproved(usize),
+    PortalReleased,
+    Screenshot(String),
 }
 
 #[cfg(target_os = "linux")]
@@ -636,34 +641,85 @@ fn shortcut_change<'a>(
 #[cfg(any(target_os = "linux", test))]
 const RECORDING_STOP_SHORTCUT_ID: &str = "cap-recording-stop";
 
+/// GNOME stores exactly the shortcuts of the last bind, approved in its dialog
+/// or granted without one (seen on GNOME 50: a screenshot-only bind after a
+/// recording dropped Stop, and the next recording asked again). So the
+/// screenshot session and a recording's session both bind this whole set.
+#[cfg(target_os = "linux")]
+pub(crate) fn portal_bind(
+    screenshots: &[crate::wayland_shortcuts::Request],
+) -> Vec<(&'static str, &'static str, Option<&str>)> {
+    std::iter::once((
+        RECORDING_STOP_SHORTCUT_ID,
+        tr::dialog::capture::shortcut_description(),
+        Some("CTRL+SHIFT+F9"),
+    ))
+    .chain(
+        screenshots
+            .iter()
+            .filter(|shortcut| shortcut.id != RECORDING_STOP_SHORTCUT_ID)
+            .map(|shortcut| {
+                (
+                    shortcut.id,
+                    shortcut.description,
+                    shortcut.trigger.as_deref(),
+                )
+            }),
+    )
+    .collect()
+}
+
 #[cfg(target_os = "linux")]
 fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
     anyhow::ensure!(
         !cx.has_global::<WaylandStop>(),
         "A recording Stop control is already reserved"
     );
+    let hold = crate::wayland_shortcuts::hold_for_recording(cx);
     let (cancel, cancelled) = flume::bounded(1);
+    let (ended, capture_ended) = flume::bounded(1);
     let (events, received) = flume::unbounded();
-    let worker =
-        gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(generation, cancelled, events));
+    let worker = gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(
+        generation,
+        hold,
+        cancelled,
+        capture_ended,
+        events,
+    ));
     cx.set_global(WaylandStop {
         generation,
         label: tr::dialog::capture::approve_shortcut().into(),
         ready: false,
         cancel,
+        ended,
         worker: Some(worker),
         cleanup: None,
     });
     cx.spawn(async move |cx| {
         while let Ok(event) = received.recv_async().await {
             cx.update(|cx| {
-                if !cx.has_global::<WaylandStop>() {
+                if cx
+                    .try_global::<WaylandStop>()
+                    .is_none_or(|stop| stop.generation != generation)
+                {
                     return;
                 }
+                let event = match event {
+                    WaylandStopEvent::PortalApproved(screenshots) => {
+                        crate::wayland_shortcuts::recording_approved(screenshots, cx);
+                        return;
+                    }
+                    WaylandStopEvent::PortalReleased => {
+                        crate::wayland_shortcuts::release_from_recording(cx);
+                        return;
+                    }
+                    WaylandStopEvent::Screenshot(id) => {
+                        crate::wayland_shortcuts::activated_by_recording(&id, cx);
+                        return;
+                    }
+                    event => event,
+                };
                 let stop = cx.global_mut::<WaylandStop>();
-                if stop.generation != generation {
-                    return;
-                }
                 match event {
                     WaylandStopEvent::Ready(label) => {
                         tracing::info!(%label, "recording Stop control ready");
@@ -719,13 +775,56 @@ fn reserve_wayland_stop(generation: u64, cx: &mut App) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 async fn run_wayland_stop(
     generation: u64,
+    hold: crate::wayland_shortcuts::RecordingHold,
     cancel: flume::Receiver<()>,
+    capture_ended: flume::Receiver<()>,
     events: flume::Sender<WaylandStopEvent>,
 ) -> Result<(), String> {
     let mut ready = false;
     let mut fallback_safe = true;
-    let result = run_portal_stop(&cancel, &events, &mut ready, &mut fallback_safe).await;
+    // Two Cap sessions binding the same shortcuts must not overlap: without a
+    // confirmed close of the screenshot session, use the tray instead.
+    // Nothing is opened before that close, so a cancel while waiting has
+    // nothing to clean up. A session still closing is handed back, so the
+    // next screenshot session waits for it instead of overlapping it.
+    let idle_closed = match hold.idle_session {
+        Some(mut idle_session) => {
+            let waited = tokio::select! {
+                _ = cancel.recv_async() => None,
+                closed = tokio::time::timeout(std::time::Duration::from_secs(8), &mut idle_session) => Some(closed),
+            };
+            match waited {
+                None => {
+                    crate::wayland_shortcuts::hand_back_closing_session(idle_session);
+                    return Ok(());
+                }
+                Some(Ok(closed)) => matches!(closed, Ok(true)),
+                Some(Err(_)) => {
+                    crate::wayland_shortcuts::hand_back_closing_session(idle_session);
+                    false
+                }
+            }
+        }
+        None => true,
+    };
+    let result = if idle_closed {
+        run_portal_stop(
+            &hold.screenshots,
+            &cancel,
+            &events,
+            &mut ready,
+            &mut fallback_safe,
+        )
+        .await
+    } else {
+        Err(anyhow::anyhow!(
+            "The screenshot shortcut session has not closed"
+        ))
+    };
     if cancel.is_disconnected() || !cancel.is_empty() {
+        if !idle_closed {
+            return Ok(());
+        }
         return result.map_err(|error| error.to_string());
     }
     if result.is_ok() {
@@ -748,7 +847,8 @@ async fn run_wayland_stop(
     if let Err(error) = result {
         tracing::info!(%error, "Using the recording Stop tray instead of GlobalShortcuts");
     }
-    match run_tray_stop(generation, &cancel, &events).await {
+    let _ = events.send(WaylandStopEvent::PortalReleased);
+    match run_tray_stop(generation, &cancel, &capture_ended, &events).await {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
@@ -780,8 +880,8 @@ impl std::fmt::Display for StopTrayNeverRegistered {
 impl std::error::Error for StopTrayNeverRegistered {}
 
 #[cfg(target_os = "linux")]
-fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
-    let image = image::load_from_memory(include_bytes!("../assets/tray/tray-stop-icon.png"))?
+fn wayland_tray_icon(png: &[u8]) -> anyhow::Result<cap_utils::linux_recording_stop::StopTrayIcon> {
+    let image = image::load_from_memory(png)?
         .resize_exact(32, 32, image::imageops::FilterType::Triangle)
         .into_rgba8();
     cap_utils::linux_recording_stop::StopTrayIcon::from_rgba(
@@ -790,6 +890,27 @@ fn wayland_stop_icon() -> anyhow::Result<cap_utils::linux_recording_stop::StopTr
         image.as_raw(),
     )
     .map_err(anyhow::Error::msg)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_icons() -> anyhow::Result<(
+    cap_utils::linux_recording_stop::StopTrayIcon,
+    cap_utils::linux_recording_stop::StopTrayIcon,
+)> {
+    Ok((
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-start-icon.png"))?,
+        wayland_tray_icon(include_bytes!("../assets/tray/tray-stop-icon.png"))?,
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_stop_labels() -> cap_utils::linux_recording_stop::StopTrayLabels {
+    cap_utils::linux_recording_stop::StopTrayLabels {
+        start_title: tr::dialog::capture::tray_start_title().into(),
+        stop_title: tr::dialog::capture::tray_stop_title().into(),
+        start_entry: tr::dialog::capture::tray_start_entry().into(),
+        stop_entry: tr::dialog::capture::tray_stop_entry().into(),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -806,27 +927,37 @@ async fn join_wayland_stop_worker(
 async fn run_tray_stop(
     generation: u64,
     cancel: &flume::Receiver<()>,
+    capture_ended: &flume::Receiver<()>,
     events: &flume::Sender<WaylandStopEvent>,
 ) -> anyhow::Result<()> {
     use cap_utils::linux_recording_stop::{StopTray, StopTrayEvent};
     // Cap's own tray item leaves until this control's item is closed again.
     let _aside = crate::tray::StepAside::begin().await;
-    let icon = wayland_stop_icon()
+    let (start_icon, stop_icon) = wayland_stop_icons()
         .map_err(|error| anyhow::Error::new(StopTrayNeverRegistered(error.to_string())))?;
-    let tray = StopTray::open(generation, icon).await.map_err(|error| {
-        if error.can_fallback() {
-            anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
-        } else {
-            anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
-        }
-    })?;
+    let tray = StopTray::open(generation, start_icon, stop_icon, wayland_stop_labels())
+        .await
+        .map_err(|error| {
+            if error.can_fallback() {
+                anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
+            } else {
+                anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
+            }
+        })?;
     let received = tray.events();
     let outcome = async {
         events.send(WaylandStopEvent::Ready(tr::dialog::capture::tray_stop_hint().into()))?;
+        let mut ended = false;
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.recv_async() => return Ok(()),
+                signal = capture_ended.recv_async(), if !ended => {
+                    ended = true;
+                    if signal.is_ok() {
+                        tray.show_ended().await;
+                    }
+                }
                 event = received.recv_async() => match event? {
                     StopTrayEvent::Activated { generation: owner } if owner == generation => events.send(WaylandStopEvent::Activate)?,
                     StopTrayEvent::Unavailable { generation: owner } if owner == generation => anyhow::bail!("The recording Stop tray is no longer available"),
@@ -841,6 +972,7 @@ async fn run_tray_stop(
 
 #[cfg(target_os = "linux")]
 async fn run_portal_stop(
+    screenshots: &[crate::wayland_shortcuts::Request],
     cancel: &flume::Receiver<()>,
     events: &flume::Sender<WaylandStopEvent>,
     ready: &mut bool,
@@ -865,7 +997,7 @@ async fn run_portal_stop(
         let changed = portal.receive_shortcuts_changed().await?;
         let closed = session.receive_closed().await?;
         futures_util::pin_mut!(activated, deactivated, changed, closed);
-        let shortcuts = [NewShortcut::new(shortcut_id, tr::dialog::capture::shortcut_description()).preferred_trigger("CTRL+SHIFT+F9")];
+        let shortcuts: Vec<NewShortcut> = portal_bind(screenshots).iter().map(|(id, description, trigger)| NewShortcut::new(*id, *description).preferred_trigger(*trigger)).collect();
         let bind = portal.bind_shortcuts(&session, &shortcuts, None);
         let response = tokio::select! {
             _ = cancel.recv_async() => return Ok(()),
@@ -874,6 +1006,8 @@ async fn run_portal_stop(
         let shortcut = response.shortcuts().iter().find(|shortcut| shortcut.id() == shortcut_id).ok_or_else(|| anyhow::anyhow!("The portal did not grant the recording Stop shortcut"))?;
         let label = shortcut.trigger_description();
         anyhow::ensure!(!label.trim().is_empty(), "The portal did not describe the granted Stop shortcut");
+        let granted_screenshots = response.shortcuts().iter().filter(|granted| screenshots.iter().any(|shortcut| shortcut.id == granted.id())).count();
+        events.send(WaylandStopEvent::PortalApproved(granted_screenshots))?;
         events.send(WaylandStopEvent::Ready(clean_capture_shortcut_label(label)))?;
         *ready = true;
         loop {
@@ -882,7 +1016,9 @@ async fn run_portal_stop(
                 _ = cancel.recv_async() => return Ok(()),
                 event = activated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut activation stream closed"))?;
-                    if event.session_handle().as_str() == session_path && event.shortcut_id() == shortcut_id { events.send(WaylandStopEvent::Key(HotKeyState::Pressed))?; }
+                    if event.session_handle().as_str() != session_path { continue; }
+                    if event.shortcut_id() == shortcut_id { events.send(WaylandStopEvent::Key(HotKeyState::Pressed))?; }
+                    else if screenshots.iter().any(|shortcut| shortcut.id == event.shortcut_id()) { events.send(WaylandStopEvent::Screenshot(event.shortcut_id().to_owned()))?; }
                 }
                 event = deactivated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut release stream closed"))?;
@@ -978,6 +1114,18 @@ pub fn begin_wayland_stop_cleanup(cx: &mut App) -> CleanStopCleanup {
     Box::pin(async { Ok(()) })
 }
 
+/// The tray control stops showing a recording at once; its removal still waits
+/// for Cap's windows to come back.
+#[cfg(target_os = "linux")]
+pub fn clean_capture_stop_ended(generation: u64, cx: &mut App) {
+    if let Some(stop) = cx
+        .try_global::<WaylandStop>()
+        .filter(|stop| stop.generation == generation)
+    {
+        let _ = stop.ended.try_send(());
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn release_clean_capture_stop(cx: &mut App) {
     if !cx.has_global::<Hotkeys>() {
@@ -1003,6 +1151,7 @@ pub fn complete_clean_capture_stop(generation: u64, cx: &mut App) {
         .is_some_and(|stop| stop.generation == generation && stop.cleanup.is_some())
     {
         let _closed = cx.remove_global::<WaylandStop>();
+        crate::wayland_shortcuts::release_from_recording(cx);
     }
 }
 
@@ -1709,7 +1858,34 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn actual_stop_asset_is_resized_for_shared_tray_contract() {
-        assert!(super::wayland_stop_icon().is_ok());
+        assert!(super::wayland_stop_icons().is_ok());
+    }
+
+    /// A recording start cancelled while the screenshot session is still
+    /// closing opened nothing, so its Stop worker must end cleanly; an error
+    /// here is kept by the cleanup and blocks every later recording.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_start_cancelled_during_the_handoff_ends_cleanly() {
+        let idle_session = tokio::spawn(std::future::pending::<bool>());
+        let (cancel, cancelled) = flume::bounded(1);
+        let (_ended, capture_ended) = flume::bounded(1);
+        let (events, _received) = flume::unbounded();
+        cancel.send(()).unwrap();
+        let hold = crate::wayland_shortcuts::RecordingHold {
+            screenshots: Vec::new(),
+            idle_session: Some(idle_session),
+        };
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            super::run_wayland_stop(1, hold, cancelled, capture_ended, events),
+        )
+        .await;
+        assert_eq!(ended, Ok(Ok(())));
+        // The still-closing session is handed back for the next screenshot
+        // session to wait on.
+        let closing = crate::wayland_shortcuts::take_closing_session();
+        assert!(closing.is_some_and(|session| !session.is_finished()));
     }
 
     #[cfg(target_os = "linux")]
