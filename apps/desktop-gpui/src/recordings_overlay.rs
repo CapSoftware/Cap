@@ -450,6 +450,24 @@ fn recording_thumbnail(project_dir: &Path) -> Option<PathBuf> {
     Some(crate::library::bundle_thumbnail_path(project_dir)).filter(|path| path.exists())
 }
 
+pub fn screenshot_edited(png: &Path, edited: &Path, cx: &mut App) {
+    let Some(model) = existing_model(cx) else {
+        return;
+    };
+    model.update(cx, |overlay, cx| {
+        let mut changed = false;
+        for entry in &mut overlay.entries {
+            if entry.kind == MediaKind::Screenshot && entry.path == png {
+                entry.thumbnail = Some(edited.to_path_buf());
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    });
+}
+
 pub fn screenshot_captured(png: Option<&Path>, cx: &mut App) {
     let Some(model) = existing_model(cx) else {
         return;
