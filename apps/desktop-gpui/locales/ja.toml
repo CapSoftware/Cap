@@ -1564,7 +1564,7 @@ no_microphone_body = "この録画にはあなたの声は入りません。"
 open_recording_failed = "この録画を開けませんでした：{error}"
 
 [dialog.capture]
-approve_shortcut = "録画用のショートカットを承認するか、Capの停止トレイアイコンが表示されたらそれをクリックしてください。録画はまだ始まっていません。"
+approve_shortcut = "録画用のショートカットを承認するか、トレイにCap録画アイコンが表示されたらそれをクリックしてください。録画はまだ始まっていません。"
 area_unavailable = "選択した範囲が変更されたか、使用できなくなりました。もう一度選択してください。"
 camera_needs_x11 = "LinuxでInstantのカメラオーバーレイを使うにはX11デスクトップが必要です"
 camera_notice = "Capはカメラのプレビューと録画コントロールを非表示にします。選択したカメラは、個別に編集できるトラックとして録画され続けます。"
@@ -1581,7 +1581,11 @@ source_lost = "録画対象が使用できなくなったため、Capは録画�
 source_lost_title = "録画を停止しました"
 stopped_updating = "この録画中にグラフィックドライバーが停止または再起動したため、{time}以降は映像が変化しません。音声は最後まで録音されています。"
 stopped_updating_title = "画面の更新が止まりました"
-tray_stop_hint = "Capの停止トレイアイコンをクリックすると開始します。同じアイコンをもう一度クリックすると停止します。このコントロールを使うまで録画は始まりません。"
+tray_start_entry = "録画を開始"
+tray_start_title = "Cap録画を開始"
+tray_stop_entry = "録画を停止"
+tray_stop_hint = "トレイのCap録画アイコンをクリックすると開始します。録画中は停止アイコンに変わります。もう一度クリックすると停止します。"
+tray_stop_title = "Cap録画を停止"
 window_unavailable = "選択したウィンドウは使用できなくなりました。もう一度選択してください。"
 
 [dialog.clipboard]

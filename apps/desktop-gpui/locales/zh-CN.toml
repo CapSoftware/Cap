@@ -1564,7 +1564,7 @@ no_microphone_body = "此录制将不包含你的声音。"
 open_recording_failed = "无法打开此录制：{error}"
 
 [dialog.capture]
-approve_shortcut = "请批准一个录制快捷键，或在 Cap 停止托盘图标出现时点击它。录制尚未开始。"
+approve_shortcut = "请批准一个录制快捷键，或在托盘中出现 Cap 录制图标时点击它。录制尚未开始。"
 area_unavailable = "所选区域已变化或不再可用。请重新选择。"
 camera_needs_x11 = "在 Linux 上，Instant 摄像头叠加层需要 X11 桌面"
 camera_notice = "Cap 将隐藏摄像头预览和录制控件。所选摄像头会继续作为单独的可编辑轨道录制。"
@@ -1581,7 +1581,11 @@ source_lost = "Cap 已停止录制，因为录制的对象已不可用（例如�
 source_lost_title = "录制已停止"
 stopped_updating = "录制期间显卡驱动程序停止或重新启动，因此画面从 {time} 起不再变化。声音已完整录制到结束。"
 stopped_updating_title = "画面已停止更新"
-tray_stop_hint = "点击 Cap 的“停止”托盘图标即可开始。再次点击同一图标即可停止。在你使用该控件之前，录制不会开始。"
+tray_start_entry = "开始录制"
+tray_start_title = "开始 Cap 录制"
+tray_stop_entry = "停止录制"
+tray_stop_hint = "点击托盘中的 Cap 录制图标即可开始。录制时它会变成停止图标。再次点击即可停止。"
+tray_stop_title = "停止 Cap 录制"
 window_unavailable = "所选窗口已不可用。请重新选择。"
 
 [dialog.clipboard]
