@@ -2630,8 +2630,17 @@ mod gpu_tests {
         frame: u32,
         show_typing: bool,
     ) -> Vec<(String, f32, f32)> {
+        placed_labels_among(constants, std::slice::from_ref(segment), frame, show_typing)
+    }
+
+    fn placed_labels_among(
+        constants: &RenderVideoConstants,
+        segments: &[KeyboardTrackSegment],
+        frame: u32,
+        show_typing: bool,
+    ) -> Vec<(String, f32, f32)> {
         let size = XY::new(1920, 1080);
-        let mut uniforms = uniforms(constants, std::slice::from_ref(segment), size);
+        let mut uniforms = uniforms(constants, segments, size);
         with_keycaps(&mut uniforms, "macos", "dark");
         std::sync::Arc::make_mut(&mut uniforms.project)
             .keyboard
@@ -2726,6 +2735,71 @@ mod gpu_tests {
             placed_labels(&constants, &recorded("⇧A", "a"), FPS, false),
             placed_labels(&constants, &recorded("A", "a"), FPS, false)
         );
+    }
+
+    /// Keys taking over from the keys before them draw those as they stood.
+    /// A shortcut made by hand leaves as Shift and its key, and Shift typing
+    /// that was recorded leaves as the capital it typed when a shortcut made
+    /// by hand takes over from it.
+    #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn a_shortcut_made_by_hand_hands_over_as_its_own_keys() {
+        let constants = constants(XY::new(1920, 1080));
+        let by_hand = |start: f64, text: &str| {
+            let keys = cap_project::manual_key_presses(text);
+            KeyboardTrackSegment {
+                id: format!("{}1", cap_project::MANUAL_KEYBOARD_PREFIX),
+                end: start + cap_project::manual_key_length(&keys),
+                keys,
+                ..typed_segment("", start, text, 0.0)
+            }
+        };
+        let recorded = |text: &str| KeyboardTrackSegment {
+            keys: vec![KeyPressDisplay {
+                key: "a".to_string(),
+                time_offset: 80.0,
+            }],
+            end: 2.0,
+            ..typed_segment("kb-1", 0.2, text, 0.0)
+        };
+        // One frame after the later keys start, while the earlier ones are
+        // still leaving.
+        let first_frame_of =
+            |segment: &KeyboardTrackSegment| (segment.start * f64::from(FPS)).round() as u32 + 1;
+        for show_typing in [false, true] {
+            let leaving = by_hand(0.2, "⇧A");
+            let next = shortcut_segment("kb-2", leaving.end, "⌘P");
+            let frame = first_frame_of(&next);
+            assert_eq!(
+                label_texts(placed_labels_among(
+                    &constants,
+                    &[leaving, next],
+                    frame,
+                    show_typing
+                )),
+                ["⇧", "shift", "A", "⌘", "command", "P"],
+                "typing shown: {show_typing}"
+            );
+
+            let arriving = by_hand(2.0, "⇧F5");
+            let frame = first_frame_of(&arriving);
+            let over_shift_typing = placed_labels_among(
+                &constants,
+                &[recorded("⇧A"), arriving.clone()],
+                frame,
+                show_typing,
+            );
+            assert_eq!(
+                label_texts(over_shift_typing.clone()),
+                ["A", "⇧", "shift", "F5"],
+                "typing shown: {show_typing}"
+            );
+            assert_eq!(
+                over_shift_typing,
+                placed_labels_among(&constants, &[recorded("A"), arriving], frame, show_typing),
+                "typing shown: {show_typing}"
+            );
+        }
     }
 
     /// A long sentence typed onto one key outgrows the frame, so the row is
