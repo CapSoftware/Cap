@@ -170,9 +170,9 @@ pub enum ListImage {
     Render(ProjectConfiguration),
 }
 
-/// The capture only while its project file is byte for byte the one the
-/// capture wrote, or there is none; any other project renders, and one that
-/// cannot be read is refused. Reads the bundle, so off the main thread.
+/// The capture only while its project is the one a capture writes (see
+/// [`as_captured`]), or there is none; any other project renders, and one
+/// that cannot be read is refused. Reads the bundle, so off the main thread.
 pub fn list_image(bundle: &Path) -> Result<ListImage, String> {
     let capture = bundle_image_path(bundle)
         .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
@@ -183,12 +183,51 @@ pub fn list_image(bundle: &Path) -> Result<ListImage, String> {
         }
         Err(error) => return Err(error.to_string()),
     };
-    if text == crate::screenshot::capture_project_text().map_err(|error| error.to_string())? {
+    if as_captured(&text)? {
         return Ok(ListImage::Capture(capture));
     }
     ProjectConfiguration::load(bundle)
         .map(ListImage::Render)
         .map_err(|error| error.to_string())
+}
+
+/// Whether a project file is the one a capture writes, by this version or an
+/// earlier one: every key in it is a key this version writes for a capture,
+/// with the same value. A key the file lacks is one its version did not write
+/// yet. Anything else, an unknown key included, counts as an edit.
+fn as_captured(text: &str) -> Result<bool, String> {
+    let written = crate::screenshot::capture_project_text().map_err(|error| error.to_string())?;
+    if text == written {
+        return Ok(true);
+    }
+    if serde_json::from_str::<ProjectConfiguration>(text).is_err() {
+        return Ok(false);
+    }
+    let Ok(found) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Ok(false);
+    };
+    let known: serde_json::Value =
+        serde_json::from_str(&written).map_err(|error| error.to_string())?;
+    Ok(written_by_capture(&found, &known))
+}
+
+fn written_by_capture(found: &serde_json::Value, known: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (found, known) {
+        (Value::Object(found), Value::Object(known)) => found.iter().all(|(key, value)| {
+            known
+                .get(key)
+                .is_some_and(|known| written_by_capture(value, known))
+        }),
+        (Value::Array(found), Value::Array(known)) => {
+            found.len() == known.len()
+                && found
+                    .iter()
+                    .zip(known)
+                    .all(|(found, known)| written_by_capture(found, known))
+        }
+        _ => found == known,
+    }
 }
 
 /// An open editor writes its project a moment after each change; a hand-out
@@ -5245,6 +5284,188 @@ mod tests {
         value["notAField"] = serde_json::json!(1);
         std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
         assert!(matches!(list_image(extra.path()), Ok(ListImage::Render(_))));
+    }
+
+    /// The project file the released 0.6.3 app writes for a display capture.
+    const EARLIER_CAPTURE_PROJECT: &str = r#"{
+  "aspectRatio": null,
+  "background": {
+    "source": {
+      "type": "color",
+      "value": [
+        255,
+        255,
+        255
+      ],
+      "alpha": 0
+    },
+    "blur": 0.0,
+    "padding": 0.0,
+    "rounding": 0.0,
+    "roundingType": "squircle",
+    "inset": 0,
+    "crop": null,
+    "displayPosition": null,
+    "shadow": 0.0,
+    "advancedShadow": {
+      "size": 14.4,
+      "opacity": 68.1,
+      "blur": 3.8
+    },
+    "border": null,
+    "frame": null,
+    "notch": null
+  },
+  "camera": {
+    "hide": false,
+    "mirror": false,
+    "position": {
+      "x": "right",
+      "y": "bottom"
+    },
+    "manualPosition": null,
+    "size": 30.0,
+    "zoomSize": 60.0,
+    "rounding": 100.0,
+    "shadow": 62.5,
+    "advancedShadow": {
+      "size": 33.9,
+      "opacity": 44.2,
+      "blur": 10.5
+    },
+    "shape": "square",
+    "roundingType": "squircle",
+    "scaleDuringZoom": 0.7,
+    "backgroundBlur": {
+      "mode": "off"
+    }
+  },
+  "audio": {
+    "mute": false,
+    "improve": false,
+    "isolation": "balanced",
+    "micVolumeDb": 0.0,
+    "micStereoMode": "stereo",
+    "systemVolumeDb": 0.0
+  },
+  "cursor": {
+    "hide": false,
+    "hideWhenIdle": false,
+    "hideWhenIdleDelay": 2.0,
+    "size": 100,
+    "type": "auto",
+    "animationStyle": "mellow",
+    "tension": 470.0,
+    "mass": 3.0,
+    "friction": 70.0,
+    "raw": false,
+    "motionBlur": 1.0,
+    "useSvg": true,
+    "rotationAmount": 0.15,
+    "baseRotation": 0.0,
+    "clickSpring": null,
+    "stopMovementInLastSeconds": null,
+    "ripple": {
+      "enabled": false,
+      "color": [
+        71,
+        133,
+        255
+      ],
+      "strength": 0.7,
+      "size": 1.0,
+      "duration": 0.6
+    }
+  },
+  "hotkeys": {
+    "show": false
+  },
+  "timeline": null,
+  "captions": null,
+  "keyboard": null,
+  "clips": [],
+  "annotations": [],
+  "screenMotionBlur": 1.0,
+  "screenMovementSpring": {
+    "stiffness": 200.0,
+    "damping": 40.0,
+    "mass": 2.25
+  },
+  "colorCorrection": {
+    "screen": {
+      "preset": "none",
+      "intensity": 1.0,
+      "exposure": 0.0,
+      "contrast": 0.0,
+      "saturation": 0.0,
+      "temperature": 0.0,
+      "tint": 0.0,
+      "fade": 0.0,
+      "splitTone": 0.0,
+      "vignette": 0.0,
+      "grain": 0.0
+    },
+    "camera": {
+      "preset": "none",
+      "intensity": 1.0,
+      "exposure": 0.0,
+      "contrast": 0.0,
+      "saturation": 0.0,
+      "temperature": 0.0,
+      "tint": 0.0,
+      "fade": 0.0,
+      "splitTone": 0.0,
+      "vignette": 0.0,
+      "grain": 0.0
+    },
+    "gradeCursor": true
+  },
+  "textSizeVersion": 1,
+  "textAnimVersion": 1
+}"#;
+
+    #[test]
+    fn a_capture_from_an_earlier_version_is_handed_out_as_it_is() {
+        let earlier = list_bundle();
+        let path = earlier.path().join("project-config.json");
+        std::fs::write(&path, EARLIER_CAPTURE_PROJECT).unwrap();
+        match list_image(earlier.path()) {
+            Ok(ListImage::Capture(path)) => assert_eq!(path, earlier.path().join("original.png")),
+            _ => panic!("an earlier version's untouched capture is handed out as it is"),
+        }
+
+        let mut styled: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        styled["background"]["rounding"] = serde_json::json!(12.0);
+        std::fs::write(&path, serde_json::to_string_pretty(&styled).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let mut cropped: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        cropped["background"]["crop"] =
+            serde_json::json!({ "position": { "x": 0, "y": 0 }, "size": { "x": 10, "y": 10 } });
+        std::fs::write(&path, serde_json::to_string_pretty(&cropped).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let mut unknown: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        unknown["background"]["notAField"] = serde_json::json!(true);
+        std::fs::write(&path, serde_json::to_string_pretty(&unknown).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
+
+        let mut masked: serde_json::Value = serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+        masked["annotations"] = serde_json::to_value(vec![mask(60., 100.)]).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&masked).unwrap()).unwrap();
+        assert!(matches!(
+            list_image(earlier.path()),
+            Ok(ListImage::Render(_))
+        ));
     }
 
     #[test]
