@@ -230,11 +230,13 @@ mod linux {
         if crate::app_windows::uses_wayland() {
             return None;
         }
-        let index = match display_id {
-            Some(id) => id.parse().ok()?,
-            None => 0,
-        };
-        root_profile(&atom_name(index))
+        root_profile(&atom_name(display_index(display_id)?))
+    }
+
+    /// The display a capture was taken on. An image with no display, such as
+    /// an imported file, has no display profile to convert from.
+    pub(super) fn display_index(display_id: Option<&str>) -> Option<u32> {
+        display_id?.parse().ok()
     }
 
     pub(super) fn atom_name(index: u32) -> String {
@@ -691,5 +693,15 @@ mod tests {
     fn each_display_reads_its_own_profile_atom() {
         assert_eq!(linux::atom_name(0), "_ICC_PROFILE");
         assert_eq!(linux::atom_name(2), "_ICC_PROFILE_2");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_image_from_no_display_keeps_its_colours() {
+        assert_eq!(linux::display_index(None), None);
+        assert_eq!(linux::display_index(Some("not a display")), None);
+        assert_eq!(linux::display_index(Some("1")), Some(1));
+        let image = checker(3, 3, 255);
+        assert_eq!(try_convert_to_srgb(image.clone(), None).unwrap(), image);
     }
 }
