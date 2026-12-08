@@ -36,6 +36,9 @@ const DBUS: &str = "org.freedesktop.DBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
+/// AT-SPI's null reference. Chromium lists it as the only child of a window
+/// whose page it does not expose.
+const NULL_PATH: &str = "/org/a11y/atspi/null";
 /// Firefox names a page's address `DocURL`; Chromium names it `URI`.
 const URL_ATTRIBUTES: [&str; 2] = ["DocURL", "URI"];
 
@@ -276,9 +279,13 @@ impl Walk<'_> {
     /// A read that fails leaves the probe incomplete: the part it could not
     /// see may hold the call, so it must not count as "no meeting here".
     async fn children(&mut self, node: &Node) -> Vec<Node> {
-        let children = self.ask(node, ACCESSIBLE, "GetChildren", &()).await;
+        let children: Option<Vec<Node>> = self.ask(node, ACCESSIBLE, "GetChildren", &()).await;
         self.incomplete |= children.is_none();
-        children.unwrap_or_default()
+        children
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, path)| path.as_str() != NULL_PATH)
+            .collect()
     }
 
     async fn name(&self, node: &Node) -> Option<String> {

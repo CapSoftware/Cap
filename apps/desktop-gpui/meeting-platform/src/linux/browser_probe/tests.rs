@@ -192,13 +192,13 @@ async fn serve(items: Vec<(&'static str, Item)>, pids: &[(&str, u32)]) -> (Conne
         )
         .unwrap();
     let owners: HashMap<&str, &str> = items.iter().map(|(owner, i)| (i.path, *owner)).collect();
-    for (_, item) in items {
+    for (owner, item) in items {
         let children = item
             .children
             .iter()
             .map(|child| {
                 (
-                    owners[child].to_owned(),
+                    owners.get(child).copied().unwrap_or(owner).to_owned(),
                     OwnedObjectPath::from(ObjectPath::try_from(*child).unwrap()),
                 )
             })
@@ -303,7 +303,10 @@ fn a_window_title_alone_still_counts() {
             ),
             (
                 BROWSER,
-                item("/b/window", ROLE_FRAME, "Zoom Meeting - Google Chrome"),
+                Item {
+                    children: &["/org/a11y/atspi/null"],
+                    ..item("/b/window", ROLE_FRAME, "Zoom Meeting - Google Chrome")
+                },
             ),
         ];
         let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
