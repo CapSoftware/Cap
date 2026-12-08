@@ -1140,6 +1140,15 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rereco
         // Markers are matched by their decoded identity anywhere in the
         // track, so an arbitrarily large A/V offset is still measured.
         let found = audio_code::locate_markers(&mono, audio.sample_rate, source);
+        // A marker within the margin of the arm instant may or may not have
+        // been admitted: neither required nor unexpected.
+        let found: Vec<_> = found
+            .into_iter()
+            .filter(|f| {
+                !f.index
+                    .is_some_and(|i| emitted.audio_near_arm.contains(&(source, i)))
+            })
+            .collect();
         let mut offsets = Vec::new();
         let mut absent = Vec::new();
         for &(index, t) in &expected {
