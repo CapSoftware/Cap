@@ -126,7 +126,7 @@ jobs:
         shell: cmd
         run: |
           xcopy /E /I /Y /Q C:\rig\out\g070 C:\rig\out\real-g070 >nul
-          for %%s in (setres mkproj xbench exptime7 mkdeco mkdamage mkmotion stoploop r0check r3past) do copy /Y gate070\stub\standin.py C:\rig\x\%%s.py >nul
+          for %%s in (setres mkproj xbench exptime7 mkdeco mkdamage mkmotion stoploop r0check r3past ptrin mkptr) do copy /Y gate070\stub\standin.py C:\rig\x\%%s.py >nul
           set STUB_LOG=C:\rig\out\calls-t4.txt
           rmdir /s /q C:\rig\out\g070 2>nul
           cmd /c C:\rig\x\g070.cmd t4 > C:\rig\out\job-t4.txt 2>&1
@@ -150,6 +150,13 @@ jobs:
           cmd /c C:\rig\x\g070.cmd t4 "" force > C:\rig\out\job-r0force.txt 2>&1
           echo r0force exit %ERRORLEVEL% >> C:\rig\out\flow.txt
           dir /b C:\rig\out\g070\*.done >> C:\rig\out\flow.txt
+          set STUB_LOG=C:\rig\out\calls-nowake.txt
+          set STUB_FAIL=ptrin
+          rmdir /s /q C:\rig\out\g070 2>nul
+          cmd /c C:\rig\x\g070.cmd ng > C:\rig\out\job-nowake.txt 2>&1
+          echo nowake exit %ERRORLEVEL% (4 expected: the pointer is not awake) >> C:\rig\out\flow.txt
+          dir /b C:\rig\out\g070\*.done >> C:\rig\out\flow.txt
+          type C:\rig\out\g070\all.done >> C:\rig\out\flow.txt
           set STUB_FAIL=
           type C:\rig\out\flow.txt
           echo ---- calls t4
