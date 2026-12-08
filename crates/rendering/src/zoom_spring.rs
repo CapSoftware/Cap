@@ -1110,12 +1110,23 @@ struct SegmentTransition {
     /// How far ahead of its start an early zoom begins moving; negative for a
     /// segment that never starts early.
     lead_secs: f64,
+    /// When the segment itself begins: before it, the segment can only be
+    /// aimed at by an early zoom.
+    start: f64,
 }
 
 impl SegmentTransition {
     fn is_paced(&self) -> bool {
         self.into != 1.0 || self.after != 1.0 || self.cut_in || self.cut_out
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs the step without the cut an instant out makes under a lead-in, so
+    /// a test can show that nothing else depends on it.
+    static WITHOUT_CUT_OUT_UNDER_LEAD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 struct Pace {
@@ -1136,6 +1147,7 @@ struct Pace {
     segment: Option<usize>,
     /// Most the rate may grow or shrink by in one step.
     slew: f32,
+    follow: FollowRule,
 }
 
 impl Pace {
@@ -1148,6 +1160,7 @@ impl Pace {
         config: SpringMassDamperSimulationConfig,
         segment: Option<usize>,
         transitions: &[SegmentTransition],
+        follow: FollowRule,
     ) -> Self {
         let rate = segment.map_or(1.0, |index| transitions[index].into);
         // The spring's own rate of change per step. A rate that follows it
@@ -1167,6 +1180,7 @@ impl Pace {
             } else {
                 f32::INFINITY
             },
+            follow,
         };
         if let Some(index) = segment {
             pace.leave_at(&transitions[index]);
@@ -1199,6 +1213,37 @@ impl Pace {
             None if timeline_secs >= self.gap_yield_secs => self.gap_yield_rate,
             None => self.gap_rate,
         };
+        let still = XY::new(0.0, 0.0);
+
+        // A zoom that cuts on its way out cuts even when an early zoom
+        // already aims at the next segment, which would otherwise take it
+        // over as one eased move: the picture goes to the full frame and the
+        // next zoom moves in from there at its own speed.
+        let follow = self.follow;
+        let cuts_out_under_lead = changed
+            && previous.is_some_and(|left| transitions[left].cut_out)
+            && targets.segment.is_some_and(|aimed_at| {
+                let start = transitions[aimed_at].start;
+                match follow {
+                    FollowRule::BoxMiddle => timeline_secs <= start,
+                    FollowRule::TimeWeighted => timeline_secs < start,
+                }
+            });
+        #[cfg(test)]
+        let cuts_out_under_lead =
+            cuts_out_under_lead && !WITHOUT_CUT_OUT_UNDER_LEAD.with(std::cell::Cell::get);
+        if cuts_out_under_lead {
+            center_sim.set_target_position(targets.center);
+            center_sim.set_position(targets.center);
+            center_sim.set_velocity(still);
+            aux_sim.set_target_position(XY::new(targets.amount, targets.activity));
+            aux_sim.set_position(XY::new(1.0, 0.0));
+            aux_sim.set_velocity(still);
+            self.pan_sim.set_position(still);
+            self.pan_sim.set_velocity(still);
+            self.rate = wanted;
+            return true;
+        }
         let cut = targets.snap
             || (changed
                 && match (targets.segment, previous) {
@@ -1214,7 +1259,6 @@ impl Pace {
         center_sim.set_target_position(targets.center);
         aux_sim.set_target_position(XY::new(targets.amount, targets.activity));
 
-        let still = XY::new(0.0, 0.0);
         if cut {
             center_sim.set_position(targets.center);
             center_sim.set_velocity(still);
@@ -1564,7 +1608,14 @@ impl ZoomTransformTimeline {
             .transitions
             .iter()
             .any(SegmentTransition::is_paced)
-            .then(|| Pace::new(spring_config, initial.segment, &timeline.transitions));
+            .then(|| {
+                Pace::new(
+                    spring_config,
+                    initial.segment,
+                    &timeline.transitions,
+                    timeline.follow,
+                )
+            });
         timeline.state = Some(PrecomputeState {
             center_sim,
             aux_sim,
@@ -2032,6 +2083,7 @@ fn segment_transitions(
                 } else {
                     -1.0
                 },
+                start: segment.start,
             }
         })
         .collect();

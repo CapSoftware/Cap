@@ -938,6 +938,88 @@ fn an_instant_out_cuts_before_an_early_zoom_takes_over() {
     }
 }
 
+fn sample_bits(
+    segments: &[ZoomSegment],
+    spring: ScreenMovementSpring,
+    duration: f64,
+) -> Vec<[u32; 5]> {
+    let mut timeline = ZoomTransformTimeline::new(
+        segments,
+        None,
+        &CursorEvents::default(),
+        spring,
+        duration,
+        None,
+    );
+    timeline.precompute();
+    timeline
+        .samples
+        .iter()
+        .map(|sample| {
+            [
+                sample.amount.to_bits(),
+                sample.center.x.to_bits(),
+                sample.center.y.to_bits(),
+                sample.activity.to_bits(),
+                u32::from(sample.snapped),
+            ]
+        })
+        .collect()
+}
+
+/// The cut an instant out makes under a lead-in is reached only through a
+/// segment that cuts on its way out alone, which takes a stored `instantOut`.
+/// Every other pairing gives the same samples, bit for bit, with that cut
+/// taken out of the step.
+#[test]
+fn only_a_zoom_that_cuts_out_alone_reaches_the_cut_under_a_lead_in() {
+    let cuts_out_alone =
+        |(into, out): (Speed, Speed)| out == Speed::Instant && into != Speed::Instant;
+    let mut without_a_cut_out = 0;
+    let mut changed_by_the_cut = 0;
+    for (name, spring) in SPRINGS {
+        for early in [false, true] {
+            let spring = ScreenMovementSpring {
+                start_zooms_early: early,
+                ..spring
+            };
+            for gap in [0.0, 0.1, 0.3, 2.0] {
+                for first in sides() {
+                    for second in sides() {
+                        let pairing = Pairing {
+                            first,
+                            second,
+                            gap,
+                            amounts: (2.0, 1.5),
+                            spots: SPOTS[1],
+                        };
+                        let segments = pairing.segments();
+                        let with = sample_bits(&segments, spring, pairing.duration());
+                        WITHOUT_CUT_OUT_UNDER_LEAD.with(|without| without.set(true));
+                        let without = sample_bits(&segments, spring, pairing.duration());
+                        WITHOUT_CUT_OUT_UNDER_LEAD.with(|without| without.set(false));
+                        if cuts_out_alone(first) || cuts_out_alone(second) {
+                            changed_by_the_cut += usize::from(with != without);
+                        } else {
+                            without_a_cut_out += 1;
+                            assert!(
+                                with == without,
+                                "{} early {early}: samples depend on the cut under a lead-in",
+                                pairing.label(name)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(without_a_cut_out >= 2_000, "{without_a_cut_out}");
+    assert!(
+        changed_by_the_cut > 0,
+        "the switch did nothing, so the comparison shows nothing"
+    );
+}
+
 /// Prints curves as CSV for plotting when `CAP_ZOOM_CURVES` is set:
 /// `CURVE,<case>,<spring>,<frame>,<secs>,<amount>,<centre x>,<centre y>,<cut>`.
 #[test]
