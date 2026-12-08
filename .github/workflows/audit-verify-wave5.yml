@@ -1,0 +1,130 @@
+name: Audit Wave 5 3-OS Verification (Undo v2, Main v2, Settings v2, Blank v2)
+on:
+  push:
+    branches: [shots064-probe/audit-verify-wave5]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: undo-linux
+            ref: 709d508515a35daa97fc7c83730a263676649d30
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine canvas_reload_while_slider_paused_preserves_pre_edit_for_undo a_flatten_ending_during_an_inset_reload_keeps_the_annotations a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas a_failed_reload_drops_the_flatten_waiting_on_it"
+          - name: undo-macos
+            ref: 709d508515a35daa97fc7c83730a263676649d30
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine canvas_reload_while_slider_paused_preserves_pre_edit_for_undo a_flatten_ending_during_an_inset_reload_keeps_the_annotations a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas a_failed_reload_drops_the_flatten_waiting_on_it"
+          - name: undo-windows
+            ref: 709d508515a35daa97fc7c83730a263676649d30
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine canvas_reload_while_slider_paused_preserves_pre_edit_for_undo a_flatten_ending_during_an_inset_reload_keeps_the_annotations a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas a_failed_reload_drops_the_flatten_waiting_on_it"
+          - name: main-linux
+            ref: e58468961c96371c50f961e44b19a33c8a3a189d
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "header_slots_place_library_beside_settings_without_teleprompter i18n::tests i18n::surface_tests"
+          - name: main-macos
+            ref: e58468961c96371c50f961e44b19a33c8a3a189d
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "header_slots_place_library_beside_settings_without_teleprompter i18n::tests i18n::surface_tests"
+          - name: main-windows
+            ref: e58468961c96371c50f961e44b19a33c8a3a189d
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "header_slots_place_library_beside_settings_without_teleprompter i18n::tests i18n::surface_tests"
+          - name: settings-linux
+            ref: 024109ca34eb556796c9cfa9fef25dadf5950a0c
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "recording_settings_link_opens_general_at_recording_section open_notes_button_renders_before_and_after_setup screenshot_settings_tests every_page_round_trips_through_its_slug the_page_is_registered_after_the_recording_pages every_command_parses_and_prints_back i18n::tests"
+          - name: settings-macos
+            ref: 024109ca34eb556796c9cfa9fef25dadf5950a0c
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "recording_settings_link_opens_general_at_recording_section open_notes_button_renders_before_and_after_setup screenshot_settings_tests every_page_round_trips_through_its_slug the_page_is_registered_after_the_recording_pages every_command_parses_and_prints_back i18n::tests"
+          - name: settings-windows
+            ref: 024109ca34eb556796c9cfa9fef25dadf5950a0c
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "recording_settings_link_opens_general_at_recording_section open_notes_button_renders_before_and_after_setup screenshot_settings_tests every_page_round_trips_through_its_slug the_page_is_registered_after_the_recording_pages every_command_parses_and_prints_back i18n::tests"
+          - name: blank-linux
+            ref: 82dde1210fff39ebee721f6495d18cee6d97be5a
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths fresh_blank_deleted_path_reuse_is_not_treated_as_fresh two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: blank-macos
+            ref: 82dde1210fff39ebee721f6495d18cee6d97be5a
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths fresh_blank_deleted_path_reuse_is_not_treated_as_fresh two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: blank-windows
+            ref: 82dde1210fff39ebee721f6495d18cee6d97be5a
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths fresh_blank_deleted_path_reuse_is_not_treated_as_fresh two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 30 /tmp/t.txt
+          echo "FIX exit=$rc"
+          [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
