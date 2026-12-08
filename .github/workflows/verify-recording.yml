@@ -206,6 +206,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Machine
+        if: runner.os != 'Linux'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            powershell -NoProfile -Command "Get-CimInstance Win32_Processor | ForEach-Object { '{0}, {1} cores, {2} threads' -f \$_.Name.Trim(), \$_.NumberOfCores, \$_.NumberOfLogicalProcessors }"
+          else
+            echo "$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores, $(sysctl -n hw.model)"
+          fi
+
       - uses: dtolnay/rust-toolchain@1.88.0
 
       - uses: ./.github/actions/setup-rust-cache
@@ -407,6 +418,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Machine
+        if: runner.os != 'Linux'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            powershell -NoProfile -Command "Get-CimInstance Win32_Processor | ForEach-Object { '{0}, {1} cores, {2} threads' -f \$_.Name.Trim(), \$_.NumberOfCores, \$_.NumberOfLogicalProcessors }"
+          else
+            echo "$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.ncpu) cores, $(sysctl -n hw.model)"
+          fi
 
       - name: Setup
         id: setup
