@@ -1047,6 +1047,11 @@ async fn run_portal_stop(
     }
 }
 
+/// The engine's own text for a taken key is a debug dump; the person reads
+/// this (translated where it is shown) and the log keeps the dump.
+#[cfg(target_os = "linux")]
+const STOP_KEY_TAKEN: &str = "Another app is using Ctrl+Shift+F9, so recording has not started. Close that app or change its shortcut, then try again.";
+
 #[cfg(target_os = "linux")]
 pub fn reserve_clean_capture_stop(
     generation: u64,
@@ -1074,11 +1079,22 @@ pub fn reserve_clean_capture_stop(
         anyhow::bail!(tr::dialog::capture::shortcut_conflict());
     }
     if actions.is_empty() {
-        let registered = hotkeys
-            .manager()
-            .and_then(|manager| manager.register(key).map_err(|error| error.to_string()));
+        let registered = hotkeys.manager().and_then(|manager| {
+            manager.register(key).map_err(|error| {
+                // X11 reports a key another client grabbed as already registered.
+                if matches!(error, global_hotkey::Error::AlreadyRegistered(_)) {
+                    tracing::warn!(%error, "another app holds the recording Stop shortcut");
+                    STOP_KEY_TAKEN.to_string()
+                } else {
+                    error.to_string()
+                }
+            })
+        });
         if let Err(error) = registered {
             hotkeys.release_idle_manager();
+            if error == STOP_KEY_TAKEN {
+                anyhow::bail!(STOP_KEY_TAKEN);
+            }
             anyhow::bail!("Ctrl+Shift+F9 is unavailable: {error}. Recording has not started.");
         }
     }
