@@ -381,6 +381,11 @@ impl Button {
         self.on_open = Some(Box::new(handler));
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn hover_text_color(&self) -> Hsla {
+        self.paint.hover_text.unwrap_or(self.paint.text)
+    }
 }
 
 /// The Radix fills for one variant, before any material remap.
