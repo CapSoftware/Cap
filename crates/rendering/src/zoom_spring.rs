@@ -1996,7 +1996,13 @@ fn segment_transitions(
             } else {
                 0.0
             };
-            free_from = free_from.max(segment.end);
+            // A zoom that cuts on both sides holds off early starts until its
+            // snap window has passed.
+            free_from = free_from.max(if segment.cuts_both_sides() {
+                segment.end + INSTANT_SNAP_WINDOW_SECS
+            } else {
+                segment.end
+            });
             let into = match segment.transition_speed(ZoomSide::In) {
                 _ if cut_in => 1.0,
                 speed if speed < 1.0 && length.is_finite() && length > 0.0 => {
@@ -5030,6 +5036,18 @@ mod tests {
                 (some_room - expected).abs() < 1e-6 && some_room > slow,
                 "{some_room} with 0.1 s free before, expected {expected}"
             );
+
+            let mut released_cut = before(2.6);
+            released_cut.instant_animation = true;
+            let after_cut = into(&[released_cut.clone(), short.clone()], lead);
+            let expected = (landing / 0.5).min(1.0);
+            assert!(
+                (after_cut - expected).abs() < 1e-6,
+                "{after_cut} after a cut zoom's snap window, expected {expected}"
+            );
+            let timeline = precomputed(&[released_cut, short.clone()], early(spring), 6.0);
+            let at_end = amount_at(&timeline, 3.2);
+            assert!(at_end >= 1.85, "after a cut zoom it only reached {at_end}");
 
             let timeline = precomputed(&[short], early(spring), 6.0);
             let at_end = amount_at(&timeline, 3.2);
