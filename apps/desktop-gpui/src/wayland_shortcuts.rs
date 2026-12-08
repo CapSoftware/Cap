@@ -248,13 +248,22 @@ fn activate(id: &str, cx: &mut App) {
     if crate::hotkeys::is_paused(cx) {
         return;
     }
-    match HotkeyAction::from_store_key(id) {
+    match action_for(id) {
         Some(action) => {
             tracing::info!(%id, "screenshot shortcut from the desktop");
             crate::hotkeys::dispatch_now(action, cx);
         }
         None => tracing::warn!(%id, "the desktop activated an unknown shortcut"),
     }
+}
+
+/// Cap's own Stop id reaches here only from the idle session, where no
+/// recording owns it: it stands for a Stop shortcut on the same combo.
+fn action_for(id: &str) -> Option<HotkeyAction> {
+    if id == crate::hotkeys::RECORDING_STOP_SHORTCUT_ID {
+        return Some(HotkeyAction::StopRecording);
+    }
+    HotkeyAction::from_store_key(id)
 }
 
 /// Lets go of the desktop's shortcuts while the Shortcuts page records a
@@ -411,17 +420,19 @@ fn requests(stored: &serde_json::Map<String, serde_json::Value>) -> Vec<Request>
                 return None;
             }
             let binding = store::hotkey_from_value(value)?;
-            let id = action.store_key();
             let trigger = portal_trigger(&binding);
-            // Cap's own Stop shortcut asks for this combo in the same bind.
-            if action == HotkeyAction::StopRecording
+            // Cap's own Stop shortcut asks for this combo in the same bind, so
+            // a Stop shortcut on it rides on that one registration.
+            let id = if action == HotkeyAction::StopRecording
                 && trigger.as_deref() == Some(crate::hotkeys::RECORDING_STOP_TRIGGER)
             {
-                return None;
-            }
+                crate::hotkeys::RECORDING_STOP_SHORTCUT_ID
+            } else {
+                action.store_key()
+            };
             Some(Request {
                 id,
-                description: crate::settings_pages::shortcut_label(id),
+                description: crate::settings_pages::shortcut_label(action.store_key()),
                 trigger,
             })
         })
@@ -789,8 +800,8 @@ mod tests {
         assert!(requests(stored.as_object().unwrap()).is_empty());
     }
 
-    /// A Stop shortcut on Cap's own Stop combo is left to Cap's Stop, so one
-    /// bind never asks for the same combo twice.
+    /// A Stop shortcut on Cap's own Stop combo rides on Cap's Stop
+    /// registration: one bind never asks for the same combo twice.
     #[test]
     fn a_stop_shortcut_on_the_stop_combo_is_asked_for_once() {
         let stored = serde_json::json!({
@@ -799,10 +810,31 @@ mod tests {
         });
         let requested = requests(stored.as_object().unwrap());
         let ids: Vec<_> = requested.iter().map(|request| request.id).collect();
-        assert_eq!(ids, ["togglePauseRecording"]);
+        assert_eq!(ids, ["cap-recording-stop", "togglePauseRecording"]);
         let bind = crate::hotkeys::portal_bind(&requested);
         let triggers: Vec<_> = bind.iter().map(|(_, _, trigger)| *trigger).collect();
         assert_eq!(triggers, [Some("CTRL+SHIFT+F9"), Some("CTRL+SHIFT+F10")]);
+    }
+
+    /// With no clean capture holding it (a window, camera-only or audio-only
+    /// recording), Cap's Stop combo still stops the recording when it is
+    /// also the Stop shortcut, and that shortcut alone opens a session.
+    #[test]
+    fn a_stop_shortcut_on_the_stop_combo_stops_any_recording() {
+        let stored = serde_json::json!({
+            "stopRecording": {"code": "F9", "meta": false, "ctrl": true, "alt": false, "shift": true}
+        });
+        let requested = requests(stored.as_object().unwrap());
+        assert_eq!(requested.len(), 1);
+        assert_eq!(
+            action_for(requested[0].id),
+            Some(HotkeyAction::StopRecording)
+        );
+        assert_eq!(
+            action_for("screenshotDisplay"),
+            Some(HotkeyAction::ScreenshotDisplay)
+        );
+        assert_eq!(action_for("someFutureAction"), None);
     }
 
     /// GNOME keeps only the shortcuts of the last bind, so the idle
