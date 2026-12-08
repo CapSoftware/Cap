@@ -103,6 +103,8 @@ vi.mock("@/lib/sso/billing", () => ({
 }));
 vi.mock("@/lib/developer-credits", () => ({ addCreditsToAccount: vi.fn() }));
 vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
+const recovery = vi.hoisted(() => ({ recoverExpiredCheckout: vi.fn() }));
+vi.mock("@/lib/checkout/recovery", () => recovery);
 
 const mockStripe = {
 	webhooks: { constructEvent: vi.fn() },
@@ -110,12 +112,17 @@ const mockStripe = {
 	subscriptions: { retrieve: vi.fn(), list: vi.fn() },
 };
 
-vi.mock("@cap/utils", () => ({
-	stripe: () => mockStripe,
-	isProSubscription: () => true,
-	isSsoSubscription: () => false,
-	isStandaloneScimSubscription: () => false,
-}));
+vi.mock("@cap/utils", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@cap/utils")>();
+	return {
+		stripe: () => mockStripe,
+		isProSubscription: () => true,
+		isSsoSubscription: () => false,
+		isStandaloneScimSubscription: () => false,
+		proEntitlementStatus: actual.proEntitlementStatus,
+		capPauseStartsAt: actual.capPauseStartsAt,
+	};
+});
 
 const completed = (
 	metadata: Record<string, string>,
@@ -499,6 +506,61 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			});
 		});
 
+		it("ignores a pause event that arrives after the owner resumed", async () => {
+			state.users = [{ ...owner(), stripeSubscriptionStatus: "paused" }];
+			const startsAt = 1_775_088_000;
+			const stalePaused = {
+				...fakeSubscription("sub_own", "cus_own", 1),
+				current_period_start: startsAt,
+				pause_collection: { behavior: "void", resumes_at: startsAt + 5e6 },
+				metadata: { cap_pause_starts_at: String(startsAt) },
+			};
+			const resumed = {
+				...fakeSubscription("sub_own", "cus_own", 1),
+				current_period_start: startsAt + 1000,
+				pause_collection: null,
+				metadata: { cap_pause_starts_at: "" },
+			};
+			stripeSubscriptions([resumed]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", stalePaused),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionId: "sub_own",
+				stripeSubscriptionStatus: "active",
+			});
+		});
+
+		it("keeps Pro for a paid plan paused outside Cap", async () => {
+			const draftPaused = {
+				...fakeSubscription("sub_own", "cus_own", 1),
+				current_period_start: 1_775_088_000,
+				pause_collection: { behavior: "keep_as_draft", resumes_at: null },
+			};
+			stripeSubscriptions([draftPaused]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_own",
+				email: "owner@example.com",
+				metadata: { userId: "user-own" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				subscriptionEvent("customer.subscription.updated", draftPaused),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.users[0]).toMatchObject({
+				stripeSubscriptionId: "sub_own",
+				stripeSubscriptionStatus: "active",
+			});
+		});
+
 		it("ends Pro by email when the customer's userId names a deleted account", async () => {
 			state.users = [{ ...owner(), stripeSubscriptionStatus: "past_due" }];
 			const canceled = fakeSubscription("sub_own", "cus_own", 5, "canceled");
@@ -603,5 +665,42 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			inviteQuota: 3,
 		});
 		expect(state.users[0]?.onboarding_completed_at).toBeInstanceOf(Date);
+	});
+
+	it("acknowledges expired checkouts after deciding on a recovery email", async () => {
+		recovery.recoverExpiredCheckout.mockResolvedValueOnce({
+			sent: false,
+			reason: "disabled",
+		});
+		const expired = {
+			id: "cs_test_expired",
+			mode: "subscription",
+			status: "expired",
+			metadata: { dubCustomerId: "user-1" },
+		};
+		mockStripe.webhooks.constructEvent.mockReturnValue({
+			type: "checkout.session.expired",
+			data: { object: expired },
+		});
+
+		const response = await POST(request());
+
+		expect(response.status).toBe(200);
+		expect(recovery.recoverExpiredCheckout).toHaveBeenCalledWith(expired);
+		expect(state.updates).toEqual([]);
+	});
+
+	it("lets Stripe retry an expired checkout when the recovery email fails", async () => {
+		recovery.recoverExpiredCheckout.mockRejectedValueOnce(
+			new Error("provider down"),
+		);
+		mockStripe.webhooks.constructEvent.mockReturnValue({
+			type: "checkout.session.expired",
+			data: { object: { id: "cs_test_expired" } },
+		});
+
+		const response = await POST(request());
+
+		expect(response.status).toBe(400);
 	});
 });

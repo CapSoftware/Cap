@@ -26,6 +26,10 @@ pub use macos::tcc::{
     AudioCapturePermission, audio_capture_permission, request_audio_capture_permission,
 };
 
+/// The name of the device a note's computer audio is read through on macOS.
+/// The app that made it finds it among its own inputs while it exists.
+pub const CAPTURE_DEVICE_NAME: &str = "Cap meeting audio";
+
 /// A screen-reader-free capture whose activation did not complete in time, or
 /// whose earlier activations are still held: the audio system is stuck there.
 pub const READER_FREE_HELD: &str = "the reader-free loopback did not open in time";

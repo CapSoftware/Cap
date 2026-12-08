@@ -162,6 +162,11 @@ pub struct ProjectHistory {
     /// the stack, and the first undo after one appears to do nothing. That is a
     /// wart, not a contract; see the README deviation.
     dirty: bool,
+    /// Entries ever recorded. `entries.len()` stops growing at the limit.
+    recorded: usize,
+    /// Whether the newest entry went straight onto the one recorded before
+    /// it, rather than onto an older one after an undo.
+    newest_follows: bool,
 }
 
 impl ProjectHistory {
@@ -171,6 +176,8 @@ impl ProjectHistory {
             count: 0,
             paused: 0,
             dirty: false,
+            recorded: 1,
+            newest_follows: false,
         }
     }
 
@@ -188,7 +195,9 @@ impl ProjectHistory {
             self.entries.drain(0..excess);
         }
         self.entries.push(config.clone());
+        self.newest_follows = self.count == 0;
         self.count = 0;
+        self.recorded += 1;
     }
 
     /// Applies `change` to every entry, for a result that belongs to the
@@ -197,6 +206,47 @@ impl ProjectHistory {
         for entry in &mut self.entries {
             change(entry);
         }
+    }
+
+    #[cfg(test)]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// A gesture such as a slider drag holds history until it ends.
+    pub fn is_paused(&self) -> bool {
+        self.paused > 0
+    }
+
+    /// Folds the newest entry into the one before it, so a single undo goes
+    /// back past both. Only when nothing has been undone, so redo is never
+    /// touched.
+    pub fn fold_into_previous(&mut self) {
+        if self.count == 0 && self.entries.len() >= 3 {
+            let previous = self.entries.len() - 2;
+            self.entries.remove(previous);
+        }
+    }
+
+    /// A mark for the newest entry, for [`Self::fold_step_after`].
+    pub fn step(&self) -> usize {
+        self.recorded
+    }
+
+    /// Folds the newest entry into the one before it when it is the one
+    /// entry recorded since `step` was taken, and went straight onto the
+    /// entry `step` marks. Returns whether it folded.
+    pub fn fold_step_after(&mut self, step: usize) -> bool {
+        if self.recorded != step + 1 || !self.newest_follows {
+            return false;
+        }
+        let entries = self.entries.len();
+        self.fold_into_previous();
+        let folded = self.entries.len() < entries;
+        if folded {
+            self.newest_follows = false;
+        }
+        folded
     }
 
     /// `projectHistory.pause()`.
@@ -821,7 +871,12 @@ impl TrackSegmentOps for KeyboardTrackSegment {
     fn split_tail(&self, at: f64) -> Self {
         let mut tail = self.clone();
         tail.start = self.start + at;
-        tail.id = split_id("kb-edit");
+        // Half of a key added by hand is still one added by hand.
+        tail.id = split_id(if cap_project::is_manual_keyboard_segment(self) {
+            "kb-manual"
+        } else {
+            "kb-edit"
+        });
         tail
     }
 }
@@ -1913,7 +1968,12 @@ pub fn split_segment(
         let Some((head, mut tail)) = segment.split_at(segment.start + at) else {
             return false;
         };
-        tail.id = split_id("kb-edit");
+        // Half of a key added by hand is still one added by hand.
+        tail.id = split_id(if cap_project::is_manual_keyboard_segment(&head) {
+            "kb-manual"
+        } else {
+            "kb-edit"
+        });
         timeline.keyboard_segments[index] = head;
         timeline.keyboard_segments.insert(index + 1, tail);
         return true;
@@ -2044,7 +2104,7 @@ pub fn default_mask_segment(start: f64, end: f64, track: u32) -> MaskSegment {
         size: XY::new(0.35, 0.35),
         feather: 0.1,
         opacity: 1.0,
-        pixelation: contract.blur_encoding_offset + contract.default_amount,
+        pixelation: contract.solid_encoding_offset + contract.default_amount,
         darkness: 0.5,
         fade_duration: 0.0,
         keyframes: Default::default(),
@@ -3041,11 +3101,7 @@ pub fn set_clip_segment_timescale(
 }
 
 pub fn clip_is_muted(segment: &TimelineSegment) -> bool {
-    if (segment.timescale - 1.0).abs() < f64::EPSILON {
-        segment.speed_audio_mode == Some(ClipSpeedAudioMode::Mute)
-    } else {
-        segment.speed_audio_mode.unwrap_or(ClipSpeedAudioMode::Mute) == ClipSpeedAudioMode::Mute
-    }
+    segment.speed_audio_muted()
 }
 
 pub fn set_clip_volume(timeline: &mut TimelineConfiguration, index: usize, volume: f64) -> bool {
@@ -3389,6 +3445,38 @@ mod tests {
         assert!(clicked.is_untouched());
     }
 
+    /// A folded step undoes in one go; nothing folds once something has been
+    /// undone, so redo stays intact.
+    #[test]
+    fn history_folds_a_step_into_the_one_before() {
+        let mut history = ProjectHistory::new(with_zoom_count(0));
+        history.record(&with_zoom_count(1));
+        history.record(&with_zoom_count(2));
+        assert_eq!(history.entry_count(), 3);
+        history.fold_into_previous();
+        assert_eq!(history.entry_count(), 2);
+        assert_eq!(zoom_len(history.undo().unwrap()), 0);
+        assert!(!history.can_undo());
+
+        let mut undone = ProjectHistory::new(with_zoom_count(0));
+        undone.record(&with_zoom_count(1));
+        undone.record(&with_zoom_count(2));
+        undone.undo();
+        undone.fold_into_previous();
+        assert_eq!(undone.entry_count(), 3);
+        assert!(undone.can_redo());
+    }
+
+    #[test]
+    fn history_reports_a_gesture_holding_it() {
+        let mut history = ProjectHistory::new(with_zoom_count(0));
+        assert!(!history.is_paused());
+        history.pause();
+        assert!(history.is_paused());
+        history.resume(&with_zoom_count(1));
+        assert!(!history.is_paused());
+    }
+
     #[test]
     fn history_walks_back_and_forward_through_snapshots() {
         let mut history = ProjectHistory::new(with_zoom_count(0));
@@ -3468,6 +3556,73 @@ mod tests {
             history.redo().unwrap().background.padding,
             future.background.padding
         );
+    }
+
+    /// The keys regenerated after a keyboard setting change join that
+    /// change's undo step, however long the history already is. Asked a
+    /// second time, the steps before it are left alone.
+    #[test]
+    fn a_step_folds_into_the_one_before_with_the_history_full() {
+        for filled in [0, HISTORY_LIMIT + 5] {
+            let mut history = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                history.record(&with_zoom_count(count % 5));
+            }
+            history.record(&with_zoom_count(7));
+            history.record(&with_zoom_count(8));
+            let step = history.step();
+            history.record(&with_zoom_count(9));
+            assert_eq!(history.step(), step + 1, "{filled}");
+            assert!(history.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(history.undo().unwrap()), 7, "{filled}");
+            history.redo();
+            assert!(!history.fold_step_after(step), "{filled}");
+        }
+    }
+
+    /// A step folds only into the one it was recorded straight onto: not
+    /// once that one was undone, and not with another edit in between.
+    /// Undone and redone, that one is the newest again and the step folds.
+    #[test]
+    fn a_step_recorded_onto_another_entry_stays_its_own() {
+        for filled in [0, HISTORY_LIMIT + 5] {
+            let mut undone = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                undone.record(&with_zoom_count(count % 5));
+            }
+            undone.record(&with_zoom_count(7));
+            undone.record(&with_zoom_count(8));
+            let step = undone.step();
+            undone.undo();
+            undone.record(&with_zoom_count(9));
+            assert!(!undone.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(undone.undo().unwrap()), 7, "{filled}");
+
+            let mut edited = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                edited.record(&with_zoom_count(count % 5));
+            }
+            edited.record(&with_zoom_count(7));
+            edited.record(&with_zoom_count(8));
+            let step = edited.step();
+            edited.record(&with_zoom_count(6));
+            edited.record(&with_zoom_count(9));
+            assert!(!edited.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(edited.undo().unwrap()), 6, "{filled}");
+
+            let mut redone = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                redone.record(&with_zoom_count(count % 5));
+            }
+            redone.record(&with_zoom_count(7));
+            redone.record(&with_zoom_count(8));
+            let step = redone.step();
+            redone.undo();
+            redone.redo();
+            redone.record(&with_zoom_count(9));
+            assert!(redone.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(redone.undo().unwrap()), 7, "{filled}");
+        }
     }
 
     #[test]
@@ -4617,8 +4772,21 @@ mod tests {
         );
         assert_eq!(left.keys[0].time_offset, 500.0);
         assert_eq!(right.keys[0].time_offset, 500.0);
+        assert!(!cap_project::is_manual_keyboard_segment(right));
         assert_ne!(left.id, right.id);
         assert!(right.id.starts_with("kb-edit-split-"));
+
+        // Half of a key added by hand stays one added by hand, so it keeps
+        // its sounds and survives regenerating from the recording.
+        let manual = &mut timeline.keyboard_segments[1];
+        manual.id = "kb-manual-0".into();
+        manual.display_text = "hi".into();
+        manual.keys = cap_project::manual_key_presses("hi");
+        manual.keys[1].time_offset = 1500.0;
+        assert!(split_segment(timeline, TrackKind::Keyboard, 1, 1.0));
+        assert!(cap_project::is_manual_keyboard_segment(
+            &timeline.keyboard_segments[2]
+        ));
     }
 
     #[test]

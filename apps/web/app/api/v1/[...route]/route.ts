@@ -10,9 +10,10 @@ import {
 } from "@cap/database/crypto";
 import { sendEmail } from "@cap/database/emails/config";
 import { OrganizationInvite } from "@cap/database/emails/organization-invite";
-import { nanoId, nanoIdLong } from "@cap/database/helpers";
+import { nanoId } from "@cap/database/helpers";
 import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription";
 import * as Db from "@cap/database/schema";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { serverEnv } from "@cap/env";
 import { STRIPE_PLAN_IDS, stripe, userIsPro } from "@cap/utils";
@@ -140,7 +141,7 @@ import {
 	reserveDeveloperAppSlot,
 } from "@/lib/developer-app-limits";
 import { developerIdFromKey } from "@/lib/developer-ids";
-import { hashKey } from "@/lib/developer-key-hash";
+import { mintDeveloperKeyPair } from "@/lib/developer-keys";
 import {
 	createTranscriptFromUrl,
 	createTranscriptUpload,
@@ -175,6 +176,11 @@ import {
 	creditCheckoutSessionParams,
 } from "@/lib/infra-credit-checkout";
 import { normalizeEmbedOrigin } from "@/lib/infra-domain";
+import {
+	INFRA_PRO_CREDIT_NOTE,
+	infraBillingUrl,
+	infraKeysUrl,
+} from "@/lib/infra-routes";
 import {
 	settleFirstMonthAtDelete,
 	settleFirstMonthsForDeletedApp,
@@ -302,8 +308,11 @@ const defaultProOrganizationSettings = {
 
 const DeveloperKeyOperationResult = Schema.Struct({
 	appId: Schema.String,
+	mode: Schema.optional(Schema.Literal("live", "test")),
 	publicKeyId: Schema.String,
 	secretKeyId: Schema.String,
+	testPublicKeyId: Schema.optional(Schema.String),
+	testSecretKeyId: Schema.optional(Schema.String),
 });
 
 const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
@@ -312,6 +321,13 @@ const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
 		result: (typeof DeveloperKeyOperationResult)["Type"],
 		requestId: string,
 	) {
+		const keyIds = [
+			result.publicKeyId,
+			result.secretKeyId,
+			...(result.testPublicKeyId && result.testSecretKeyId
+				? [result.testPublicKeyId, result.testSecretKeyId]
+				: []),
+		];
 		const database = yield* Database;
 		const rows = yield* database.use((db) =>
 			db
@@ -329,38 +345,38 @@ const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
 						eq(Db.developerApps.id, result.appId),
 						eq(Db.developerApps.ownerId, principal.id),
 						isNull(Db.developerApps.deletedAt),
-						inArray(Db.developerApiKeys.id, [
-							result.publicKeyId,
-							result.secretKeyId,
-						]),
+						inArray(Db.developerApiKeys.id, keyIds),
 					),
 				),
 		);
-		const publicKey = rows.find((row) => row.id === result.publicKeyId);
-		const secretKey = rows.find((row) => row.id === result.secretKeyId);
-		if (!publicKey || !secretKey) {
+		const encrypted = keyIds.map(
+			(id) => rows.find((row) => row.id === id)?.encryptedKey,
+		);
+		if (encrypted.some((key) => key === undefined)) {
 			return yield* temporarilyUnavailable(
 				requestId,
 				"Developer credentials are temporarily unavailable",
 			);
 		}
-		const [publicKeyRaw, secretKeyRaw] = yield* Effect.tryPromise(() =>
-			Promise.all([
-				decrypt(publicKey.encryptedKey),
-				decrypt(secretKey.encryptedKey),
-			]),
-		).pipe(
-			Effect.mapError(() =>
-				temporarilyUnavailable(
-					requestId,
-					"Developer credentials are temporarily unavailable",
+		const [publicKeyRaw = "", secretKeyRaw = "", testPublicKey, testSecretKey] =
+			yield* Effect.tryPromise(() =>
+				Promise.all(encrypted.map((key) => decrypt(key ?? ""))),
+			).pipe(
+				Effect.mapError(() =>
+					temporarilyUnavailable(
+						requestId,
+						"Developer credentials are temporarily unavailable",
+					),
 				),
-			),
-		);
+			);
 		return {
 			appId: result.appId,
+			...(result.mode ? { mode: result.mode } : {}),
 			publicKey: publicKeyRaw,
 			secretKey: secretKeyRaw,
+			...(testPublicKey && testSecretKey
+				? { testPublicKey, testSecretKey }
+				: {}),
 			requestId,
 		};
 	},
@@ -472,12 +488,13 @@ const approvalRequired = (requestId: string, message: string) =>
 const developerMediaFailure = (
 	requestId: string,
 	failure: { status: number; code: string; message: string },
+	appId: string,
 ) => {
 	if (failure.status === 402) {
 		return new Agent.AgentPaymentRequiredError({
 			...commonError(
 				requestId,
-				`${failure.message} Create a checkout link with \`cap developers credits purchase\`, then retry.`,
+				`${failure.message} Add credit with \`cap developers credits purchase\` or at ${infraBillingUrl(appId)}, then retry. To try the API for free, use the app's test key (csk_test_) from ${infraKeysUrl(appId)}: test videos are free, limited and deleted after 24 hours. ${INFRA_PRO_CREDIT_NOTE}`,
 			),
 			code: "INSUFFICIENT_CREDITS",
 		});
@@ -1422,7 +1439,10 @@ const createAgentGoogleDriveState = (
 			agent: true,
 		}),
 	).toString("base64url");
-	const signature = createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+	const signature = createHmac(
+		"sha256",
+		serverSecrets("google-drive-state").sign,
+	)
 		.update(payload)
 		.digest("base64url");
 	return `${payload}.${signature}`;
@@ -4002,20 +4022,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									};
 								}
 								const appId = nanoId();
-								const publicKeyId = nanoId();
-								const secretKeyId = nanoId();
-								const publicKeyRaw = `cpk_${nanoIdLong()}`;
-								const secretKeyRaw = `csk_${nanoIdLong()}`;
-								const [
-									publicKeyHash,
-									secretKeyHash,
-									encryptedPublicKey,
-									encryptedSecretKey,
-								] = await Promise.all([
-									hashKey(publicKeyRaw),
-									hashKey(secretKeyRaw),
-									encrypt(publicKeyRaw),
-									encrypt(secretKeyRaw),
+								const [live, test] = await Promise.all([
+									mintDeveloperKeyPair(appId, "live"),
+									mintDeveloperKeyPair(appId, "test"),
 								]);
 								await tx.insert(Db.developerApps).values({
 									id: appId,
@@ -4023,24 +4032,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									name,
 									environment: payload.environment,
 								});
-								await tx.insert(Db.developerApiKeys).values([
-									{
-										id: publicKeyId,
-										appId,
-										keyType: "public",
-										keyPrefix: publicKeyRaw.slice(0, 12),
-										keyHash: publicKeyHash,
-										encryptedKey: encryptedPublicKey,
-									},
-									{
-										id: secretKeyId,
-										appId,
-										keyType: "secret",
-										keyPrefix: secretKeyRaw.slice(0, 12),
-										keyHash: secretKeyHash,
-										encryptedKey: encryptedSecretKey,
-									},
-								]);
+								await tx
+									.insert(Db.developerApiKeys)
+									.values([...live.rows, ...test.rows]);
 								await tx.insert(Db.developerCreditAccounts).values({
 									id: nanoId(),
 									appId,
@@ -4048,7 +4042,13 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								});
 								return {
 									state: "success",
-									response: { appId, publicKeyId, secretKeyId },
+									response: {
+										appId,
+										publicKeyId: live.publicKeyId,
+										secretKeyId: live.secretKeyId,
+										testPublicKeyId: test.publicKeyId,
+										testSecretKeyId: test.secretKeyId,
+									},
 								};
 							},
 						});
@@ -4345,8 +4345,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 					requestId,
 				);
 			})
-			.handle("rotateDeveloperKeys", ({ path }) => {
+			.handle("rotateDeveloperKeys", ({ path, urlParams }) => {
 				const requestId = makeRequestId();
+				const mode = urlParams.mode ?? "live";
 				return withMappedErrors(
 					Effect.gen(function* () {
 						yield* requireAgentWrites(requestId);
@@ -4367,7 +4368,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							principal,
 							operation: "rotate_developer_keys",
 							idempotencyKey: yield* requestIdempotencyKey,
-							request: path,
+							request: mode === "live" ? path : { ...path, mode },
 							requestId,
 							decodeReplay: Schema.decodeUnknownSync(
 								DeveloperKeyOperationResult,
@@ -4387,55 +4388,25 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!app) return { state: "not_found" };
-								const publicKeyId = nanoId();
-								const secretKeyId = nanoId();
-								const publicKeyRaw = `cpk_${nanoIdLong()}`;
-								const secretKeyRaw = `csk_${nanoIdLong()}`;
-								const [
-									publicKeyHash,
-									secretKeyHash,
-									encryptedPublicKey,
-									encryptedSecretKey,
-								] = await Promise.all([
-									hashKey(publicKeyRaw),
-									hashKey(secretKeyRaw),
-									encrypt(publicKeyRaw),
-									encrypt(secretKeyRaw),
-								]);
-								const now = new Date();
+								const keys = await mintDeveloperKeyPair(path.appId, mode);
 								await tx
 									.update(Db.developerApiKeys)
-									.set({ revokedAt: now })
+									.set({ revokedAt: new Date() })
 									.where(
 										and(
 											eq(Db.developerApiKeys.appId, path.appId),
+											eq(Db.developerApiKeys.mode, mode),
 											isNull(Db.developerApiKeys.revokedAt),
 										),
 									);
-								await tx.insert(Db.developerApiKeys).values([
-									{
-										id: publicKeyId,
-										appId: path.appId,
-										keyType: "public",
-										keyPrefix: publicKeyRaw.slice(0, 12),
-										keyHash: publicKeyHash,
-										encryptedKey: encryptedPublicKey,
-									},
-									{
-										id: secretKeyId,
-										appId: path.appId,
-										keyType: "secret",
-										keyPrefix: secretKeyRaw.slice(0, 12),
-										keyHash: secretKeyHash,
-										encryptedKey: encryptedSecretKey,
-									},
-								]);
+								await tx.insert(Db.developerApiKeys).values(keys.rows);
 								return {
 									state: "success",
 									response: {
 										appId: path.appId,
-										publicKeyId,
-										secretKeyId,
+										mode,
+										publicKeyId: keys.publicKeyId,
+										secretKeyId: keys.secretKeyId,
 									},
 								};
 							},
@@ -4761,7 +4732,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						return { video: result.video, upload: result.upload, requestId };
@@ -4789,7 +4760,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						const management = yield* AgentManagement;
@@ -4917,7 +4888,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							);
 							if (!result.ok) {
 								return yield* Effect.fail(
-									developerMediaFailure(requestId, result),
+									developerMediaFailure(requestId, result, path.appId),
 								);
 							}
 							return {
@@ -4935,7 +4906,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						return {
@@ -4961,7 +4932,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						return {

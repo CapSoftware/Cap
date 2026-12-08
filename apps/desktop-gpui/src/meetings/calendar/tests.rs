@@ -363,12 +363,10 @@ fn a_feed_refresh_reports_success_and_each_failure_in_its_own_kind() {
     let missing = serve(vec![(404, "text/plain", "gone".into())]);
     let broken = serve(vec![(500, "text/plain", "oops".into())]);
     let html = serve(vec![(200, "text/html", "<html>no</html>".into())]);
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{address}/feed.ics")
-    };
+    // A port freed by dropping a listener can be handed straight to a server
+    // another test binds in parallel, which then answers this request. Port 1
+    // is outside every OS's ephemeral range, so nothing in the suite gets it.
+    let closed = "http://127.0.0.1:1/feed.ics".to_string();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -768,8 +766,8 @@ fn feed_addresses_are_written_owner_only_from_the_start() {
 fn an_unreadable_sources_file_is_kept_aside_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(CALENDARS_FILE);
-    let later = r#"{"sources":[{"id":"x","name":"","config":{"kind":"caldav"}}]}"#;
-    std::fs::write(&path, later).unwrap();
+    let cut_short = r#"{"sources":[{"id":"x","name":"","config":{"kind":"ics","url":"https://calendar.exa"#;
+    std::fs::write(&path, cut_short).unwrap();
     let mut state = CalendarState::in_dir(dir.path().to_path_buf());
     state.ensure_loaded();
     assert!(state.sources.is_empty());
@@ -779,9 +777,52 @@ fn an_unreadable_sources_file_is_kept_aside_not_overwritten() {
     let aside = dir.path().join(format!("{CALENDARS_FILE}.unreadable"));
     assert_eq!(
         std::fs::read_to_string(aside).unwrap(),
-        later,
+        cut_short,
         "what the file held is kept"
     );
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["sources"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn calendars_saved_by_a_newer_version_survive_an_older_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CALENDARS_FILE);
+    let newer = serde_json::json!({
+        "sources": [
+            { "id": "feed", "name": "Team", "config": { "kind": "ics", "url": "https://example.com/team.ics" } },
+            {
+                "id": "system",
+                "config": { "kind": "system" },
+                "status": { "errorKind": "rateLimited", "error": "slow down" }
+            },
+            {
+                "id": "later",
+                "name": "Elsewhere",
+                "config": { "kind": "account", "provider": "elsewhere", "email": "a@example.com" },
+                "status": { "eventCount": 3 }
+            }
+        ]
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&newer).unwrap()).unwrap();
+
+    let mut state = CalendarState::in_dir(dir.path().to_path_buf());
+    state.ensure_loaded();
+    let ids: Vec<&str> = state.sources.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["feed", "system"]);
+    let system = state.sources.iter().find(|s| s.id == "system").unwrap();
+    assert_eq!(system.status.error_kind, None);
+    assert_eq!(system.status.error.as_deref(), Some("slow down"));
+    assert!(path.exists(), "the file stays in place");
+
+    state.remove("feed").unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let saved = saved["sources"].as_array().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0]["id"], "system");
+    assert_eq!(saved[1], newer["sources"][2], "a calendar this version can't read is written back as it was");
+
+    let mut reloaded = CalendarState::in_dir(dir.path().to_path_buf());
+    reloaded.ensure_loaded();
+    assert_eq!(reloaded.sources.len(), 1);
 }

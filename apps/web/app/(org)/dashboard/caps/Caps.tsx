@@ -10,7 +10,7 @@ import { Effect, Exit } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import {
@@ -94,6 +94,7 @@ export const Caps = ({
 	pageSize = DEFAULT_DASHBOARD_PAGE_SIZE,
 	archivedCount = 0,
 	view = "library",
+	teamPath,
 }: {
 	data: VideoData;
 	count: number;
@@ -103,6 +104,7 @@ export const Caps = ({
 	pageSize?: number;
 	archivedCount?: number;
 	view?: "library" | "archived";
+	teamPath?: ReactNode;
 }) => {
 	const router = useRouter();
 	const params = useSearchParams();
@@ -292,7 +294,14 @@ export const Caps = ({
 		folders.length === 0 &&
 		shownArchivedCount === 0
 	)
-		return <EmptyCapState />;
+		return teamPath ? (
+			<div className="flex flex-col w-full h-full">
+				{teamPath}
+				<EmptyCapState />
+			</div>
+		) : (
+			<EmptyCapState />
+		);
 
 	const archivedLink =
 		!isArchivedView && shownArchivedCount > 0 ? (
@@ -323,6 +332,7 @@ export const Caps = ({
 						open={openNewFolderDialog}
 						onOpenChange={setOpenNewFolderDialog}
 					/>
+					{teamPath}
 					<QuickActions onNewFolder={() => setOpenNewFolderDialog(true)} />
 					<FoldersSection
 						title="Folders"

@@ -424,7 +424,9 @@ impl SettingsWindow {
                 .spawn(async {
                     (
                         shared::sweep_permissions(),
-                        cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        crate::meetings::pickable_inputs(
+                            cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        ),
                     )
                 })
                 .await;
@@ -974,6 +976,7 @@ impl SettingsWindow {
         let mut names = self.pages.meetings.microphones.clone();
         if let Microphone::Named(name) = &self.pages.meetings.settings.recording.microphone
             && !names.contains(name)
+            && crate::meetings::pickable_input(name)
         {
             names.push(name.clone());
         }
@@ -1028,8 +1031,12 @@ impl SettingsWindow {
                         .cloned()
                         .map(Microphone::Named),
                 };
-                if let Some(value) = value {
-                    self.meetings_update(cx, |s| s.recording.microphone = value);
+                if let Some(value) = value
+                    && let Some(meetings) = Meetings::try_global(cx)
+                {
+                    meetings.update(cx, |m, cx| m.pick_microphone(value, cx));
+                    self.pages.meetings.settings = meetings.read(cx).settings().clone();
+                    cx.notify();
                 }
             }
             MeetingsMenu::Language => {

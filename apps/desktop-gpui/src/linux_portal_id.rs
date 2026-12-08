@@ -26,6 +26,10 @@ pub fn windows_use_portal_app_id() -> bool {
         && is_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
 }
 
+pub fn is_gnome_session() -> bool {
+    is_gnome(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+}
+
 fn is_gnome(current_desktop: &str) -> bool {
     current_desktop
         .split(':')

@@ -198,6 +198,10 @@ function makeFixture({
 		updatedAt: new Date(0),
 		workosOrganizationId: linked ? WORKOS_ORGANIZATION_ID : null,
 		workosConnectionId: null,
+		discoveryDomain: null,
+		discoveryAutoApprove: false,
+		discoveryEnabledByUserId: null,
+		discoveryEnabledAt: null,
 	};
 	const localOrganizations = [organization];
 	const remote = {

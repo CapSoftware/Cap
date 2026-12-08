@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { STRIPE_AVAILABLE } from "@cap/utils";
+import { STRIPE_AVAILABLE, stripe } from "@cap/utils";
 import { User } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import mysql, { type RowDataPacket } from "mysql2/promise";
@@ -23,15 +23,20 @@ import {
 } from "./jobs";
 import {
 	activationFollowUps,
+	behaviourEnrollmentOpen,
+	behaviourSignals,
+	deferDelay,
 	enrollmentWindow,
+	inBehaviourWindow,
 	type LifecycleContact,
 	type LoopsRuntimeConfig,
 	lifecycleUpdate,
 	nextProfileCheck,
-	retryDelay,
 } from "./lifecycle";
+import { fetchPayerPeriod, payerSignals, storePayerPeriod } from "./payer";
 import { type CustomerCopy, classifyProfile, normalizeEmail } from "./profile";
 import {
+	type BehaviourReadOptions,
 	type LoopsProfileSource,
 	readLoopsProfile,
 	readLoopsProfiles,
@@ -39,9 +44,6 @@ import {
 import { profileFingerprint } from "./sync-policy";
 
 const claimBatchSize = 50;
-// A changed address stays held until it is reconciled in Loops, so retrying
-// it hourly only spends API calls; any new profile change still re-queues it.
-const heldIdentityRecheckMs = 30 * 24 * 60 * 60_000;
 
 export async function syncLoopsContact(
 	api: LoopsClient,
@@ -163,6 +165,28 @@ function syncFingerprint(
 								),
 						}
 					: {}),
+				...(inBehaviourWindow(localProfile.capSignupAt, config)
+					? {
+							behaviour: behaviourSignals(
+								source.input,
+								localProfile.capSignupAt,
+							),
+							behaviourEnrollment: behaviourEnrollmentOpen(
+								localProfile.capSignupAt,
+								config,
+							),
+						}
+					: {}),
+				...(config.payerJourneyEnabled && source.payer?.status === "fresh"
+					? {
+							payer: payerSignals(
+								source.payer,
+								localProfile.userId,
+								config.payerJourneyAfter,
+								source.input.now,
+							),
+						}
+					: {}),
 			}),
 		)
 		.digest("hex");
@@ -177,7 +201,12 @@ function unchangedUntil(
 	now: Date,
 ) {
 	try {
-		if (!source || identityChanged(job, source) || needsStripeCustomer(source))
+		if (
+			!source ||
+			identityChanged(job, source) ||
+			needsStripeCustomer(source) ||
+			source.payer?.status === "stale"
+		)
 			return null;
 		const { localProfile, hash } = syncFingerprint(
 			job,
@@ -186,7 +215,7 @@ function unchangedUntil(
 			customerCopy,
 		);
 		return job.profileHash === hash
-			? nextProfileCheck(localProfile, now)
+			? nextProfileCheck(localProfile, now, source.payer)
 			: null;
 	} catch {
 		// The per-job path hits the same error and defers only this job.
@@ -219,6 +248,31 @@ export function loopsRuntimeConfig(env: NodeJS.ProcessEnv): LoopsRuntimeConfig {
 		throw new Error("Experiment date predates activation signal rollout");
 	if (env.LOOPS_FREE_EXPERIMENT_ENABLED === "true" && !freeExperimentAfter)
 		throw new Error("Enabled free experiment requires a start date");
+	const behaviourExperimentAfter = env.LOOPS_BEHAVIOUR_EXPERIMENT_AFTER
+		? new Date(env.LOOPS_BEHAVIOUR_EXPERIMENT_AFTER)
+		: undefined;
+	if (
+		behaviourExperimentAfter &&
+		!Number.isFinite(behaviourExperimentAfter.getTime())
+	)
+		throw new Error("Invalid behaviour experiment date");
+	if (
+		behaviourExperimentAfter &&
+		behaviourExperimentAfter < activationSignalsAfter
+	)
+		throw new Error("Experiment date predates activation signal rollout");
+	if (
+		env.LOOPS_BEHAVIOUR_EXPERIMENT_ENABLED === "true" &&
+		!behaviourExperimentAfter
+	)
+		throw new Error("Enabled behaviour experiment requires a start date");
+	const payerJourneyAfter = env.LOOPS_PAYER_JOURNEY_AFTER
+		? new Date(env.LOOPS_PAYER_JOURNEY_AFTER)
+		: undefined;
+	if (payerJourneyAfter && !Number.isFinite(payerJourneyAfter.getTime()))
+		throw new Error("Invalid payer journey date");
+	if (env.LOOPS_PAYER_JOURNEY_ENABLED === "true" && !payerJourneyAfter)
+		throw new Error("Enabled payer journey requires a start date");
 	return {
 		listId,
 		enrollmentAfter,
@@ -227,6 +281,43 @@ export function loopsRuntimeConfig(env: NodeJS.ProcessEnv): LoopsRuntimeConfig {
 		freeExperimentAfter,
 		freeExperimentEnrollmentEnabled:
 			env.LOOPS_FREE_EXPERIMENT_ENABLED === "true",
+		behaviourExperimentAfter,
+		behaviourExperimentEnrollmentEnabled:
+			env.LOOPS_BEHAVIOUR_EXPERIMENT_ENABLED === "true",
+		payerJourneyAfter,
+		payerJourneyEnabled: env.LOOPS_PAYER_JOURNEY_ENABLED === "true",
+	};
+}
+
+function readOptions(
+	config: LoopsRuntimeConfig,
+	jobs: Job[],
+): BehaviourReadOptions {
+	return {
+		behaviourAfter: config.behaviourExperimentAfter,
+		...(config.payerJourneyEnabled ? { payerJobs: jobs } : {}),
+	};
+}
+
+async function refreshPayerPeriod(
+	cap: mysql.Connection,
+	job: Job,
+	token: string,
+	subscriptionId: string,
+): Promise<Job> {
+	const now = new Date();
+	const period = await fetchPayerPeriod(
+		(id) => stripe().subscriptions.retrieve(id),
+		subscriptionId,
+		now,
+	);
+	await storePayerPeriod(cap, job, token, subscriptionId, period);
+	return {
+		...job,
+		payerSubscriptionId: subscriptionId,
+		payerPaidAt: period.paidAt?.toISOString() ?? null,
+		payerRenewsAt: period.renewsAt?.toISOString() ?? null,
+		payerRevision: job.revision,
 	};
 }
 
@@ -267,9 +358,15 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 				allowedUserIds = owned.map((user) => user.id);
 				if (!allowedUserIds.length) return { enabled: true, processed, failed };
 			}
-			const syncJob = async (job: Job, token: string) => {
+			const syncJob = async (claimed: Job, token: string) => {
+				let job = claimed;
 				try {
-					let source = await readLoopsProfile(cap, license, job.userId);
+					let source = await readLoopsProfile(
+						cap,
+						license,
+						job.userId,
+						readOptions(config, [job]),
+					);
 					if (identityChanged(job, source)) {
 						await holdRemovedIdentity(api, job.syncedEmail, job.userId);
 						throw new Error("identity_change_held");
@@ -283,8 +380,32 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 							.limit(1);
 						if (!user) throw new Error("user_removed");
 						await provisionStripeCustomer(db(), user);
-						source = await readLoopsProfile(cap, license, job.userId);
+						source = await readLoopsProfile(
+							cap,
+							license,
+							job.userId,
+							readOptions(config, [job]),
+						);
 						if (!source) throw new Error("user_removed");
+					}
+					if (source.payer?.status === "stale") {
+						if (!STRIPE_AVAILABLE())
+							throw new Error("payer_period_unavailable");
+						job = await refreshPayerPeriod(
+							cap,
+							job,
+							token,
+							source.payer.subscriptionId,
+						);
+						source = await readLoopsProfile(
+							cap,
+							license,
+							job.userId,
+							readOptions(config, [job]),
+						);
+						if (!source) throw new Error("user_removed");
+						if (source.payer?.status === "stale")
+							throw new Error("payer_period_stale");
 					}
 					const { localProfile, jobConfig, hash } = syncFingerprint(
 						job,
@@ -297,7 +418,7 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 							cap,
 							job,
 							token,
-							nextProfileCheck(localProfile, new Date()),
+							nextProfileCheck(localProfile, new Date(), source.payer),
 						);
 						return "unchanged";
 					}
@@ -313,7 +434,7 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 							"UPDATE users SET marketingOrigin='teammate' WHERE id=? AND marketingOrigin<>'teammate'",
 							[job.userId],
 						);
-					const next = nextProfileCheck(update, new Date());
+					const next = nextProfileCheck(update, new Date(), source.payer);
 					await cap.execute(
 						"UPDATE loops_sync_jobs SET syncedEmail=?,profileHash=?,lastSyncedAt=UTC_TIMESTAMP(),failures=0,lastError=NULL,nextAttemptAt=CASE WHEN revision=? THEN ? ELSE UTC_TIMESTAMP() END,leaseToken=NULL,leaseUntil=NULL WHERE userId=? AND leaseToken=?",
 						[update.email, hash, job.revision, next, job.userId, token],
@@ -331,12 +452,7 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 						job,
 						token,
 						reason,
-						new Date(
-							Date.now() +
-								(reason === "identity_change_held"
-									? heldIdentityRecheckMs
-									: retryDelay(job.failures)),
-						),
+						new Date(Date.now() + deferDelay(reason, job.failures)),
 					);
 					console.error("Loops sync deferred", { userId: job.userId, reason });
 					return error instanceof LoopsRequestError &&
@@ -362,6 +478,7 @@ export async function runLoopsSync(customerCopy: CustomerCopy) {
 						cap,
 						license,
 						jobs.map((job) => job.userId),
+						readOptions(config, jobs),
 					).catch((error) => {
 						console.error("Loops batch profile read failed", { error });
 						return null;

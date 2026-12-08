@@ -13,6 +13,9 @@ pub(super) fn install() {
             if let Err(error) = claim_url_scheme("cap-desktop", &executable) {
                 tracing::warn!(%error, "could not register the cap-desktop link handler");
             }
+            if let Err(error) = offer_open_with_for_images(&executable) {
+                tracing::warn!(%error, "could not list Cap under Open with for images");
+            }
         })
         .ok();
 }
@@ -102,6 +105,62 @@ fn claim_url_scheme(scheme: &str, executable: &Path) -> Result<(), String> {
         &format!("\"{executable}\",0"),
     )?;
     write_user_registry_string(&command_key, None, &command)
+}
+
+const IMAGE_PROG_ID: &str = "Cap.Image";
+
+/// `OpenWithProgids` only adds Cap as a choice; the type's default app is
+/// left alone.
+fn offer_open_with_for_images(executable: &Path) -> Result<(), String> {
+    let executable = executable.display().to_string();
+    let class = format!("Software\\Classes\\{IMAGE_PROG_ID}");
+    let command_key = format!("{class}\\shell\\open\\command");
+    let command = format!("\"{executable}\" \"%1\"");
+    let extensions = crate::image_open::EXTENSIONS;
+    let listed = |extension: &str| {
+        read_user_registry_value_exists(
+            &format!("Software\\Classes\\.{extension}\\OpenWithProgids"),
+            IMAGE_PROG_ID,
+        )
+    };
+    if read_user_registry_string(&command_key).as_deref() == Some(command.as_str())
+        && extensions.iter().all(|extension| listed(extension))
+    {
+        return Ok(());
+    }
+    write_user_registry_string(&class, None, "Image")?;
+    write_user_registry_string(
+        &format!("{class}\\DefaultIcon"),
+        None,
+        &format!("\"{executable}\",0"),
+    )?;
+    write_user_registry_string(&command_key, None, &command)?;
+    for extension in extensions {
+        write_user_registry_string(
+            &format!("Software\\Classes\\.{extension}\\OpenWithProgids"),
+            Some(IMAGE_PROG_ID),
+            "",
+        )?;
+    }
+    Ok(())
+}
+
+fn read_user_registry_value_exists(key: &str, name: &str) -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
+    let key = wide_null(std::ffi::OsStr::new(key));
+    let name = wide_null(std::ffi::OsStr::new(name));
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_ANY,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    status == 0
 }
 
 #[cfg(test)]

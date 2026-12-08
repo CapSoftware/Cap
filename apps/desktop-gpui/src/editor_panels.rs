@@ -2668,6 +2668,7 @@ pub fn flip_segment(segment: &mut Camera3DSegment, horizontal: bool) {
 pub enum MaskEffect {
     Blur,
     Pixelate,
+    Solid,
 }
 
 /// `normalizeMaskEffectAmount` (`masks.ts:52-62`).
@@ -2687,12 +2688,18 @@ pub fn encode_mask_effect(effect: MaskEffect, amount: f64) -> f64 {
     match effect {
         MaskEffect::Blur => mask_effect_contract().blur_encoding_offset + amount,
         MaskEffect::Pixelate => amount,
+        // Keeps the amount, so a build without the solid style reads it as
+        // its strongest blur.
+        MaskEffect::Solid => mask_effect_contract().solid_encoding_offset + amount,
     }
 }
 
 /// `getMaskEffect` (`masks.ts:72-73`).
 pub fn mask_effect(segment: &MaskSegment) -> MaskEffect {
-    if segment.pixelation >= mask_effect_contract().blur_encoding_offset {
+    let contract = mask_effect_contract();
+    if segment.pixelation >= contract.solid_encoding_offset {
+        MaskEffect::Solid
+    } else if segment.pixelation >= contract.blur_encoding_offset {
         MaskEffect::Blur
     } else {
         MaskEffect::Pixelate
@@ -2710,6 +2717,7 @@ pub fn mask_effect_amount(segment: &MaskSegment) -> f64 {
     let decoded = match mask_effect(segment) {
         MaskEffect::Blur => stored - contract.blur_encoding_offset,
         MaskEffect::Pixelate => stored,
+        MaskEffect::Solid => stored - contract.solid_encoding_offset,
     };
     normalize_mask_amount(decoded)
 }
@@ -2790,6 +2798,9 @@ pub enum FieldKey {
     /// Single-line names and labels.
     AudioName(usize),
     KeyboardText(usize),
+    /// The Keyboard tab's composer: a draft of keys to add, never written
+    /// from the project.
+    KeyComposer,
     /// `<Input type="number">` boxes.
     CaptionStart(usize),
     CaptionEnd(usize),
@@ -2822,7 +2833,10 @@ impl FieldKey {
     }
 
     fn multi_line(self) -> bool {
-        matches!(self, Self::TextContent(_) | Self::CaptionText(_))
+        matches!(
+            self,
+            Self::TextContent(_) | Self::CaptionText(_) | Self::KeyComposer
+        )
     }
 }
 
@@ -2842,11 +2856,15 @@ impl EditorWindow {
             return;
         }
         let input = cx.new(|cx| {
-            if key.multi_line() {
+            let mut input = if key.multi_line() {
                 ui::TextInputState::multi_line(window, cx)
             } else {
                 ui::TextInputState::single_line(window, cx)
+            };
+            if key == FieldKey::KeyComposer {
+                input.set_placeholder(tr::editor::tabs::keyboard::type_keys_placeholder());
             }
+            input
         });
         self.push_text_subscription(cx.subscribe_in(
             &input,
@@ -2919,6 +2937,10 @@ impl EditorWindow {
     /// `out`. `None` leaves the field alone.
     fn write_field_value(&self, key: FieldKey, out: &mut String) -> Option<()> {
         use std::fmt::Write as _;
+
+        if key == FieldKey::KeyComposer {
+            return None;
+        }
 
         // The crop boxes read the open cropper, not the project: their value
         // is `crop()[props.field]`, i.e. `realBounds` (`Editor.tsx:1182`).
@@ -3029,6 +3051,20 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if key == FieldKey::KeyComposer {
+            match event {
+                // A script can run over lines, so Enter is a new line and
+                // the panel's Add button adds it; Escape closes the panel.
+                ui::TextInputEvent::Confirmed => {}
+                ui::TextInputEvent::Cancelled => {
+                    self.close_key_prompt(window, cx);
+                }
+                // The Add button follows whether there is anything to add.
+                ui::TextInputEvent::Changed => cx.notify(),
+                ui::TextInputEvent::Blurred => {}
+            }
+            return;
+        }
         match event {
             ui::TextInputEvent::Changed => {
                 self.begin_field_edit(key);
@@ -3085,6 +3121,8 @@ impl EditorWindow {
         };
         let text = input.read(cx).text().to_string();
         match key {
+            // The composer adds its keys on Enter only (`on_field_event`).
+            FieldKey::KeyComposer => {}
             FieldKey::StyleName(index) | FieldKey::ImageName(index) => {
                 let style = matches!(key, FieldKey::StyleName(_));
                 self.edit_project("segment-name", window, cx, move |project| {
@@ -3191,9 +3229,49 @@ impl EditorWindow {
                 });
             }
             FieldKey::KeyboardText(index) => {
+                // Typed text a key added by hand now carries may run past its
+                // end; it grows to fit, up to the next key or the end, and
+                // types faster when even that is not enough.
+                let room = self.project.timeline.as_ref().map(|timeline| {
+                    timeline
+                        .keyboard_segments
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != index)
+                        .map(|(_, other)| other.start)
+                        .filter(|start| {
+                            timeline
+                                .keyboard_segments
+                                .get(index)
+                                .is_some_and(|segment| *start >= segment.start)
+                        })
+                        .fold(timeline.duration(), f64::min)
+                });
                 self.edit_keyboard_segment("keyboard-text", index, window, cx, move |segment| {
+                    // A key added by hand takes a shortcut in words
+                    // (`cmd+shift+p`) and strikes whatever its text says.
+                    let text = if cap_project::is_manual_keyboard_segment(segment) {
+                        cap_project::manual_key_text(&text)
+                    } else {
+                        text
+                    };
                     if segment.display_text == text {
                         return false;
+                    }
+                    if cap_project::is_manual_keyboard_segment(segment) {
+                        let keys = cap_project::manual_key_presses(&text);
+                        let needed = cap_project::manual_key_length(&keys);
+                        if let Some(room) = room
+                            && segment.end - segment.start < needed
+                        {
+                            segment.end = (segment.start + needed).min(room).max(segment.end);
+                        }
+                        // Text longer than the room it can grow into types
+                        // faster, so no letter falls past the key's end.
+                        segment.keys = crate::editor_window::fit_manual_keys(
+                            keys,
+                            segment.end - segment.start,
+                        );
                     }
                     segment.display_text = text;
                     true
@@ -4584,7 +4662,7 @@ impl EditorWindow {
                                             .children(positions_mixed.then(|| {
                                                 div()
                                                     .text_size(px(12.))
-                                                    .text_color(Hsla::from(theme.gray_10))
+                                                    .text_color(Hsla::from(theme.editor.text_3))
                                                     .child(
                                                         tr::editor::panel::zoom::positions_mixed(),
                                                     )
@@ -4680,15 +4758,23 @@ impl EditorWindow {
                 .flex_1()
                 .flex()
                 .justify_center()
-                .py(px(10.))
-                .rounded(px(9.6))
+                .py(px(7.))
+                .rounded(px(8.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if selected {
-                    Hsla::from(theme.gray_12)
+                    Hsla::from(theme.editor.text_1)
                 } else {
-                    Hsla::from(theme.gray_11)
+                    Hsla::from(theme.editor.text_2)
                 })
                 .when(locked, |this| this.opacity(0.5))
-                .when(selected, |this| this.bg(Hsla::from(theme.gray_3)))
+                .when(selected, |this| {
+                    this.bg(theme.editor.pill_fill())
+                        .shadow(theme.editor.pill_shadow())
+                })
+                .when(!selected && !locked, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                })
                 .child(label)
                 .when(!locked, |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
@@ -4706,10 +4792,10 @@ impl EditorWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(Hsla::from(theme.gray_12))
-                    .p(px(1.))
+                    .rounded(px(10.))
+                    .bg(Hsla::from(theme.editor.ctl))
+                    .shadow(theme.editor.trough_ring())
+                    .p(px(2.))
                     .child(tab(
                         tr::editor::panel::zoom::auto(),
                         "zoom-mode-auto",
@@ -5181,7 +5267,8 @@ impl EditorWindow {
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .when(selected, |this| {
-                    this.bg(Hsla::from(theme.editor.ctl_active))
+                    this.bg(theme.editor.pill_fill())
+                        .shadow(theme.editor.pill_shadow())
                         .text_color(Hsla::from(theme.editor.text_1))
                 })
                 .when(!selected, |this| {
@@ -5404,7 +5491,7 @@ impl EditorWindow {
             .when(italic, |this| this.italic())
             .when(selected, |this| {
                 this.bg(with_alpha(theme.editor.accent, 0.12))
-                    .text_color(Hsla::from(theme.editor.accent))
+                    .text_color(Hsla::from(theme.editor.accent_ink))
             })
             .when(!selected, |this| {
                 this.bg(Hsla::from(theme.editor.ctl))
@@ -5442,7 +5529,7 @@ impl EditorWindow {
                     cx: &mut Context<Self>| {
             let selected = animation == current;
             let color = if selected {
-                accent
+                Hsla::from(theme.editor.accent_ink)
             } else {
                 Hsla::from(theme.editor.text_2)
             };
@@ -5981,6 +6068,22 @@ impl EditorWindow {
                     &theme,
                     SharedString::from(tr::editor::panel::caption::title(index + 1)),
                 )
+                // How every caption looks lives in the Captions tab, one click
+                // away from any caption.
+                .value(
+                    ui::Button::editor(
+                        &theme,
+                        SharedString::from(format!("caption-style-{index}")),
+                        ui::ButtonVariant::Gray,
+                        ui::ButtonSize::Sm,
+                    )
+                    .icon("icons/captions.svg")
+                    .label(tr::editor::tabs::captions::caption_style())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_caption_style(window, cx);
+                    }))
+                    .into_any_element(),
+                )
                 .child(self.render_field_input(FieldKey::CaptionText(index), Some(96.))),
             )
             .child(self.timing_field(
@@ -6013,6 +6116,27 @@ impl EditorWindow {
                     &theme,
                     SharedString::from(tr::editor::panel::keyboard::title(index + 1)),
                 )
+                // How every key looks lives in the Keyboard tab, one click
+                // away from any key.
+                .value(
+                    ui::Button::editor(
+                        &theme,
+                        SharedString::from(format!("keyboard-style-{index}")),
+                        ui::ButtonVariant::Gray,
+                        ui::ButtonSize::Sm,
+                    )
+                    .icon("icons/keyboard.svg")
+                    .label(tr::editor::tabs::keyboard::key_style())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(index) = crate::editor_sidebar::SidebarTab::ALL
+                            .iter()
+                            .position(|tab| *tab == crate::editor_sidebar::SidebarTab::Keyboard)
+                        {
+                            this.select_sidebar_tab(index, window, cx);
+                        }
+                    }))
+                    .into_any_element(),
+                )
                 .child(self.render_field_input(FieldKey::KeyboardText(index), None)),
             )
             .child(self.timing_field(
@@ -6022,12 +6146,12 @@ impl EditorWindow {
                 end,
                 cx,
             ))
-            .child(self.slider_field(
-                tr::editor::panel::fade_duration(),
-                SliderKey::Panel(PanelSlider::KeyboardFade, index),
-                "",
-                cx,
-            ))
+            .child({
+                // Stored as hundredths of a second; read as milliseconds.
+                let slider = SliderKey::Panel(PanelSlider::KeyboardFade, index);
+                let readout = format!("{}ms", (self.slider_value(slider) * 10.).round() as i32);
+                self.slider_field_readout(tr::editor::panel::fade_duration(), slider, readout, cx)
+            })
             .into_any_element()
     }
 
@@ -6061,7 +6185,7 @@ impl EditorWindow {
                         .justify_between()
                         .items_center()
                         .text_size(px(10.))
-                        .text_color(Hsla::from(theme.gray_10))
+                        .text_color(Hsla::from(theme.editor.text_3))
                         .child(label)
                         .child(SharedString::from(format_time(time))),
                 )
@@ -6095,7 +6219,7 @@ impl EditorWindow {
                                     .pt(px(40.))
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Hsla::from(theme.gray_10))
+                                    .text_color(Hsla::from(theme.editor.text_3))
                                     .child(tr::editor::panel::timing::to()),
                             )
                             .child(box_for(tr::editor::panel::timing::end(), end, end_key)),
@@ -6203,7 +6327,7 @@ impl EditorWindow {
                                             div()
                                                 .text_size(px(12.))
                                                 .truncate()
-                                                .text_color(Hsla::from(theme.gray_10))
+                                                .text_color(Hsla::from(theme.editor.text_3))
                                                 .child(tr::editor::panel::audio::change_hint()),
                                         ),
                                 )
@@ -6409,12 +6533,16 @@ impl EditorWindow {
                                     tr::editor::panel::mask::pixelate(),
                                     effect == MaskEffect::Pixelate,
                                 ),
+                                (
+                                    tr::editor::panel::mask::solid(),
+                                    effect == MaskEffect::Solid,
+                                ),
                             ],
                             cx.listener(move |this, choice: &usize, window, cx| {
-                                let next = if *choice == 0 {
-                                    MaskEffect::Blur
-                                } else {
-                                    MaskEffect::Pixelate
+                                let next = match *choice {
+                                    0 => MaskEffect::Blur,
+                                    1 => MaskEffect::Pixelate,
+                                    _ => MaskEffect::Solid,
                                 };
                                 this.edit_mask_segment(
                                     "mask-effect",
@@ -6433,16 +6561,18 @@ impl EditorWindow {
                         ),
                     ),
                 )
-                .child(self.slider_field(
-                    if effect == MaskEffect::Blur {
-                        tr::editor::panel::mask::blur()
-                    } else {
-                        tr::editor::panel::mask::pixel_size()
-                    },
-                    SliderKey::Panel(PanelSlider::MaskAmount, index),
-                    "px",
-                    cx,
-                ));
+                .when(effect != MaskEffect::Solid, |panel| {
+                    panel.child(self.slider_field(
+                        if effect == MaskEffect::Blur {
+                            tr::editor::panel::mask::blur()
+                        } else {
+                            tr::editor::panel::mask::pixel_size()
+                        },
+                        SliderKey::Panel(PanelSlider::MaskAmount, index),
+                        "px",
+                        cx,
+                    ))
+                });
         } else {
             panel = panel
                 .child(self.slider_field(
@@ -7487,7 +7617,7 @@ impl EditorWindow {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .when(active, |this| {
-                        this.bg(Hsla::from(theme.editor.accent))
+                        this.bg(Hsla::from(theme.editor.accent_fill))
                             .text_color(gpui::white())
                     })
                     .when(!active, |this| {
@@ -8455,7 +8585,8 @@ impl EditorWindow {
                     }
                 }
                 crate::editor_sidebar::SidebarTab::Keyboard => {
-                    colors.extend([ColorTarget::KeyboardColor, ColorTarget::KeyboardBackground])
+                    colors.extend([ColorTarget::KeyboardColor, ColorTarget::KeyboardBackground]);
+                    fields.push(FieldKey::KeyComposer);
                 }
                 crate::editor_sidebar::SidebarTab::Audio => {
                     if let Some(summary) = self.summary() {
@@ -8811,9 +8942,43 @@ mod tests {
         assert_eq!(mask_effect(&segment), MaskEffect::Pixelate);
         assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
 
+        segment.pixelation = encode_mask_effect(MaskEffect::Solid, 12.);
+        assert_eq!(mask_effect(&segment), MaskEffect::Solid);
+        assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
+        segment.pixelation = encode_mask_effect(MaskEffect::Blur, mask_effect_amount(&segment));
+        assert_eq!(mask_effect(&segment), MaskEffect::Blur);
+        assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
+
         // Out-of-range amounts clamp to the contract rather than escaping.
         let clamped = encode_mask_effect(MaskEffect::Pixelate, 9999.);
         assert!((clamped - contract.max_amount).abs() < 1e-9);
+        let solid = encode_mask_effect(MaskEffect::Solid, 9999.);
+        assert!((solid - contract.solid_encoding_offset - contract.max_amount).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stored_mask_keeps_its_style_and_a_new_one_is_solid() {
+        let stored = |pixelation: Option<f64>| -> MaskSegment {
+            let mut value = serde_json::json!({
+                "start": 0.0,
+                "end": 1.0,
+                "maskType": "sensitive",
+                "center": { "x": 0.5, "y": 0.5 },
+                "size": { "x": 0.25, "y": 0.25 }
+            });
+            if let Some(pixelation) = pixelation {
+                value["pixelation"] = pixelation.into();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        assert_eq!(mask_effect(&stored(None)), MaskEffect::Pixelate);
+        assert_eq!(mask_effect(&stored(Some(16.))), MaskEffect::Pixelate);
+        assert_eq!(mask_effect(&stored(Some(1016.))), MaskEffect::Blur);
+        assert_eq!(mask_effect(&stored(Some(2016.))), MaskEffect::Solid);
+        assert_eq!(
+            mask_effect(&crate::editor_edits::default_mask_segment(0., 1., 0)),
+            MaskEffect::Solid
+        );
     }
 
     fn mask(pixelation: f64) -> MaskSegment {
@@ -9560,11 +9725,11 @@ impl EditorWindow {
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(Hsla::from(self.theme.gray_10))
+                            .text_color(Hsla::from(self.theme.editor.text_3))
                             .child(tr::editor::panel::image::arrange_help()),
                     )
                     .child(
-                        ui::Button::plain(
+                        ui::Button::editor(
                             &self.theme,
                             SharedString::from(format!("center-image-{index}")),
                             ui::ButtonVariant::Gray,
@@ -9589,7 +9754,7 @@ impl EditorWindow {
                     ),
             )
             .child(
-                ui::Button::plain(
+                ui::Button::editor(
                     &self.theme,
                     SharedString::from(format!("replace-image-{index}")),
                     ui::ButtonVariant::Gray,
