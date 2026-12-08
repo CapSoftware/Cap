@@ -1157,7 +1157,7 @@ quality_settings = "Ajustes de calidad"
 screenshot = "Modo Captura de pantalla"
 screenshot_description = "Captura y anota imágenes fijas."
 studio = "Modo Studio"
-studio_description = "Graba a la resolución completa de tu pantalla, hasta 4K, sin nada que configurar. Abre el editor al terminar."
+studio_description = "Graba de forma predeterminada a la resolución completa de tu pantalla, hasta 4K. Sin nada que configurar. Abre el editor al terminar."
 
 [main.mode.info]
 current = "Actual"

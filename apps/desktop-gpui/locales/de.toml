@@ -1157,7 +1157,7 @@ quality_settings = "Qualitätseinstellungen"
 screenshot = "Bildschirmfoto-Modus"
 screenshot_description = "Standbilder aufnehmen und beschriften."
 studio = "Studio-Modus"
-studio_description = "Nimmt in der vollen Auflösung Ihres Bildschirms auf, bis 4K, ganz ohne Einrichtung. Öffnet beim Stoppen den Editor."
+studio_description = "Nimmt standardmäßig in der vollen Auflösung Ihres Bildschirms auf, bis 4K. Keine Einrichtung nötig. Öffnet beim Stoppen den Editor."
 
 [main.mode.info]
 current = "Aktuell"

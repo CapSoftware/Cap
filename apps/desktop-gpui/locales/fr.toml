@@ -1157,7 +1157,7 @@ quality_settings = "Réglages de qualité"
 screenshot = "Mode Capture d'écran"
 screenshot_description = "Capturez et annotez des images fixes."
 studio = "Mode Studio"
-studio_description = "Enregistre dans la pleine résolution de votre écran, jusqu'en 4K, sans rien à régler. Ouvre l'éditeur à l'arrêt."
+studio_description = "Enregistre par défaut dans la pleine résolution de votre écran, jusqu'en 4K. Rien à régler. Ouvre l'éditeur à l'arrêt."
 
 [main.mode.info]
 current = "Actuel"

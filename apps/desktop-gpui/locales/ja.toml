@@ -1157,7 +1157,7 @@ quality_settings = "画質設定"
 screenshot = "スクリーンショットモード"
 screenshot_description = "静止画を撮影して注釈を付けます。"
 studio = "Studioモード"
-studio_description = "画面のフル解像度（最大4K）で録画します。設定は不要です。停止するとエディタが開きます。"
+studio_description = "初期設定で画面のフル解像度（最大4K）で録画します。設定は不要です。停止するとエディタが開きます。"
 
 [main.mode.info]
 current = "使用中"

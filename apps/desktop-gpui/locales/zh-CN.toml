@@ -1157,7 +1157,7 @@ quality_settings = "画质设置"
 screenshot = "截图模式"
 screenshot_description = "截取静态图片并添加标注。"
 studio = "Studio 模式"
-studio_description = "以屏幕的完整分辨率录制（最高 4K），无需任何设置。停止后打开编辑器。"
+studio_description = "默认以屏幕的完整分辨率录制（最高 4K），无需任何设置。停止后打开编辑器。"
 
 [main.mode.info]
 current = "当前"

@@ -1159,7 +1159,7 @@ quality_settings = "Quality settings"
 screenshot = "Screenshot mode"
 screenshot_description = "Capture and annotate stills."
 studio = "Studio mode"
-studio_description = "Records at your screen's full resolution, up to 4K, with nothing to set up. Opens the editor when you stop."
+studio_description = "Records at your screen's full resolution, up to 4K, by default. Nothing to set up. Opens the editor when you stop."
 
 [main.mode.info]
 current = "Current"
