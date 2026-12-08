@@ -57,13 +57,51 @@ fn import_layer(source: &Path, dest: &Path) -> Result<(u32, u32), String> {
     if width > model::MAX_CANVAS || height > model::MAX_CANVAS {
         return Err(tr::screenshot_editor::error::too_large(width, height));
     }
-    super::output::write_image(
+    if let Err(error) = super::output::write_image(
         &image,
         super::output::SaveFormat::Png,
         dest,
         &Default::default(),
-    )?;
+    ) {
+        let _ = std::fs::remove_file(dest);
+        return Err(error);
+    }
     Ok((width, height))
+}
+
+/// A layer added to the canvas whose edit has not loaded yet. The capture it
+/// came from stays in the library until the combined edit has saved and
+/// loaded; if that fails the layer file goes instead.
+pub(crate) struct PendingCombine {
+    pub(crate) layer: PathBuf,
+    pub(crate) capture: Option<PathBuf>,
+}
+
+impl PendingCombine {
+    /// Settle off the main thread, then refresh the screenshot lists: a
+    /// capture taken from the Add menu skips the usual post-capture refresh.
+    pub(crate) fn settle_then_refresh<T: 'static>(self, loaded: bool, cx: &mut Context<T>) {
+        let settled = cx.background_executor().spawn(async move { self.settle(loaded) });
+        cx.spawn(async move |_, cx| {
+            settled.await;
+            cx.update(crate::app_windows::refresh_screenshot_surfaces);
+        })
+        .detach();
+    }
+
+    pub(crate) fn settle(self, loaded: bool) {
+        if loaded {
+            if let Some(capture) = self.capture
+                && let Err(error) = crate::library::delete_screenshot(&capture)
+            {
+                tracing::warn!("removing the capture after combining failed: {error}");
+            }
+        } else if let Err(error) = std::fs::remove_file(&self.layer)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("removing the unused layer failed: {error}");
+        }
+    }
 }
 
 struct PendingCapture {
@@ -236,31 +274,33 @@ impl ScreenshotEditorWindow {
         let name = next_layer_name(&bundle, &info.edit.layers);
         cx.spawn_in(window, async move |this, cx| {
             let dest = bundle.join(&name);
+            let layer = dest.clone();
             let imported = cx
                 .background_executor()
-                .spawn(async move {
-                    let size = import_layer(&source, &dest);
-                    if size.is_ok()
-                        && let Some(capture) = remove_after
-                        && let Err(error) = crate::library::delete_screenshot(&capture)
-                    {
-                        tracing::warn!("removing the capture after combining failed: {error}");
-                    }
-                    size
-                })
+                .spawn(async move { import_layer(&source, &dest) })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.canvas.importing = false;
-                crate::app_windows::refresh_screenshot_surfaces(cx);
                 let size = match imported {
                     Ok(size) => size,
                     Err(error) => {
                         this.toast_error(error, window, cx);
+                        if remove_after.is_some() {
+                            crate::app_windows::refresh_screenshot_surfaces(cx);
+                        }
                         return;
                     }
                 };
-                let Some(info) = this.canvas.info.clone() else {
-                    return;
+                let pending = PendingCombine {
+                    layer,
+                    capture: remove_after,
+                };
+                let info = match this.canvas.info.clone() {
+                    Some(info) if !this.canvas.reloading => info,
+                    _ => {
+                        pending.settle_then_refresh(false, cx);
+                        return;
+                    }
                 };
                 let placed: Vec<((u32, u32), i64, i64)> = info
                     .edit
@@ -281,7 +321,11 @@ impl ScreenshotEditorWindow {
                 next.layers.push(CanvasLayer { file: name, x, y });
                 next.crop = None;
                 next.resize = None;
+                this.canvas.pending_combine = Some(pending);
                 this.apply_canvas_edit(next, false, window, cx);
+                if let Some(pending) = this.canvas.pending_combine.take() {
+                    pending.settle_then_refresh(false, cx);
+                }
             })
             .ok();
         })
@@ -372,5 +416,201 @@ mod tests {
         let items = add_menu_items();
         assert_eq!(items.len(), 2);
         assert_eq!(move_menu_items().len(), 4);
+    }
+
+    mod adding_a_capture {
+        use super::*;
+        use gpui::AppContext as _;
+
+        struct Shell(gpui::Entity<ScreenshotEditorWindow>);
+
+        impl gpui::Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                gpui::div().size_full().child(self.0.clone())
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Twist {
+            None,
+            UnreadableCapture,
+            ReloadStartsDuringImport,
+        }
+
+        struct Fixture {
+            editor: gpui::Entity<ScreenshotEditorWindow>,
+            bundle: PathBuf,
+            capture: PathBuf,
+            /// Screenshot list refreshes after the capture was handed over.
+            refreshes: usize,
+            _store: tempfile::TempDir,
+            _project: tempfile::TempDir,
+        }
+
+        fn write_bundle(bundle: &Path, size: (u32, u32)) {
+            std::fs::create_dir_all(bundle).unwrap();
+            image::RgbaImage::from_pixel(size.0, size.1, image::Rgba([10, 20, 30, 255]))
+                .save(bundle.join("original.png"))
+                .unwrap();
+            cap_project::RecordingMeta {
+                platform: Some(cap_project::Platform::default()),
+                project_path: bundle.to_path_buf(),
+                pretty_name: "Shot".into(),
+                sharing: None,
+                inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                    cap_project::StudioRecordingMeta::SingleSegment {
+                        segment: cap_project::SingleSegment {
+                            display: cap_project::VideoMeta {
+                                path: "original.png".into(),
+                                fps: 0,
+                                start_time: Some(0.0),
+                                device_id: None,
+                            },
+                            camera: None,
+                            audio: None,
+                            cursor: None,
+                        },
+                    },
+                )),
+                upload: None,
+            }
+            .save_for_project()
+            .unwrap();
+        }
+
+        fn listed(capture: &Path) -> bool {
+            crate::library::list_screenshots()
+                .iter()
+                .any(|item| item.bundle == capture)
+        }
+
+        /// An editor on a capture of `original`, then a new capture of
+        /// `added` taken from its Add menu, as `claim_capture` hands it over.
+        fn add_capture<'a>(
+            cx: &'a mut gpui::TestAppContext,
+            name: &str,
+            original: (u32, u32),
+            added: (u32, u32),
+            twist: Twist,
+        ) -> (Fixture, &'a mut gpui::VisualTestContext) {
+            let store = tempfile::tempdir().unwrap();
+            let store_path = store.path().join("store.json");
+            std::fs::write(&store_path, "{}").unwrap();
+            crate::store::set_test_tauri_store_path(Some(store_path));
+
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().join("Editing.cap");
+            write_bundle(&bundle, original);
+            crate::screenshot_editor::load_source(&bundle).unwrap();
+            let info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+
+            let capture = crate::library::screenshots_dir().join(format!("{name}.cap"));
+            write_bundle(&capture, added);
+            if twist == Twist::UnreadableCapture {
+                std::fs::write(capture.join("original.png"), b"not a png").unwrap();
+            }
+            assert!(listed(&capture));
+
+            let path = bundle.clone();
+            let (shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx)))
+            });
+            let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+            let png = capture.join("original.png");
+            let from = capture.clone();
+            let refreshes = || crate::app_windows::SCREENSHOT_SURFACE_REFRESHES.with(|count| count.get());
+            let before = refreshes();
+            editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.info = Some(info);
+                editor.add_image_layer(png, Some(from), Side::Bottom, window, cx);
+                if twist == Twist::ReloadStartsDuringImport {
+                    editor.canvas.reloading = true;
+                }
+            });
+            cx.run_until_parked();
+            let fixture = Fixture {
+                editor,
+                bundle,
+                capture,
+                refreshes: refreshes() - before,
+                _store: store,
+                _project: project,
+            };
+            (fixture, cx)
+        }
+
+        /// A capture that takes the combined canvas past `MAX_CANVAS` cannot
+        /// load: the edit goes back, and the capture stays in the library
+        /// with no stray layer left in the edited bundle.
+        #[gpui::test]
+        fn a_combine_that_cannot_load_keeps_the_capture(cx: &mut gpui::TestAppContext) {
+            let tall = model::MAX_CANVAS / 2 + 100;
+            let (fixture, cx) = add_capture(cx, "too-tall", (100, tall), (100, tall), Twist::None);
+
+            assert!(fixture.capture.join("original.png").is_file(), "the capture was deleted");
+            assert!(listed(&fixture.capture), "the library no longer lists the capture");
+            assert!(
+                !fixture.bundle.join("layer-1.png").exists(),
+                "the unused layer file was left behind"
+            );
+            assert!(model::CanvasEdit::load(&fixture.bundle).layers.is_empty());
+            fixture.editor.read_with(cx, |editor, _| {
+                assert!(!editor.canvas.reloading && !editor.canvas.importing);
+                assert!(editor.canvas.pending_combine.is_none());
+                assert!(editor.canvas.info.as_ref().unwrap().edit.layers.is_empty());
+            });
+            assert!(fixture.refreshes > 0, "the open screenshot lists were not refreshed");
+            crate::library::delete_screenshot(&fixture.capture).unwrap();
+            crate::store::set_test_tauri_store_path(None);
+        }
+
+        #[gpui::test]
+        fn a_capture_that_cannot_be_imported_stays_listed(cx: &mut gpui::TestAppContext) {
+            let (fixture, cx) = add_capture(cx, "unreadable", (200, 100), (200, 50), Twist::UnreadableCapture);
+
+            assert!(listed(&fixture.capture), "the library no longer lists the capture");
+            assert!(!fixture.bundle.join("layer-1.png").exists());
+            fixture.editor.read_with(cx, |editor, _| {
+                assert!(!editor.canvas.importing);
+            });
+            assert!(fixture.refreshes > 0, "the open screenshot lists were not refreshed");
+            crate::library::delete_screenshot(&fixture.capture).unwrap();
+            crate::store::set_test_tauri_store_path(None);
+        }
+
+        /// An edit that started reloading while the capture imported wins;
+        /// the capture is kept rather than dropped with its layer.
+        #[gpui::test]
+        fn a_combine_skipped_for_a_running_reload_keeps_the_capture(cx: &mut gpui::TestAppContext) {
+            let (fixture, cx) = add_capture(cx, "busy", (200, 100), (200, 50), Twist::ReloadStartsDuringImport);
+
+            assert!(fixture.capture.join("original.png").is_file(), "the capture was deleted");
+            assert!(listed(&fixture.capture));
+            assert!(!fixture.bundle.join("layer-1.png").exists(), "the unused layer file was left behind");
+            fixture.editor.read_with(cx, |editor, _| {
+                assert!(editor.canvas.pending_combine.is_none());
+            });
+            assert!(fixture.refreshes > 0, "the open screenshot lists were not refreshed");
+            crate::library::delete_screenshot(&fixture.capture).unwrap();
+            crate::store::set_test_tauri_store_path(None);
+        }
+
+        #[gpui::test]
+        fn a_combine_that_loads_moves_the_capture_into_the_canvas(cx: &mut gpui::TestAppContext) {
+            let (fixture, cx) = add_capture(cx, "fits", (200, 100), (200, 50), Twist::None);
+
+            assert!(!fixture.capture.exists(), "the capture should leave the library");
+            assert!(!listed(&fixture.capture));
+            assert!(fixture.bundle.join("layer-1.png").is_file());
+            let saved = model::CanvasEdit::load(&fixture.bundle);
+            assert_eq!(saved.layers.len(), 1);
+            assert_eq!(saved.layers[0].file, "layer-1.png");
+            fixture.editor.read_with(cx, |editor, _| {
+                assert!(editor.canvas.pending_combine.is_none());
+                assert_eq!(editor.canvas.info.as_ref().unwrap().layer_sizes, vec![(200, 50)]);
+            });
+            crate::store::set_test_tauri_store_path(None);
+        }
     }
 }
