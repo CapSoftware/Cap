@@ -1729,14 +1729,22 @@ impl ZoomTransformTimeline {
         let snap = self.segment_index.snaps_at(timeline_secs);
         let active = self.active_segment(timeline_secs).or_else(|| {
             // An early zoom aims at the upcoming segment's framing; instant
-            // segments keep their cut.
+            // segments keep their cut. The lead-in stretches with a slower
+            // segment's spring, so the zoom still lands as the segment opens.
             (lead_in_secs > 0.0 && !snap)
                 .then(|| {
-                    self.segment_index
-                        .starting_within(timeline_secs, lead_in_secs)
+                    self.segment_index.starting_within(
+                        timeline_secs,
+                        lead_in_secs / ZoomSegment::TRANSITION_SPEED_MIN,
+                    )
                 })
                 .flatten()
-                .filter(|&index| !self.zoom_segments[index].instant_animation)
+                .filter(|&index| {
+                    let segment = &self.zoom_segments[index];
+                    !segment.instant_animation
+                        && segment.start - timeline_secs
+                            <= lead_in_secs / f64::from(self.speeds[index])
+                })
         });
 
         match active {
