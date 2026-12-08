@@ -245,6 +245,21 @@ pub(crate) enum CanvasMenu {
     More,
 }
 
+impl CanvasMenu {
+    /// Opened from a value-and-chevron dropdown, so it is a select and opens
+    /// the system menu where there is one.
+    fn is_select(self) -> bool {
+        matches!(
+            self,
+            Self::CropRatio
+                | Self::SizeUnit
+                | Self::Presets
+                | Self::DefaultPreset
+                | Self::BackgroundRatio
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CanvasAnchor {
     Zoom,
@@ -717,11 +732,26 @@ impl ScreenshotEditorWindow {
         }
         self.dismiss_chrome_popups();
         let items = self.canvas_menu_items(menu);
+        if menu.is_select()
+            && let Some(bounds) = self.canvas.anchor_bounds(anchor)
+        {
+            let pick = cx.listener(ui::native_menu::follow_row(
+                &items,
+                move |this: &Self| this.canvas_menu_items(menu),
+                move |this, index, window, cx| {
+                    this.commit_canvas_menu_kind(menu, index, window, cx)
+                },
+            ));
+            if ui::native_menu::pop_up_items(bounds, &items, window, cx, pick) {
+                cx.notify();
+                return;
+            }
+        }
         let state = match self.canvas.anchor_bounds(anchor) {
             Some(bounds) => {
                 let mut state = ui::MenuState::anchored(bounds, &items);
                 if matches!(menu, CanvasMenu::Zoom | CanvasMenu::MoveImage | CanvasMenu::More) {
-                    let height = ui::menu_height(items.len());
+                    let height = gpui::px(items.len() as f32 * 24. + 10.);
                     state.origin = gpui::point(bounds.origin.x, bounds.origin.y - height - gpui::px(4.));
                 } else {
                     state.origin.y += gpui::px(4.);
@@ -760,6 +790,16 @@ impl ScreenshotEditorWindow {
         let Some((menu, _)) = self.canvas.menu.take() else {
             return;
         };
+        self.commit_canvas_menu_kind(menu, index, window, cx);
+    }
+
+    fn commit_canvas_menu_kind(
+        &mut self,
+        menu: CanvasMenu,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match menu {
             CanvasMenu::Zoom => self.commit_zoom_menu(index, window, cx),
             CanvasMenu::AddScreenshot => self.commit_add_menu(index, window, cx),
