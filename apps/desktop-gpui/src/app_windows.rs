@@ -5774,6 +5774,7 @@ fn end_visible_capture(cx: &mut App) {
             tracing::warn!(%error, "could not bring back a Cap window after the recording");
         }
     }
+    tracing::info!("recording UI restored after a recording with the controls on screen");
 }
 
 /// What a visible Wayland recording does before it is armed, once the portal
