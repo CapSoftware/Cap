@@ -1,7 +1,7 @@
-name: Audit Victory Wave (5121 + 5122 Win + S7 Win + S7/S8 Linux X11/GNOME/KDE)
+name: S7 and S8 GNOME (portal-shot) + Shipped 0.6.3 Stills (GNOME & KDE)
 on:
   push:
-    branches: [shots064-probe/audit-victory-wave]
+    branches: [shots064-probe/s7-s8-gnome-and-063]
 
 permissions:
   contents: read
@@ -12,322 +12,15 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CAP_DEB_URL: https://cdn.crabnebula.app/asset/01M5CHFS77QM2HSZ69KT784SAV
+  CAP_063_DEB_URL: https://cdn.crabnebula.app/download/cap/cap/latest/platform/deb-x86_64
 
 jobs:
-  proof-5121-mac:
-    runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download ONNX Runtime via setup.js
-        run: node scripts/setup.js
-      - name: Download prebuilt base and pr-5121 Mac binaries
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bins/base/MacOS" "$RUNNER_TEMP/bins/head/MacOS"
-          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-base-54e7 -D "$RUNNER_TEMP/bins/base"
-          mv "$RUNNER_TEMP/bins/base/cap-gpui" "$RUNNER_TEMP/bins/base/MacOS/cap-gpui"
-          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-pr-5121 -D "$RUNNER_TEMP/bins/head"
-          mv "$RUNNER_TEMP/bins/head/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
-          chmod +x "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
-          xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins" 2>/dev/null || true
-      - name: Seed TCC permissions
-        run: |
-          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-          if [ -f "$TCC_DB" ]; then
-            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
-              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
-                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
-              done
-            done
-          fi
-      - name: Run fixed probe-5121.sh (base vs head)
-        run: |
-          export ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.dylib"
-          mkdir -p "$RUNNER_TEMP/out/base" "$RUNNER_TEMP/out/head"
-          set +e
-          echo "================ BASE ================"
-          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
-          base_rc=$?
-          echo "BASE_RC=$base_rc"
-          echo "================ HEAD ================"
-          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" "$RUNNER_TEMP/out/head"
-          head_rc=$?
-          echo "HEAD_RC=$head_rc"
-          echo "base_rc=$base_rc head_rc=$head_rc" > "$RUNNER_TEMP/out/summary.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: result-proof-5121-victory
-          path: ${{ runner.temp }}/out
-          retention-days: 3
-
-  proof-5122-win-arial:
-    runs-on: blacksmith-8vcpu-windows-2025
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Save probe script and generate 200 QR frames
-        shell: pwsh
-        run: |
-          Copy-Item audit-proofs/probe-5122-win.ps1 "$env:RUNNER_TEMP\probe-5122-win.ps1"
-          python -m pip install --quiet qrcode pillow
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\qr" | Out-Null
-          python -c '
-          import os, qrcode
-          out = os.environ["RUNNER_TEMP"] + "\\qr"
-          for i in range(200):
-              img = qrcode.make(f"T={i*100:05d}", box_size=12, border=4)
-              img.save(os.path.join(out, f"qr_{i:03d}.png"))
-          '
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-pc-windows-msvc
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build base (#5111) and head (#5122)
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin ddb3d20f0df16f4c014831f34895475b94ecc753 d907bce41fbed640b3bdab15f87dc221fb639839
-          git checkout --force ddb3d20f0df16f4c014831f34895475b94ecc753
-          node scripts/setup.js
-          node scripts/sync-desktop-versions.mjs
-          ./scripts/prepare-gpui-dependency.sh
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-base.exe"
-          git checkout --force d907bce41fbed640b3bdab15f87dc221fb639839
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
-      - name: Run probe-5122-win.ps1 (base vs head)
-        shell: pwsh
-        run: |
-          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out\base", "$env:RUNNER_TEMP\out\head" | Out-Null
-          $ErrorActionPreference = "Continue"
-          Write-Host "================ BASE ================"
-          pwsh -NoProfile -File "$env:RUNNER_TEMP\probe-5122-win.ps1" "$env:RUNNER_TEMP\cap-base.exe" "$env:RUNNER_TEMP\out\base" "$env:RUNNER_TEMP\qr"
-          $baseRc = $LASTEXITCODE
-          Write-Host "BASE_RC=$baseRc"
-          Write-Host "================ HEAD ================"
-          pwsh -NoProfile -File "$env:RUNNER_TEMP\probe-5122-win.ps1" "$env:RUNNER_TEMP\cap-head.exe" "$env:RUNNER_TEMP\out\head" "$env:RUNNER_TEMP\qr"
-          $headRc = $LASTEXITCODE
-          Write-Host "HEAD_RC=$headRc"
-          "base_rc=$baseRc head_rc=$headRc" | Set-Content "$env:RUNNER_TEMP\out\summary.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: result-proof-5122-win-victory
-          path: ${{ runner.temp }}\out
-          retention-days: 3
-
-  proof-s7-win-stills:
-    runs-on: blacksmith-8vcpu-windows-2025
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-pc-windows-msvc
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build 54e7, #5131, and 0.6.3 on Windows (clean zed-cap before 0.6.3)
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin 029aa29a4c1cebf66f585829aef5ff8dbbca908c 54e7511f57dc3e858607556cf7299006403c737c e58468961c96371c50f961e44b19a33c8a3a189d
-          node scripts/setup.js
-          for pair in "54e7:54e7511f57dc3e858607556cf7299006403c737c" "5131:e58468961c96371c50f961e44b19a33c8a3a189d"; do
-            k="${pair%%:*}"; sha="${pair#*:}"
-            git checkout --force "$sha"
-            node scripts/sync-desktop-versions.mjs || true
-            ./scripts/prepare-gpui-dependency.sh
-            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-$k.exe"
-            echo "BUILT $k"
-          done
-          rm -rf ../zed-cap
-          git checkout --force 029aa29a4c1cebf66f585829aef5ff8dbbca908c
-          node scripts/sync-desktop-versions.mjs || true
-          if ./scripts/prepare-gpui-dependency.sh && cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui; then
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-063.exe"
-            echo "BUILT 063"
-          else
-            echo "WARN: 063 build skipped"
-          fi
-      - name: Capture Windows S7 main window stills (light & dark, default size)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
-          $outDir = "$env:RUNNER_TEMP\s7-win"
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-
-          Add-Type -AssemblyName System.Drawing
-          Add-Type -TypeDefinition @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class WinCap {
-              [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-              [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-              [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-              public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-              public static IntPtr FindMain(int pid) {
-                  IntPtr found = IntPtr.Zero;
-                  EnumWindows((hWnd, lParam) => {
-                      if (!IsWindowVisible(hWnd)) return true;
-                      uint wpid; GetWindowThreadProcessId(hWnd, out wpid);
-                      if ((int)wpid != pid) return true;
-                      RECT r; GetWindowRect(hWnd, out r);
-                      if ((r.Right - r.Left) > 250 && (r.Bottom - r.Top) > 250) { found = hWnd; return false; }
-                      return true;
-                  }, IntPtr.Zero);
-                  return found;
-              }
-          }
-          "@
-          [WinCap]::SetProcessDPIAware() | Out-Null
-
-          foreach ($k in @("063", "54e7", "5131")) {
-            $exe = "$env:RUNNER_TEMP\cap-$k.exe"
-            if (-not (Test-Path $exe)) { Write-Host "SKIP $k"; continue }
-            foreach ($theme in @("light", "dark")) {
-              $prof = "$outDir\prof-$k-$theme"
-              New-Item -ItemType Directory -Force -Path "$prof\recordings", "$prof\logs" | Out-Null
-              Set-Content -Path "$prof\store" -Value "{`"general_settings`":{`"hasCompletedOnboarding`":true,`"hasCompletedStartup`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"recordingCountdown`":0,`"theme`":`"$theme`"}}"
-              $env:CAP_GPUI_APP_DATA_DIR = $prof
-              $env:CAP_GPUI_RECORDINGS_DIR = "$prof\recordings"
-              $env:CAP_GPUI_LOG_DIR = "$prof\logs"
-              $env:CAP_GPUI_TAURI_STORE = "$prof\store"
-              $env:CAP_GPUI_AUTO_NO_MIC = "1"
-              $env:CAP_GPUI_NO_TRAY = "1"
-              $env:CAP_GPUI_LOCALE = "en"
-              $p = Start-Process -FilePath $exe -RedirectStandardOutput "$outDir\$k-$theme.log" -RedirectStandardError "$outDir\$k-$theme.err.log" -PassThru
-              $h = [IntPtr]::Zero
-              for ($i=0; $i -lt 120; $i++) {
-                $h = [WinCap]::FindMain($p.Id)
-                if ($h -ne [IntPtr]::Zero) { break }
-                Start-Sleep -Milliseconds 100
-              }
-              Start-Sleep -Milliseconds 1500
-              if ($h -ne [IntPtr]::Zero) {
-                $r = New-Object WinCap+RECT
-                [WinCap]::GetWindowRect($h, [ref]$r) | Out-Null
-                $w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
-                Write-Host "win-$k-$theme rect: ${w}x${ht} at ($($r.Left),$($r.Top))"
-                $pad = 16
-                $x = [Math]::Max(0, $r.Left - $pad); $y = [Math]::Max(0, $r.Top - $pad)
-                $bmp = New-Object System.Drawing.Bitmap(($w + 2*$pad), ($ht + 2*$pad))
-                $g = [System.Drawing.Graphics]::FromImage($bmp)
-                $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
-                $bmp.Save("$outDir\win-$k-$theme.png", [System.Drawing.Imaging.ImageFormat]::Png)
-                $g.Dispose(); $bmp.Dispose()
-              }
-              if (-not $p.HasExited) { $p.Kill() }
-              Start-Sleep -Milliseconds 400
-            }
-          }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: result-s7-win-stills-v2
-          path: ${{ runner.temp }}\s7-win
-          retention-days: 3
-
-  linux-x11-nocomp:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install minimal X11 capture & runtime libs
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb openbox imagemagick xdotool x11-xserver-utils libgtk-3-0t64 libxkbcommon-x11-0 libxcb-shape0 libxcb-xfixes0 libvulkan1 mesa-vulkan-drivers libgl1 libasound2t64 libpipewire-0.3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1
-      - name: Download prebuilt Linux binaries (frozen 54e7 & #5131)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin-54e7" "$RUNNER_TEMP/bin-5131"
-          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-54e7"
-          gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
-          chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
-      - name: Capture X11 no-compositor light/dark stills
-        run: |
-          set -euo pipefail
-          export OUT="$RUNNER_TEMP/x11-nocomp"
-          mkdir -p "$OUT"
-          cat > "$RUNNER_TEMP/run-x11.sh" <<'INNER'
-          #!/usr/bin/env bash
-          set -u
-          openbox &
-          OB=$!
-          sleep 1.0
-          xsetroot -solid "#c9d4e0" 2>/dev/null || true
-          for k in 54e7 5131; do
-            BIN="$RUNNER_TEMP/bin-$k/cap-gpui"
-            LIBS="$RUNNER_TEMP/bin-$k/libs"
-            for theme in light dark; do
-              PROF=$(mktemp -d "$OUT/prof-$k-$theme-XXXXXX")
-              mkdir -p "$PROF/recordings" "$PROF/logs"
-              printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0,"theme":"%s"}}\n' "$theme" > "$PROF/store"
-              LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-                CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" \
-                CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
-                "$BIN" > "$OUT/$k-$theme.log" 2>&1 &
-              PID=$!
-              sleep 4.0
-              WIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
-              echo "x11-$k-$theme pid=$PID win=$WIN"
-              if [ -n "$WIN" ]; then
-                eval "$(xdotool getwindowgeometry --shell "$WIN")"
-                echo "  geom=${WIDTH}x${HEIGHT}+${X}+${Y}"
-                import -window root -crop "$((WIDTH+48))x$((HEIGHT+48))+$((X>24 ? X-24 : 0))+$((Y>24 ? Y-24 : 0))" +repage "$OUT/x11-nocomp-$k-$theme.png" || true
-              else
-                import -window root "$OUT/x11-nocomp-$k-$theme-root.png" || true
-                tail -n 20 "$OUT/$k-$theme.log" || true
-              fi
-              kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
-            done
-          done
-          kill "$OB" 2>/dev/null || true
-          INNER
-          chmod +x "$RUNNER_TEMP/run-x11.sh"
-          xvfb-run -a --server-args="-screen 0 1280x800x24 -noreset" "$RUNNER_TEMP/run-x11.sh"
-          ls -la "$OUT"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: result-s7-s8-x11-v2
-          path: ${{ runner.temp }}/x11-nocomp
-          retention-days: 3
-
-  linux-gnome-wayland:
+  linux-gnome-portal:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Download prebuilt Linux binaries (frozen 54e7 & #5131) & deb
+      - name: Download 0.6.3 deb + prebuilt 54e7 and #5131 binaries
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -336,28 +29,35 @@ jobs:
           gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-54e7"
           gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
           chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
-          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$CAP_DEB_URL"
-      - name: Capture GNOME 50 Wayland stills (frozen 54e7 & #5131)
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap-063.deb" "$CAP_063_DEB_URL"
+          dpkg-deb --info "$RUNNER_TEMP/cap-063.deb" | grep -E "Package|Version" || true
+      - name: Capture GNOME 50 Wayland stills via portal-shot (0.6.3, 54e7, #5131)
         env:
           SCENARIO: main-stills
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/gnome-out"
+          # 0.6.3 installed straight from cap-063.deb (no DEV_BIN override!)
+          sudo -E timeout 10m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap-063.deb" \
+            "$RUNNER_TEMP/gnome-out/063" GNOME_UNSAFE=1 SHOT_TOOL=portal || true
+          ls -lh "$RUNNER_TEMP/gnome-out/063/"*.png || true
+          cat "$RUNNER_TEMP/gnome-out/063/result.txt" || true
           for k in 54e7 5131; do
-            sudo -E timeout 12m env DEV_BIN="$RUNNER_TEMP/bin-$k/cap-gpui" DEV_LIBS="$RUNNER_TEMP/bin-$k/libs" \
-              bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
-              "$RUNNER_TEMP/gnome-out/$k" GNOME_UNSAFE=1 SHOT_TOOL=gnome || true
+            sudo -E timeout 10m env DEV_BIN="$RUNNER_TEMP/bin-$k/cap-gpui" DEV_LIBS="$RUNNER_TEMP/bin-$k/libs" \
+              bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap-063.deb" \
+              "$RUNNER_TEMP/gnome-out/$k" GNOME_UNSAFE=1 SHOT_TOOL=portal || true
+            ls -lh "$RUNNER_TEMP/gnome-out/$k/"*.png || true
             cat "$RUNNER_TEMP/gnome-out/$k/result.txt" || true
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: result-s7-s8-gnome-v2
+          name: result-s7-s8-gnome-portal
           path: ${{ runner.temp }}/gnome-out
           retention-days: 3
 
-  linux-kde-wayland:
+  linux-kde-063:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Load vgem / vkms DRM render node
@@ -367,31 +67,31 @@ jobs:
             sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
             sudo modprobe vgem || sudo modprobe vkms
           fi
-      - name: Download prebuilt Linux binaries (frozen 54e7 & #5131)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract shipped 0.6.3 binary from deb
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin-54e7" "$RUNNER_TEMP/bin-5131"
-          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-54e7"
-          gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
-          chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap-063.deb" "$CAP_063_DEB_URL"
+          mkdir -p "$RUNNER_TEMP/deb-ext"
+          dpkg-deb -x "$RUNNER_TEMP/cap-063.deb" "$RUNNER_TEMP/deb-ext"
+          find "$RUNNER_TEMP/deb-ext" -maxdepth 4
       - name: Arch Linux base image
         run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
-      - name: Capture KDE Plasma 6 Wayland stills (frozen 54e7 & #5131)
+      - name: Capture KDE Plasma 6 Wayland stills for shipped 0.6.3
         env:
           SCENARIO: main-stills
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/kde-out"
-          for k in 54e7 5131; do
-            sudo -E timeout 12m env DEV_BIN="$RUNNER_TEMP/bin-$k/cap-gpui" DEV_LIBS="$RUNNER_TEMP/bin-$k/libs" \
-              bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/bin-$k/cap-gpui" \
-              "$RUNNER_TEMP/kde-out/$k" SHOT_TOOL=spectacle VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
-            cat "$RUNNER_TEMP/kde-out/$k/result.txt" || true
-          done
+          mkdir -p "$RUNNER_TEMP/kde-063"
+          BIN=$(find "$RUNNER_TEMP/deb-ext/usr/bin" -type f -executable | head -n 1)
+          LIBS=$(find "$RUNNER_TEMP/deb-ext/usr/lib" -maxdepth 2 -type d | head -n 1 || true)
+          echo "0.6.3 BIN=$BIN LIBS=$LIBS"
+          sudo -E timeout 10m env DEV_BIN="$BIN" ${LIBS:+DEV_LIBS="$LIBS"} \
+            bash scripts/linux-desktop-harness/run-desktop.sh kde "$BIN" \
+            "$RUNNER_TEMP/kde-063/063" SHOT_TOOL=spectacle VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
+          ls -lh "$RUNNER_TEMP/kde-063/063/"*.png || true
+          cat "$RUNNER_TEMP/kde-063/063/result.txt" || true
       - uses: actions/upload-artifact@v4
         with:
-          name: result-s7-s8-kde-v3
-          path: ${{ runner.temp }}/kde-out
+          name: result-s7-s8-kde-063
+          path: ${{ runner.temp }}/kde-063
           retention-days: 3
