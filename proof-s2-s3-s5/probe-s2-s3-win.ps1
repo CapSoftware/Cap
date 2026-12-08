@@ -48,9 +48,9 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 
 public static class WinLibProbe {
+    [DllImport("kernel32.dll")] public static extern void Sleep(uint dwMilliseconds);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -122,7 +122,7 @@ public static class WinLibProbe {
             int newWinH = targetClientH + borderH;
             MoveWindow(hWnd, posX, posY, newWinW, newWinH, true);
             SetWindowPos(hWnd, IntPtr.Zero, posX, posY, newWinW, newWinH, 0x0040);
-            System.Threading.Thread.Sleep(350);
+            Sleep(350);
             GetClientRect(hWnd, out cr);
             if ((cr.Right - cr.Left) == targetClientW && (cr.Bottom - cr.Top) == targetClientH) {
                 break;
@@ -141,7 +141,7 @@ public static class WinLibProbe {
     public static string CaptureAndMeasure(IntPtr hWnd, string outPng) {
         SetForegroundWindow(hWnd);
         BringWindowToTop(hWnd);
-        System.Threading.Thread.Sleep(400);
+        Sleep(400);
 
         RECT wr, cr;
         GetWindowRect(hWnd, out wr);
@@ -220,7 +220,7 @@ Add-Type -TypeDefinition $winHelperSrc -ReferencedAssemblies System.Drawing
 [WinLibProbe]::InitDpi()
 
 $Report = Join-Path $Out "s2-s3-win-report.txt"
-Set-Content -Path $Report -Value "| capture | metrics | file |`n|---|---|---|" -Encoding UTF8
+Set-Content -Path $Report -Value "base=54e7511f57dc3e858607556cf7299006403c737c head=c939bae17a5a3112cdae01b441b3355e29360bee`n| capture | metrics | file |`n|---|---|---|" -Encoding UTF8
 
 function Capture-WinLibrary {
     param(

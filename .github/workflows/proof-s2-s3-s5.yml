@@ -52,10 +52,11 @@ jobs:
           node scripts/sync-desktop-versions.mjs
           cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
           cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
+          find "apps/desktop-gpui/target/$TARGET/debug" -maxdepth 1 -name '*.dll' -exec cp -f {} "$RUNNER_TEMP/" \; || true
       - name: Run S2 + S3 Windows real-app proof
         shell: pwsh
         run: |
-          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $env:PATH = "$env:RUNNER_TEMP;$env:GITHUB_WORKSPACE\apps\desktop-gpui\target\$env:TARGET\debug;$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
           pwsh -NoProfile -File "$env:RUNNER_TEMP\probes\probe-s2-s3-win.ps1" `
             -BaseExe "$env:RUNNER_TEMP\cap-base.exe" `
             -HeadExe "$env:RUNNER_TEMP\cap-head.exe" `
