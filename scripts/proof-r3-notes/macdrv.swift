@@ -163,6 +163,27 @@ case "space":
         let conn = unsafeBitCast(a, to: MainConn.self)()
         print(unsafeBitCast(b, to: ActiveSpace.self)(conn))
     } else { print("?") }
+case "reducemotion":
+    print(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? "1" : "0")
+case "cpu":
+    // cpu <pid> <ms> <every_ms>: process CPU % over the window, from task times.
+    let pid = Int32(args[1])!
+    let span = Double(args[2])!
+    func cpuNs() -> UInt64 {
+        var info = rusage_info_v2()
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        return r == 0 ? info.ri_user_time + info.ri_system_time : 0
+    }
+    let t0 = now(), c0 = cpuNs()
+    ms(span)
+    let t1 = now(), c1 = cpuNs()
+    // ri_*_time is in mach absolute time units.
+    var tb = mach_timebase_info_data_t()
+    mach_timebase_info(&tb)
+    let ns = Double(c1 - c0) * Double(tb.numer) / Double(tb.denom)
+    print(String(format: "%.1f", ns / ((t1 - t0) * 1e6) * 100))
 case "count":
     // count <pid> <title>: on-screen windows with that name.
     let pid = Int32(args[1])!
