@@ -609,6 +609,10 @@ pub struct Emitted {
     /// Instant start-up time.
     #[serde(default)]
     pub built: Option<f64>,
+    /// Starvation sentinel wake gaps while the fixture was recorded:
+    /// (seconds after the pipeline epoch, gap in ms), at least 50 ms each.
+    #[serde(default)]
+    pub machine_gaps: Vec<(f64, f64)>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
@@ -620,6 +624,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     }
     let content = dir.join("content");
     std::fs::create_dir_all(&content)?;
+    let machine = crate::sentinel::mark();
     let timestamps = Timestamps::now();
     let base = timestamps.instant();
     // Mirrors the product's Instant gate: the screen track starts at the arm
@@ -854,6 +859,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
         emitted.screen.retain(|e| e.1 >= armed + margin);
         emitted.audio.retain(|e| e.2 >= armed + margin);
     }
+    emitted.machine_gaps = crate::sentinel::window(machine).gaps;
     std::fs::write(
         dir.join("verify-emitted.json"),
         serde_json::to_string(&emitted)?,
