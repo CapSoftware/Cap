@@ -49,7 +49,7 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 const DEVICE_ROW_HEIGHT: f32 = 42.;
 /// Space above the logo row. Windows draws a divider under its caption row,
 /// so the logo and the mode badge get clear of it there.
-pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(target_os = "windows") { 12. } else { 4. };
+pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(not(target_os = "macos")) { 12. } else { 4. };
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;
@@ -70,20 +70,18 @@ const HEADER_TOOLTIP_SLIDE: f32 = 4.;
 const HEADER_TOOLTIP_MARGIN: f32 = 6.;
 /// Help first, then the right-hand actions in order. Slots index the label
 /// tooltip's state.
-const HEADER_SLOTS: [(&str, &str); 5] = [
+const HEADER_SLOTS: [(&str, &str); 4] = [
     ("help", "icons/circle-help.svg"),
-    ("teleprompter", "icons/scan-text.svg"),
-    ("library", "icons/header-library.svg"),
     ("editor", "icons/header-editor.svg"),
+    ("library", "icons/header-library.svg"),
     ("settings", "icons/settings.svg"),
 ];
 
 fn header_label(slot: usize) -> &'static str {
     match slot {
         0 => tr::main::header::help(),
-        1 => tr::main::header::teleprompter(),
+        1 => tr::main::header::editor(),
         2 => tr::main::header::library(),
-        3 => tr::main::header::editor(),
         _ => tr::main::header::settings(),
     }
 }
@@ -1523,13 +1521,14 @@ pub struct MainWindow {
     focus: gpui::FocusHandle,
     header_label: ui::hover_label::HoverLabel,
     header_frame: Option<ui::hover_label::Frame>,
-    header_geometry: [ui::hover_label::Geometry; 5],
+    header_geometry: [ui::hover_label::Geometry; 4],
     header_pointer: Option<usize>,
     header_reduce_motion: bool,
-    header_focus: [gpui::FocusHandle; 5],
+    header_focus: [gpui::FocusHandle; 4],
     header_label_widths: std::collections::HashMap<&'static str, f32>,
-    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 5],
+    header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 4],
     window_width: f32,
+    window_corner_radius: f32,
     pub(crate) mode_info_focused: Option<Mode>,
     /// Live filter text for the device and target panels -- a mirror of
     /// `search_input`'s value, kept as a plain `String` because every list in
@@ -1603,6 +1602,25 @@ impl PlanBadge {
             Self::Personal
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn window_corner_radius(_window: &Window) -> f32 {
+    16.
+}
+
+#[cfg(target_os = "linux")]
+fn window_corner_radius(window: &Window) -> f32 {
+    if crate::platform::linux_window_has_alpha(window) {
+        16.
+    } else {
+        0.
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn window_corner_radius(_window: &Window) -> f32 {
+    0.
 }
 
 impl MainWindow {
@@ -1866,6 +1884,7 @@ impl MainWindow {
 
         let keyboard_nav = ui::keyboard_nav::install(window, cx, Self::keyboard_nav_blocked);
         let meeting_row = crate::meetings_ui::main_row::MeetingRow::new(cx);
+        let window_corner_radius = window_corner_radius(window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
@@ -1961,13 +1980,14 @@ impl MainWindow {
             header_geometry: [ui::hover_label::Geometry {
                 center: 0.,
                 width: 0.,
-            }; 5],
+            }; 4],
             header_pointer: None,
             header_reduce_motion: false,
             header_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             header_label_widths: std::collections::HashMap::new(),
             header_button_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             window_width: 0.,
+            window_corner_radius,
         }
     }
 
@@ -3992,8 +4012,9 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Windows keeps its native frame, so DWM supplies the outer corners.
-            .when(!cfg!(target_os = "windows"), |shell| shell.rounded(px(16.)))
+            .when(self.window_corner_radius > 0., |shell| {
+                shell.rounded(px(self.window_corner_radius))
+            })
             // Opaque `bg-gray-1` with no material; a translucent tint over the
             // live `NSGlassEffectView`/`NSVisualEffectView` backdrop with one.
             .bg(theme.shell_bg())
@@ -4013,7 +4034,6 @@ impl Render for MainWindow {
             .child(self.render_body(cx))
             .children(self.render_header_tooltip())
             .children(self.render_mode_hover(cx))
-            .children(self.render_recording_options(cx))
             .when(
                 // The controls bar owns the live-recording UI; this overlay is
                 // the fallback for when the bar window failed to open.
@@ -4029,6 +4049,7 @@ impl Render for MainWindow {
                     .filter(|_| self.session.read(cx).phase == Phase::Idle),
                 |this, recording| this.child(self.render_recovery_toast(recording, cx)),
             )
+            .children(self.render_recording_options(cx))
             .when(app_windows::clean_capture_pending(cx), |this| {
                 this.child(self.render_clean_capture_preflight(cx))
             })
@@ -4086,7 +4107,9 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
             .occlude()
             .flex()
             .items_center()
@@ -4258,8 +4281,8 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .when(!cfg!(target_os = "windows"), |overlay| {
-                overlay.rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
             })
             .occlude()
             .flex()
@@ -4509,6 +4532,9 @@ impl MainWindow {
         div()
             .absolute()
             .inset_0()
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
             .bg(theme.gray_1)
             .flex()
             .flex_col()
@@ -4555,39 +4581,58 @@ impl MainWindow {
         let segments = recovery_segments_label(recording.segment_count as usize, duration);
 
         div()
+            .id("recovery-toast")
             .absolute()
             .bottom(px(12.))
             .left(px(12.))
             .right(px(12.))
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
-            .border_color(theme.red_4)
-            .bg(theme.red_2)
-            .p(px(10.))
-            .shadow_md()
+            .border_color(theme.body_border(6))
+            .bg(theme.gray_1)
+            .px(px(12.))
+            .py(px(10.))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
+                    .flex_col()
+                    .gap(px(10.))
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.red_11)
-                                    .child(tr::main::recovery::title()),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .size(px(6.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(theme.red_9),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.gray_11)
+                                            .child(tr::main::recovery::title()),
+                                    ),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
+                                    .line_height(px(16.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.gray_12)
                                     .child(
@@ -4600,15 +4645,17 @@ impl MainWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .text_color(theme.gray_11)
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
+                                    .text_color(theme.gray_10)
                                     .child(segments),
                             )
                             .when_some(self.recovery_error.clone(), |this, error| {
                                 this.child(
                                     div()
                                         .mt(px(4.))
-                                        .text_size(px(10.))
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
                                         .text_color(theme.red_11)
                                         .child(error),
                                 )
@@ -4618,14 +4665,14 @@ impl MainWindow {
                         div()
                             .flex()
                             .flex_row()
-                            .flex_shrink_0()
+                            .items_center()
                             .gap(px(6.))
                             .child(
                                 ui::Button::plain(
                                     &theme,
                                     "recover-incomplete-recording",
                                     ui::ButtonVariant::Primary,
-                                    ui::ButtonSize::Xs,
+                                    ui::ButtonSize::Sm,
                                 )
                                 .label(if pending {
                                     "..."
@@ -4633,26 +4680,24 @@ impl MainWindow {
                                     tr::main::recovery::recover()
                                 })
                                 .disabled(pending)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.process_incomplete_recording(true, window, cx);
-                                    },
-                                )),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.process_incomplete_recording(true, window, cx);
+                                })),
                             )
                             .child(
                                 ui::Button::plain(
                                     &theme,
                                     "discard-incomplete-recording",
                                     ui::ButtonVariant::Gray,
-                                    ui::ButtonSize::Xs,
+                                    ui::ButtonSize::Sm,
                                 )
                                 .label(tr::main::recovery::discard())
                                 .disabled(pending)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.process_incomplete_recording(false, window, cx);
-                                    },
-                                )),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.process_incomplete_recording(false, window, cx);
+                                })),
                             ),
                     ),
             )
@@ -4660,6 +4705,7 @@ impl MainWindow {
 
     fn render_header(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let radius = self.window_corner_radius;
 
         let header = div()
             .when(cfg!(target_os = "windows"), |header| {
@@ -4671,6 +4717,7 @@ impl MainWindow {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
+            .when(radius > 0., |header| header.rounded_t(px(radius)))
             .bg(theme.header_bg())
             // `divide-y divide-gray-5` between header and body.
             .border_b_1()
@@ -4858,9 +4905,9 @@ impl MainWindow {
                         .items_center()
                         .gap(px(HEADER_BUTTON_GAP))
                         .flex_shrink_0()
-                        .child(self.header_button(1, false, cx).on_click(
-                            cx.listener(|_, _, _, cx| cx.defer(app_windows::open_teleprompter)),
-                        ))
+                        .child(self.header_button(1, false, cx).on_click(cx.listener(
+                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
+                        )))
                         .child(
                             self.header_button(2, library_open, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -4873,9 +4920,6 @@ impl MainWindow {
                                 })),
                         )
                         .child(self.header_button(3, false, cx).on_click(cx.listener(
-                            |_, _, _, cx| cx.defer(crate::audio_project::open_blank_in_editor),
-                        )))
-                        .child(self.header_button(4, false, cx).on_click(cx.listener(
                             |_, _, _window, cx| {
                                 cx.defer(|cx: &mut gpui::App| {
                                     app_windows::open_settings(
@@ -4996,8 +5040,8 @@ impl MainWindow {
         )
     }
 
-    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 5] {
-        let widths: [f32; 5] =
+    fn measure_header_geometry(&mut self, window: &Window) -> [ui::hover_label::Geometry; 4] {
+        let widths: [f32; 4] =
             std::array::from_fn(|slot| self.header_label_width(header_label(slot), window));
         std::array::from_fn(|slot| ui::hover_label::Geometry {
             center: self.header_button_bounds[slot]
@@ -5497,7 +5541,9 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
             .flex()
             .flex_col()
             .justify_end()
@@ -9296,6 +9342,24 @@ impl MainWindow {
                             .line_height(px(14.))
                             .text_color(self.theme.gray_11)
                             .child(tr::main::device::heading()),
+                    )
+                    .child(
+                        div()
+                            .id("open-teleprompter")
+                            .role(gpui::Role::Button)
+                            .rounded(px(4.))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(self.theme.blue_11)
+                            .hover(|style| style.opacity(0.8))
+                            .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                            .child(tr::main::device::open_teleprompter())
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.defer(app_windows::open_teleprompter);
+                            })),
                     ),
             )
             .child(
@@ -9506,17 +9570,19 @@ impl MainWindow {
             .child(cog)
     }
 
-    fn render_recording_options(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let options = self.recording_options?;
+    fn render_recording_options(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some(options) = self.recording_options else {
+            return Vec::new();
+        };
         // The row it belongs to folds away in screenshot mode, under a panel
         // and while recording.
         if self.effective_mode(cx) == Mode::Screenshot
             || self.panel.is_some()
             || self.session.read(cx).phase != Phase::Idle
         {
-            return None;
+            return Vec::new();
         }
-        crate::recording_options::popover(
+        let Some(popover) = crate::recording_options::popover(
             &self.theme,
             "main-recording-options",
             options,
@@ -9540,7 +9606,33 @@ impl MainWindow {
                 this.recording_options = None;
                 cx.notify();
             }),
-        )
+        ) else {
+            return Vec::new();
+        };
+        let theme = self.theme;
+        let scrim = div()
+            .id("main-recording-options-scrim")
+            .absolute()
+            .inset_0()
+            .when(cfg!(target_os = "windows"), |overlay| {
+                overlay.top(px(HEADER_HEIGHT))
+            })
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
+            .occlude()
+            .bg(gpui::hsla(
+                0.,
+                0.,
+                0.,
+                if theme.is_dark() { 0.55 } else { 0.32 },
+            ))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.recording_options = None;
+                cx.notify();
+            }));
+        vec![scrim.into_any_element(), popover.into_any_element()]
     }
 
     /// The device row without its trailing control: icon, label, the glass
@@ -10633,5 +10725,15 @@ mod after_screenshot_tests {
         #[cfg(target_os = "macos")]
         assert_eq!(chip, "\u{2325}\u{21e7}4");
         assert!(chip.ends_with('4'));
+    }
+
+    #[test]
+    fn header_slots_place_library_beside_settings_without_teleprompter() {
+        let ids = HEADER_SLOTS.map(|(id, _)| id);
+        assert_eq!(ids, ["help", "editor", "library", "settings"]);
+        assert_eq!(header_label(0), tr::main::header::help());
+        assert_eq!(header_label(1), tr::main::header::editor());
+        assert_eq!(header_label(2), tr::main::header::library());
+        assert_eq!(header_label(3), tr::main::header::settings());
     }
 }
