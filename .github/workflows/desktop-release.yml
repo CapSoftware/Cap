@@ -1111,7 +1111,7 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         uses: crabnebula-dev/cloud-release@v0
         with:
-          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_arch }}" --public-platform pacman-x86_64 ${{ inputs.pacman_update_feed && format('--signature "{0}.sig" --update-platform linux-x86_64-pacman', steps.assets.outputs.cap_arch) || '' }} ${{ env.CN_CHANNEL_FLAG }}
+          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_arch }}" --public-platform pacman-x86_64${{ inputs.pacman_update_feed && format(' --signature "{0}.sig" --update-platform linux-x86_64-pacman', steps.assets.outputs.cap_arch) || '' }} ${{ env.CN_CHANNEL_FLAG }}
           api-key: ${{ secrets.CN_API_KEY }}
 
   done:
