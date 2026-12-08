@@ -80,7 +80,11 @@ have mapped the window, and the window must still come back (GitHub #3946).
 with its `so.cap.Cap.desktop` entry removed and once with it in place, and
 counts the launches that registered the app id with the portals.
 `AREA=x,y,width,height` makes the start-stop scenario record that area of the
-display and check the video is its size.
+display and check the video is its size. Where Cap can keep its controls on
+screen outside the capture (an area with room around it, another display), it
+starts at once with no Stop shortcut or tray icon (`attempt1_control=direct`),
+and the scenario stops it with Cap's `stop_recording` link; `x11-capture.sh`
+does the same for its area recording.
 `SCENARIO=export` records a clip, opens it in the editor and exports it to an
 MP4 and to a GIF (`CAP_GPUI_AUTO_EXPORT`), checking the length each file
 declares.
