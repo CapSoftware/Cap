@@ -387,7 +387,7 @@ JSON
 		CAP_GPUI_AUTO_LIBRARY="$auto_page" \
 		CAP_GPUI_LIBRARY_LAYOUT="$layout" \
 		RUST_LOG=cap_gpui=info \
-		"${extra_env[@]}" \
+		${extra_env[@]+"${extra_env[@]}"} \
 		"$bin" > "$logfile" 2>&1 < /dev/null &
 	local pid=$!
 	ACTIVE_PIDS+=("$pid")
