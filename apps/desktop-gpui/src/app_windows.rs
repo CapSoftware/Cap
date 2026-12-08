@@ -2169,6 +2169,7 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
         if before == Mode::Screenshot {
             crate::capture_overlay::clear_frozen(cx);
             crate::desktop_icons::picker_left_screenshot(cx);
+            restore_captures_after_cancel(cx);
         }
         arm_camera_park(TargetType::Area, cx);
         let overlays: Vec<_> = cx
@@ -2182,9 +2183,9 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
                 .update(cx, |view, _, cx| view.follow_area_with_camera(cx))
                 .ok();
         }
-        cx.spawn(async move |cx| raise_camera_above_overlays(cx))
-            .detach();
     }
+    cx.spawn(async move |cx| raise_camera_above_overlays(cx))
+        .detach();
 }
 
 // -- Teleprompter -----------------------------------------------------------
