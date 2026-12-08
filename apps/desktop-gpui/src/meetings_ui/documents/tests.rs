@@ -11,7 +11,7 @@ use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use super::{
     bar::{
         Banner, EndedItem, Issue, RECORD_MORE_GUARD, banner_for, ended_item, issue_actions,
-        level_to_height, linux_tools_line, record_more_open,
+        keeps_check_answer, level_to_height, linux_tools_line, record_more_open,
     },
     pane::{Pane, View},
     store::{DocStore, Row, Scope, Snapshot, build_rows},
@@ -784,7 +784,6 @@ fn missing_call_audio_on_linux_names_the_package_and_offers_a_check() {
         assert_eq!(message, tr::documents::health::tap_unsupported());
         assert!(actions.is_empty());
     }
-    // Checking again answers with what it found, never a System Settings line.
     assert_eq!(linux_tools_line(true), tr::documents::health::linux_tools_found());
     assert_eq!(linux_tools_line(false), tr::documents::health::linux_tools_missing());
     assert_ne!(linux_tools_line(false), tr::documents::health::still_denied());
@@ -792,6 +791,21 @@ fn missing_call_audio_on_linux_names_the_package_and_offers_a_check() {
         issue_actions(&Issue::SystemPermission),
         vec![(tr::documents::health::allow(), true, 3)]
     );
+}
+
+#[test]
+fn a_linux_check_answer_ends_with_the_recording() {
+    use crate::meetings::ActiveState;
+    let linux = cfg!(target_os = "linux");
+    assert!(keeps_check_answer(Some(ActiveState::Recording)));
+    for state in [
+        None,
+        Some(ActiveState::Starting),
+        Some(ActiveState::Stopping),
+        Some(ActiveState::ResumeOffered),
+    ] {
+        assert_eq!(keeps_check_answer(state), !linux, "{state:?}");
+    }
 }
 
 #[test]

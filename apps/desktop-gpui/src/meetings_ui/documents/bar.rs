@@ -242,8 +242,6 @@ pub fn record_more_open(stopped_at: Option<Instant>, now: Instant) -> bool {
     stopped_at.is_none_or(|at| now.saturating_duration_since(at) >= RECORD_MORE_GUARD)
 }
 
-/// The buttons beside a problem: label, whether it is the primary one, and
-/// what it does (3 asks for computer audio again, 4 opens settings).
 pub fn issue_actions(issue: &Issue) -> Vec<(&'static str, bool, u8)> {
     match issue {
         Issue::SystemPermission => vec![(tr::documents::health::allow(), true, 3)],
@@ -255,8 +253,10 @@ pub fn issue_actions(issue: &Issue) -> Vec<(&'static str, bool, u8)> {
     }
 }
 
-/// What "Check again" says on Linux, where computer audio needs parec
-/// rather than a permission.
+pub fn keeps_check_answer(state: Option<ActiveState>) -> bool {
+    !cfg!(target_os = "linux") || state == Some(ActiveState::Recording)
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn linux_tools_line(found: bool) -> &'static str {
     if found {
@@ -423,6 +423,9 @@ impl RecordingBar {
     }
 
     fn on_active(&mut self, cx: &mut Context<Self>) {
+        if !keeps_check_answer(self.ours(cx).map(|active| active.state)) {
+            self.permission = None;
+        }
         match self.ours(cx) {
             Some(active) if active.state == ActiveState::Recording => {
                 self.meter
@@ -465,8 +468,6 @@ impl RecordingBar {
             .ok();
         })
         .detach();
-        // Linux has nothing to allow: computer audio needs parec, so look
-        // for it again (it may have been installed since the meeting began).
         #[cfg(target_os = "linux")]
         cx.spawn(async move |this, cx| {
             let found = cx

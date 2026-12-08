@@ -2725,17 +2725,14 @@ pub fn system_audio_available() -> bool {
     sound_tool_runs("parec", &FOUND)
 }
 
-/// Whether `pactl` runs, which Cap needs to notice calls and to find the
-/// call's output.
 #[cfg(target_os = "linux")]
 pub fn sound_server_tool_available() -> bool {
     static FOUND: AtomicBool = AtomicBool::new(false);
     sound_tool_runs("pactl", &FOUND)
 }
 
-/// Whether `tool --version` runs. A yes is kept; a no is asked again next
-/// time, so installing pulseaudio-utils while Cap runs is noticed without a
-/// restart. A missing tool fails at exec, so asking again costs little.
+/// A yes is kept and a no is asked again, so installing pulseaudio-utils
+/// while Cap runs is noticed without a restart.
 #[cfg(target_os = "linux")]
 fn sound_tool_runs(tool: &str, found: &AtomicBool) -> bool {
     if found.load(Ordering::Acquire) {
@@ -3959,8 +3956,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     const SOUND_TOOLS_CHILD: &str = "CAP_GPUI_TEST_SOUND_TOOLS";
 
-    /// pulseaudio-utils installed while Cap runs is found without a restart,
-    /// and once found it stays found.
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_sound_tools_installed_while_cap_runs_are_found() {
