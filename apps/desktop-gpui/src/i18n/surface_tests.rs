@@ -61,7 +61,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::mode::hover::studio_description(),
-            "Saves to your computer and opens the editor when you stop. Choose recording quality in settings.",
+            "Records at the highest quality your screen supports, with nothing to set up. Opens the editor when you stop.",
         ),
         (
             tr::main::mode::hover::screenshot_description(),
