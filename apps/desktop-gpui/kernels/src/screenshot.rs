@@ -1119,6 +1119,13 @@ mod tests {
         assert!((0..64).all(|x| redact_noise(5, x, 1, -5) == 0));
     }
 
+    /// The colour noise is a chosen amount: changing it is a decision, not a
+    /// side effect.
+    #[test]
+    fn the_colour_noise_amount_is_pinned() {
+        assert_eq!(REDACT_CHROMA_NOISE, 6);
+    }
+
     /// Text whose channels sum to its background's still gets colour noise:
     /// red minus green moves from seed to seed.
     #[test]
