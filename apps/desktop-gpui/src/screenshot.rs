@@ -209,6 +209,7 @@ fn capture_without_overlays(
     picker_held: bool,
     cx: &mut App,
 ) {
+    tracing::info!("probe: capture_without_overlays");
     let bar_hold = crate::controls_window::hide_for_capture(cx);
     let chrome_was_up = crate::pinned_screenshots::hide_chrome_for_capture(cx) | bar_hold.was_up;
     #[cfg(target_os = "linux")]
@@ -265,8 +266,10 @@ fn capture_without_overlays(
     // The settle is for a live grab only: pixels cut from the frozen frame
     // were taken before anything here was on screen.
     let settle = (settle && frozen.is_none()) || icons_hiding.is_some();
+    tracing::info!(settle, "probe: capture spawn");
 
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
+        tracing::info!("probe: capture task start");
         if let Some(hidden) = icons_hiding
             && tokio::time::timeout(crate::desktop_icons::COVER_TIMEOUT, hidden.recv_async())
                 .await
@@ -482,6 +485,7 @@ async fn capture_and_write(
         // A window screenshot grabs the window alone, for its background and
         // shadow, even when the picker froze the screen.
         (Some(plan), _) => {
+            tracing::info!("probe: window_shot capture");
             crate::window_shot::capture(target.clone(), plan.settings, plan.wallpaper)
                 .await
                 .context("capturing the window screenshot")?

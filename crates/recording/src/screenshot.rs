@@ -604,8 +604,10 @@ fn try_fast_capture(target: &ScreenCaptureTarget) -> Option<DynamicImage> {
         ScreenCaptureTarget::Window { id } => {
             use core_graphics::display::CGRectNull;
 
+            tracing::info!("probe: window from_id start");
             let window = scap_targets::Window::from_id(id)?;
             let window_id: CGWindowID = window.id().to_string().parse().ok()?;
+            tracing::info!("probe: window from_id done");
 
             unsafe extern "C" {
                 fn CGWindowListCreateImage(
