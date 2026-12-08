@@ -1910,6 +1910,7 @@ mod tests {
             let mut shape = redaction("box", 30.);
             shape.annotation_type = cap_project::AnnotationType::Rectangle;
             shape.mask_type = None;
+            shape.mask_level = None;
             editor.project.annotations.push(shape);
             editor.save_to(SaveFormat::Project, target, window, cx);
         });
@@ -1974,6 +1975,7 @@ mod tests {
             let mut shape = redaction("box", 30.);
             shape.annotation_type = cap_project::AnnotationType::Rectangle;
             shape.mask_type = None;
+            shape.mask_level = None;
             editor.project.annotations.push(shape);
             editor.canvas.info = Some(super::super::CanvasInfo {
                 edit: super::super::model::CanvasEdit::default(),
