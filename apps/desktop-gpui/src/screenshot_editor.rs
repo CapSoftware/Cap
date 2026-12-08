@@ -1144,11 +1144,19 @@ impl ScreenshotEditorWindow {
         }
         this.init_annotation_inputs(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active()
-                && let Some(dialog) = this.crop.as_mut()
-                && dialog.state.keys.release()
-            {
-                cx.notify();
+            if !window.is_window_active() {
+                let mut changed = false;
+                if let Some(dialog) = this.crop.as_mut()
+                    && dialog.state.keys.release()
+                {
+                    changed = true;
+                }
+                if std::mem::take(&mut this.canvas.space_held) {
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -2811,6 +2819,7 @@ impl ScreenshotEditorWindow {
                 "c" => {
                     cx.stop_propagation();
                     if !self.copy_selected_annotation(cx) {
+                        self.commit_open_edits(window, cx);
                         self.export_image(ExportDestination::Clipboard, window, cx);
                     }
                 }
@@ -6389,5 +6398,114 @@ mod tests {
             cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
             drop(project);
         }
+    }
+
+    #[gpui::test]
+    fn keyboard_copy_commits_open_edits_before_exporting(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let path = bundle.clone();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            ScreenshotEditorWindow::new(path.clone(), window, cx)
+        });
+        let (export_tx, mut export_rx) = tokio::sync::mpsc::channel(4);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.pending_save.borrow_mut().path = Some(bundle.clone());
+            editor.export_tx = Some(export_tx);
+            editor.edit_project(
+                |project| {
+                    project.background.rounding = 24.;
+                    true
+                },
+                window,
+                cx,
+            );
+            assert!(editor.pending_save.borrow().config.is_some());
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("cmd-c").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            editor.on_key(&event, window, cx);
+            assert!(editor.pending_save.borrow().config.is_none());
+        });
+        let saved = ProjectConfiguration::load(&bundle).unwrap();
+        assert_eq!(saved.background.rounding, 24.);
+        cx.run_until_parked();
+        match export_rx.try_recv() {
+            Ok(ExportRequest::Render { config, .. }) => {
+                assert_eq!(config.background.rounding, 24.);
+            }
+            Err(error) => panic!("expected export render request: {error}"),
+        }
+        drop(export_rx);
+        drop(project);
+    }
+
+    #[gpui::test]
+    fn keyboard_quick_save_commits_open_edits_before_rendering(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let path = bundle.clone();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            ScreenshotEditorWindow::new(path.clone(), window, cx)
+        });
+        let (export_tx, mut export_rx) = tokio::sync::mpsc::channel(4);
+        editor.update_in(cx, |editor, window, cx| {
+            editor.pending_save.borrow_mut().path = Some(bundle.clone());
+            editor.export_tx = Some(export_tx);
+            editor.edit_project(
+                |project| {
+                    project.background.rounding = 24.;
+                    true
+                },
+                window,
+                cx,
+            );
+            assert!(editor.pending_save.borrow().config.is_some());
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("cmd-shift-alt-s").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            editor.on_key(&event, window, cx);
+            assert!(editor.pending_save.borrow().config.is_none());
+            assert!(editor.canvas.output.busy);
+        });
+        let saved = ProjectConfiguration::load(&bundle).unwrap();
+        assert_eq!(saved.background.rounding, 24.);
+        cx.run_until_parked();
+        match export_rx.try_recv() {
+            Ok(ExportRequest::Render { config, .. }) => {
+                assert_eq!(config.background.rounding, 24.);
+            }
+            Err(error) => panic!("expected export render request: {error}"),
+        }
+        drop(export_rx);
+        drop(project);
+    }
+
+    #[gpui::test]
+    fn deactivating_the_window_clears_space_held(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            ScreenshotEditorWindow::new(bundle.clone(), window, cx)
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            window.activate_window();
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("space").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(editor.canvas_key_down(&event, window, cx));
+            assert!(editor.canvas.space_held);
+        });
+        cx.deactivate_window();
+        editor.read_with(cx, |editor, _| {
+            assert!(!editor.canvas.space_held);
+        });
+        drop(project);
     }
 }
