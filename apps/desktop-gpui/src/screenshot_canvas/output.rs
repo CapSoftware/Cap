@@ -1013,7 +1013,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "print", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "print")
                     })
                     .await;
                 let ns = this
@@ -1048,7 +1048,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "share", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "share")
                     })
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
@@ -1089,7 +1089,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "drag", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "drag")
                     })
                     .await;
                 this.update(cx, |this, cx| {
@@ -1244,20 +1244,30 @@ async fn save_with_panel(
         .map(|()| true)
 }
 
+/// Each capture writes into its own folder, so two captures with the same
+/// name never share a file; the file keeps the capture's name, which is what
+/// a drop or a share shows.
 fn write_temp_png(
     image: &RgbaImage,
+    bundle: &Path,
     name: &str,
     purpose: &str,
-    meta: &ImageMeta,
 ) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("cap-screenshot-output").join(purpose);
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    let dir = std::env::temp_dir()
+        .join("cap-screenshot-output")
+        .join(purpose)
+        .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let meta = file_meta(bundle);
     let safe: String = name
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
         .collect();
     let path = dir.join(format!("{safe}.png"));
-    write_image(image, SaveFormat::Png, &path, meta)?;
+    write_image(image, SaveFormat::Png, &path, &meta)?;
     Ok(path)
 }
 
@@ -1774,6 +1784,29 @@ mod tests {
         assert_eq!(first.file_name().unwrap(), "Shot.png");
         std::fs::write(&first, b"").unwrap();
         assert_eq!(unique_path(dir.path(), "Shot", "png").file_name().unwrap(), "Shot 2.png");
+    }
+
+    /// Two captures with the same name in different folders: each one's
+    /// drag or share file is its own and holds its own pixels.
+    #[test]
+    fn same_named_captures_never_share_a_temporary_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (
+            dir.path().join("a").join("Shot.cap"),
+            dir.path().join("b").join("Shot.cap"),
+        );
+        let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]));
+        let first_file = write_temp_png(&red, &first, "Shot", "drag").unwrap();
+        let second_file = write_temp_png(&blue, &second, "Shot", "drag").unwrap();
+        assert_ne!(first_file, second_file);
+        assert_eq!(
+            first_file.file_name().unwrap(),
+            "Shot.png",
+            "the drop keeps the capture's name"
+        );
+        assert_eq!(image::open(&first_file).unwrap().to_rgba8(), red);
+        assert_eq!(image::open(&second_file).unwrap().to_rgba8(), blue);
     }
 
     #[test]
