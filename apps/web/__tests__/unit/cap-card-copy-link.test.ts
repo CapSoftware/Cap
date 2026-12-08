@@ -9,12 +9,14 @@ type Children = { children?: React.ReactNode };
 const mocks = vi.hoisted(() => ({
 	push: vi.fn(),
 	copy: vi.fn(),
+	copyPlain: vi.fn(),
 	success: vi.fn(),
 	error: vi.fn(),
 }));
 
 vi.mock("@/lib/video-share-clipboard", () => ({
 	copyRichVideoLink: mocks.copy,
+	copyPlainVideoLink: mocks.copyPlain,
 	videoPreviewImageUrl: () => "https://cap.test/preview.png",
 }));
 vi.mock("sonner", () => ({
@@ -108,6 +110,7 @@ beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.push.mockReset();
 	mocks.copy.mockReset();
+	mocks.copyPlain.mockReset();
 	mocks.success.mockReset();
 	mocks.error.mockReset();
 	container = document.createElement("div");
@@ -145,13 +148,14 @@ const renderCard = () =>
 		),
 	);
 
-const copyLinkItem = () => {
+const menuItem = (label: string) => {
 	const item = [
 		...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-	].find((element) => element.textContent?.includes("Copy link"));
-	if (!item) throw new Error("Copy link menu item is missing");
+	].find((element) => element.textContent === label);
+	if (!item) throw new Error(`${label} menu item is missing`);
 	return item;
 };
+const copyLinkItem = () => menuItem("Copy link");
 
 describe("cap card copy link", () => {
 	it("says the link was copied only once the clipboard accepts it", async () => {
@@ -184,6 +188,20 @@ describe("cap card copy link", () => {
 		expect(mocks.success).not.toHaveBeenCalled();
 		expect(mocks.error).toHaveBeenCalledExactlyOnceWith(
 			"Couldn't copy the link. Please try again.",
+		);
+	});
+
+	it("copies the plain share URL from Copy plain link", async () => {
+		mocks.copyPlain.mockResolvedValue(undefined);
+		await renderCard();
+		await act(async () => menuItem("Copy plain link").click());
+
+		expect(mocks.copyPlain).toHaveBeenCalledExactlyOnceWith(
+			"https://cap.test/s/abc123",
+		);
+		expect(mocks.copy).not.toHaveBeenCalled();
+		expect(mocks.success).toHaveBeenCalledExactlyOnceWith(
+			"Link copied to clipboard",
 		);
 	});
 });
