@@ -4,11 +4,12 @@ panics.py --self-test: check the counting against every form Cap writes a panic 
 Cap writes a panic to its crash record first (<log dir>/cap-gpui.log.crashes, "panic thread="),
 logs it (coloured in some logs), and prints Rust's "panicked at" to stderr, which it moves into its
 log directory when no terminal is attached. A fatal signal or an unhandled Windows exception adds
-"native crash:" to the crash record. A console log alone can miss all of them."""
+"native crash:" to the crash record; an abort no handler sees (a failed allocation, a fatal runtime
+error) reaches only stderr. A console log alone can miss all of them."""
 import os, re, sys
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-PANIC = re.compile(r"panicked at|panic thread=|native crash:")
+PANIC = re.compile(r"panicked at|panic thread=|native crash:|memory allocation of|fatal runtime error")
 
 
 def panic_lines(text):
@@ -45,6 +46,9 @@ def self_test():
     expect(1, "a panic in the crash record", "2026-12-08T17:18:51.000Z panic thread=main at x.rs:1:1: boom\n   0: backtrace\n" + unclean)
     expect(1, "a native crash", "native crash: unhandled exception 0xc0000005 at 0x0000000000000010\r\n")
     expect(1, "Rust's own panic line", "thread 'main' panicked at x.rs:1:1:\nboom\n")
+    expect(1, "a failed allocation", "memory allocation of 34359738368 bytes failed\r\n")
+    expect(1, "a fatal runtime error", "fatal runtime error: Rust cannot catch foreign exceptions\n")
+    expect(0, "a native library warning", "MESA: warning: Driver does not support the 0xa7a0 PCI ID.\n")
     with tempfile.TemporaryDirectory() as top:
         logs = os.path.join(top, "case", "logs")
         os.makedirs(logs)

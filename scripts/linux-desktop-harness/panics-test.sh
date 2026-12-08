@@ -37,6 +37,18 @@ printf '%s\n' "2026-12-08T17:18:51.000Z previous session ended without a clean q
   >"$dir/clean.crashes"
 printf '%s\n' "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000000 pid 7" >"$dir/native.crashes"
 printf '%s\n' "thread 'main' panicked at gpui_wgpu/src/wgpu_atlas.rs:108:36:" "texture must exist" >"$dir/stderr"
+printf '%s\n' "memory allocation of 34359738368 bytes failed" >"$dir/alloc.stderr"
+printf '%s\n' "fatal runtime error: Rust cannot catch foreign exceptions" >"$dir/runtime.stderr"
+# A log directory: a rotated crash record and the stderr file, both reached
+# through the directory alone.
+mkdir -p "$dir/logs-rotated" "$dir/logs-stderr" "$dir/logs-clean"
+cp "$dir/clean.crashes" "$dir/logs-rotated/cap-gpui.log.crashes"
+cp "$dir/panic.crashes" "$dir/logs-rotated/cap-gpui.log.crashes-previous"
+cp "$dir/clean.crashes" "$dir/logs-stderr/cap-gpui.log.crashes"
+cp "$dir/alloc.stderr" "$dir/logs-stderr/cap-gpui.log.stderr-previous"
+cp "$dir/clean.crashes" "$dir/logs-clean/cap-gpui.log.crashes"
+cp "$dir/clean.log" "$dir/logs-clean/cap-gpui.log.2026-12-08"
+printf '%s\n' "MESA: warning: Driver does not support the 0xa7a0 PCI ID." >"$dir/logs-clean/cap-gpui.log.stderr"
 
 expect 0 "a clean log and an unclean quit" "$dir/clean.log" "$dir/clean.crashes"
 expect 0 "files that do not exist" "$dir/missing.log" "$dir/missing.crashes"
@@ -45,6 +57,12 @@ expect 1 "a panic in a coloured log" "$dir/coloured.log"
 expect 1 "a panic in the crash record" "$dir/clean.log" "$dir/panic.crashes"
 expect 1 "a native crash in the crash record" "$dir/native.crashes"
 expect 1 "Rust's own panic line" "$dir/stderr"
+expect 1 "a failed allocation on stderr" "$dir/alloc.stderr"
+expect 1 "a fatal runtime error on stderr" "$dir/runtime.stderr"
+expect 1 "a rotated crash record through its directory" "$dir/logs-rotated"
+expect 1 "a stderr file through its directory" "$dir/logs-stderr"
+expect 0 "a clean log directory" "$dir/logs-clean"
+expect 0 "a directory with no logs" "$dir/missing-logs"
 expect 3 "every form at once" "$dir/coloured.log" "$dir/panic.crashes" "$dir/stderr"
 
 if ! cap_panic_check "$dir/clean.log" "$dir/clean.crashes" 2>/dev/null; then
@@ -63,7 +81,7 @@ cp "$dir/clean.log" "$dir/step/cap.log"
 cp "$dir/panic.crashes" "$dir/step/profile/logs/cap-gpui.log.crashes"
 printf '%s\n' attempt1_started=yes attempt1_finished=yes attempt1_restored=yes cap_alive=yes blocked=0 \
   restoration_unconfirmed=0 preflight_failed=0 pipeline_failed=0 \
-  "panics=$(cap_panics "$dir/step"/*.log "$dir/step/profile/logs/cap-gpui.log.crashes")" >"$dir/step/result.txt"
+  "panics=$(cap_panics "$dir/step"/*.log "$dir/step/profile/logs")" >"$dir/step/result.txt"
 if grep -qx panics=0 "$dir/step/result.txt"; then
   echo "panics-test: a step with a panic in its crash record wrote panics=0" >&2
   failed=1

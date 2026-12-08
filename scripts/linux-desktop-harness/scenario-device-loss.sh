@@ -60,5 +60,5 @@ result device_lost "$(grep -ac 'injected through GPUI_INJECT_DEVICE_LOSS' "$out/
 result recovered "$(grep -ac 'GPU recovery complete' "$out/cap.log")"
 result restore_failed "$(grep -ac 'Could not restore retained window visibility' "$out/cap.log")"
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(cap_panics "$out/cap.log" "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out/cap.log" "$out/profile/logs")"
 cat "$out/result.txt"

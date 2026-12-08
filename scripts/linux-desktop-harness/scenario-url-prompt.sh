@@ -109,5 +109,5 @@ asked, allowed = section.get("didAskAboutUrlSchemeApi"), section.get("allowUrlSc
 print("dont-allow" if asked and allowed is False else "allow" if asked and allowed else "none")' "$profile/store" 2>/dev/null)
 result answer "${answer:-none}"
 result picker_opened "$(grep -ac "screenshot picker entry\|overlays opened" "$out/cap.log")"
-result panics "$(cap_panics "$out"/*.log "$profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$profile/logs")"
 cat "$out/result.txt"

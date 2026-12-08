@@ -85,5 +85,5 @@ if [[ $before == "Cap Settings" && $after == "$expected" ]]; then
 else
   result main_raised no
 fi
-result panics "$(cap_panics "$out"/*.log "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
 cat "$out/result.txt"

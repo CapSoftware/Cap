@@ -78,5 +78,5 @@ chord c
 copied=$(timeout 5 wl-paste -n 2>/dev/null || true)
 [[ $copied == *"$probe"* ]] && result copy_reached_clipboard yes || result copy_reached_clipboard no
 kill -0 "$(cat "$XDG_RUNTIME_DIR/cap.pid" 2>/dev/null)" 2>/dev/null && result cap_alive yes || result cap_alive no
-result panics "$(cap_panics "$out"/*.log "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
 cat "$out/result.txt"

@@ -36,7 +36,7 @@ plain=$(sed 's/\x1b\[[0-9;]*m//g' "$log")
 result fell_back_to_x11 "$(grep -q "names no running compositor" <<<"$plain" && echo yes || echo no)"
 result main_window "$(grep -q "main window opened" <<<"$plain" && echo yes || echo no)"
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(( $(grep -c "panic" <<<"$plain") + $(cap_panics "$profile/logs/cap-gpui.log.crashes") ))"
+result panics "$(cap_panics "$log" "$profile/logs")"
 kill "$pid" 2>/dev/null
 cat "$out/result.txt"
 grep -qx "fell_back_to_x11=yes" "$out/result.txt" && grep -qx "main_window=yes" "$out/result.txt" &&

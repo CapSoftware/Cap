@@ -73,4 +73,4 @@ if [[ $before == yes && $after == no && $alive == yes ]]; then
 else
   result settings_closed no
 fi
-result panics "$(cap_panics "$out"/*.log "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"

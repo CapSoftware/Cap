@@ -621,5 +621,5 @@ if want sweep; then
 fi
 
 result capture_failed "$(cat "$out"/*.log | grep -ac 'screenshot capture failed')"
-result panics "$(cap_panics "$out"/*.log "$profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$profile/logs" "$out"/profile-*/logs)"
 cat "$out/result.txt"

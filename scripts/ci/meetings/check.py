@@ -98,7 +98,6 @@ if app_names and ENGINE == "local":
         from_app = [int(n) for n in re.findall(r"from_app=(\d+)", clean)]
         named = {"Ana Ruiz", "Ben Okafor"} & set(renamed)
         check("no voice named from the meeting app", not named and not any(from_app), f"{renamed} from_app={from_app}")
-# The run's console log, its Cap logs and its crash record (panics.py says why all three).
 found = panic_scan(R)
 check("no panics", not found, f"{len(found)} {found[0][:200]}" if found else "0")
 print("ALL_PASS" if ok_all else "SOME_FAILED")

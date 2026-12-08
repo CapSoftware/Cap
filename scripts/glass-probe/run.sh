@@ -40,7 +40,7 @@ for _ in $(seq 1 20); do
     sleep 0.5
 done
 
-cap_panic_check "$OUT/app.log" "$OUT/profile/logs/cap-gpui.log.crashes"
+cap_panic_check "$OUT/app.log" "$OUT/profile/logs"
 
 if [ ! -s "$report" ]; then
     echo "glass probe wrote no report" >&2

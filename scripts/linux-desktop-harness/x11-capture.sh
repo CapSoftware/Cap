@@ -128,7 +128,7 @@ finish() {
   local name=$1 pid
   pid=$(cat "$out/$name/pid")
   result "${name}_cap_alive" "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-  result "${name}_panics" "$(cap_panics "$out/$name/cap.log" "$out/$name/logs/cap-gpui.log.crashes")"
+  result "${name}_panics" "$(cap_panics "$out/$name/cap.log" "$out/$name/logs")"
   kill "$pid" 2>/dev/null
   for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
   kill -9 "$pid" 2>/dev/null

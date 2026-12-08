@@ -161,5 +161,5 @@ if [[ -z $shot ]]; then
   journalctl --user --no-pager -n 300 2>/dev/null | grep -iE "access dialog|screenshot|portal-(gtk|hyprland|gnome)\[" | tail -8 >>"$out/actions.log"
 fi
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(cap_panics "$out/cap.log" "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out/cap.log" "$out/profile/logs")"
 cat "$out/result.txt"
