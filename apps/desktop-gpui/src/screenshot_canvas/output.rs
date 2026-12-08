@@ -1790,7 +1790,6 @@ mod tests {
         let after = fixture.editor.read_with(cx, |editor, _| {
             image_rect_of(&editor.project, &editor.project.annotations[0])
         });
-        assert_same_pixels(after, before, "the frame keeps the mask on the capture");
         for (index, project) in drawn.iter().enumerate() {
             assert!(project.background.padding > 0.);
             assert_same_pixels(
@@ -1804,6 +1803,7 @@ mod tests {
             after,
             "the project file written with the edit",
         );
+        assert_same_pixels(after, before, "the frame keeps the mask on the capture");
         crate::store::set_test_tauri_store_path(None);
     }
 
