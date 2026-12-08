@@ -3599,6 +3599,7 @@ mod tests {
         // Studio captions: no meetings settings at all, then a saved
         // dictionary holding only Cap's own entries, change nothing.
         let dir = tempfile::tempdir().unwrap();
+        let _store = CaptionStore::at(dir.path().join("store"));
         assert_eq!(spelled(&caption_corrector_in(dir.path())), as_heard);
         let settings_file = dir.path().join(crate::meetings::persist::SETTINGS_FILE);
         std::fs::write(
@@ -3620,14 +3621,25 @@ mod tests {
         );
     }
 
+    /// Points this thread's settings store at `path` until dropped, so a
+    /// test never reads caption words another test saved.
+    struct CaptionStore;
+
+    impl CaptionStore {
+        fn at(path: PathBuf) -> Self {
+            store::set_test_tauri_store_path(Some(path));
+            Self
+        }
+    }
+
+    impl Drop for CaptionStore {
+        fn drop(&mut self) {
+            store::set_test_tauri_store_path(None);
+        }
+    }
+
     #[test]
     fn caption_words_saved_before_the_dictionary_spell_captions() {
-        struct Store;
-        impl Drop for Store {
-            fn drop(&mut self) {
-                store::set_test_tauri_store_path(None);
-            }
-        }
         let heard = vec![
             heard_word("Welcome", 0.1, 0.4),
             heard_word("to", 0.5, 0.6),
@@ -3641,8 +3653,7 @@ mod tests {
             groups[0].iter().map(|w| w.text.clone()).collect()
         };
         let dir = tempfile::tempdir().unwrap();
-        let _store = Store;
-        store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        let _store = CaptionStore::at(dir.path().join("store"));
 
         // Cap's example list was never anyone's choice.
         std::fs::write(
