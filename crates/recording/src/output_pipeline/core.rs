@@ -3836,7 +3836,12 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         // muxed timeline is offset.
         let mut origin_lead: Option<(Instant, Duration)> = None;
 
-        let res = stop_token
+        let frame_loop_token = if std::env::var("TAIL_SEAM").is_ok() {
+            CancellationToken::new()
+        } else {
+            stop_token.clone()
+        };
+        let res = frame_loop_token
             .run_until_cancelled(async {
                 loop {
                     let mut waited_for_frame = true;
