@@ -298,7 +298,7 @@ pub struct CanvasUi {
     pub(crate) reload_task: Option<gpui::Task<()>>,
     pub(crate) renderer_generation: u64,
     pub(crate) expand_checked: Option<u64>,
-    pub(crate) edit_states: Vec<(u64, CanvasEdit)>,
+    pub(crate) history: apply::CanvasHistory,
     /// The project and canvas edit as opened, for "any changes?".
     pub(crate) opened: Option<(u64, CanvasEdit)>,
     pub(crate) pending_preset: Option<background::BackgroundPreset>,
@@ -314,9 +314,7 @@ pub struct CanvasUi {
     pub(crate) panel_slide: Option<std::time::Instant>,
     /// The panel opens once the window has grown for it.
     pub(crate) panel_growing: bool,
-    /// The next canvas reload is a flatten: it clears the annotations.
-    pub(crate) pending_flatten: bool,
-    /// Flatten once the renderer has the committed crop.
+    /// Flatten once the renderer has the latest canvas edit.
     pub(crate) flatten_after_restart: bool,
     /// Close (saving the edits) once the renderer has the latest crop or
     /// inset, so the saved image includes it.
@@ -354,7 +352,7 @@ impl CanvasUi {
             reload_task: None,
             renderer_generation: 0,
             expand_checked: None,
-            edit_states: Vec::new(),
+            history: apply::CanvasHistory::default(),
             opened: None,
             pending_preset: None,
             output: output::OutputState::default(),
@@ -366,7 +364,6 @@ impl CanvasUi {
             revealed: true,
             panel_slide: None,
             panel_growing: false,
-            pending_flatten: false,
             flatten_after_restart: false,
             close_after_reload: false,
             more_actions: Vec::new(),
@@ -464,7 +461,7 @@ pub(crate) fn dropdown(
 impl ScreenshotEditorWindow {
     pub(crate) fn canvas_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.canvas.info = canvas_info(&self.bundle);
-        self.canvas.edit_states.clear();
+        self.canvas.history.clear();
         self.remember_canvas_state();
         self.canvas.opened = self
             .canvas
