@@ -2957,7 +2957,6 @@ fn settle_caption_style_scroll(
     });
 }
 
-/// How tall the fade at an edge of the sidebar's scroll region is.
 const SCROLL_FADE_HEIGHT: f32 = 24.;
 
 /// How far content has to run past an edge before that edge fades: the
