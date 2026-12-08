@@ -2893,9 +2893,10 @@ pub fn drawn_segments(
 }
 
 /// Where each key press stops being the one on screen: just before the next
-/// press to start, when that comes before its own end. Never shorter than a
-/// few pixels, so a burst of presses stays clickable. One sort, so hovering
-/// a long track stays cheap.
+/// press to start before its own end and outlast it. A later press that ends
+/// first hands the screen back, so it ends nothing. Never shorter than a few
+/// pixels, so a burst of presses stays clickable, and never past the press's
+/// own end. One sort, so hovering a long track stays cheap.
 pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
@@ -2907,12 +2908,17 @@ pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<O
         while next < order.len() && segments[order[next]].start <= segment.start {
             next += 1;
         }
-        if let Some(&following) = order.get(next) {
-            let start = segments[following].start;
-            if start < segment.end {
-                ends[index] =
-                    Some((start - 2.0 * secs_per_pixel).max(segment.start + 6.0 * secs_per_pixel));
-            }
+        let outlasting = order[next..]
+            .iter()
+            .map(|&later| &segments[later])
+            .take_while(|later| later.start < segment.end)
+            .find(|later| later.end >= segment.end);
+        if let Some(later) = outlasting {
+            ends[index] = Some(
+                (later.start - 2.0 * secs_per_pixel)
+                    .max(segment.start + 6.0 * secs_per_pixel)
+                    .min(segment.end),
+            );
         }
     }
     ends
@@ -5261,6 +5267,55 @@ mod tests {
             drawn_segments(TrackKind::Zoom, &segments, 0.01),
             std::borrow::Cow::Borrowed(_)
         ));
+    }
+
+    /// A press that starts later and ends first hands the screen back, so it
+    /// does not end the longer one; a press that outlasts it does.
+    #[test]
+    fn a_key_press_is_ended_only_by_one_that_outlasts_it() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let inside = [press(0., 5.), press(1., 2.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &inside, 0.01);
+        assert_eq!(drawn[0].end, 5.);
+        assert_eq!(drawn[1].end, 2.);
+
+        let then_outlasted = [press(0., 5.), press(1., 2.), press(3., 6.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &then_outlasted, 0.01);
+        assert!((drawn[0].end - 2.98).abs() < 1e-9);
+        assert_eq!(drawn[1].end, 2.);
+        assert_eq!(drawn[2].end, 6.);
+    }
+
+    /// The few pixels a cut-short press keeps never reach past its own end,
+    /// which is where a trim of it starts from.
+    #[test]
+    fn a_short_key_press_is_never_drawn_past_its_own_end() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let segments = [press(0., 0.2), press(0.16, 0.32)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.1);
+        assert_eq!(drawn[0].end, 0.2);
+        assert_eq!(drawn[1].end, 0.32);
+        // With room for them, the few pixels still hold.
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
+        assert!((drawn[0].end - 0.14).abs() < 1e-9);
     }
 
     // -- Labels -------------------------------------------------------------
