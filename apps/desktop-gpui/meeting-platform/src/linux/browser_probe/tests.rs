@@ -11,16 +11,24 @@ struct Fake {
     role: u32,
     name: String,
     children: Vec<(String, OwnedObjectPath)>,
+    broken: bool,
+    slow: bool,
 }
 
 #[interface(name = "org.a11y.atspi.Accessible")]
 impl Fake {
-    fn get_role(&self) -> u32 {
+    async fn get_role(&self) -> u32 {
+        if self.slow {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
         self.role
     }
 
-    fn get_children(&self) -> Vec<(String, OwnedObjectPath)> {
-        self.children.clone()
+    fn get_children(&self) -> fdo::Result<Vec<(String, OwnedObjectPath)>> {
+        if self.broken {
+            return Err(fdo::Error::Failed("the app stopped answering".into()));
+        }
+        Ok(self.children.clone())
     }
 
     #[zbus(property)]
@@ -203,6 +211,8 @@ async fn serve(items: Vec<(&'static str, Item)>, pids: &[(&str, u32)]) -> (Conne
                     role: item.role,
                     name: item.name.to_owned(),
                     children,
+                    broken: item.path.contains("broken"),
+                    slow: item.path.contains("slow"),
                 },
             )
             .unwrap();
@@ -318,4 +328,71 @@ fn the_lineage_stops_at_another_program() {
     assert_eq!(chain[0], own);
     let program = executable(own);
     assert!(chain.iter().all(|pid| executable(*pid) == program));
+}
+
+fn one_window(window: Item, extra: Vec<Item>) -> Vec<(&'static str, Item)> {
+    let mut items = vec![
+        (
+            REGISTRY,
+            Item {
+                children: &["/b/app"],
+                ..item(ROOT, ROLE_APPLICATION, "main")
+            },
+        ),
+        (
+            BROWSER,
+            Item {
+                children: &["/b/window"],
+                ..item("/b/app", ROLE_APPLICATION, "Firefox")
+            },
+        ),
+        (BROWSER, window),
+    ];
+    items.extend(extra.into_iter().map(|i| (BROWSER, i)));
+    items
+}
+
+#[test]
+fn a_failed_read_leaves_the_probe_incomplete() {
+    run(async {
+        let items = one_window(
+            Item {
+                children: &["/b/broken_panel"],
+                ..item("/b/window", ROLE_FRAME, "Inbox \u{2014} Mozilla Firefox")
+            },
+            vec![item("/b/broken_panel", ROLE_PANEL, "")],
+        );
+        let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
+        let probe = probe_on(&bus, &[200]).await;
+        assert_eq!(probe.titles, vec!["Inbox \u{2014} Mozilla Firefox"]);
+        assert!(!probe.complete);
+    });
+}
+
+#[test]
+fn the_whole_probe_keeps_its_deadline() {
+    run(async {
+        let items = vec![
+            (
+                REGISTRY,
+                Item {
+                    children: &["/b/app"],
+                    ..item(ROOT, ROLE_APPLICATION, "main")
+                },
+            ),
+            (
+                BROWSER,
+                Item {
+                    children: &["/b/slow_window"],
+                    ..item("/b/app", ROLE_APPLICATION, "Firefox")
+                },
+            ),
+            (BROWSER, item("/b/slow_window", ROLE_FRAME, "Meet - Sync")),
+        ];
+        let (_server, bus) = serve(items, &[(BROWSER, 200)]).await;
+        let started = Instant::now();
+        let probe = within_deadline(probe_on(&bus, &[200])).await;
+        assert!(started.elapsed() < DEADLINE + Duration::from_millis(500));
+        assert_eq!(probe, unreadable());
+    });
 }
