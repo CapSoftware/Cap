@@ -3324,9 +3324,10 @@ impl CameraWindow {
     }
 
     /// The window's bounds observer saves the new place, as after any move.
+    /// A recording that starts mid-drag ends the drag where it is.
     fn follow_move(&mut self, dragging: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if dragging {
+        if dragging && crate::camera_picture::can_change(cx) {
             if let Some(drag) = &self.x11_move {
                 drag.follow();
             }
@@ -3451,8 +3452,12 @@ impl Render for CameraWindow {
                     if this.resizing.is_some() || this.inline {
                         return;
                     }
+                    // While a recording runs the bubble stays put: Instant
+                    // draws the camera where the bubble was at the start.
                     #[cfg(target_os = "linux")]
-                    if let Some(drag) = X11Move::start(window) {
+                    if crate::camera_picture::can_change(cx)
+                        && let Some(drag) = X11Move::start(window)
+                    {
                         this.x11_move = Some(drag);
                         cx.notify();
                         return;
