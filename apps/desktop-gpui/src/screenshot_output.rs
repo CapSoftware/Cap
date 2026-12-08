@@ -782,6 +782,7 @@ fn copies_as_captured(bundle: &Path) -> bool {
     crate::screenshot_canvas::output::edited_image(bundle).is_none()
         && project
         && canvas_untouched(bundle)
+        && !crate::screenshot_canvas::stale_edit::is_stale(bundle)
 }
 
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
@@ -952,6 +953,14 @@ mod tests {
         assert!(copies_as_captured(dir.path()), "the capture's own project");
         std::fs::write(dir.path().join("project-config.json"), b"{ not json").unwrap();
         assert!(!copies_as_captured(dir.path()), "an unreadable project");
+
+        // Lost once (the reader kept a copy aside), then written again as a
+        // plain capture's project: still not trusted.
+        let lost = tempfile::tempdir().unwrap();
+        image::RgbaImage::new(4, 4).save(lost.path().join("original.png")).unwrap();
+        std::fs::write(lost.path().join("project-config.json.unreadable-1"), b"{").unwrap();
+        capture_config().write(lost.path()).unwrap();
+        assert!(!copies_as_captured(lost.path()), "a project that was lost");
     }
 
     /// Copy and Save read a capture through here: after Done, the edited

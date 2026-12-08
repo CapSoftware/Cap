@@ -3104,9 +3104,11 @@ impl Stack {
         let asked = card.thumbs_asked;
         let card = &*card;
         let png = card.content().to_path_buf();
-        let dir = match card.edits {
-            0 => card.thumbnail_dir(),
-            edits => card.thumbnail_dir().join(format!("edit-{edits}")),
+        let edits = card.edits;
+        let root = card.thumbnail_dir();
+        let dir = match edits {
+            0 => root.clone(),
+            edits => root.join(format!("edit-{edits}")),
         };
         let bundle = card.bundle.clone();
         let link_epoch = card.link_epoch;
@@ -3121,14 +3123,27 @@ impl Stack {
             {
                 return;
             }
+            // The gate may have drawn the edit just now: what the card
+            // stands for is on disk, and it is a new edit for the card.
+            let check = bundle.clone();
+            let known = png.clone();
+            let png = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::screenshot_canvas::output::edited_image(&check).unwrap_or(png)
+                })
+                .await;
+            let found = (png != known).then(|| root.join(format!("edit-{}", edits + 1)));
+            let dir = found.clone().unwrap_or(dir);
             let refreshed = png.clone();
             let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
+            let source = png.clone();
             let (made, link_earlier) = cx
                 .background_executor()
                 .spawn(async move {
                     let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
                     (
-                        write_thumbnails(&png, &dir, &drag_name, width),
+                        write_thumbnails(&source, &dir, &drag_name, width),
                         link_shows_earlier(&bundle),
                     )
                 })
@@ -3137,6 +3152,11 @@ impl Stack {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
                 let updating = stack.updating_link.contains(&id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
+                    if found.is_some() && card.edits == edits {
+                        card.edited = Some(png);
+                        card.edits += 1;
+                        card.saved_to = None;
+                    }
                     if !updating && card.link_epoch == link_epoch {
                         card.link_earlier = link_earlier;
                     }
@@ -4716,9 +4736,20 @@ fn write_thumbnails(
     std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
     let drag_file = drag_dir.join(drag_name);
     // A copy, not a link: an app that edits the dropped file in place must
-    // not change the capture Cap keeps. On APFS the copy is a clone.
-    if !drag_file.exists() {
-        std::fs::copy(png, &drag_file).map_err(|error| error.to_string())?;
+    // not change the capture Cap keeps. On APFS the copy is a clone. Made
+    // again when the image is newer (an edit drawn again in place).
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    if modified(&drag_file)
+        .zip(modified(png))
+        .is_none_or(|(copied, source)| source > copied)
+    {
+        let part = drag_dir.join(format!(".{drag_name}.part"));
+        std::fs::copy(png, &part)
+            .and_then(|_| std::fs::rename(&part, &drag_file))
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&part);
+                error.to_string()
+            })?;
     }
     Ok(Thumbnails {
         sharp,
@@ -5109,9 +5140,6 @@ mod editor_done_tests {
         });
     }
 
-    /// A capture brought back after its edit was Done (Restore, Recent) is a
-    /// card for the edit from the start: its preview, Copy, drag and Get link
-    /// never see the pixels the edit hides.
     /// A capture whose project hides something and has no edit drawn yet
     /// hands out nothing until one is; then the card hands out that edit,
     /// even though it never heard of it.
@@ -5158,6 +5186,50 @@ mod editor_done_tests {
         });
     }
 
+    /// A card made before its edit existed makes its thumbnails and drag
+    /// copy from the edit on disk once there is one, and stands for it.
+    #[gpui::test]
+    fn a_card_drags_an_edit_drawn_behind_its_back(cx: &mut gpui::TestAppContext) {
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let id = stack.read_with(cx, |stack, _| stack.cards[0].id);
+
+        let edit = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        let edited_png =
+            crate::screenshot_canvas::output::write_redrawn_edit(&edit, dir.path()).unwrap();
+        cx.update(|cx| stack.update(cx, |stack, cx| stack.prepare_thumbnails(id, cx)));
+        cx.run_until_parked();
+
+        let (drag_file, edited) = stack.read_with(cx, |stack, _| {
+            let card = stack.card(id).unwrap();
+            (card.drag_file.clone().unwrap(), card.edited.clone())
+        });
+        let dragged = image::open(&drag_file).unwrap().to_rgba8();
+        assert_eq!(dragged, edit, "the drag copy is the edit");
+        assert_eq!(edited, Some(edited_png));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A capture brought back after its edit was Done (Restore, Recent) is a
+    /// card for the edit from the start: its preview, Copy, drag and Get link
+    /// never see the pixels the edit hides.
     #[gpui::test]
     fn a_card_brought_back_after_an_edit_stands_for_the_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
