@@ -3065,11 +3065,8 @@ fn generation_pane(
     (dir, doc_a, doc_b, store, pane, cx)
 }
 
-static UNWRITTEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[gpui::test]
 fn stop_generation_clears_running_and_forgets_unwritten(cx: &mut TestAppContext) {
-    let _guard = UNWRITTEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::create_dir_all(crate::meetings::persist::meetings_dir());
     let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
     let task = cx.update(|_, cx| {
@@ -3110,7 +3107,6 @@ fn stop_generation_clears_running_and_forgets_unwritten(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn switching_notes_mid_generation_clears_running_and_keeps_unwritten(cx: &mut TestAppContext) {
-    let _guard = UNWRITTEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::create_dir_all(crate::meetings::persist::meetings_dir());
     let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
     let task = cx.update(|_, cx| {
@@ -3145,7 +3141,6 @@ fn switching_notes_mid_generation_clears_running_and_keeps_unwritten(cx: &mut Te
 
 #[gpui::test]
 fn closing_pane_mid_generation_clears_running_and_preserves_auto_notes(cx: &mut TestAppContext) {
-    let _guard = UNWRITTEN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::create_dir_all(crate::meetings::persist::meetings_dir());
     let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
     let task = cx.update(|_, cx| {
@@ -3233,4 +3228,314 @@ fn write_notes_does_not_overwrite_pending_generation(cx: &mut TestAppContext) {
         !dropped.load(std::sync::atomic::Ordering::SeqCst),
         "write_notes must not overwrite an active generation task"
     );
+}
+
+#[gpui::test]
+fn settle_and_load_enhanced_do_not_cancel_notes_load(cx: &mut TestAppContext) {
+    std::fs::create_dir_all(crate::meetings::persist::meetings_dir()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+        .unwrap();
+    meta.title = "Quarterly review".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    library.save(&meta).unwrap();
+    library
+        .write_notes(
+            &meta.id,
+            &Document::from_markdown("My important meeting notes").to_json(),
+        )
+        .unwrap();
+    let mut summary = Document::from_markdown("### Summary\n\nShip on Friday\n");
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+
+    pane.update(cx, |p, cx| p.trigger_settle_enhanced_for_tests(cx));
+    cx.run_until_parked();
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Ship on Friday")
+        }),
+        "settle_enhanced loads the summary"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()),
+        "settle_enhanced must clear read_only on enhanced"
+    );
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "settle_enhanced must not cancel loading My Notes"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must become editable after open finishes"
+    );
+
+    store.update(cx, |s, cx| s.open(None, cx));
+    after_queued_saves(cx);
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+
+    pane.update(cx, |p, cx| p.trigger_load_enhanced_for_tests(cx));
+    cx.run_until_parked();
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "load_enhanced must not cancel loading My Notes"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must become editable after load_enhanced runs concurrently"
+    );
+
+    let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
+    enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Also "), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.has_pending_enhanced_save()));
+
+    let _task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .update(cx, |m, cx| m.start_running_notes_for_tests(&id, false, cx))
+    });
+    cx.run_until_parked();
+    assert!(
+        !pane.read_with(cx, |p, _| p.has_pending_enhanced_save()),
+        "NotesStage::Started must cancel pending enhanced saves"
+    );
+
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .forget_unwritten_for_tests(&id);
+    });
+}
+
+#[gpui::test]
+fn notes_load_does_not_clobber_or_unlock_newer_enhanced_load(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let mut meta = library
+        .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+        .unwrap();
+    meta.title = "Epoch review".into();
+    meta.title_is_auto = false;
+    meta.meeting = Some(MeetingDetails {
+        started_at: Some(now - ChronoDuration::hours(1)),
+        ended_at: Some(now - ChronoDuration::minutes(30)),
+        duration_ms: 30 * 60_000,
+        has_enhanced: true,
+        ..MeetingDetails::default()
+    });
+    library.save(&meta).unwrap();
+    library
+        .write_notes(
+            &meta.id,
+            &Document::from_markdown("My important meeting notes").to_json(),
+        )
+        .unwrap();
+    let mut summary = Document::from_markdown("### Summary\n\nShip on Friday\n");
+    for block in &mut summary.blocks {
+        block.origin = cap_notes::Origin::Generated;
+    }
+    library
+        .write_enhanced(&meta.id, &summary.to_json())
+        .unwrap();
+    let id = meta.id.clone();
+
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+
+    pane.update(cx, |p, cx| p.trigger_settle_enhanced_for_tests(cx));
+    cx.run_until_parked();
+    let enhanced = pane.read_with(cx, |p, _| p.enhanced.clone());
+    enhanced.update(cx, |e, cx| e.apply(|ed| ed.insert_text("Edited "), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| {
+        p.enhanced
+            .read(cx)
+            .document()
+            .to_markdown()
+            .contains("Edited ")
+    }));
+
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "notes_load still populates My Notes"
+    );
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Edited ")
+        }),
+        "stale notes_load must not clobber enhanced after settle_enhanced"
+    );
+
+    store.update(cx, |s, cx| s.open(None, cx));
+    after_queued_saves(cx);
+
+    super::writer::hold();
+    store.update(cx, |s, cx| s.open(Some(id.clone()), cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+    assert!(!pane.read_with(cx, |p, _| p.enhanced_save_loaded()));
+
+    pane.update(cx, |p, cx| {
+        p.trigger_load_enhanced_for_tests(cx);
+        p.park_enhanced_load_for_tests(cx);
+    });
+    super::writer::release();
+    after_queued_saves(cx);
+
+    assert!(
+        pane.read_with(cx, |p, cx| {
+            p.notes
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("My important meeting notes")
+        }),
+        "notes_load still finishes My Notes while load_enhanced is in flight"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| p.notes.read(cx).is_read_only()),
+        "My Notes must unlock while load_enhanced is still in flight"
+    );
+    assert!(
+        !pane.read_with(cx, |p, _| p.enhanced_save_loaded()),
+        "stale notes_load must not unlock enhanced_save while load_enhanced is in flight"
+    );
+    assert!(
+        pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()),
+        "stale notes_load must not clear read_only on enhanced while load_enhanced is in flight"
+    );
+    assert!(
+        !pane.read_with(cx, |p, cx| {
+            p.enhanced
+                .read(cx)
+                .document()
+                .to_markdown()
+                .contains("Ship on Friday")
+        }),
+        "stale notes_load must not clobber enhanced while load_enhanced is in flight"
+    );
+
+    pane.update(cx, |p, cx| p.trigger_load_enhanced_for_tests(cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.enhanced_save_loaded()));
+    assert!(!pane.read_with(cx, |p, cx| p.enhanced.read(cx).is_read_only()));
+    assert!(pane.read_with(cx, |p, cx| {
+        p.enhanced
+            .read(cx)
+            .document()
+            .to_markdown()
+            .contains("Ship on Friday")
+    }));
 }

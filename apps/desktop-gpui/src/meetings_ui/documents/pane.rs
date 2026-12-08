@@ -267,7 +267,9 @@ pub struct Pane {
     pub doc: Option<DocMeta>,
     pub view: View,
     pub panel_open: bool,
-    load: Option<Task<()>>,
+    notes_load: Option<Task<()>>,
+    enhanced_load: Option<Task<()>>,
+    enhanced_epoch: u64,
     pub switch_started: Option<Instant>,
     pub last_switch_ms: Option<f64>,
     auto_title: Option<String>,
@@ -591,7 +593,9 @@ impl Pane {
             doc: None,
             view: View::Mine,
             panel_open: false,
-            load: None,
+            notes_load: None,
+            enhanced_load: None,
+            enhanced_epoch: 0,
             switch_started: None,
             last_switch_ms: None,
             auto_title: None,
@@ -816,6 +820,9 @@ impl Pane {
     fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.switch_started = Some(Instant::now());
         self.loaded_id = None;
+        self.notes_load = None;
+        self.enhanced_load = None;
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         self.flush_saves(cx);
         self.commit_title(cx);
         if self.doc.as_ref().map(|d| &d.id) != id.as_ref() {
@@ -935,8 +942,9 @@ impl Pane {
         let started = self.switch_started;
         // The saves just flushed may be this note's own edits (left and
         // opened again): read it back only once they have landed.
+        let enhanced_epoch = self.enhanced_epoch;
         let saved = writer::run(|| ());
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.notes_load = Some(cx.spawn(async move |this, cx| {
             saved.await;
             let doc_id = id.clone();
             let (notes, enhanced) = cx
@@ -967,7 +975,7 @@ impl Pane {
                         });
                     }
                 }
-                if want_enhanced {
+                if want_enhanced && !this.streaming && this.enhanced_epoch == enhanced_epoch {
                     match enhanced {
                         Ok(document) => {
                             if let Some(document) = document {
@@ -1024,10 +1032,11 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         // Read-only and never saved until the saved summary is back.
         self.enhanced_save.loaded = false;
         self.enhanced.update(cx, |e, cx| e.set_read_only(true, cx));
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.enhanced_load = Some(cx.spawn(async move |this, cx| {
             let doc_id = id.clone();
             let document = cx
                 .background_executor()
@@ -1099,8 +1108,9 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         let edits = self.enhanced_save.edits;
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.enhanced_load = Some(cx.spawn(async move |this, cx| {
             let doc_id = id.clone();
             let document = cx
                 .background_executor()
@@ -1119,6 +1129,7 @@ impl Pane {
                 let Some(document) = document else {
                     return;
                 };
+                let trashed = this.is_trashed();
                 if this.enhanced_save.edits != edits {
                     // Edited since: what is on screen is the page now.
                     this.enhanced_loaded = true;
@@ -1128,6 +1139,9 @@ impl Pane {
                 } else {
                     this.set_enhanced(document, cx);
                 }
+                this.enhanced_save.loaded = true;
+                this.enhanced
+                    .update(cx, |e, cx| e.set_read_only(trashed, cx));
                 this.sync_preview(cx);
                 this.sync_bar(cx);
                 cx.notify();
@@ -2468,6 +2482,10 @@ impl Pane {
                         self.streaming = true;
                         self.stream_offset = 0;
                         self.gen_error = None;
+                        self.enhanced_load = None;
+                        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
+                        self.enhanced_save.task = None;
+                        self.enhanced_save.dirty_since = None;
                         self.enhanced_loaded = true;
                         self.enhanced_save.suppress += 1;
                         self.enhanced
@@ -5483,5 +5501,27 @@ impl Pane {
 
     pub(super) fn is_streaming(&self) -> bool {
         self.streaming
+    }
+
+    pub(super) fn trigger_settle_enhanced_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.settle_enhanced(cx);
+    }
+
+    pub(super) fn trigger_load_enhanced_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.load_enhanced(cx);
+    }
+
+    pub(super) fn has_pending_enhanced_save(&self) -> bool {
+        self.enhanced_save.task.is_some() || self.enhanced_save.dirty_since.is_some()
+    }
+
+    pub(super) fn enhanced_save_loaded(&self) -> bool {
+        self.enhanced_save.loaded
+    }
+
+    pub(super) fn park_enhanced_load_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.enhanced_load = Some(cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+        }));
     }
 }
