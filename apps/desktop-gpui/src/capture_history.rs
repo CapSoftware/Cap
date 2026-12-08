@@ -1473,8 +1473,13 @@ pub struct HistoryView {
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
-    thumbs: HashMap<PathBuf, Thumb>,
+    /// Each card's image, already cut to the card (see [`card_tile`]).
+    thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
+    /// The Space preview's image, decoded when the preview asks for it
+    /// rather than kept for every card: one at a time.
+    preview_image: Option<(PathBuf, Arc<RenderImage>)>,
+    preview_decode: Option<gpui::Task<()>>,
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
@@ -1539,6 +1544,8 @@ impl HistoryView {
             material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
+            preview_image: None,
+            preview_decode: None,
             durations: HashMap::new(),
             drag_copies: HashMap::new(),
             drag_preparing: HashSet::new(),
@@ -1757,6 +1764,7 @@ impl HistoryView {
                 item.thumbnail = thumbnail.clone();
             }
         }
+        self.preview_image = None;
         if self.preview {
             self.show_preview(cx);
         }
@@ -1768,21 +1776,51 @@ impl HistoryView {
         if on {
             self.show_preview(cx);
         } else {
+            self.preview_image = None;
+            self.preview_decode = None;
             cx.defer(close_preview);
         }
         cx.notify();
     }
 
     fn show_preview(&mut self, cx: &mut Context<Self>) {
-        let image = self
-            .selected_item()
-            .and_then(|item| item.thumbnail)
-            .and_then(|path| self.thumbs.get(&path).map(|thumb| thumb.full.clone()));
         let display = self.display;
-        match image {
-            Some(image) => cx.defer(move |cx| open_preview(&display, image, cx)),
-            None => cx.defer(close_preview),
+        let Some(path) = self.selected_item().and_then(|item| item.thumbnail) else {
+            self.preview_decode = None;
+            cx.defer(close_preview);
+            return;
+        };
+        if let Some((_, image)) = self
+            .preview_image
+            .as_ref()
+            .filter(|(shown, _)| *shown == path)
+        {
+            let image = image.clone();
+            self.preview_decode = None;
+            cx.defer(move |cx| open_preview(&display, image, cx));
+            return;
         }
+        self.preview_decode = Some(cx.spawn(async move |this, cx| {
+            let source = path.clone();
+            let image = cx
+                .background_executor()
+                .spawn(async move { decode_preview(&source) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.preview_decode = None;
+                let wanted = view.preview
+                    && view.selected_item().and_then(|item| item.thumbnail) == Some(path.clone());
+                match image {
+                    Some(image) if wanted => {
+                        view.preview_image = Some((path, image.clone()));
+                        cx.defer(move |cx| open_preview(&display, image, cx));
+                    }
+                    None if wanted => cx.defer(close_preview),
+                    _ => {}
+                }
+            })
+            .ok();
+        }));
     }
 
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -2032,9 +2070,8 @@ impl HistoryView {
             .collect();
         for path in evicted {
             // The preview window holds its own copy on its own atlas.
-            if let Some(thumb) = self.thumbs.remove(&path) {
-                let _ = window.drop_image(thumb.full);
-                let _ = window.drop_image(thumb.tile);
+            if let Some(tile) = self.thumbs.remove(&path) {
+                let _ = window.drop_image(tile);
             }
         }
 
@@ -2080,9 +2117,6 @@ impl HistoryView {
                     if let Some(image) = image {
                         view.decoding.remove(&path);
                         view.thumbs.insert(path, image);
-                        if view.preview {
-                            view.show_preview(cx);
-                        }
                         cx.notify();
                     }
                 })
@@ -2685,7 +2719,7 @@ impl HistoryView {
             .thumbnail
             .as_ref()
             .and_then(|path| self.thumbs.get(path))
-            .map(|thumb| thumb.tile.clone());
+            .cloned();
         let palette = self.palette();
         let surface = Hsla::from(rgba(palette.surface));
         let body = match image {
@@ -3192,31 +3226,34 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
-/// A capture's decoded image: `full` for the Space preview, and `tile`
-/// already cut to the card's shape, because a cover-fit image draws past a
-/// card it doesn't match (a tall scrolling capture ran over the caption).
-struct Thumb {
-    full: Arc<RenderImage>,
-    tile: Arc<RenderImage>,
-}
-
-fn decode_thumbnail(path: &Path) -> Option<Thumb> {
+/// A capture decoded at the size the band uses, at most 1600 x 1000.
+fn decode_capture(path: &Path) -> Option<image::DynamicImage> {
     let image = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
         .ok()?
         .decode()
         .ok()?;
-    let image = if image.width() > 1600 || image.height() > 1000 {
+    Some(if image.width() > 1600 || image.height() > 1000 {
         image.thumbnail(1600, 1000)
     } else {
         image
-    };
-    let tile = card_tile(&image);
-    Some(Thumb {
-        full: library::rgba_to_render_image(image.to_rgba8()),
-        tile: library::rgba_to_render_image(tile.to_rgba8()),
     })
+}
+
+/// A card's image, already cut to the card's shape, because a cover-fit
+/// image draws past a card it doesn't match (a tall scrolling capture ran
+/// over the caption). Only this stays decoded per card: the larger image
+/// the Space preview shows is decoded for the preview alone.
+fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
+    let tile = card_tile(&decode_capture(path)?);
+    Some(library::rgba_to_render_image(tile.to_rgba8()))
+}
+
+fn decode_preview(path: &Path) -> Option<Arc<RenderImage>> {
+    Some(library::rgba_to_render_image(
+        decode_capture(path)?.into_rgba8(),
+    ))
 }
 
 /// The part of `image` a card shows, at twice the card's size: the centre,
