@@ -132,6 +132,38 @@ const SPRINGS: [(&str, ScreenMovementSpring); 2] = [
     ),
 ];
 
+/// The zoom springs of the shipped looks, on top of the two above. The
+/// second bounces: it passes its target by 2% before it settles.
+const LOOK_SPRINGS: [(&str, ScreenMovementSpring); 3] = [
+    (
+        "look 120",
+        ScreenMovementSpring {
+            stiffness: 120.0,
+            damping: 28.0,
+            mass: 2.0,
+            start_zooms_early: false,
+        },
+    ),
+    (
+        "look 280",
+        ScreenMovementSpring {
+            stiffness: 280.0,
+            damping: 26.0,
+            mass: 1.0,
+            start_zooms_early: false,
+        },
+    ),
+    (
+        "look 110",
+        ScreenMovementSpring {
+            stiffness: 110.0,
+            damping: 30.0,
+            mass: 2.4,
+            start_zooms_early: false,
+        },
+    ),
+];
+
 struct Curve {
     /// Zoom amount of every frame, as `sample` hands it to the renderer.
     amounts: Vec<f64>,
@@ -279,6 +311,40 @@ fn speed_step(
         }
     }
     worst
+}
+
+/// What a spring does on its own, measured once for the checks below.
+#[derive(Clone, Copy)]
+struct SpringFacts {
+    settling: f64,
+    landing: f64,
+    /// How far past its target a move goes before it settles, as a share of
+    /// the move. The checks give a path this much on top of their own limit,
+    /// so what they catch is the rule's doing and not the spring's.
+    overshoot: f64,
+    omega: f64,
+}
+
+fn facts(spring: ScreenMovementSpring) -> SpringFacts {
+    let mut sim = SpringMassDamperSimulation::new(SpringMassDamperSimulationConfig {
+        tension: spring.stiffness,
+        mass: spring.mass,
+        friction: spring.damping,
+    });
+    sim.set_position(XY::new(0.0, 0.0));
+    sim.set_velocity(XY::new(0.0, 0.0));
+    sim.set_target_position(XY::new(1.0, 0.0));
+    let mut furthest = 1.0f32;
+    for _ in 0..3_000 {
+        sim.run(STEP_MS as f32);
+        furthest = furthest.max(sim.position.x);
+    }
+    SpringFacts {
+        settling: settling_secs(spring),
+        landing: spring_landing_secs(spring),
+        overshoot: f64::from(furthest - 1.0),
+        omega: f64::from((spring.stiffness / spring.mass).sqrt()),
+    }
 }
 
 /// Seconds a zoom-out at normal speed takes to come within [`ROOM_TO_SETTLE`]
@@ -493,19 +559,20 @@ const SPOTS: [((f64, f64), (f64, f64)); 2] = [((0.5, 0.5), (0.5, 0.5)), ((0.2, 0
 
 const EASED: [Speed; 3] = [Speed::Slow, Speed::Normal, Speed::Fast];
 
-/// Whether the two zooms of a pairing, both eased where they meet, are too
-/// close for the first to zoom out, settle and rest: the camera then makes
-/// one move from one to the other. `None` for a cut on either side, and for
+/// How the two zooms of a pairing meet, both eased where they meet: whether
+/// they are too close for the first to zoom out, settle and rest, so that the
+/// camera makes one move from one to the other, and the speed the first
+/// zooms out at when they are not. `None` for a cut on either side, and for
 /// a gap that is the threshold itself to within rounding.
-fn meets_in_one_move(
+fn meeting(
     pairing: Pairing,
     spring: ScreenMovementSpring,
-    settling: f64,
-) -> Option<bool> {
+    facts: SpringFacts,
+) -> Option<(bool, f64)> {
     let (out, into) = (pairing.first.1.rate()?, pairing.second.0.rate()?);
     let room = pairing.gap - lead_secs(spring, into);
-    let needed = settling / out + ROOM_TO_REST_SECS;
-    ((room - needed).abs() > 1e-9).then_some(room < needed)
+    let own = facts.settling / out + ROOM_TO_REST_SECS;
+    ((room - own).abs() > 1e-9).then_some((room < own, out))
 }
 
 /// How long before its start a zoom begins to move when zooms start early.
@@ -518,13 +585,14 @@ fn lead_secs(spring: ScreenMovementSpring, into: f64) -> f64 {
 }
 
 /// One move from `from` to `to`: the amount stays between the two, never
-/// goes back on its way by more than [`REVERSAL_LIMIT`], and covers 90% of
-/// the way in the time `into` takes to.
+/// goes back on its way by more than `give`, and covers 90% of the way in
+/// the time `into` takes to, or up to `late` after it.
 fn check_one_move(
     label: &str,
     window: &[f64],
     (from, to): (f64, f64),
     (into, landing): (f64, f64),
+    (give, late): (f64, f64),
     failures: &mut Vec<String>,
 ) {
     let (lowest, highest) = window
@@ -532,7 +600,7 @@ fn check_one_move(
         .fold((f64::MAX, f64::MIN), |(lowest, highest), amount| {
             (lowest.min(*amount), highest.max(*amount))
         });
-    if lowest < from.min(to) - REVERSAL_LIMIT || highest > from.max(to) + REVERSAL_LIMIT {
+    if lowest < from.min(to) - give || highest > from.max(to) + give {
         failures.push(format!(
             "{label}: one move from {from} to {to} ran {lowest}..{highest}"
         ));
@@ -547,7 +615,7 @@ fn check_one_move(
         furthest = furthest.max(amount * way);
         back = back.max(furthest - amount * way);
     }
-    if back > REVERSAL_LIMIT {
+    if back > give {
         failures.push(format!(
             "{label}: one move from {from} to {to} went back by {back}"
         ));
@@ -560,7 +628,7 @@ fn check_one_move(
     {
         Some(steps) => {
             let took = steps as f64 * step;
-            if (took - expected).abs() > 3.0 * step * (1.0 / into).max(1.0) {
+            if (took - expected).abs() > 3.0 * step * (1.0 / into).max(1.0) + late {
                 failures.push(format!(
                     "{label}: covered 90% of the way from {from} to {to} in {took:.3} s, {expected:.3} s at its in speed"
                 ));
@@ -573,27 +641,44 @@ fn check_one_move(
 /// The gap between the two zooms of a pairing has one of two shapes. Too
 /// short to rest in, it is one move from the first zoom's framing to the
 /// second's, begun as the first ends, at the second's in speed. Otherwise
-/// the first zooms out, the full frame holds for [`ROOM_TO_REST_SECS`] or
-/// longer, and the second moves in from it at its own speed. Returns which
-/// it had to be.
+/// the first zooms out, the full frame holds for [`ROOM_TO_REST_SECS`]
+/// counted in whole steps, and the second moves in from it at its own speed.
+/// Returns which it had to be.
 fn check_meeting(
     label: &str,
     curve: &Curve,
     pairing: Pairing,
     spring: ScreenMovementSpring,
-    settling: f64,
+    facts: SpringFacts,
     failures: &mut Vec<String>,
 ) -> Option<bool> {
-    let one_move = meets_in_one_move(pairing, spring, settling)?;
-    let (out, into) = (pairing.first.1.rate()?, pairing.second.0.rate()?);
+    let (one_move, out) = meeting(pairing, spring, facts)?;
+    let into = pairing.second.0.rate()?;
     let step = STEP_MS / 1000.0;
-    let landing = spring_landing_secs(spring);
     let (from, to) = pairing.amounts;
     let ends = (3.0 / step).round() as usize;
     let closes = ((5.0 + pairing.gap) / step).round() as usize;
     let window = &curve.step_amounts[ends..closes];
+    let give = facts.overshoot * (from.max(to) - 1.0) + REVERSAL_LIMIT;
+    // A zoom faster than the move before it may take this long to ease up
+    // to its speed when that move has not quite stopped.
+    let eases_up = |before: f64| {
+        if into > before {
+            (into / before).ln() / facts.omega
+        } else {
+            0.0
+        }
+    };
     if one_move {
-        check_one_move(label, window, (from, to), (into, landing), failures);
+        let late = pairing.first.0.rate().map_or(0.0, eases_up);
+        check_one_move(
+            label,
+            window,
+            (from, to),
+            (into, facts.landing),
+            (give, late),
+            failures,
+        );
         if pairing.spots.0 != pairing.spots.1 {
             for (axis, from, to, values) in [
                 (
@@ -619,7 +704,8 @@ fn check_meeting(
                     &format!("{label} centre {axis}"),
                     &values,
                     (from, to),
-                    (into, landing),
+                    (into, facts.landing),
+                    (facts.overshoot + REVERSAL_LIMIT, late),
                     failures,
                 );
             }
@@ -628,40 +714,32 @@ fn check_meeting(
     }
 
     let opens = ((3.0 + pairing.gap) / step - 1e-9).ceil() as usize;
-    let still = 1.0 + 1.25 * f64::from(1.0 - ROOM_TO_SETTLE) * (from - 1.0);
+    let still = 1.0 + f64::from(1.0 - ROOM_TO_SETTLE) * (from - 1.0) + 1e-6;
     let rested = curve.step_amounts[ends..=opens]
         .iter()
         .filter(|amount| **amount <= still)
         .count() as f64
         * step;
-    if rested < ROOM_TO_REST_SECS - 2.0 * step {
+    if rested < ROOM_TO_REST_SECS - step - 1e-9 {
         failures.push(format!(
             "{label}: the full frame held for {rested:.3} s between the zooms"
         ));
     }
-    let made = turns(window, REVERSAL_LIMIT);
+    let made = turns(window, give);
     if made != 1 {
         failures.push(format!(
             "{label}: turned round {made} times across a rest at the full frame"
         ));
     }
-    // A zoom faster than the zoom-out before it may take this long to ease
-    // up to its speed when the zoom-out has not quite stopped.
-    let omega = f64::from((spring.stiffness / spring.mass).sqrt());
-    let eases_up = if into > out {
-        (into / out).ln() / omega
-    } else {
-        0.0
-    };
     let moves = ((3.0 + pairing.gap - lead_secs(spring, into)) / step - 1e-9).ceil() as usize;
-    let expected = landing / into;
+    let expected = facts.landing / into;
     match curve.step_amounts[moves..]
         .iter()
         .position(|amount| *amount >= 1.0 + (to - 1.0) * 0.9)
     {
         Some(steps) => {
             let took = steps as f64 * step;
-            if (took - expected).abs() > 3.0 * step * (1.0 / into).max(1.0) + eases_up {
+            if (took - expected).abs() > 3.0 * step * (1.0 / into).max(1.0) + eases_up(out) {
                 failures.push(format!(
                     "{label}: moved in from the full frame in {took:.3} s, {expected:.3} s at its in speed"
                 ));
@@ -1102,6 +1180,7 @@ fn a_slow_hand_over_to_another_spot_pans_and_zooms_as_one_slow_move() {
                     &curve.step_amounts[window.clone()],
                     (from, to),
                     (ZoomSegment::TRANSITION_SPEED_SLOW, landing),
+                    (REVERSAL_LIMIT, 0.0),
                     &mut failures,
                 );
                 let across: Vec<f64> = curve.step_centers[window]
@@ -1113,6 +1192,7 @@ fn a_slow_hand_over_to_another_spot_pans_and_zooms_as_one_slow_move() {
                     &across,
                     (SPOTS[1].0.0, SPOTS[1].1.0),
                     (ZoomSegment::TRANSITION_SPEED_SLOW, landing),
+                    (REVERSAL_LIMIT, 0.0),
                     &mut failures,
                 );
                 checked += 1;
@@ -1322,68 +1402,75 @@ fn an_instant_out_cuts_before_an_early_zoom_takes_over() {
 }
 
 /// Every gap between two zooms, 8 ms apart from touching to two and a half
-/// landing times and across the gap length where the shape changes, for
-/// every out speed into every in speed, bounded in absolute terms. Where both
-/// sides ease, the gap has one of the two shapes. Everywhere, the on-screen
-/// speed never changes in one step by more than a spring at the fastest of
-/// the speeds can change it plus one step of the rate. A neighbour ratio is
-/// no use here: it misreads every step where the acceleration passes through
-/// zero.
+/// landing times and across the gap lengths where the shape changes, for
+/// every out speed into every in speed, under both follow rules, bounded in
+/// absolute terms. Where both sides ease, the gap has one of the two shapes.
+/// Everywhere, the on-screen speed never changes in one step by more than a
+/// spring at the fastest of the speeds can change it plus one step of the
+/// rate. A neighbour ratio is no use here: it misreads every step where the
+/// acceleration passes through zero.
 #[test]
 fn every_gap_length_stays_inside_what_the_spring_and_the_rate_can_do() {
     let step = STEP_MS / 1000.0;
     let mut failures = Vec::new();
     let mut checked = 0;
     let mut shapes = [0usize; 2];
-    for (name, spring) in SPRINGS {
-        let settling = settling_secs(spring);
-        let short_gaps = (2.5 * spring_landing_secs(spring) / step).ceil() as usize;
-        for early in [false, true] {
-            let spring = ScreenMovementSpring {
-                start_zooms_early: early,
-                ..spring
-            };
-            for out in SPEEDS {
-                for into in SPEEDS {
-                    let fastest = [out, into]
-                        .into_iter()
-                        .filter_map(Speed::rate)
-                        .fold(1.0, f64::max);
-                    let around_the_change = match (out.rate(), into.rate()) {
-                        (Some(out), Some(into)) => {
-                            let changes =
-                                ((settling / out + ROOM_TO_REST_SECS + lead_secs(spring, into))
-                                    / step) as usize;
-                            changes.saturating_sub(8)..changes + 9
-                        }
-                        _ => 0..0,
-                    };
-                    let gaps = (0..=short_gaps)
-                        .chain(around_the_change.filter(|gap_steps| *gap_steps > short_gaps));
-                    for gap_steps in gaps {
-                        let pairing = Pairing {
-                            first: (Speed::Slow, out),
-                            second: (into, Speed::Normal),
-                            gap: (gap_steps as f64 + 0.5) * step,
-                            amounts: (2.0, 1.5),
-                            spots: SPOTS[0],
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            let facts = facts(spring);
+            let short_gaps = (2.5 * facts.landing / step).ceil() as usize;
+            for early in [false, true] {
+                let spring = ScreenMovementSpring {
+                    start_zooms_early: early,
+                    ..spring
+                };
+                for out in SPEEDS {
+                    for into in SPEEDS {
+                        let fastest = [Speed::Fast, out, into]
+                            .into_iter()
+                            .filter_map(Speed::rate)
+                            .fold(1.0, f64::max);
+                        let changes: Vec<usize> = match (out.rate(), into.rate()) {
+                            (Some(out), Some(into)) => [facts.settling / out, facts.settling]
+                                .into_iter()
+                                .map(|settling| {
+                                    ((settling + ROOM_TO_REST_SECS + lead_secs(spring, into))
+                                        / step) as usize
+                                })
+                                .flat_map(|changes| changes.saturating_sub(8)..changes + 9)
+                                .filter(|gap_steps| *gap_steps > short_gaps)
+                                .collect(),
+                            _ => Vec::new(),
                         };
-                        let label = format!("{} early {early}", pairing.label(name));
-                        let curve = curve(&pairing.segments(), spring, pairing.duration());
-                        checked += 1;
+                        let mut gaps: Vec<usize> = (0..=short_gaps).chain(changes).collect();
+                        gaps.sort_unstable();
+                        gaps.dedup();
+                        for gap_steps in gaps {
+                            let pairing = Pairing {
+                                first: (Speed::Fast, out),
+                                second: (into, Speed::Normal),
+                                gap: (gap_steps as f64 + 0.5) * step,
+                                amounts: (2.0, 1.5),
+                                spots: SPOTS[0],
+                            };
+                            let label = format!("{rule:?} {} early {early}", pairing.label(name));
+                            let curve =
+                                curve_under(rule, &pairing.segments(), spring, pairing.duration());
+                            checked += 1;
 
-                        if curve
-                            .step_amounts
-                            .iter()
-                            .any(|amount| !(1.0..=2.0 + 1e-3).contains(amount))
-                        {
-                            failures.push(format!("{label}: amount left 1.0..2.0"));
-                        }
-                        check_speed_steps(&label, &curve, fastest, spring, &mut failures);
-                        if let Some(one_move) =
-                            check_meeting(&label, &curve, pairing, spring, settling, &mut failures)
-                        {
-                            shapes[usize::from(one_move)] += 1;
+                            if curve
+                                .step_amounts
+                                .iter()
+                                .any(|amount| !(1.0..=2.0 + 1e-3).contains(amount))
+                            {
+                                failures.push(format!("{label}: amount left 1.0..2.0"));
+                            }
+                            check_speed_steps(&label, &curve, fastest, spring, &mut failures);
+                            if let Some(one_move) =
+                                check_meeting(&label, &curve, pairing, spring, facts, &mut failures)
+                            {
+                                shapes[usize::from(one_move)] += 1;
+                            }
                         }
                     }
                 }
@@ -1391,7 +1478,7 @@ fn every_gap_length_stays_inside_what_the_spring_and_the_rate_can_do() {
         }
     }
     assert!(
-        shapes[0] > 200 && shapes[1] > 500,
+        shapes[0] > 400 && shapes[1] > 1_000,
         "the sweep has to cross the change of shape: {shapes:?}"
     );
     report(failures, checked);
@@ -1399,9 +1486,10 @@ fn every_gap_length_stays_inside_what_the_spring_and_the_rate_can_do() {
 
 /// Two eased zooms from touching to 2.5 s apart in steps of 0.05 s, every
 /// out speed into every in speed, toward a smaller and a larger amount, at
-/// one spot and at two: below the room a rest needs the camera makes one
-/// move, from there on it rests at the full frame, and no gap gives anything
-/// between the two.
+/// one spot and at two, under both follow rules and on the spring of every
+/// shipped look: below the room a rest needs the camera makes one move, from
+/// there on it rests at the full frame, and no gap gives anything between
+/// the two.
 #[test]
 fn two_zooms_meet_in_one_move_or_across_a_rest_and_nothing_between() {
     let cases = [
@@ -1413,50 +1501,59 @@ fn two_zooms_meet_in_one_move_or_across_a_rest_and_nothing_between() {
     let mut failures = Vec::new();
     let mut checked = 0;
     let mut shapes = [0usize; 2];
-    for (name, spring) in SPRINGS {
-        let settling = settling_secs(spring);
-        for early in [false, true] {
-            let spring = ScreenMovementSpring {
-                start_zooms_early: early,
-                ..spring
-            };
-            for out in EASED {
-                for into in EASED {
-                    let fastest = [out, into]
-                        .into_iter()
-                        .filter_map(Speed::rate)
-                        .fold(1.0, f64::max);
-                    for (amounts, spots) in cases {
-                        for gap in (0..=50).map(|gap| f64::from(gap) * 0.05) {
-                            let pairing = Pairing {
-                                first: (Speed::Slow, out),
-                                second: (into, Speed::Normal),
-                                gap,
-                                amounts,
-                                spots,
-                            };
-                            let label = format!("{} early {early}", pairing.label(name));
-                            let curve = curve(&pairing.segments(), spring, pairing.duration());
-                            checked += 1;
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS.into_iter().chain(LOOK_SPRINGS) {
+            let facts = facts(spring);
+            for early in [false, true] {
+                let spring = ScreenMovementSpring {
+                    start_zooms_early: early,
+                    ..spring
+                };
+                for out in EASED {
+                    for into in EASED {
+                        let fastest = [Speed::Fast, out, into]
+                            .into_iter()
+                            .filter_map(Speed::rate)
+                            .fold(1.0, f64::max);
+                        for (amounts, spots) in cases {
+                            for gap in (0..=50).map(|gap| f64::from(gap) * 0.05) {
+                                let pairing = Pairing {
+                                    first: (Speed::Fast, out),
+                                    second: (into, Speed::Normal),
+                                    gap,
+                                    amounts,
+                                    spots,
+                                };
+                                let label =
+                                    format!("{rule:?} {} early {early}", pairing.label(name));
+                                let curve = curve_under(
+                                    rule,
+                                    &pairing.segments(),
+                                    spring,
+                                    pairing.duration(),
+                                );
+                                checked += 1;
 
-                            let top = amounts.0.max(amounts.1) + 1e-3;
-                            if curve
-                                .step_amounts
-                                .iter()
-                                .any(|amount| !(1.0..=top).contains(amount))
-                            {
-                                failures.push(format!("{label}: amount left 1.0..{top}"));
-                            }
-                            check_speed_steps(&label, &curve, fastest, spring, &mut failures);
-                            if let Some(one_move) = check_meeting(
-                                &label,
-                                &curve,
-                                pairing,
-                                spring,
-                                settling,
-                                &mut failures,
-                            ) {
-                                shapes[usize::from(one_move)] += 1;
+                                let largest = amounts.0.max(amounts.1);
+                                let top = largest + facts.overshoot * (largest - 1.0) + 1e-3;
+                                if curve
+                                    .step_amounts
+                                    .iter()
+                                    .any(|amount| !(1.0..=top).contains(amount))
+                                {
+                                    failures.push(format!("{label}: amount left 1.0..{top}"));
+                                }
+                                check_speed_steps(&label, &curve, fastest, spring, &mut failures);
+                                if let Some(one_move) = check_meeting(
+                                    &label,
+                                    &curve,
+                                    pairing,
+                                    spring,
+                                    facts,
+                                    &mut failures,
+                                ) {
+                                    shapes[usize::from(one_move)] += 1;
+                                }
                             }
                         }
                     }
@@ -1465,84 +1562,94 @@ fn two_zooms_meet_in_one_move_or_across_a_rest_and_nothing_between() {
         }
     }
     assert!(
-        shapes[0] > 1_000 && shapes[1] > 1_000,
+        shapes[0] > 10_000 && shapes[1] > 10_000,
         "the sweep has to show both shapes: {shapes:?}"
     );
     report(failures, checked);
 }
 
 /// Three zooms, each a short gap after the one before, at every mix of
-/// speeds: one move up to the second and one move down to the third, without
-/// a visit to the full frame or a dip under the smallest of them.
+/// speeds and under both follow rules: one move up to the second and one
+/// move down to the third, without a visit to the full frame or a dip under
+/// the smallest of them.
 #[test]
 fn three_zooms_in_a_row_hand_over_in_one_move_each() {
     let step = STEP_MS / 1000.0;
     let mut failures = Vec::new();
     let mut checked = 0;
-    for (name, spring) in SPRINGS {
-        let landing = spring_landing_secs(spring);
-        for early in [false, true] {
-            let spring = ScreenMovementSpring {
-                start_zooms_early: early,
-                ..spring
-            };
-            for (first_gap, second_gap) in [(0.1, 0.3), (0.3, 0.1), (0.0, 0.2)] {
-                for second in EASED {
-                    for between in EASED {
-                        for third in EASED {
-                            let second_ends = 5.0 + first_gap;
-                            let segments = [
-                                segment(Shot {
-                                    start: 1.0,
-                                    end: 3.0,
-                                    amount: 2.0,
-                                    spot: (0.2, 0.3),
-                                    into: Speed::Slow,
-                                    out: between,
-                                }),
-                                segment(Shot {
-                                    start: 3.0 + first_gap,
-                                    end: second_ends,
-                                    amount: 3.0,
-                                    spot: (0.8, 0.7),
-                                    into: second,
-                                    out: between,
-                                }),
-                                segment(Shot {
-                                    start: second_ends + second_gap,
-                                    end: second_ends + second_gap + 2.0,
-                                    amount: 1.5,
-                                    spot: (0.5, 0.5),
-                                    into: third,
-                                    out: Speed::Normal,
-                                }),
-                            ];
-                            let label = format!(
-                                "{name} early {early} gaps {first_gap}/{second_gap} into {second:?}, out {between:?}, into {third:?}"
-                            );
-                            let curve = curve(&segments, spring, second_ends + second_gap + 4.0);
-                            let at = |secs: f64| (secs / step).round() as usize;
-                            check_one_move(
-                                &format!("{label}, first to second"),
-                                &curve.step_amounts[at(3.0)..at(second_ends)],
-                                (2.0, 3.0),
-                                (second.rate().unwrap(), landing),
-                                &mut failures,
-                            );
-                            check_one_move(
-                                &format!("{label}, second to third"),
-                                &curve.step_amounts
-                                    [at(second_ends)..at(second_ends + second_gap + 2.0)],
-                                (3.0, 1.5),
-                                (third.rate().unwrap(), landing),
-                                &mut failures,
-                            );
-                            let fastest = [second, between, third]
-                                .into_iter()
-                                .filter_map(Speed::rate)
-                                .fold(1.0, f64::max);
-                            check_speed_steps(&label, &curve, fastest, spring, &mut failures);
-                            checked += 1;
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            let landing = spring_landing_secs(spring);
+            for early in [false, true] {
+                let spring = ScreenMovementSpring {
+                    start_zooms_early: early,
+                    ..spring
+                };
+                for (first_gap, second_gap) in [(0.1, 0.3), (0.3, 0.1), (0.0, 0.2)] {
+                    for second in EASED {
+                        for between in EASED {
+                            for third in EASED {
+                                let second_ends = 5.0 + first_gap;
+                                let segments = [
+                                    segment(Shot {
+                                        start: 1.0,
+                                        end: 3.0,
+                                        amount: 2.0,
+                                        spot: (0.2, 0.3),
+                                        into: Speed::Slow,
+                                        out: between,
+                                    }),
+                                    segment(Shot {
+                                        start: 3.0 + first_gap,
+                                        end: second_ends,
+                                        amount: 3.0,
+                                        spot: (0.8, 0.7),
+                                        into: second,
+                                        out: between,
+                                    }),
+                                    segment(Shot {
+                                        start: second_ends + second_gap,
+                                        end: second_ends + second_gap + 2.0,
+                                        amount: 1.5,
+                                        spot: (0.5, 0.5),
+                                        into: third,
+                                        out: Speed::Normal,
+                                    }),
+                                ];
+                                let label = format!(
+                                    "{rule:?} {name} early {early} gaps {first_gap}/{second_gap} into {second:?}, out {between:?}, into {third:?}"
+                                );
+                                let curve = curve_under(
+                                    rule,
+                                    &segments,
+                                    spring,
+                                    second_ends + second_gap + 4.0,
+                                );
+                                let at = |secs: f64| (secs / step).round() as usize;
+                                check_one_move(
+                                    &format!("{label}, first to second"),
+                                    &curve.step_amounts[at(3.0)..at(second_ends)],
+                                    (2.0, 3.0),
+                                    (second.rate().unwrap(), landing),
+                                    (REVERSAL_LIMIT, 0.0),
+                                    &mut failures,
+                                );
+                                check_one_move(
+                                    &format!("{label}, second to third"),
+                                    &curve.step_amounts
+                                        [at(second_ends)..at(second_ends + second_gap + 2.0)],
+                                    (3.0, 1.5),
+                                    (third.rate().unwrap(), landing),
+                                    (REVERSAL_LIMIT, 0.0),
+                                    &mut failures,
+                                );
+                                let fastest = [second, between, third]
+                                    .into_iter()
+                                    .filter_map(Speed::rate)
+                                    .fold(1.0, f64::max);
+                                check_speed_steps(&label, &curve, fastest, spring, &mut failures);
+                                checked += 1;
+                            }
                         }
                     }
                 }
@@ -1552,7 +1659,122 @@ fn three_zooms_in_a_row_hand_over_in_one_move_each() {
     report(failures, checked);
 }
 
-/// The speed bound has to see what it is there for: a move that stops dead
+/// A zoom that ends where it starts, or before, or at no time at all, never
+/// plays. Nothing is handed over to it: the zoom before it zooms out as if it
+/// were not there, and the camera never aims at it.
+#[test]
+fn a_zoom_of_no_length_is_never_led_into() {
+    for (name, spring) in SPRINGS {
+        for (start, end) in [(3.3, 3.3), (3.3, 3.2), (3.3, f64::NAN)] {
+            for next_starts in [3.9, 3.5] {
+                let shots = |with_it: bool| {
+                    let mut segments = vec![segment(Shot {
+                        start: 1.0,
+                        end: 3.0,
+                        amount: 2.0,
+                        spot: (0.3, 0.4),
+                        into: Speed::Normal,
+                        out: Speed::Fast,
+                    })];
+                    if with_it {
+                        segments.push(segment(Shot {
+                            start,
+                            end,
+                            amount: 3.0,
+                            spot: (0.9, 0.9),
+                            into: Speed::Normal,
+                            out: Speed::Normal,
+                        }));
+                    }
+                    segments.push(segment(Shot {
+                        start: next_starts,
+                        end: 6.0,
+                        amount: 1.5,
+                        spot: (0.6, 0.5),
+                        into: Speed::Normal,
+                        out: Speed::Normal,
+                    }));
+                    curve(&segments, spring, 8.0)
+                };
+                let label = format!("{name} a zoom {start}..{end} before one at {next_starts}");
+                let with_it = shots(true);
+                assert!(
+                    with_it.step_targets.iter().all(|target| *target != 3.0),
+                    "{label}: the camera aimed at it"
+                );
+                let until = (next_starts * 1000.0 / STEP_MS) as usize;
+                let highest = with_it.step_amounts[376..until]
+                    .iter()
+                    .copied()
+                    .fold(f64::MIN, f64::max);
+                assert!(
+                    highest <= with_it.step_amounts[375] + 1e-6,
+                    "{label}: the amount rose to {highest} on the way out"
+                );
+            }
+        }
+    }
+}
+
+/// A slow zoom too short to land in takes the gap it takes over across as
+/// room, as it takes an early start: it speeds up only as far as it has to.
+#[test]
+fn the_gap_a_short_slow_zoom_takes_over_across_is_room_to_land_in() {
+    for (name, spring) in SPRINGS {
+        let landing = spring_landing_secs(spring);
+        let segments = [
+            segment(Shot {
+                start: 1.0,
+                end: 3.0,
+                amount: 2.0,
+                spot: (0.5, 0.5),
+                into: Speed::Normal,
+                out: Speed::Fast,
+            }),
+            segment(Shot {
+                start: 3.3,
+                end: 3.5,
+                amount: 1.5,
+                spot: (0.5, 0.5),
+                into: Speed::Slow,
+                out: Speed::Normal,
+            }),
+        ];
+        let into = |segments: &[ZoomSegment], lead_in_secs: f64| {
+            f64::from(
+                segment_transitions(segments, spring, lead_in_secs)
+                    .last()
+                    .unwrap()
+                    .into,
+            )
+        };
+        let expected = (landing / 0.5).clamp(0.5, 1.0);
+        assert!(
+            (into(&segments, 0.0) - expected).abs() < 1e-6,
+            "{name}: {} with 0.3 s to take over across, expected {expected}",
+            into(&segments, 0.0)
+        );
+        assert!(
+            (into(&segments, ScreenMovementSpring::EARLY_START_SECS) - expected).abs() < 1e-6,
+            "{name}: {} with an early start",
+            into(&segments, ScreenMovementSpring::EARLY_START_SECS)
+        );
+        assert_eq!(
+            into(&segments[1..], 0.0),
+            1.0,
+            "{name}: with nothing before it"
+        );
+
+        let curve = curve(&segments, spring, 6.0);
+        let at_end = curve.step_amounts[(3.5 * 1000.0 / STEP_MS) as usize];
+        assert!(
+            (at_end - 1.5).abs() <= 0.07,
+            "{name}: reached {at_end} by the end of the short zoom"
+        );
+    }
+}
+
+/// The speed bound has to see what it is there for/// The speed bound has to see what it is there for: a move that stops dead
 /// for one step fails it at every speed and travel, wherever the move is
 /// fast enough for the stop to show, and the same move left alone passes.
 #[test]

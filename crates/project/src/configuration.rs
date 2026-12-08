@@ -1539,6 +1539,10 @@ impl ZoomSegment {
     pub const TRANSITION_SPEED_FAST: f64 = 2.0;
     pub const TRANSITION_SPEED_MIN: f64 = 0.25;
     pub const TRANSITION_SPEED_MAX: f64 = 4.0;
+    /// A stored speed this close to normal plays as normal. A file carrying
+    /// 1.0000001 is not asking for a speed, and one zoom with a speed changes
+    /// how every pair of zooms in the project meets.
+    const TRANSITION_SPEED_NORMAL_WITHIN: f64 = 1e-4;
 
     pub fn default_transition_speed() -> f64 {
         Self::TRANSITION_SPEED_NORMAL
@@ -1559,11 +1563,12 @@ impl ZoomSegment {
     }
 
     fn effective_transition_speed(speed: f64) -> f64 {
-        if speed.is_finite() {
-            speed.clamp(Self::TRANSITION_SPEED_MIN, Self::TRANSITION_SPEED_MAX)
-        } else {
-            Self::TRANSITION_SPEED_NORMAL
+        if !speed.is_finite()
+            || (speed - Self::TRANSITION_SPEED_NORMAL).abs() < Self::TRANSITION_SPEED_NORMAL_WITHIN
+        {
+            return Self::TRANSITION_SPEED_NORMAL;
         }
+        speed.clamp(Self::TRANSITION_SPEED_MIN, Self::TRANSITION_SPEED_MAX)
     }
 
     pub fn transition_speed(&self, side: ZoomSide) -> f64 {
@@ -7019,6 +7024,10 @@ mod tests {
             (-3.0, ZoomSegment::TRANSITION_SPEED_MIN),
             (100.0, ZoomSegment::TRANSITION_SPEED_MAX),
             (2.0, 2.0),
+            (1.0000001, 1.0),
+            (0.99995, 1.0),
+            (1.0002, 1.0002),
+            (0.5000001, 0.5000001),
         ] {
             for side in [ZoomSide::In, ZoomSide::Out] {
                 let mut segment = legacy.clone();

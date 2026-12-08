@@ -1097,8 +1097,8 @@ struct StepTargets {
     amount: f32,
     center: XY<f32>,
     activity: f32,
-    /// The segment aimed at: the active one, or the one an early zoom leads
-    /// into.
+    /// The segment aimed at: the active one, or the one the camera is led
+    /// into ahead of its start.
     segment: Option<usize>,
     snap: bool,
 }
@@ -1112,7 +1112,8 @@ struct SegmentTransition {
     /// Time multiplier once the segment has ended, until another is aimed at.
     after: f32,
     /// From this time on, a slower zoom about to start takes the gap over at
-    /// `yield_rate`; never, when the next zoom is no slower.
+    /// `yield_rate`; never, when the next zoom is no slower or takes over in
+    /// one move.
     yield_secs: f64,
     yield_rate: f32,
     cut_in: bool,
@@ -1123,7 +1124,7 @@ struct SegmentTransition {
     /// its start.
     lead_secs: f64,
     /// When the segment itself begins: before it, the segment can only be
-    /// aimed at by an early zoom.
+    /// aimed at ahead of its start.
     start: f64,
 }
 
@@ -1550,8 +1551,8 @@ impl ZoomTransformTimeline {
         });
         // The lookup for a segment to lead into is switched on by this being
         // positive. A hand-over leads into the next zoom whether or not zooms
-        // start early, so it counts here too; without one the value is the
-        // early start's own, as it was.
+        // start early, so it counts here too; without one this is the early
+        // start's own lead.
         let lead_in_secs = lead_in_secs.max(longest_lead_secs);
         if zoom_segments.is_empty() {
             return Self {
@@ -1954,9 +1955,10 @@ impl ZoomTransformTimeline {
             FollowRule::TimeWeighted => self.segment_index.active_from(timeline_secs),
         };
         let active = active.or_else(|| {
-            // An early zoom aims at the upcoming segment's framing; a segment
-            // that cuts in keeps its cut. The lead-in stretches with a slower
-            // segment's spring, so the zoom still lands as the segment opens.
+            // A zoom led into ahead of its start is aimed at as it opens: an
+            // early zoom, whose lead stretches with a slower spring so that it
+            // still lands as the segment opens, or a zoom taking over from one
+            // too close before it. A segment that cuts in keeps its cut.
             (lead_in_secs > 0.0 && !snap)
                 .then(|| {
                     self.segment_index
@@ -2031,16 +2033,17 @@ impl ZoomTransformTimeline {
 ///
 /// A slowed move in that has no room to land by the end of its segment
 /// speeds back up just enough to land inside it, never past normal. An early
-/// start counts as room, as far back as the zoom before it leaves free. A
-/// segment that cuts on both sides plays as released versions play it and has
-/// no speeds of its own.
+/// start counts as room, as far back as the zoom before it leaves free, and
+/// so does the gap a zoom takes over across. A segment that cuts on both
+/// sides plays as released versions play it and has no speeds of its own.
 ///
 /// Between two zooms that both ease, the gap has one of two shapes and
 /// nothing in between. With room for the zoom-out to settle at the full
 /// frame and rest there, it does, and the next zoom starts from the full
 /// frame. With less, the picture would go part of the way out and turn
 /// round, so the next zoom is led into from the moment this one ends and the
-/// camera makes one move from one framing to the other. Only a project that
+/// camera makes one move from one framing to the other. A zoom of no length
+/// never plays, so nothing is handed to it or from it. Only a project that
 /// already has a speed or a one-sided cut somewhere gets this: one without
 /// keeps the motion it has always had.
 ///
@@ -2120,12 +2123,22 @@ fn segment_transitions(
         let out_rate = f64::from(transitions[index - 1].after);
         let moves_from = after.start - transitions[index].lead_secs.max(0.0);
         let free_secs = moves_from - before.end;
-        if paced {
+        if paced && can_play(before) && can_play(after) {
             let settled =
                 *settled_secs.get_or_insert_with(|| spring_secs_to_cover(spring, SETTLED_FRACTION));
             if free_secs < settled / out_rate + REST_SECS {
                 let across = after.start - before.end;
                 transitions[index].lead_secs = transitions[index].lead_secs.max(across);
+                // The move in starts as the zoom before ends, so that gap is
+                // room for a slowed zoom to land in, as an early start is.
+                let chosen = after.transition_speed(ZoomSide::In);
+                if lead_in_secs <= 0.0
+                    && across > 0.0
+                    && chosen < f64::from(transitions[index].into)
+                {
+                    let to_land = landing_secs() / (after.end - after.start + across);
+                    transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
+                }
                 continue;
             }
         }
@@ -2137,6 +2150,12 @@ fn segment_transitions(
         }
     }
     transitions
+}
+
+/// Whether a segment is ever active: one that ends where it starts or before,
+/// or has a bound that is not a number, is not.
+fn can_play(segment: &ZoomSegment) -> bool {
+    segment.end > segment.start
 }
 
 /// Share of a zoom that counts as landed for the slow-segment clamp.
@@ -5736,6 +5755,9 @@ mod tests {
             segment.in_speed = 0.5;
             segment.out_speed = 2.0;
         }));
+        assert!(!differs(&|segment| segment.in_speed = 1.00005));
+        assert!(!differs(&|segment| segment.out_speed = 0.99995));
+        assert!(differs(&|segment| segment.in_speed = 1.001));
         assert!(differs(&|segment| segment.in_speed = 0.5));
         assert!(differs(&|segment| segment.in_speed = 2.0));
         assert!(differs(&|segment| segment.out_speed = 0.5));
