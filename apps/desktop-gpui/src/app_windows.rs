@@ -4477,6 +4477,11 @@ fn linux_camera_presentation(
         "Camera preview has an invalid corner radius"
     );
     let shape = match snapshot.state.shape {
+        // The cutout bubble has no frame (`preview_radius` is 0): the person's
+        // own edge is the only shape, as in the bubble.
+        _ if snapshot.state.background_blur == BlurMode::Remove && radius == 0.0 => {
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 }
+        }
         CameraShape::Round if rect.width == rect.height => LinuxCameraShape::Round,
         CameraShape::Round if rect.width.abs_diff(rect.height) <= 1 => {
             LinuxCameraShape::RoundedRectangle {
@@ -4569,9 +4574,10 @@ pub(crate) fn refresh_linux_instant_camera(
         effects: LinuxCameraProcessing {
             mirrored: snapshot.state.mirrored,
             blur: match snapshot.state.background_blur {
-                BlurMode::Off | BlurMode::Remove => LinuxCameraBlur::Off,
+                BlurMode::Off => LinuxCameraBlur::Off,
                 BlurMode::Light => LinuxCameraBlur::Light,
                 BlurMode::Heavy => LinuxCameraBlur::Heavy,
+                BlurMode::Remove => LinuxCameraBlur::Remove,
             },
         },
         processing,
@@ -10996,6 +11002,42 @@ mod tests {
             presentation.shape,
             cap_recording::instant_recording::LinuxCameraShape::Round
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn instant_cutout_keeps_only_the_person_edge_as_its_shape() {
+        use crate::store::{BlurMode, CameraShape, CameraWindowState};
+        use camera_window::{LinuxCameraPhysicalRect, LinuxCameraRecordingSnapshot};
+        use cap_recording::instant_recording::{LinuxCameraEffect, LinuxCameraShape};
+        let capture = LinuxCameraPhysicalRect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        let snapshot = |background_blur, corner_radius_pixels| LinuxCameraRecordingSnapshot {
+            content_rect: LinuxCameraPhysicalRect {
+                x: 900,
+                y: 400,
+                width: 230,
+                height: 230,
+            },
+            state: CameraWindowState {
+                shape: CameraShape::Round,
+                background_blur,
+                ..CameraWindowState::default()
+            },
+            corner_radius_pixels,
+        };
+        let cutout = linux_camera_presentation(snapshot(BlurMode::Remove, 0.0), capture).unwrap();
+        assert_eq!(cutout.effect, LinuxCameraEffect::BackgroundBlur);
+        assert_eq!(
+            cutout.shape,
+            LinuxCameraShape::RoundedRectangle { radius_pixels: 0 }
+        );
+        let heavy = linux_camera_presentation(snapshot(BlurMode::Heavy, 115.0), capture).unwrap();
+        assert_eq!(heavy.shape, LinuxCameraShape::Round);
     }
 
     #[cfg(target_os = "linux")]
