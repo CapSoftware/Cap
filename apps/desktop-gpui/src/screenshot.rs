@@ -526,11 +526,10 @@ fn capture_name(
     target: &ScreenCaptureTarget,
     at: chrono::NaiveDateTime,
 ) -> String {
-    use crate::i18n::tr::screenshot_name as words;
     let kind = match target {
-        ScreenCaptureTarget::Area { .. } => words::area(),
-        ScreenCaptureTarget::Display { .. } => words::display(),
-        ScreenCaptureTarget::Window { .. } => words::window(),
+        ScreenCaptureTarget::Area { .. } => crate::i18n::tr::screenshot_name::area(),
+        ScreenCaptureTarget::Display { .. } => crate::i18n::tr::screenshot_name::display(),
+        ScreenCaptureTarget::Window { .. } => crate::i18n::tr::screenshot_name::window(),
         other => other.kind_str(),
     };
     let time = if crate::meetings_ui::documents::format::uses_12_hour(crate::i18n::current()) {
@@ -538,7 +537,7 @@ fn capture_name(
     } else {
         at.format("%H.%M")
     };
-    words::name(target_name, kind, at.format("%Y-%m-%d"), time)
+    crate::i18n::tr::screenshot_name::name(target_name, kind, at.format("%Y-%m-%d"), time)
 }
 
 async fn write_bundle(
