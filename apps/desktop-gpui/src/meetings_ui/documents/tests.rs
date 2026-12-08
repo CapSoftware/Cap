@@ -3007,3 +3007,191 @@ fn a_meeting_row_says_just_you_only_when_one_voice_was_heard() {
     // saved before the count was kept: unchanged ("Just you" with no app)
     assert_eq!(row(None, None, &[]), None);
 }
+
+fn generation_pane(
+    cx: &mut TestAppContext,
+) -> (
+    tempfile::TempDir,
+    String,
+    String,
+    Entity<DocStore>,
+    Entity<Pane>,
+    &mut VisualTestContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let now = Utc::now();
+    let make = |title: &str| {
+        let mut meta = library
+            .create(DocKind::Meeting, now - ChronoDuration::hours(1), 7)
+            .unwrap();
+        meta.title = title.into();
+        meta.title_is_auto = false;
+        meta.meeting = Some(MeetingDetails {
+            started_at: Some(now - ChronoDuration::hours(1)),
+            ended_at: Some(now - ChronoDuration::minutes(30)),
+            duration_ms: 30 * 60_000,
+            ..MeetingDetails::default()
+        });
+        library.save(&meta).unwrap();
+        meta.id
+    };
+    let doc_a = make("Weekly sync");
+    let doc_b = make("Design review");
+    let calendar_dir = dir.path().join("calendar");
+    cx.update(|cx| {
+        crate::meetings::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            calendar_dir,
+            cx,
+        );
+    });
+    let store = cx.new(|cx| DocStore::with_library(Some(library), cx));
+    let theme = Theme::light();
+    let pane_store = store.clone();
+    let (pane, cx) = cx.add_window_view(|window, cx| {
+        Pane::new(
+            pane_store,
+            gpui::WeakEntity::new_invalid(),
+            &theme,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+    cx.run_until_parked();
+    store.update(cx, |s, cx| s.open(Some(doc_a.clone()), cx));
+    after_queued_saves(cx);
+    (dir, doc_a, doc_b, store, pane, cx)
+}
+
+#[gpui::test]
+fn stop_generation_clears_running_and_forgets_unwritten(cx: &mut TestAppContext) {
+    let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
+    let task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_a, false, cx)
+        })
+    });
+    pane.update(cx, |p, cx| p.set_generation_for_tests(task, cx));
+    cx.run_until_parked();
+
+    assert!(pane.read_with(cx, |p, _| p.is_streaming()));
+    assert!(cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    pane.update(cx, |p, cx| p.stop_generation(cx));
+    cx.run_until_parked();
+
+    assert!(!pane.read_with(cx, |p, _| p.is_streaming()));
+    assert!(!cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(!crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    store.update(cx, |s, cx| s.open(Some(doc_b), cx));
+    after_queued_saves(cx);
+    store.update(cx, |s, cx| s.open(Some(doc_a), cx));
+    after_queued_saves(cx);
+    assert!(!pane.read_with(cx, |p, _| p.is_streaming()));
+}
+
+#[gpui::test]
+fn switching_notes_mid_generation_clears_running_and_keeps_unwritten(cx: &mut TestAppContext) {
+    let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
+    let task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_a, false, cx)
+        })
+    });
+    pane.update(cx, |p, cx| p.set_generation_for_tests(task, cx));
+    cx.run_until_parked();
+
+    store.update(cx, |s, cx| s.open(Some(doc_b), cx));
+    after_queued_saves(cx);
+
+    assert!(!cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    store.update(cx, |s, cx| s.open(Some(doc_a.clone()), cx));
+    after_queued_saves(cx);
+    assert!(!pane.read_with(cx, |p, _| p.is_streaming()));
+
+    cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .forget_unwritten_for_tests(&doc_a);
+    });
+}
+
+#[gpui::test]
+fn closing_pane_mid_generation_clears_running_and_preserves_auto_notes(cx: &mut TestAppContext) {
+    let (_dir, doc_a, doc_b, store, pane, cx) = generation_pane(cx);
+    let task = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_a, false, cx)
+        })
+    });
+    pane.update(cx, |p, cx| p.set_generation_for_tests(task, cx));
+    cx.run_until_parked();
+
+    pane.update(cx, |p, cx| p.closing(cx));
+    cx.run_until_parked();
+
+    assert!(!cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_a)
+            .is_some_and(|s| s.running)
+    }));
+    assert!(crate::meetings::Meetings::unwritten_ids().contains(&doc_a));
+
+    store.update(cx, |s, cx| s.open(Some(doc_b.clone()), cx));
+    after_queued_saves(cx);
+    let _auto = cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx).update(cx, |m, cx| {
+            m.start_running_notes_for_tests(&doc_b, true, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |p, _| p.is_streaming()));
+
+    store.update(cx, |s, cx| s.open(Some(doc_a.clone()), cx));
+    after_queued_saves(cx);
+    assert!(cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_b)
+            .is_some_and(|s| s.running)
+    }));
+
+    store.update(cx, |s, cx| s.open(Some(doc_b.clone()), cx));
+    after_queued_saves(cx);
+    pane.update(cx, |p, cx| p.closing(cx));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| {
+        crate::meetings::Meetings::global(cx)
+            .read(cx)
+            .notes_state(&doc_b)
+            .is_some_and(|s| s.running)
+    }));
+
+    cx.update(|_, cx| {
+        let meetings = crate::meetings::Meetings::global(cx);
+        meetings.read(cx).forget_unwritten_for_tests(&doc_a);
+        meetings.read(cx).forget_unwritten_for_tests(&doc_b);
+    });
+}

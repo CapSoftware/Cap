@@ -3024,3 +3024,35 @@ fn deleting_a_voices_lines_updates_the_notes_lists_count(cx: &mut gpui::TestAppC
     assert_eq!(count, Some(1));
     assert!(told.get(), "the notes list hears the count changed");
 }
+
+#[gpui::test]
+async fn generate_notes_returns_busy_when_already_running(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(
+            cap_meetings::settings::MeetingSettings::default(),
+            dir.path().join("calendar"),
+            cx,
+        )
+    });
+    meetings.update(cx, |m, _| {
+        m.notes.insert(
+            "doc-busy".into(),
+            super::NotesState {
+                running: true,
+                markdown: "partial".into(),
+                ..super::NotesState::default()
+            },
+        );
+    });
+    let task = meetings.update(cx, |m, cx| {
+        m.generate_notes("doc-busy", super::GenerateOptions::default(), cx)
+    });
+    assert_eq!(task.await, Err(NotesError::Busy));
+    meetings.read_with(cx, |m, _| {
+        let state = m.notes_state("doc-busy").expect("running state kept");
+        assert!(state.running);
+        assert_eq!(state.markdown, "partial");
+        assert_eq!(state.error, None);
+    });
+}
