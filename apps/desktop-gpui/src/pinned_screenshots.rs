@@ -187,7 +187,7 @@ const CORNER_HIT: f32 = 14.;
 /// overlay so an area can still be selected across a pin.
 #[cfg(target_os = "macos")]
 fn pin_level() -> isize {
-    platform::target_overlay_level() - 1
+    platform::under_picker_level()
 }
 #[cfg(not(target_os = "macos"))]
 fn pin_level() -> isize {

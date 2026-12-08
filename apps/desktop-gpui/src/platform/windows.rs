@@ -165,6 +165,10 @@ pub fn recording_area_level() -> isize {
     1
 }
 
+pub fn under_picker_level() -> isize {
+    1
+}
+
 pub fn teleprompter_level() -> isize {
     1
 }
