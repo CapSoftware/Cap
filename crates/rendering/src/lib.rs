@@ -92,8 +92,8 @@ pub use frame_pipeline::{PendingSurface, RgbaToBgraSurfaceConverter};
 pub use frame_windows::FrameWindows;
 pub use layers::keycaps;
 pub use layers::{
-    BackgroundTextureCache, CaptionFrameBox, clean_background_path, last_caption_center,
-    new_font_system,
+    BackgroundTextureCache, CaptionFrameBox, clean_background_path, drawn_caption_id,
+    last_caption_center, new_font_system,
 };
 pub use managed_segment::{
     ManagedRecordingSegmentDecoders, ManagedSegmentDecoderStatus, ManagedSegmentStopHandles,

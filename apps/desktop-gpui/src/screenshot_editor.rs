@@ -503,6 +503,13 @@ impl PendingConfigSave {
         self.config = None;
     }
 
+    /// Writes `config` now; `false` when it is not on disk.
+    pub(crate) fn save_now(&mut self, config: &ProjectConfiguration) -> bool {
+        self.config = Some(config.clone());
+        self.flush();
+        self.config.is_none()
+    }
+
     pub fn flush(&mut self) {
         let (Some(path), Some(config)) = (self.path.as_ref(), self.config.as_ref()) else {
             return;
@@ -1593,12 +1600,21 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let message = message.into();
+        // A retried write that fails again shows one toast, not a stack.
+        if self
+            .toasts
+            .iter()
+            .any(|toast| toast.kind == ToastKind::Error && toast.message == message)
+        {
+            return;
+        }
         let id = self.next_toast;
         self.next_toast += 1;
         self.toasts.push(Toast {
             id,
             kind: ToastKind::Error,
-            message: message.into(),
+            message,
         });
         self.dismiss_after(id, window, cx);
         cx.notify();
@@ -2456,9 +2472,10 @@ impl ScreenshotEditorWindow {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
-            let shared = crate::screenshot_card::share_link(bundle.clone(), shown, cx).await;
+            let shared =
+                crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
             if let Ok(Some(_)) = &shared {
-                crate::automation::upload_completed(&bundle, bundle_image_path(&bundle), None);
+                crate::automation::upload_completed(&bundle, Some(shown), None);
             }
             this.update_in(cx, |this, window, cx| match shared {
                 Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),

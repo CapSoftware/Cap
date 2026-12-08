@@ -2182,7 +2182,7 @@ pub struct EditorWindow {
     pub(crate) key_lane_stale: bool,
     /// A setting changed while keys were generating; generate again after.
     pub(crate) keyboard_refresh_pending: bool,
-    /// The history length right after a key setting changed, so the keys it
+    /// The history's mark right after a key setting changed, so the keys it
     /// regenerates can join that undo step.
     pub(crate) keyboard_refresh_step: Option<usize>,
     clip_speed: Option<ClipSpeedMenu>,
@@ -12773,7 +12773,7 @@ impl EditorWindow {
                     .child(self.header_divider())
                     .child(
                         ui::EditorButton::plain(&theme, "presets")
-                            .left_icon("icons/presets.svg")
+                            .left_icon("icons/sliders-horizontal.svg")
                             .when(!compact, |button| {
                                 button.label(tr::editor::window::header::presets())
                             })

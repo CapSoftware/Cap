@@ -5586,3 +5586,9 @@ description = "截取全屏 App 所在的显示器时，去掉摄像头刘海旁
 settings = "录制设置"
 system_audio = "系统音频"
 more = "更多设置"
+
+[screenshot_name]
+name = "{target}（{kind}）{date} {time}"
+area = "区域"
+display = "显示器"
+window = "窗口"

@@ -316,6 +316,25 @@ pub fn lid_closed_pick(
     }
 }
 
+/// What macOS names the aggregate it makes for an app's own audio engine:
+/// it comes and goes with that engine and is no microphone of the person's.
+const SYSTEM_AGGREGATE: &str = "CADefaultDeviceAggregate-";
+
+/// Whether an input the computer lists is one a person can pick as their
+/// microphone. Not the device Cap reads a note's computer audio through
+/// (picked, it records the call as the person's voice), nor the audio
+/// system's own aggregates.
+pub fn pickable_input(name: &str) -> bool {
+    name != cap_meeting_platform::CAPTURE_DEVICE_NAME && !name.starts_with(SYSTEM_AGGREGATE)
+}
+
+pub fn pickable_inputs(names: Vec<String>) -> Vec<String> {
+    names
+        .into_iter()
+        .filter(|name| pickable_input(name))
+        .collect()
+}
+
 /// Each of `names` with its kind, and the ones on the same device as the
 /// default output (matched by the audio system's device, else by an
 /// identical name), from one look at the audio system's devices. Asks the
@@ -546,6 +565,24 @@ mod tests {
 
     fn input(name: &str, kind: InputKind) -> (String, InputKind) {
         (name.to_string(), kind)
+    }
+
+    #[test]
+    fn the_apps_own_capture_device_and_the_systems_aggregates_are_not_offered() {
+        let listed = [
+            "MacBook Pro Microphone",
+            cap_meeting_platform::CAPTURE_DEVICE_NAME,
+            "AirPods Pro",
+            "CADefaultDeviceAggregate-3862-0",
+            "BlackHole 2ch",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            pickable_inputs(listed),
+            ["MacBook Pro Microphone", "AirPods Pro", "BlackHole 2ch"]
+        );
+        assert!(pickable_input("Cap meeting audio interface"));
     }
 
     #[test]

@@ -684,13 +684,52 @@ fn recording_duration(item: &HistoryItem) -> Option<f64> {
     }
 }
 
-fn copy(item: &HistoryItem, cx: &mut App) {
+/// Copies `item` once its edit can be handed out: an editor open on it
+/// writes what it shows first, and an older edit is drawn again. The copy
+/// takes its place in line at the click, so one that waits never lands over
+/// a copy made after it.
+fn copy_when_ready(
+    item: HistoryItem,
+    cx: &mut App,
+    copy: impl FnOnce(&HistoryItem, u64, &mut App) + 'static,
+) {
+    let claimed = crate::screenshot_output::clipboard::begin_copy();
+    let bundle = item.bundle.clone();
+    crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, move |cx| {
+        copy(&item, claimed, cx)
+    });
+}
+
+fn copy(item: &HistoryItem, claimed: u64, cx: &mut App) {
+    let current = move || crate::screenshot_output::clipboard::is_latest(claimed);
+    copy_with(item, current, cx, |file, current, cx| {
+        platform::copy_image_to_clipboard_while(file, cx, current)
+    });
+}
+
+/// A copy whose turn has passed (`current` says) never starts a write: that
+/// would take the clipboard's turn from the newer one. A screenshot reads its
+/// file before it writes, so `write_image` asks `current` again right before
+/// the write.
+fn copy_with(
+    item: &HistoryItem,
+    current: impl Fn() -> bool + 'static,
+    cx: &mut App,
+    write_image: impl FnOnce(
+        PathBuf,
+        Box<dyn FnOnce() -> bool>,
+        &mut App,
+    ) -> gpui::Task<Result<(), String>>,
+) {
+    if !current() {
+        return;
+    }
     match item.kind {
         Kind::Screenshot => {
             let Some(file) = item.file() else {
                 return;
             };
-            let copied = platform::copy_image_to_clipboard(file, cx);
+            let copied = write_image(file, Box::new(current), cx);
             cx.spawn(async move |_| {
                 if let Err(error) = copied.await {
                     tracing::error!("capture history: copying the screenshot failed: {error}");
@@ -925,6 +964,35 @@ fn drag_out_name(bundle: &Path, file: &Path) -> String {
         .and_then(|extension| extension.to_str())
         .unwrap_or("png");
     crate::screenshot_output::drag_out_file_name(bundle, extension)
+}
+
+fn open_edits_written(bundle: &Path, cx: &mut App) -> bool {
+    edits_on_disk(crate::app_windows::save_open_screenshot_edits(bundle, cx))
+}
+
+fn edits_on_disk(written: Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
+    match written {
+        None => true,
+        Some(mut written) => matches!(written.try_recv(), Ok(true)),
+    }
+}
+
+/// An editor open on `bundle` writes what it shows now, so a drag that
+/// follows finds it on disk.
+fn write_open_edits(bundle: &Path, cx: &mut App) {
+    if !crate::app_windows::screenshot_editor_open(bundle, cx) {
+        return;
+    }
+    let bundle = bundle.to_path_buf();
+    cx.spawn(async move |cx| {
+        if let Err(error) = crate::screenshot_card::take_open_edits(&bundle, cx).await {
+            tracing::warn!(
+                error,
+                "an open editor's edits were not written ahead of a drag"
+            );
+        }
+    })
+    .detach();
 }
 
 /// A screenshot's named copy, made ahead of a drag: a drag hands over a file
@@ -1371,6 +1439,9 @@ const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
 /// Decoded thumbnails kept beyond the ones in and near view.
 const THUMB_CACHE: usize = 48;
+/// How long the selection stays on a card before its preview image is
+/// decoded ahead of Space.
+const PREVIEW_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Popup {
@@ -1473,8 +1544,17 @@ pub struct HistoryView {
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
-    thumbs: HashMap<PathBuf, Thumb>,
+    thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
+    /// The selected card's preview image, decoded for that card alone
+    /// rather than kept for every card (see [`HistoryView::prepare_preview`]).
+    preview_image: Option<(PathBuf, Arc<RenderImage>)>,
+    /// The decode in flight: which capture, and whether it waits for the
+    /// selection to settle first.
+    preview_decode: Option<(PathBuf, bool, gpui::Task<()>)>,
+    /// A capture whose preview image did not decode: not tried again ahead
+    /// of Space, only when Space asks for it.
+    preview_failed: Option<PathBuf>,
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
@@ -1539,6 +1619,9 @@ impl HistoryView {
             material: false,
             thumbs: HashMap::new(),
             decoding: HashSet::new(),
+            preview_image: None,
+            preview_decode: None,
+            preview_failed: None,
             durations: HashMap::new(),
             drag_copies: HashMap::new(),
             drag_preparing: HashSet::new(),
@@ -1665,6 +1748,7 @@ impl HistoryView {
         if item.kind != Kind::Screenshot {
             return;
         }
+        write_open_edits(&item.bundle, cx);
         let Some(file) = item.file() else {
             return;
         };
@@ -1757,6 +1841,8 @@ impl HistoryView {
                 item.thumbnail = thumbnail.clone();
             }
         }
+        self.preview_image = None;
+        self.preview_decode = None;
         if self.preview {
             self.show_preview(cx);
         }
@@ -1774,15 +1860,99 @@ impl HistoryView {
     }
 
     fn show_preview(&mut self, cx: &mut Context<Self>) {
-        let image = self
-            .selected_item()
-            .and_then(|item| item.thumbnail)
-            .and_then(|path| self.thumbs.get(&path).map(|thumb| thumb.full.clone()));
         let display = self.display;
-        match image {
-            Some(image) => cx.defer(move |cx| open_preview(&display, image, cx)),
-            None => cx.defer(close_preview),
+        let path = self.selected_item().and_then(|item| item.thumbnail);
+        let ready = self
+            .preview_image
+            .as_ref()
+            .filter(|(shown, _)| path.as_ref() == Some(shown))
+            .map(|(_, image)| image.clone());
+        match (ready, path) {
+            (Some(image), _) => cx.defer(move |cx| open_preview(&display, image, cx)),
+            (None, Some(_)) => {
+                cx.defer(close_preview);
+                self.prepare_preview(false, cx);
+            }
+            (None, None) => {
+                self.preview_decode = None;
+                cx.defer(close_preview);
+            }
         }
+    }
+
+    /// Decodes the selected capture's preview image ahead of Space, once the
+    /// selection has stayed on it for [`PREVIEW_SETTLE`] (`settle`), so a
+    /// pointer passing over the cards decodes nothing. Opens the preview
+    /// when it is up and waiting for this image.
+    fn prepare_preview(&mut self, settle: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_item().and_then(|item| item.thumbnail) else {
+            self.preview_decode = None;
+            return;
+        };
+        let ready = self
+            .preview_image
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == path);
+        let pending = self
+            .preview_decode
+            .as_ref()
+            .is_some_and(|(asked, settling, _)| *asked == path && (settle || !*settling));
+        let failed = settle && self.preview_failed.as_ref() == Some(&path);
+        // One decode at a time: a fling with the preview up would otherwise
+        // decode every card it passes at once. The running one starts the
+        // selection's when it lands.
+        let busy = self
+            .preview_decode
+            .as_ref()
+            .is_some_and(|(asked, settling, _)| *asked != path && !*settling);
+        if ready || pending || failed || busy {
+            return;
+        }
+        let display = self.display;
+        let source = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if settle {
+                cx.background_executor().timer(PREVIEW_SETTLE).await;
+                this.update(cx, |view, _| {
+                    if let Some((_, settling, _)) = view.preview_decode.as_mut() {
+                        *settling = false;
+                    }
+                })
+                .ok();
+            }
+            let decoded = source.clone();
+            let image = cx
+                .background_executor()
+                .spawn(async move { decode_preview(&decoded) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.preview_decode = None;
+                if view.selected_item().and_then(|item| item.thumbnail) != Some(source.clone()) {
+                    let settle = !view.preview;
+                    view.prepare_preview(settle, cx);
+                    return;
+                }
+                match image {
+                    Some(image) => {
+                        view.preview_failed = None;
+                        view.preview_image = Some((source, image.clone()));
+                        // Not once the band has started hiding: the
+                        // preview would open over whatever the band closed for.
+                        if view.preview && is_open(cx) {
+                            cx.defer(move |cx| open_preview(&display, image, cx));
+                        }
+                    }
+                    None => {
+                        view.preview_failed = Some(source);
+                        if view.preview && is_open(cx) {
+                            cx.defer(close_preview);
+                        }
+                    }
+                }
+            })
+            .ok();
+        });
+        self.preview_decode = Some((path, settle, task));
     }
 
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -1850,13 +2020,7 @@ impl HistoryView {
             }
             Action::Copy => {
                 if let Some(item) = item {
-                    cx.defer(move |cx| {
-                        // An older edit is drawn again first.
-                        let bundle = item.bundle.clone();
-                        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, move |cx| {
-                            copy(&item, cx)
-                        });
-                    });
+                    cx.defer(move |cx| copy_when_ready(item, cx, copy));
                 }
             }
             // Like Bring Back, the band stays open; the link work shows on
@@ -2012,6 +2176,7 @@ impl HistoryView {
     }
 
     fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_preview(true, cx);
         let first = (self.scroll / CARD_STEP).floor() as usize;
         let fits = (self.row / CARD_STEP).ceil() as usize + 1;
         let start = first.saturating_sub(DECODE_AHEAD);
@@ -2032,9 +2197,8 @@ impl HistoryView {
             .collect();
         for path in evicted {
             // The preview window holds its own copy on its own atlas.
-            if let Some(thumb) = self.thumbs.remove(&path) {
-                let _ = window.drop_image(thumb.full);
-                let _ = window.drop_image(thumb.tile);
+            if let Some(tile) = self.thumbs.remove(&path) {
+                let _ = window.drop_image(tile);
             }
         }
 
@@ -2080,9 +2244,6 @@ impl HistoryView {
                     if let Some(image) = image {
                         view.decoding.remove(&path);
                         view.thumbs.insert(path, image);
-                        if view.preview {
-                            view.show_preview(cx);
-                        }
                         cx.notify();
                     }
                 })
@@ -2121,7 +2282,16 @@ impl HistoryView {
         }
         press.dragged = true;
         let slot = press.slot;
-        let Some(file) = self.item_at(slot).and_then(|item| self.drag_file(&item)) else {
+        let Some(item) = self.item_at(slot) else {
+            return;
+        };
+        // A drag cannot wait: an editor open on the capture with a change it
+        // has not written yet hands out nothing now and writes it, for the
+        // next drag.
+        if item.kind == Kind::Screenshot && !open_edits_written(&item.bundle, cx) {
+            return;
+        }
+        let Some(file) = self.drag_file(&item) else {
             return;
         };
         if platform::begin_file_drag(window, &file) {
@@ -2685,7 +2855,7 @@ impl HistoryView {
             .thumbnail
             .as_ref()
             .and_then(|path| self.thumbs.get(path))
-            .map(|thumb| thumb.tile.clone());
+            .cloned();
         let palette = self.palette();
         let surface = Hsla::from(rgba(palette.surface));
         let body = match image {
@@ -3192,48 +3362,60 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
-/// A capture's decoded image: `full` for the Space preview, and `tile`
-/// already cut to the card's shape, because a cover-fit image draws past a
-/// card it doesn't match (a tall scrolling capture ran over the caption).
-struct Thumb {
-    full: Arc<RenderImage>,
-    tile: Arc<RenderImage>,
-}
-
-fn decode_thumbnail(path: &Path) -> Option<Thumb> {
+fn decode_capture(path: &Path) -> Option<image::DynamicImage> {
     let image = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
         .ok()?
         .decode()
         .ok()?;
-    let image = if image.width() > 1600 || image.height() > 1000 {
+    Some(if image.width() > 1600 || image.height() > 1000 {
         image.thumbnail(1600, 1000)
     } else {
         image
-    };
-    let tile = card_tile(&image);
-    Some(Thumb {
-        full: library::rgba_to_render_image(image.to_rgba8()),
-        tile: library::rgba_to_render_image(tile.to_rgba8()),
     })
 }
 
-/// The part of `image` a card shows, at twice the card's size: the centre,
-/// as a cover fit would show it, except that a capture more than twice as
-/// tall as the card's shape (a scrolling capture) shows its top.
-fn card_tile(image: &image::DynamicImage) -> image::DynamicImage {
-    let (width, height) = (image.width().max(1), image.height().max(1));
+/// A card's image, already cut to the card's shape, because a cover-fit
+/// image draws past a card it doesn't match (a tall scrolling capture ran
+/// over the caption). Only this stays decoded per card: the larger image
+/// the Space preview shows is decoded for the preview alone.
+fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
+    Some(library::rgba_to_render_image(card_tile(&decode_capture(
+        path,
+    )?)))
+}
+
+fn decode_preview(path: &Path) -> Option<Arc<RenderImage>> {
+    Some(library::rgba_to_render_image(
+        decode_capture(path)?.into_rgba8(),
+    ))
+}
+
+/// Where in a `width` x `height` capture its card tile is cut from.
+fn tile_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let (width, height) = (width.max(1), height.max(1));
     let card = CARD_W / CARD_H;
-    let (x, y, w, h) = if width as f32 / height as f32 >= card {
+    if width as f32 / height as f32 >= card {
         let w = ((height as f32 * card).round() as u32).clamp(1, width);
         ((width - w) / 2, 0, w, height)
     } else {
         let h = ((width as f32 / card).round() as u32).clamp(1, height);
         let y = if height > h * 2 { 0 } else { (height - h) / 2 };
         (0, y, width, h)
-    };
-    image.crop_imm(x, y, w, h).resize_exact(
+    }
+}
+
+/// The part of `image` a card shows, at twice the card's size: the centre,
+/// as a cover fit would show it, except that a capture more than twice as
+/// tall as the card's shape (a scrolling capture) shows its top.
+fn card_tile(image: &image::DynamicImage) -> image::RgbaImage {
+    use image::GenericImageView as _;
+    let (x, y, w, h) = tile_rect(image.width(), image.height());
+    // Sampled through a view: cropping first copied most of the capture
+    // once more for every card.
+    image::imageops::resize(
+        &*image.view(x, y, w, h),
         (CARD_W * 2.) as u32,
         (CARD_H * 2.) as u32,
         image::imageops::FilterType::Triangle,
@@ -3928,6 +4110,111 @@ mod tests {
         assert!(cx.read_from_clipboard().is_none());
     }
 
+    fn screenshot_item(dir: &Path, name: &str) -> HistoryItem {
+        let bundle = dir.join(format!("{name}.cap"));
+        std::fs::create_dir_all(&bundle).unwrap();
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        let original = bundle.join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        HistoryItem {
+            kind: Kind::Screenshot,
+            bundle,
+            path: original,
+            created_millis: NOW,
+            thumbnail: None,
+            name: name.into(),
+        }
+    }
+
+    /// A copy held back by an editor open on its capture and then a copy of
+    /// another: the later click goes out at once, the held one runs once the
+    /// editor has written, behind it in line, and never starts a write.
+    #[gpui::test]
+    fn a_copy_waiting_for_an_open_editor_yields_to_a_later_copy(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let held = screenshot_item(dir.path(), "Held");
+        let later = screenshot_item(dir.path(), "Later");
+        crate::screenshot_canvas::stale_edit::editor_open(&held.bundle, true);
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        for item in [held.clone(), later] {
+            let (ran, writes) = (ran.clone(), writes.clone());
+            cx.update(|cx| {
+                copy_when_ready(item, cx, move |item, claimed, cx| {
+                    let name = item.name.clone();
+                    ran.borrow_mut().push((name.clone(), claimed));
+                    let current = move || crate::screenshot_output::clipboard::is_latest(claimed);
+                    copy_with(item, current, cx, move |_, _, _| {
+                        writes.borrow_mut().push(name);
+                        gpui::Task::ready(Ok(()))
+                    });
+                })
+            });
+        }
+        assert_eq!(ran.borrow().len(), 1, "the later copy goes out at once");
+        cx.run_until_parked();
+        crate::screenshot_canvas::stale_edit::editor_open(&held.bundle, false);
+        let ran = ran.borrow();
+        let [(first, later_claim), (second, held_claim)] = ran.as_slice() else {
+            panic!("both copies run: {ran:?}");
+        };
+        assert_eq!((first.as_str(), second.as_str()), ("Later", "Held"));
+        assert!(held_claim < later_claim);
+        assert!(
+            !writes.borrow().iter().any(|name| name == "Held"),
+            "the held copy never starts a write"
+        );
+    }
+
+    /// A Recent Copy reads its file before it writes; a copy made meanwhile
+    /// (a card's, say) is newer, so the Recent one's write does not go.
+    #[gpui::test]
+    fn a_recent_copy_yields_to_a_copy_made_while_it_reads(cx: &mut gpui::TestAppContext) {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shot = screenshot_item(dir.path(), "Shot");
+        let latest = Rc::new(Cell::new(1));
+        let current = {
+            let latest = latest.clone();
+            move || latest.get() == 1
+        };
+        let pending = Rc::new(RefCell::new(None::<Box<dyn FnOnce() -> bool>>));
+        cx.update(|cx| {
+            let pending = pending.clone();
+            copy_with(&shot, current, cx, move |_, current, _| {
+                *pending.borrow_mut() = Some(current);
+                gpui::Task::ready(Ok(()))
+            });
+        });
+        let current = pending.borrow_mut().take().expect("the screenshot is read");
+        latest.set(2);
+        assert!(!current(), "a newer copy took over while the file was read");
+    }
+
+    /// A drag goes out only when the open editor has already answered that
+    /// what it shows is on disk; an answer still to come, or a no, holds it.
+    #[test]
+    fn a_drag_waits_until_an_open_editor_has_written() {
+        assert!(edits_on_disk(None), "no editor open");
+        let (done, written) = tokio::sync::oneshot::channel();
+        let _ = done.send(true);
+        assert!(edits_on_disk(Some(written)), "already on disk");
+        let (_pending, written) = tokio::sync::oneshot::channel::<bool>();
+        assert!(!edits_on_disk(Some(written)), "a write still on its way");
+        let (done, written) = tokio::sync::oneshot::channel();
+        let _ = done.send(false);
+        assert!(!edits_on_disk(Some(written)), "the editor cannot write now");
+    }
+
+    #[gpui::test]
+    fn a_drag_goes_out_with_no_editor_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert!(open_edits_written(Path::new("/nowhere/Shot.cap"), cx)));
+    }
+
     #[test]
     fn copy_and_drag_use_the_edited_screenshot() {
         let dir = tempfile::tempdir().unwrap();
@@ -4007,25 +4294,25 @@ mod tests {
             (tr::capture_history::all(), "All"),
             (tr::capture_history::screenshots(), "Screenshots"),
             (tr::capture_history::recordings(), "Recordings"),
-            (tr::capture_history::restore(), "Bring Back"),
+            (tr::capture_history::restore(), "Bring back"),
             (
                 disabled_message(),
-                "Recent Captures is off. Turn it on in Settings.",
+                "Recent captures is off. Turn it on in Settings.",
             ),
-            (tr::capture_history::keep_history(), "Keep Captures For"),
+            (tr::capture_history::keep_history(), "Keep captures for"),
             (tr::capture_history::clear_history(), "Clear Recent…"),
             (tr::capture_history::clear_title(), "Clear recent captures?"),
             (
                 tr::capture_history::clear_body(),
                 "Your screenshots and recordings stay in your library.",
             ),
-            (tr::capture_history::clear_all(), "Clear All"),
+            (tr::capture_history::clear_all(), "Clear all"),
             (tr::capture_history::open_editor(), "Edit"),
             (tr::capture_history::pin(), "Pin"),
             (tr::capture_history::preview(), "Preview"),
             (tr::capture_history::space_key(), "Space"),
             (tr::capture_history::copy(), "Copy"),
-            (tr::capture_history::get_link(), "Get Link"),
+            (tr::capture_history::get_link(), "Get link"),
             (tr::capture_history::remove(), "Remove from Recent"),
             (
                 tr::capture_history::nothing_to_restore(),
@@ -4039,7 +4326,7 @@ mod tests {
             (tr::capture_history::dont_ask(), "Don't ask again"),
             (tr::capture_history::just_now(), "Just now"),
             (tr::capture_history::yesterday(), "Yesterday"),
-            (tr::capture_history::tray_item(), "Recent Captures…"),
+            (tr::capture_history::tray_item(), "Recent captures…"),
             (
                 tr::capture_history::shortcut_label(),
                 "Open recent captures",
@@ -4059,11 +4346,11 @@ mod tests {
             ),
             (
                 tr::settings::capture_history::keep_description(),
-                "Find them under Recent Captures in the menu bar.",
+                "Find them under Recent captures in the menu bar.",
             ),
             (
                 tr::settings::capture_history::keep_description_tray(),
-                "Find them under Recent Captures in the tray menu.",
+                "Find them under Recent captures in the tray menu.",
             ),
             (tr::settings::capture_history::other_title(), "Other"),
             (
@@ -4088,7 +4375,7 @@ mod tests {
                 image::Rgba([0, 0, 255, 255])
             }
         }));
-        let tile = card_tile(&tall).to_rgba8();
+        let tile = card_tile(&tall);
         assert_eq!(
             tile.dimensions(),
             ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)
@@ -4103,6 +4390,30 @@ mod tests {
                 ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn card_tiles_match_a_crop_then_resize() {
+        let pattern = |x: u32, y: u32| [(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8];
+        let rgb = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1600, 900, |x, y| {
+            image::Rgb(pattern(x, y))
+        }));
+        let rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(900, 1600, |x, y| {
+            let [r, g, b] = pattern(x, y);
+            image::Rgba([r, g, b, (x % 256) as u8])
+        }));
+        for image in [&rgb, &rgba] {
+            let (x, y, w, h) = tile_rect(image.width(), image.height());
+            let cropped = image
+                .crop_imm(x, y, w, h)
+                .resize_exact(
+                    (CARD_W * 2.) as u32,
+                    (CARD_H * 2.) as u32,
+                    image::imageops::FilterType::Triangle,
+                )
+                .to_rgba8();
+            assert!(card_tile(image) == cropped);
         }
     }
 }

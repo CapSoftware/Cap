@@ -3708,7 +3708,7 @@ mod tests {
 
     #[test]
     fn english_strings() {
-        assert_eq!(tr::scrolling_capture::menu(), "Scrolling Screenshot");
+        assert_eq!(tr::scrolling_capture::menu(), "Scrolling screenshot");
         assert_eq!(tr::scrolling_capture::start_capture(), "Start");
         assert_eq!(tr::scrolling_capture::slow_down(), "Slow down a little");
         assert_eq!(tr::scrolling_capture::very_large(), "Getting very long");

@@ -1592,24 +1592,21 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut cached: std::collections::HashMap<PathBuf, Arc<RenderImage>> = self
+        let previous = self
             .screenshots
             .items
             .take()
             .into_iter()
             .flatten()
-            .filter_map(|row| row.thumbnail.map(|image| (row.item.path, image)))
+            .filter_map(|row| row.thumbnail.map(|image| (row.item, image)))
             .collect();
-
-        let rows: Vec<ScreenshotRow> = items
+        let (rows, unused) = reuse_screenshot_images(previous, items);
+        let rows: Vec<ScreenshotRow> = rows
             .into_iter()
-            .map(|item| {
-                let thumbnail = cached.remove(&item.path);
-                ScreenshotRow { item, thumbnail }
-            })
+            .map(|(item, thumbnail)| ScreenshotRow { item, thumbnail })
             .collect();
 
-        for (_, image) in cached {
+        for image in unused {
             let _ = window.drop_image(image);
         }
 
@@ -1650,22 +1647,38 @@ impl SettingsWindow {
 
     fn save_screenshot(
         &mut self,
-        src: PathBuf,
+        bundle: PathBuf,
         name: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let extension = crate::screenshot_output::OutputSettings::load()
+            .file_format
+            .extension();
         cx.spawn_in(window, async move |this, cx| {
-            let dest =
-                crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
+            let dest = crate::platform::save_file_panel_async(
+                &format!("{name}.{extension}"),
+                &[extension],
+                cx,
+            )
+            .await;
             if this.update_in(cx, |_, _, _| ()).is_err() {
                 return;
             }
             let Some(dest) = dest else {
                 return;
             };
-            if let Err(error) = library::copy_file_to_path(&src, &dest) {
+            let Ok(saved) = this.update_in(cx, |_, _, cx| {
+                crate::screenshot_output::save_bundle_to(bundle, dest, cx)
+            }) else {
+                return;
+            };
+            if let Err(error) = saved.await {
                 tracing::error!("saving screenshot failed: {error}");
+                crate::platform::alert_dialog(
+                    tr::recordings_overlay::progress::save_failed(),
+                    &error,
+                );
             }
         })
         .detach();
@@ -2962,7 +2975,6 @@ impl SettingsWindow {
     ) -> impl IntoElement {
         let theme = self.theme;
         let item = &row.item;
-        let png = item.path.clone();
         let name = item.pretty_name.clone();
         let bundle = item.bundle.clone();
 
@@ -3041,8 +3053,11 @@ impl SettingsWindow {
                 tr::settings::screenshots::save_as(),
                 false,
                 cx,
-                move |this, window, cx| {
-                    this.save_screenshot(png.clone(), name.clone(), window, cx);
+                {
+                    let bundle = bundle.clone();
+                    move |this, window, cx| {
+                        this.save_screenshot(bundle.clone(), name.clone(), window, cx);
+                    }
                 },
             ))
             .child(self.row_button(
@@ -5914,6 +5929,40 @@ fn shows_dock_row() -> bool {
 
 mod screenshot_output_page;
 mod annotate_page;
+
+/// Pairs each listed screenshot with the image its row already had, when that
+/// image is of the same thumbnail file and version (an edit saved since makes
+/// it another file, or the same file at another version). The images not kept
+/// come back to be dropped.
+fn reuse_screenshot_images<T>(
+    previous: Vec<(ScreenshotItem, T)>,
+    items: Vec<ScreenshotItem>,
+) -> (Vec<(ScreenshotItem, Option<T>)>, Vec<T>) {
+    let mut previous: std::collections::HashMap<PathBuf, (ScreenshotItem, T)> = previous
+        .into_iter()
+        .map(|(item, image)| (item.path.clone(), (item, image)))
+        .collect();
+    let mut unused = Vec::new();
+    let mut rows = Vec::with_capacity(items.len());
+    for item in items {
+        let image = match previous.remove(&item.path) {
+            Some((before, image))
+                if library::screenshot_thumbnail_is_current(&item, Some(&before), true, false) =>
+            {
+                Some(image)
+            }
+            Some((_, image)) => {
+                unused.push(image);
+                None
+            }
+            None => None,
+        };
+        rows.push((item, image));
+    }
+    unused.extend(previous.into_values().map(|(_, image)| image));
+    (rows, unused)
+}
+
 #[cfg(test)]
 mod server_change_tests;
 
@@ -5938,6 +5987,58 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screenshot_row_keeps_its_image_only_for_the_same_thumbnail() {
+        let shot = |thumbnail: &str, version: u128| ScreenshotItem {
+            path: PathBuf::from("/s/a.cap/original.png"),
+            bundle: PathBuf::from("/s/a.cap"),
+            pretty_name: "a".into(),
+            sort_time_millis: 0.,
+            thumbnail: Some(PathBuf::from(thumbnail)),
+            thumbnail_version: Some(version),
+        };
+        let original = shot("/s/a.cap/original.png", 1);
+        let gone = ScreenshotItem {
+            path: PathBuf::from("/s/b.cap/original.png"),
+            bundle: PathBuf::from("/s/b.cap"),
+            ..original.clone()
+        };
+
+        let (rows, unused) = reuse_screenshot_images(
+            vec![(original.clone(), 1), (gone, 2)],
+            vec![original.clone()],
+        );
+        assert_eq!(
+            rows,
+            vec![(original.clone(), Some(1))],
+            "the same file keeps its image"
+        );
+        assert_eq!(
+            unused,
+            vec![2],
+            "a capture no longer listed drops its image"
+        );
+
+        let edited = shot("/s/a.cap/edited.png", 3);
+        let (rows, unused) =
+            reuse_screenshot_images(vec![(original.clone(), 1)], vec![edited.clone()]);
+        assert_eq!(
+            rows,
+            vec![(edited.clone(), None)],
+            "Done's edit is decoded afresh"
+        );
+        assert_eq!(unused, vec![1]);
+
+        let edited_again = shot("/s/a.cap/edited.png", 4);
+        let (rows, unused) = reuse_screenshot_images(vec![(edited, 3)], vec![edited_again.clone()]);
+        assert_eq!(
+            rows,
+            vec![(edited_again, None)],
+            "a second Done is decoded afresh"
+        );
+        assert_eq!(unused, vec![3]);
+    }
 
     #[test]
     fn the_dock_row_shows_only_where_it_does_something() {

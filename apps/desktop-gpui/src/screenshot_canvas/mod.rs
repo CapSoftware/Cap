@@ -293,6 +293,8 @@ pub struct CanvasUi {
     pub(crate) space_held: bool,
     pub(crate) reloading: bool,
     pub(crate) importing: bool,
+    /// The combine the next canvas reload completes.
+    pub(crate) pending_combine: Option<combine::PendingCombine>,
     pub(crate) reload_task: Option<gpui::Task<()>>,
     pub(crate) renderer_generation: u64,
     pub(crate) expand_checked: Option<u64>,
@@ -348,6 +350,7 @@ impl CanvasUi {
             space_held: false,
             reloading: false,
             importing: false,
+            pending_combine: None,
             reload_task: None,
             renderer_generation: 0,
             expand_checked: None,

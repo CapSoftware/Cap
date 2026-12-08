@@ -3771,7 +3771,11 @@ mod tests {
                     let opened = first.recv_timeout(Duration::from_secs(30));
                     assert_eq!(opened, Ok(Ok(())), "the reader never started");
                     let waited = Instant::now();
-                    while !pid_file.exists() && waited.elapsed() < Duration::from_secs(10) {
+                    // The file exists before the reader has written its pid.
+                    let written = || {
+                        std::fs::read_to_string(&pid_file).is_ok_and(|pid| !pid.trim().is_empty())
+                    };
+                    while !written() && waited.elapsed() < Duration::from_secs(10) {
                         std::thread::sleep(Duration::from_millis(20));
                     }
                 }
@@ -3780,21 +3784,34 @@ mod tests {
                 // Not held by a first look still running (after it, the
                 // watch is waited for as before).
                 let quick = late || dropped.elapsed() < Duration::from_millis(500);
-                // A first look still running ends on its own.
+                // A first look still running ends on its own. A thread just
+                // started carries its creator's name until it has named
+                // itself, so none counted has to hold before it is none.
                 let waited = Instant::now();
-                while threads() > 0 && waited.elapsed() < Duration::from_secs(10) {
+                let mut none_since: Option<Instant> = None;
+                let left = loop {
+                    let left = threads();
+                    if left > 0 {
+                        none_since = None;
+                    } else if none_since.get_or_insert_with(Instant::now).elapsed()
+                        >= Duration::from_millis(300)
+                    {
+                        break 0;
+                    }
+                    if waited.elapsed() >= Duration::from_secs(10) {
+                        break left;
+                    }
                     std::thread::sleep(Duration::from_millis(20));
-                }
+                };
                 let pid = std::fs::read_to_string(&pid_file)
                     .ok()
                     .map(|pid| pid.trim().to_string());
-                let alive = pid
-                    .as_ref()
-                    .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+                let alive = pid.as_ref().is_some_and(|pid| {
+                    !pid.is_empty() && std::path::Path::new(&format!("/proc/{pid}")).exists()
+                });
                 seen.push(format!(
-                    "reader={} alive={alive} threads={} quick={quick}",
+                    "reader={} alive={alive} threads={left} quick={quick}",
                     pid.is_some(),
-                    threads()
                 ));
             }
             println!("STOPPED {}", seen.join(" | "));

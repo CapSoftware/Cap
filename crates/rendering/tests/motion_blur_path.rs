@@ -40,7 +40,6 @@ const HEIGHT: u32 = 40;
 /// Px either side of the black/white edge that the edge measurements read.
 const EDGE_WINDOW: u32 = 80;
 
-/// Black on the left half, white on the right.
 fn edge_source() -> Vec<u8> {
     let mut rgba = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
     for _ in 0..HEIGHT {
@@ -62,8 +61,6 @@ fn render(gpu: &Gpu, uniforms: CompositeVideoFrameUniforms, output: [u32; 2]) ->
     )
 }
 
-/// Draws as an export does, through whichever pipeline the export pipelines
-/// pick for these uniforms.
 fn render_for_export(
     gpu: &Gpu,
     uniforms: CompositeVideoFrameUniforms,
@@ -308,7 +305,6 @@ fn zoom_path_kernel_weights_the_ray_evenly() {
 #[test]
 fn shadow_trails_with_the_card_only_on_the_path_kernel() {
     let Some(gpu) = gpu() else { return };
-    // A 400 x 200 card at (60, 60) with a soft shadow, moving 24 px right.
     let output = [520, 320];
     let moving = |kernel, vector: [f32; 2]| CompositeVideoFrameUniforms {
         output_size: [output[0] as f32, output[1] as f32],

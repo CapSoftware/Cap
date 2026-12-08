@@ -72,6 +72,26 @@ impl HudMode {
     pub fn uses_hook(self) -> bool {
         matches!(self, Self::Scrolling | Self::Timer | Self::Text)
     }
+
+    pub fn look(self, enabled: bool, has_area: bool) -> ModeLook {
+        if self == Self::Area {
+            return ModeLook::Current;
+        }
+        if enabled && (!self.needs_area() || has_area) {
+            ModeLook::Ready
+        } else {
+            ModeLook::Unavailable
+        }
+    }
+}
+
+/// How a mode button draws. The bar only shows while the area picker runs,
+/// so Area is the current mode whether or not an area is drawn yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeLook {
+    Current,
+    Ready,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1195,6 +1215,26 @@ mod tests {
     }
 
     const DISPLAY: (f32, f32) = (1440., 900.);
+
+    #[test]
+    fn area_reads_as_the_current_mode_before_a_drag() {
+        assert_eq!(HudMode::Area.look(true, false), ModeLook::Current);
+        assert_eq!(HudMode::Area.look(true, true), ModeLook::Current);
+        for mode in HudMode::BAR.into_iter().filter(|m| *m != HudMode::Area) {
+            assert_ne!(mode.look(true, true), ModeLook::Current, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn unavailable_modes_are_the_only_dimmed_ones() {
+        assert_eq!(HudMode::Scrolling.look(true, false), ModeLook::Unavailable);
+        assert_eq!(HudMode::Scrolling.look(false, true), ModeLook::Unavailable);
+        assert_eq!(HudMode::Scrolling.look(true, true), ModeLook::Ready);
+        assert_eq!(HudMode::Timer.look(false, false), ModeLook::Unavailable);
+        assert_eq!(HudMode::Fullscreen.look(true, false), ModeLook::Ready);
+        assert_eq!(HudMode::Window.look(true, false), ModeLook::Ready);
+        assert_eq!(HudMode::Record.look(true, false), ModeLook::Ready);
+    }
 
     #[test]
     fn single_keys_pick_their_modes() {

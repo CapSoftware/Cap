@@ -5586,3 +5586,9 @@ description = "フルスクリーン表示のアプリをディスプレイご�
 settings = "録画の設定"
 system_audio = "システム音声"
 more = "その他の設定"
+
+[screenshot_name]
+name = "{target}（{kind}）{date} {time}"
+area = "範囲"
+display = "ディスプレイ"
+window = "ウィンドウ"
