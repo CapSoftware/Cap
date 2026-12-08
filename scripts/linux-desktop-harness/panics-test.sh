@@ -86,6 +86,20 @@ if grep -qx panics=0 "$dir/step/result.txt"; then
   echo "panics-test: a step with a panic in its crash record wrote panics=0" >&2
   failed=1
 fi
+if cap_panic_results_ok "$dir/step/result.txt" 2>/dev/null; then
+  echo "panics-test: cap_panic_results_ok passed a step with a panic" >&2
+  failed=1
+fi
+printf '%s\n' recorded=yes area_panics=0 panics=0 sweep_panics=0 "s5_second_picker_log=1 pickers opened, 0 panics" >"$dir/clean-result.txt"
+if ! cap_panic_results_ok "$dir/clean-result.txt" 2>/dev/null; then
+  echo "panics-test: cap_panic_results_ok failed a clean result" >&2
+  failed=1
+fi
+printf '%s\n' recorded=yes panics=0 window_panics=2 >"$dir/x11-result.txt"
+if cap_panic_results_ok "$dir/x11-result.txt" 2>/dev/null; then
+  echo "panics-test: cap_panic_results_ok passed a nonzero <name>_panics" >&2
+  failed=1
+fi
 if bash "$here/check-results.sh" "$dir/step" >/dev/null 2>&1; then
   echo "panics-test: check-results.sh passed a step with a panic" >&2
   failed=1

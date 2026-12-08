@@ -109,3 +109,10 @@ if [[ -n "${KEEP_CONTAINER:-}" ]]; then
   trap - EXIT
   echo "kept container $name"
 fi
+# A scenario that saw Cap panic or crash fails here, whatever else its caller
+# checks.
+if [[ ${SCENARIO:-start-stop} != none ]]; then
+  # shellcheck source=panics.sh
+  source "$here/panics.sh"
+  cap_panic_results_ok "$out/result.txt"
+fi

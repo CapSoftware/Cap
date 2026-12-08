@@ -58,3 +58,13 @@ cap_panic_check() {
   cap_panic_lines "$@" | head -n 20 >&2
   return 1
 }
+
+# cap_panic_results_ok <result.txt>: fails, and prints the lines, when any
+# panics count a scenario wrote (panics=, <name>_panics=) is not 0.
+cap_panic_results_ok() {
+  local bad
+  bad=$(LC_ALL=C grep -aE '^([a-z0-9_]+_)?panics=' "$1" 2>/dev/null | LC_ALL=C grep -avE '=0$' || true)
+  [[ -z $bad ]] && return 0
+  echo "Cap panicked or crashed: $(tr '\n' ' ' <<<"$bad")" >&2
+  return 1
+}
