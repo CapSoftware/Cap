@@ -586,7 +586,7 @@ fn main() {
                 // short-lived sidecar process.
                 let _ = stdout().flush();
                 let _ = stderr().flush();
-                std::process::exit(0);
+                exit_process(true, 0);
             }
 
             result
@@ -618,7 +618,7 @@ fn main() {
                 failure.emit_json();
             }
             eprintln!("error: {}", failure.describe());
-            std::process::exit(record::failure_exit_code());
+            exit_process(exit_after_success, record::failure_exit_code());
         }
         Err(_) => {
             eprintln!("error: CLI runtime thread panicked");
@@ -994,9 +994,93 @@ pub fn write_json_line<T: Serialize>(value: &T) -> Result<(), String> {
     stdout.flush().map_err(|e| e.to_string())
 }
 
+/// Ends the process with `code`. Once an export, preview or self-test has run
+/// to its end (`finished_work`), Windows ends the process without running
+/// module unload routines; stdout and stderr are flushed first.
+#[cfg(windows)]
+fn exit_process(finished_work: bool, code: i32) -> ! {
+    if finished_work {
+        let _ = stdout().flush();
+        let _ = stderr().flush();
+        unsafe {
+            let _ = windows::Win32::System::Threading::TerminateProcess(
+                windows::Win32::System::Threading::GetCurrentProcess(),
+                code as u32,
+            );
+        }
+    }
+    std::process::exit(code)
+}
+
+#[cfg(not(windows))]
+#[inline(always)]
+fn exit_process(_finished_work: bool, code: i32) -> ! {
+    std::process::exit(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CliFailure, args_request_json, usage_error_json};
+
+    #[cfg(windows)]
+    const EXIT_CHILD_MODE: &str = "CAP_TEST_EXIT_CHILD_MODE";
+    #[cfg(windows)]
+    const THREAD_EXIT_MARK: &str = "[thread exit ran]";
+
+    #[cfg(windows)]
+    #[test]
+    fn exit_child() {
+        use std::io::Write;
+
+        struct ThreadExit;
+        impl Drop for ThreadExit {
+            fn drop(&mut self) {
+                let _ = std::io::stderr().write_all(THREAD_EXIT_MARK.as_bytes());
+            }
+        }
+        thread_local! {
+            static THREAD_EXIT: ThreadExit = const { ThreadExit };
+        }
+
+        let Ok(mode) = std::env::var(EXIT_CHILD_MODE) else {
+            return;
+        };
+        THREAD_EXIT.with(|_| {});
+        let _ = std::io::stdout().write_all(b"stdout tail");
+        let _ = std::io::stderr().write_all(b"stderr tail");
+        super::exit_process(mode == "finished", 37);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exit_after_finished_work_keeps_the_code_and_output_and_skips_thread_exit() {
+        let run = |mode: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::exit_child",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(EXIT_CHILD_MODE, mode)
+                .output()
+                .unwrap()
+        };
+
+        for (mode, runs_thread_exit) in [("finished", false), ("ordinary", true)] {
+            let output = run(mode);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(37), "{mode}: {stderr}");
+            assert!(stdout.ends_with("stdout tail"), "{mode}: {stdout}");
+            assert!(stderr.contains("stderr tail"), "{mode}: {stderr}");
+            assert_eq!(
+                stderr.contains(THREAD_EXIT_MARK),
+                runs_thread_exit,
+                "{mode}: {stderr}"
+            );
+        }
+    }
 
     #[test]
     fn json_is_detected_from_the_raw_arguments() {
