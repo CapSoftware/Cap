@@ -76,6 +76,7 @@ mod linux_portal_id;
 mod linux_wallpaper;
 mod live_draw;
 mod local_page;
+mod looks;
 mod main_window;
 mod media_access;
 mod meetings;
@@ -406,6 +407,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     runtime.block_on(linux_portal_id::register());
 
+    platform::use_antialiased_text();
     let app = gpui_platform::application().with_assets(Assets);
     // `RunEvent::Reopen`: the dock icon clicked while the app runs. Must be
     // registered on the builder -- gpui exposes it nowhere else -- with the
@@ -509,8 +511,11 @@ fn main() {
                     window_min_size: Some(size(px(MAIN_WINDOW_WIDTH), px(MAIN_WINDOW_HEIGHT))),
                     #[cfg(target_os = "linux")]
                     window_decorations: Some(gpui::WindowDecorations::Client),
+                    // A non-activating panel. AppKit only lets a window join
+                    // another app's fullscreen Space when it is created that
+                    // way; `FullScreenAuxiliary` set afterwards is not enough.
                     #[cfg(target_os = "macos")]
-                    kind: gpui::WindowKind::Floating,
+                    kind: gpui::WindowKind::PopUp,
                     #[cfg(not(target_os = "macos"))]
                     kind: gpui::WindowKind::Normal,
                     // The header is dragged by the app via `start_window_move`
@@ -662,6 +667,7 @@ fn main() {
                         shadow: true,
                     },
                 );
+                platform::take_key_only_when_active(window);
                 #[cfg(target_os = "linux")]
                 if let Err(error) = platform::remove_x11_window_decorations(window) {
                     tracing::warn!(%error, "could not remove X11 main window decorations");

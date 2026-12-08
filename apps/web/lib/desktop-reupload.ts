@@ -89,14 +89,12 @@ export async function prepareDesktopReupload(
 	};
 }
 
-export async function invalidateReuploadedVideo(video: ReuploadedVideo) {
-	if (
-		Option.isSome(video.bucketId) ||
-		Option.isSome(video.storageIntegrationId)
-	)
-		return;
+const isOnDefaultBucket = (video: ReuploadedVideo) =>
+	Option.isNone(video.bucketId) && Option.isNone(video.storageIntegrationId);
+
+async function invalidateDefaultBucketPaths(paths: string[]) {
 	const distributionId = serverEnv().CAP_CLOUDFRONT_DISTRIBUTION_ID;
-	if (!distributionId) return;
+	if (!distributionId) return false;
 	const client = new CloudFrontClient({
 		region: serverEnv().CAP_AWS_REGION || "us-east-1",
 		credentials: await runPromise(
@@ -109,11 +107,27 @@ export async function invalidateReuploadedVideo(video: ReuploadedVideo) {
 				DistributionId: distributionId,
 				InvalidationBatch: {
 					CallerReference: crypto.randomUUID(),
-					Paths: { Quantity: 1, Items: [`/${video.ownerId}/${video.id}/*`] },
+					Paths: { Quantity: paths.length, Items: paths },
 				},
 			}),
 		);
+		return true;
 	} finally {
 		client.destroy();
 	}
+}
+
+export async function invalidateReuploadedVideo(video: ReuploadedVideo) {
+	if (!isOnDefaultBucket(video)) return;
+	await invalidateDefaultBucketPaths([`/${video.ownerId}/${video.id}/*`]);
+}
+
+export async function invalidateReplacedScreenshot(video: ReuploadedVideo) {
+	if (!isOnDefaultBucket(video)) return false;
+	const prefix = `/${video.ownerId}/${video.id}/screenshot/screen-capture`;
+	return invalidateDefaultBucketPaths([
+		`${prefix}.png`,
+		`${prefix}.jpg`,
+		`${prefix}.jpeg`,
+	]);
 }

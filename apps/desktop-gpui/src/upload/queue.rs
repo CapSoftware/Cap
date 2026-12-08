@@ -1240,6 +1240,7 @@ pub(crate) fn init(cx: &mut gpui::App) {
                 let main = windows.main;
                 let settings = windows.settings;
                 let _ = main.update(cx, |view, window, cx| view.refresh_open_library(window, cx));
+                crate::library_window::refresh(cx);
                 if let Some(settings) = settings {
                     let _ =
                         settings.update(cx, |view, window, cx| view.refresh_recordings(window, cx));

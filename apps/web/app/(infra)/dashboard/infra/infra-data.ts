@@ -60,7 +60,7 @@ import {
 
 export type DeveloperApiKey = Pick<
 	typeof developerApiKeys.$inferSelect,
-	"id" | "keyType" | "keyPrefix" | "createdAt" | "revokedAt"
+	"id" | "keyType" | "mode" | "keyPrefix" | "createdAt" | "revokedAt"
 >;
 
 export type InfraApp = Pick<
@@ -123,6 +123,7 @@ export const getInfraApiKeys = cache(
 			.select({
 				id: developerApiKeys.id,
 				keyType: developerApiKeys.keyType,
+				mode: developerApiKeys.mode,
 				keyPrefix: developerApiKeys.keyPrefix,
 				createdAt: developerApiKeys.createdAt,
 				revokedAt: developerApiKeys.revokedAt,
@@ -174,6 +175,7 @@ export async function getDeveloperAppVideos(
 				number | string
 			>`(${developerVideos.playbackId} IS NULL AND ${developerVideos.processing} IS NULL)`,
 			takenDown: developerVideoTakenDownSql(),
+			test: developerVideos.test,
 		})
 		.from(developerVideos)
 		.where(and(...conditions))
@@ -208,6 +210,7 @@ async function findDeveloperAppVideo(appId: string, videoId: string) {
 			playbackId: developerVideos.playbackId,
 			processing: developerVideos.processing,
 			metadata: developerVideos.metadata,
+			test: developerVideos.test,
 		})
 		.from(developerVideos)
 		.where(

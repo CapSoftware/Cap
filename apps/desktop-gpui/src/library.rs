@@ -450,6 +450,15 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
     })
 }
 
+pub fn recording_at(path: &Path) -> Option<RecordingItem> {
+    let meta = RecordingMeta::load_for_project(path).ok()?;
+    Some(recording_item(
+        path.to_path_buf(),
+        meta,
+        media_sort_time_millis(path),
+    ))
+}
+
 /// `list_recordings` against the real library.
 pub fn list_recordings() -> Vec<RecordingItem> {
     list_recordings_in(&known_recordings_dirs())
@@ -1272,6 +1281,19 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
         })
 }
 
+pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
+    let (png, sort_time_millis) = screenshot_png(bundle)?;
+    let meta = RecordingMeta::load_for_project(bundle).ok()?;
+    Some(ScreenshotItem {
+        path: png.clone(),
+        pretty_name: meta.pretty_name,
+        sort_time_millis,
+        thumbnail_version: source_version(&png),
+        thumbnail: Some(png),
+        bundle: bundle.to_path_buf(),
+    })
+}
+
 /// Whether a `.cap` directory is a screenshot rather than a recording. The
 /// same rule `list_screenshots` uses, so the two never disagree on a bundle.
 pub fn is_screenshot_bundle(bundle: &Path) -> bool {
@@ -1511,7 +1533,7 @@ fn source_mtime_nanos(path: &Path) -> Option<u128> {
 /// preserves both is undetectable without reading the file. The high and low
 /// halves cannot overlap (mtime is well under 2^64 nanos, length is shifted
 /// above it), so this is a lossless encoding rather than a hash.
-fn source_version(path: &Path) -> Option<u128> {
+pub(crate) fn source_version(path: &Path) -> Option<u128> {
     let metadata = path.metadata().ok()?;
     let mtime = metadata
         .modified()

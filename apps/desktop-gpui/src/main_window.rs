@@ -875,6 +875,8 @@ pub enum Panel {
     Device(DeviceMenu),
     /// Pick which display or which window to capture.
     Target(TargetType),
+    /// Record only the camera, or only audio.
+    Solo,
     /// What the three recording modes do.
     ModeInfo,
     /// The header recordings / screenshots library.
@@ -1149,6 +1151,9 @@ pub struct MainWindow {
     mode_hover_task: Option<Task<()>>,
     mode_hover_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 3],
     pub(crate) target: Option<TargetType>,
+    /// Which of Camera Only and Audio Only the shared tile offers: the last
+    /// one picked from its chevron.
+    solo_target: TargetType,
     pub(crate) devices: DeviceSnapshot,
     camera: Option<CameraOption>,
     camera_id: Option<recording::DeviceOrModelID>,
@@ -1518,6 +1523,7 @@ impl MainWindow {
             mode_hover_task: None,
             mode_hover_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             target: None,
+            solo_target: TargetType::CameraOnly,
             devices: DeviceSnapshot::default(),
             camera: None,
             camera_id: None,
@@ -2153,23 +2159,58 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if recover {
+            self.run_incomplete_recording_action(true, window, cx);
+            return;
+        }
         if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
         let Some(recording) = self.incomplete_recording.clone() else {
             return;
         };
-        if !recover
-            && !crate::platform::confirm_dialog(
+        // The alert spins a modal loop that re-enters gpui, so it must not run
+        // inside this click's update: the first task to update the app while
+        // it is open aborts the app with "RefCell already borrowed".
+        cx.spawn_in(window, async move |this, cx| {
+            if !crate::platform::confirm_dialog(
                 "Cap",
                 tr::main::delete_recording_confirm(),
                 tr::common::yes(),
                 tr::common::no(),
                 false,
-            )
-        {
+            ) {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                if confirmed_discard_still_applies(
+                    this.incomplete_recording
+                        .as_ref()
+                        .map(|shown| shown.project_path.as_path()),
+                    &recording.project_path,
+                    this.recovery_pending,
+                    this.session.read(cx).phase,
+                ) {
+                    this.run_incomplete_recording_action(false, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_incomplete_recording_action(
+        &mut self,
+        recover: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
+        let Some(recording) = self.incomplete_recording.clone() else {
+            return;
+        };
 
         self.recovery_pending = true;
         self.recovery_error = None;
@@ -3455,6 +3496,27 @@ impl MainWindow {
     }
 }
 
+/// The main window is a non-activating panel on macOS, so a click no longer
+/// brings Cap forward by itself. A window-level listener, because `.occlude()`
+/// overlays (modals, the microphone warning) hide the root from element ones.
+fn activate_on_click() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, phase, _, cx| {
+                #[cfg(target_os = "macos")]
+                if phase == gpui::DispatchPhase::Capture && !crate::platform::app_is_active() {
+                    cx.activate(true);
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = (phase, cx);
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
@@ -3559,6 +3621,7 @@ impl Render for MainWindow {
                 }
             }))
             .child(ui::keyboard_nav::pointer_watcher())
+            .child(activate_on_click())
     }
 }
 
@@ -4948,6 +5011,14 @@ impl MainWindow {
                 .child(tr::main::mode::info::title())
                 .into_any_element(),
             Panel::Library(kind) => self.render_library_header(kind, cx).into_any_element(),
+            Panel::Solo => div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.gray_11)
+                .child(tr::main::target::solo_title())
+                .into_any_element(),
             Panel::Device(_) if self.device_format_target.is_some() => div()
                 .flex_1()
                 .min_w_0()
@@ -5044,6 +5115,7 @@ impl MainWindow {
                                     self.render_target_grid(target, cx).into_any_element()
                                 }
                                 Panel::ModeInfo => self.render_mode_info(cx).into_any_element(),
+                                Panel::Solo => self.render_solo_choices(cx).into_any_element(),
                                 Panel::Library(kind) => {
                                     self.render_library_grid(kind, cx).into_any_element()
                                 }
@@ -5186,6 +5258,23 @@ impl MainWindow {
             .gap(px(8.))
             .items_center()
             .child(self.render_search_field(cx))
+            // A blank project: no recording, a background to build on.
+            .when(kind == LibraryKind::Recordings, |this| {
+                this.child(
+                    ui::Button::plain(
+                        &theme,
+                        "library-new-project",
+                        ui::ButtonVariant::Gray,
+                        ui::ButtonSize::Sm,
+                    )
+                    .label(tr::main::library::new_project())
+                    .icon("icons/plus.svg")
+                    .height(px(36.))
+                    .on_click(cx.listener(|_, _, _window, cx| {
+                        cx.defer(crate::audio_project::open_blank_in_editor);
+                    })),
+                )
+            })
             .child(
                 ui::Button::plain(
                     &theme,
@@ -6682,7 +6771,7 @@ impl MainWindow {
             .when(self.device_format_pending.is_some(), |this| {
                 this.child(caption(
                     tr::main::device::format::applying().into(),
-                    theme.gray_10.into(),
+                    theme.gray_11.into(),
                 ))
             })
             .when_some(self.device_format_notice.as_ref(), |this, notice| {
@@ -7772,8 +7861,7 @@ impl MainWindow {
                     .items_stretch()
                     .w_full()
                     .child(self.render_target_tile(TargetType::Area, cx))
-                    .child(self.render_target_tile(TargetType::CameraOnly, cx))
-                    .child(self.render_target_tile(TargetType::AudioOnly, cx)),
+                    .child(self.render_split_target(self.shown_solo_target(), cx)),
             )
     }
 
@@ -7798,7 +7886,8 @@ impl MainWindow {
                     .role(gpui::Role::Button)
                     .aria_label(match target {
                         TargetType::Display => "Choose a display",
-                        _ => "Choose a window",
+                        TargetType::Window => "Choose a window",
+                        _ => "Camera or audio only",
                     })
                     .flex()
                     .w(px(28.))
@@ -7838,19 +7927,93 @@ impl MainWindow {
                             match target {
                                 TargetType::Display => tr::main::target::choose_display(),
                                 TargetType::Window => tr::main::target::choose_window(),
-                                _ => unreachable!(),
+                                _ => tr::main::target::solo_title(),
                             },
                         )
                         .view(cx)
                     })
                     .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_panel(Panel::Target(target), window, cx);
+                        let panel = match target {
+                            TargetType::Display | TargetType::Window => Panel::Target(target),
+                            _ => Panel::Solo,
+                        };
+                        this.open_panel(panel, window, cx);
                     })),
             )
     }
 
-    /// Area, Camera Only and Audio Only are plain tiles with their own border.
+    /// Camera Only or Audio Only, whichever the shared tile shows: the one
+    /// armed, else the last one picked.
+    fn shown_solo_target(&self) -> TargetType {
+        match self.target {
+            Some(target @ (TargetType::CameraOnly | TargetType::AudioOnly)) => target,
+            _ => self.solo_target,
+        }
+    }
+
+    /// The chevron's choices: the camera alone, or audio alone, as the same
+    /// tiles the capture sources use.
+    fn render_solo_choices(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        div().flex().flex_row().gap(px(8.)).w_full().children(
+            [TargetType::CameraOnly, TargetType::AudioOnly]
+                .into_iter()
+                .map(|kind| {
+                    let selected = self.target == Some(kind);
+                    div()
+                        .id(SharedString::from(format!("solo-{}", kind.label())))
+                        .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                        .role(gpui::Role::Button)
+                        .aria_label(kind.label())
+                        .aria_selected(selected)
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .h(px(96.))
+                        .rounded(px(10.))
+                        .map(|this| glass_button(this, theme, selected))
+                        .hover(move |style| style.bg(capture_hover_fill(theme, selected)))
+                        .active(move |style| style.bg(capture_press_fill(theme, selected)))
+                        .child(
+                            svg()
+                                .path(kind.icon())
+                                .size(px(22.))
+                                .text_color(if selected {
+                                    theme.blue_10
+                                } else {
+                                    theme.gray_10
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(if selected {
+                                    theme.blue_11
+                                } else {
+                                    theme.gray_12
+                                })
+                                .child(kind.display_label()),
+                        )
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            // Picking one arms it, the way clicking its tile
+                            // does.
+                            this.solo_target = kind;
+                            this.target = Some(kind);
+                            this.close_panel(cx);
+                            this.end_capture_mode(cx);
+                            this.sync_overlays(cx);
+                            cx.notify();
+                        }))
+                }),
+        )
+    }
+
+    /// Area is a plain tile with its own border.
     fn render_target_tile(&self, target: TargetType, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let selected = self.target == Some(target);
@@ -7910,6 +8073,9 @@ impl MainWindow {
                 } else {
                     Some(target)
                 };
+                if matches!(target, TargetType::CameraOnly | TargetType::AudioOnly) {
+                    this.solo_target = target;
+                }
                 // The tile picks by hovering: a window chosen from its
                 // dropdown earlier would otherwise stay locked in, and the
                 // highlight would ignore the window under the pointer.
@@ -8283,18 +8449,18 @@ impl PillState {
     pub(crate) fn render(self, theme: Theme) -> impl IntoElement {
         let (bg, fg, text) = match self {
             Self::On => (
-                Hsla::from(theme.blue_9),
+                Hsla::from(theme.editor.accent_fill),
                 gpui::white(),
                 tr::main::device::pill::on(),
             ),
             Self::Off => (
                 theme.body_fill(5),
-                Hsla::from(theme.gray_11),
+                Hsla::from(theme.gray_12),
                 tr::main::device::pill::off(),
             ),
             Self::Disconnected => (
                 theme.body_fill(5),
-                Hsla::from(theme.gray_11),
+                Hsla::from(theme.gray_12),
                 tr::main::device::pill::not_connected(),
             ),
             Self::Access(label) => (Hsla::from(theme.amber_3), Hsla::from(theme.amber_11), label),
@@ -8537,6 +8703,78 @@ mod device_format_tests {
             .unwrap_err();
         assert!(error.contains("Could not save"));
         assert!(request.is_none());
+    }
+}
+
+fn confirmed_discard_still_applies(
+    shown: Option<&std::path::Path>,
+    confirmed: &std::path::Path,
+    action_pending: bool,
+    phase: Phase,
+) -> bool {
+    phase == Phase::Idle && !action_pending && shown == Some(confirmed)
+}
+
+#[cfg(test)]
+mod confirmed_discard_tests {
+    use super::{Phase, confirmed_discard_still_applies};
+    use std::path::Path;
+
+    #[test]
+    fn discards_the_recording_the_card_still_shows() {
+        let asked = Path::new("/recordings/a.cap");
+        assert!(confirmed_discard_still_applies(
+            Some(asked),
+            asked,
+            false,
+            Phase::Idle
+        ));
+    }
+
+    #[test]
+    fn keeps_everything_when_a_recording_started_while_the_question_was_open() {
+        let asked = Path::new("/recordings/a.cap");
+        for phase in [
+            Phase::Starting,
+            Phase::Recording { paused: false },
+            Phase::Recording { paused: true },
+            Phase::Stopping,
+        ] {
+            assert!(!confirmed_discard_still_applies(
+                Some(asked),
+                asked,
+                false,
+                phase
+            ));
+        }
+    }
+
+    #[test]
+    fn keeps_a_recording_the_card_changed_to_while_the_question_was_open() {
+        let asked = Path::new("/recordings/a.cap");
+        assert!(!confirmed_discard_still_applies(
+            Some(Path::new("/recordings/b.cap")),
+            asked,
+            false,
+            Phase::Idle
+        ));
+        assert!(!confirmed_discard_still_applies(
+            None,
+            asked,
+            false,
+            Phase::Idle
+        ));
+    }
+
+    #[test]
+    fn waits_out_an_action_already_running_on_the_card() {
+        let asked = Path::new("/recordings/a.cap");
+        assert!(!confirmed_discard_still_applies(
+            Some(asked),
+            asked,
+            true,
+            Phase::Idle
+        ));
     }
 }
 

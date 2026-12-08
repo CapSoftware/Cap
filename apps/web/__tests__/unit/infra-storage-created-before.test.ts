@@ -34,9 +34,10 @@ describe("stored video bounded by creation time", () => {
 		expect(sql).toContain("COALESCE(SUM(`duration`), 0)");
 		expect(sql).toContain("and `developer_videos`.`createdAt` < ?)");
 		expect(sql).toContain("group by");
-		expect(params.slice(-3)).toEqual([
+		expect(params.slice(-4)).toEqual([
 			"app-1",
 			"app-2",
+			false,
 			"2026-11-13 00:00:00.000",
 		]);
 	});
