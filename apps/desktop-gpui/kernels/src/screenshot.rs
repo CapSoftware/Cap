@@ -961,8 +961,16 @@ mod tests {
     fn a_noisy_pixelate_moves_every_channel_of_a_block_together() {
         let rgba = gradient(64, 48);
         let block = 8;
-        let out = redact_filter(&rgba, 64, 48, (0, 0, 64, 48), Redaction::NoisyPixelate, 8., 3)
-            .unwrap();
+        let out = redact_filter(
+            &rgba,
+            64,
+            48,
+            (0, 0, 64, 48),
+            Redaction::NoisyPixelate,
+            8.,
+            3,
+        )
+        .unwrap();
         for by in (0..48).step_by(block) {
             for bx in (0..64).step_by(block) {
                 let mut sum = [0i32; 3];

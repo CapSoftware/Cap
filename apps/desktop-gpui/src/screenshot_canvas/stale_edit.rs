@@ -503,7 +503,10 @@ mod tests {
         let edited = super::super::output::edited_path(older.path());
         let png = std::fs::read(&edited).unwrap();
         std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
-        assert!(is_stale(older.path()), "an edit marked by an older version is drawn again");
+        assert!(
+            is_stale(older.path()),
+            "an edit marked by an older version is drawn again"
+        );
 
         let unreadable = tempfile::tempdir().unwrap();
         bundle_with(unreadable.path(), Some(RedactStyle::Pixelate), false);
