@@ -125,5 +125,9 @@ export async function invalidateReuploadedVideo(video: ReuploadedVideo) {
 export async function invalidateReplacedScreenshot(video: ReuploadedVideo) {
 	if (!isOnDefaultBucket(video)) return false;
 	const prefix = `/${video.ownerId}/${video.id}/screenshot/screen-capture`;
-	return invalidateDefaultBucketPaths([`${prefix}.png`, `${prefix}.jpg`]);
+	return invalidateDefaultBucketPaths([
+		`${prefix}.png`,
+		`${prefix}.jpg`,
+		`${prefix}.jpeg`,
+	]);
 }

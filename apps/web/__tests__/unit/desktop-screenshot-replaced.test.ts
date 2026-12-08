@@ -199,10 +199,11 @@ describe("POST /api/desktop/screenshot/replaced", () => {
 		expect(inputs).toHaveLength(1);
 		expect(inputs[0]?.DistributionId).toBe("distribution-1");
 		expect(inputs[0]?.InvalidationBatch.Paths).toEqual({
-			Quantity: 2,
+			Quantity: 3,
 			Items: [
 				"/owner-1/video-1/screenshot/screen-capture.png",
 				"/owner-1/video-1/screenshot/screen-capture.jpg",
+				"/owner-1/video-1/screenshot/screen-capture.jpeg",
 			],
 		});
 		expect(mocks.destroyed).toBe(1);
