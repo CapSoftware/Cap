@@ -1,4 +1,7 @@
-use super::{LinuxCaptureSource, WaylandPortalCapture, open_wayland_portal};
+use super::{
+    LinuxCaptureSource, WAYLAND_SHARING_ENDED, WaylandPortalCapture, WaylandPortalReuse,
+    open_wayland_portal, wayland_portal_for_segment,
+};
 use crate::output_pipeline::PipelineBuildScope;
 use ashpd::zbus::{
     self, Connection,
@@ -27,6 +30,9 @@ enum Behavior {
     CloseRejected,
     MissingObject,
     MissingMethod,
+    /// The person stops sharing after the first remote: the portal ends the
+    /// session and refuses it from then on.
+    SharingEnds,
 }
 
 struct PortalSession {
@@ -186,6 +192,9 @@ impl Portal {
                 "fixture remote unavailable".into(),
             ));
         }
+        if self.behavior == Behavior::SharingEnds && !self.peers.lock().unwrap().is_empty() {
+            return Err(zbus::fdo::Error::AccessDenied("Invalid session".into()));
+        }
         let (fd, peer) = UnixStream::pair().unwrap();
         self.peers.lock().unwrap().push(peer);
         Ok(OwnedFd::from(fd).into())
@@ -211,6 +220,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         "close-error" => Behavior::CloseRejected,
         "already-closed-object" => Behavior::MissingObject,
         "already-closed-method" => Behavior::MissingMethod,
+        "resume-after-sharing-ended" => Behavior::SharingEnds,
         _ => Behavior::Capture,
     };
     let closes = Arc::new(AtomicUsize::new(0));
@@ -248,6 +258,91 @@ async fn probe(case: &str) -> anyhow::Result<()> {
             "cancelled startup must close its acquired session"
         );
         assert_eq!(closes.load(Ordering::SeqCst), 1);
+        return Ok(());
+    }
+    if case == "resume-same-session" || case == "resume-after-sharing-ended" {
+        let reuse = WaylandPortalReuse::default();
+        let scope = PipelineBuildScope::new_lifetime();
+        let (first, kept) = scope
+            .run(reuse.scope(
+                true,
+                wayland_portal_for_segment(&LinuxCaptureSource::Display, false),
+            ))
+            .await?;
+        assert!(!kept);
+        assert_eq!(first.stream.pipe_wire_node_id(), 42);
+        // Pause: the segment's capture stops and drops what it read.
+        drop(first);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "a paused recording must keep its screen-cast session"
+        );
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+        let resumed = scope
+            .child_transaction()
+            .run(reuse.scope(
+                false,
+                wayland_portal_for_segment(&LinuxCaptureSource::Display, false),
+            ))
+            .await;
+        assert_eq!(
+            live.load(Ordering::SeqCst),
+            1,
+            "resuming must not open another session, which asks to share again"
+        );
+        if behavior == Behavior::SharingEnds {
+            let error = resumed.err().expect("an ended session cannot resume");
+            assert_eq!(error.to_string(), WAYLAND_SHARING_ENDED);
+        } else {
+            let (resumed, kept) = resumed?;
+            assert!(kept);
+            assert_eq!(resumed.stream.pipe_wire_node_id(), 42);
+            assert_eq!(
+                peers.lock().unwrap().len(),
+                2,
+                "the resumed segment reads a new PipeWire remote of the same session"
+            );
+        }
+        // Stop lets the session go, and the lifetime join sees it close.
+        reuse.release();
+        let report = scope.cancel_and_join_report().await;
+        assert!(report.quiescent);
+        assert!(report.error.is_none());
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        return Ok(());
+    }
+    if case == "resume-after-release" {
+        // Stop released the kept session while a resume was being built.
+        let reuse = WaylandPortalReuse::default();
+        let scope = PipelineBuildScope::new_lifetime();
+        let (first, _) = scope
+            .run(reuse.scope(
+                true,
+                wayland_portal_for_segment(&LinuxCaptureSource::Display, false),
+            ))
+            .await?;
+        drop(first);
+        reuse.release();
+        let resumed = scope
+            .child_transaction()
+            .run(reuse.scope(
+                false,
+                wayland_portal_for_segment(&LinuxCaptureSource::Display, false),
+            ))
+            .await;
+        let error = resumed.err().expect("a released session cannot resume");
+        assert_eq!(error.to_string(), WAYLAND_SHARING_ENDED);
+        let report = scope.cancel_and_join_report().await;
+        assert!(report.quiescent);
+        assert_eq!(
+            closes.load(Ordering::SeqCst),
+            1,
+            "a resume after release must not open a session, which asks to share again"
+        );
+        assert_eq!(live.load(Ordering::SeqCst), 0);
         return Ok(());
     }
     if case == "fd-error" {
@@ -367,6 +462,9 @@ fn portal_sessions_end_with_capture() {
         "close-error",
         "already-closed-object",
         "already-closed-method",
+        "resume-same-session",
+        "resume-after-sharing-ended",
+        "resume-after-release",
     ] {
         let output = Command::new("dbus-run-session")
             .arg("--")
