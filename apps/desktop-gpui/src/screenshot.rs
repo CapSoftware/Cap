@@ -559,9 +559,21 @@ async fn write_bundle(
     let bundle = crate::screenshot_output::claim_new_dir(&base, &filename)
         .map_err(|e| anyhow!("creating screenshot bundle: {e}"))?;
 
+    write_capture_files(&bundle, pretty_name)?;
+
+    let png = bundle.join("original.png");
+    write_png(png.clone(), image).await?;
+    Ok(png)
+}
+
+/// The metadata and project a capture writes beside its image.
+pub(crate) fn write_capture_files(
+    bundle: &std::path::Path,
+    pretty_name: String,
+) -> anyhow::Result<()> {
     let meta = cap_project::RecordingMeta {
         platform: Some(cap_project::Platform::default()),
-        project_path: bundle.clone(),
+        project_path: bundle.to_path_buf(),
         pretty_name,
         sharing: None,
         inner: cap_project::RecordingMetaInner::Studio(Box::new(
@@ -583,7 +595,20 @@ async fn write_bundle(
     };
     meta.save_for_project()
         .map_err(|e| anyhow!("saving screenshot meta: {e}"))?;
+    write_capture_project(bundle).map_err(|e| anyhow!("saving screenshot project config: {e}"))
+}
 
+pub(crate) fn write_capture_project(bundle: &std::path::Path) -> std::io::Result<()> {
+    capture_config().write(bundle)
+}
+
+/// The project file text [`write_capture_project`] writes: a list hands out
+/// the capture as it is only while its project file still reads exactly this.
+pub(crate) fn capture_project_text() -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&capture_config())
+}
+
+pub(crate) fn capture_config() -> cap_project::ProjectConfiguration {
     let mut config = cap_project::ProjectConfiguration::default();
     config.background.source = cap_project::BackgroundSource::Color {
         value: [255, 255, 255],
