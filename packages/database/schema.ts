@@ -38,6 +38,7 @@ import { relations } from "drizzle-orm/relations";
 
 import { nanoIdLength } from "./helpers.ts";
 import {
+	DEVELOPER_KEY_MODES,
 	DEVELOPER_VIDEO_RESOLUTION_TIERS,
 	DEVELOPER_VIDEO_STATUSES,
 	type DeveloperVideoProcessingState,
@@ -2139,6 +2140,9 @@ export const developerApiKeys = mysqlTable(
 			length: 8,
 			enum: ["public", "secret"],
 		}).notNull(),
+		mode: varchar("mode", { length: 8, enum: DEVELOPER_KEY_MODES })
+			.notNull()
+			.default("live"),
 		keyPrefix: varchar("keyPrefix", { length: 12 }).notNull(),
 		keyHash: varchar("keyHash", { length: 64 }).notNull(),
 		encryptedKey: encryptedText("encryptedKey").notNull(),
@@ -2189,6 +2193,7 @@ export const developerVideos = mysqlTable(
 		errorReason: varchar("errorReason", { length: 512 }),
 		processing: json("processing").$type<DeveloperVideoProcessingState>(),
 		storagePaidUntil: timestamp("storagePaidUntil"),
+		test: boolean("test").notNull().default(false),
 		deletedAt: timestamp("deletedAt"),
 		filesDeletedAt: timestamp("filesDeletedAt"),
 		createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -2196,6 +2201,7 @@ export const developerVideos = mysqlTable(
 	},
 	(table) => [
 		index("app_created_idx").on(table.appId, table.createdAt),
+		index("test_created_idx").on(table.test, table.createdAt),
 		index("app_user_idx").on(table.appId, table.externalUserId),
 		index("app_deleted_idx").on(table.appId, table.deletedAt),
 		uniqueIndex("playback_id_idx").on(table.playbackId),
@@ -2276,6 +2282,7 @@ export const developerTranscripts = mysqlTable(
 		errorMessage: varchar("errorMessage", { length: 512 }),
 		metadata: json("metadata"),
 		runId: varchar("runId", { length: 32 }),
+		test: boolean("test").notNull().default(false),
 		queuedAt: timestamp("queuedAt"),
 		startedAt: timestamp("startedAt"),
 		completedAt: timestamp("completedAt"),

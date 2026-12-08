@@ -106,6 +106,32 @@ const RESUMED_LINE: Duration = Duration::from_secs(20);
 /// stays in its ledger and is finished at the next launch.
 const QUIT_DRAIN: Duration = Duration::from_secs(10);
 const HEALTH_TICK: Duration = Duration::from_secs(1);
+/// A microphone picked while a note records moves that note to it (macOS;
+/// elsewhere from the next note).
+pub const MIC_FOLLOWS_SETTING: bool = cfg!(target_os = "macos");
+
+/// Whether picking `picked` again, when it is already what is set, is a new
+/// try at moving the note: a microphone picked by name may not have opened
+/// the time before (it was unplugged), and the menu still shows it chosen.
+pub fn pick_retries(picked: &Microphone, set: &Microphone) -> bool {
+    picked == set && matches!(picked, Microphone::Named(_))
+}
+
+/// Whether a microphone picked now moves the note that is recording, where
+/// `follows` says this computer moves one at all. Not while a screen
+/// recording runs: it holds the feed, and the note follows its microphone.
+pub fn pick_moves_note(follows: bool, screen_idle: bool) -> bool {
+    follows && screen_idle
+}
+
+/// An input a closed lid moved to that has sent too little to judge by now
+/// counts as showing no real signal. An input that sends is judged about
+/// 3.7 s in (its settle, then the frames judged), which leaves room.
+const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
+/// A lid-closed lookup that takes longer than this (an input the audio
+/// system holds up, for 30 s on some Macs) no longer keeps the note waiting
+/// silently: it goes on without the answer, which still moves it later.
+const LID_LOOKUP_BOUND: Duration = Duration::from_secs(3);
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
 const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
@@ -142,6 +168,10 @@ pub const STILL_STARTING: &str = "a recording is still starting";
 /// open: the call output's first look (1.5 s), a followed output (3 s) and
 /// the default output (5 s).
 const NO_MIC_WAIT: Duration = Duration::from_secs(10);
+/// The lid-closed input lookup waits for the note's first microphone sample,
+/// checked this often, at most this many times.
+const FIRST_SAMPLE_CHECK: Duration = Duration::from_millis(50);
+const FIRST_SAMPLE_CHECKS: u32 = 40;
 
 /// Whether a start with no microphone goes ahead, from what came of the
 /// computer audio's first open (`None`: no answer in time). `wanted`: the
@@ -281,6 +311,9 @@ pub struct ActiveMeeting {
     pub audio_failed: bool,
     /// The disk is almost full.
     pub low_disk: bool,
+    /// The lid is closed and Auto found nothing but the built-in microphone,
+    /// which can't hear with it closed.
+    pub lid_closed: bool,
 }
 
 impl ActiveMeeting {
@@ -498,6 +531,10 @@ impl ChoiceUndo {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeetingEvent {
     SettingsChanged,
+    MicNotSwitched {
+        doc_id: String,
+        name: String,
+    },
     PromptsChanged,
     RecordingStarted {
         doc_id: String,
@@ -554,6 +591,44 @@ struct Watch {
     _pump: Task<()>,
 }
 
+/// A closed lid moved the note to an input no note has heard yet: if its
+/// first 3 s after it opened hold no real signal
+/// ([`input_kind::real_signal`]), the note moves on to the next input, or
+/// stays with the lid line when there is none ([`LidStay`]).
+struct LidTrial {
+    on: String,
+    tried: Vec<String>,
+    built_in: String,
+    /// When its judgment began (its open finished).
+    judged_at: Option<Instant>,
+    moving_on: bool,
+}
+
+/// The note stays on `on`, which the closed lid chose, until the lid is open
+/// and it can go back to `built_in`. `with_line`: `on` opened but showed no
+/// real signal and there was no other input, so it stays with the lid line
+/// (it may be a microphone that only sends once it is spoken into), and a
+/// real signal ends the stay. Without it: `on` did not open, the lid is
+/// already open, and a screen recording holds the feed for now.
+struct LidStay {
+    on: String,
+    built_in: String,
+    with_line: bool,
+}
+
+struct MicPick {
+    doc_id: String,
+    seq: u64,
+    /// The feed's input and the note's own and substitute microphones from
+    /// before the first unfinished pick: what a failed one goes back to.
+    fallback: Option<String>,
+    own: Option<String>,
+    moved: Option<String>,
+    /// The built-in microphone the closed lid moved Automatic off with this
+    /// pick: one that does not open is moved on from, not gone back from.
+    lid_built_in: Option<String>,
+}
+
 struct Recording {
     doc_id: String,
     started: Instant,
@@ -582,6 +657,21 @@ struct Recording {
     /// was last told about.
     mic_zeros: std::sync::Arc<capture::MicZeros>,
     mic_zeros_for: Option<String>,
+    /// Whether the input the feed is on carries a real signal, and which
+    /// input that is being judged (its number there).
+    mic_signal: std::sync::Arc<capture::MicSignal>,
+    signal_for: Option<(String, u64)>,
+    lid_trial: Option<LidTrial>,
+    lid_stay: Option<LidStay>,
+    /// The closed lid's move off the built-in microphone was blocked by a
+    /// screen recording holding the feed: it is made again when that ends.
+    lid_retry: bool,
+    /// When an open the note asked for (a pick, a closed-lid move, its first
+    /// input) began, while it is still being waited on.
+    opening_since: Option<Instant>,
+    /// The input being judged when the lid line was shown, and whether it
+    /// already carried a real signal then.
+    lid_line_from: (u64, bool),
     restore_mic: Option<(Option<String>, Option<String>)>,
     awaiting_mode: bool,
     voices: LiveVoices,
@@ -732,6 +822,9 @@ pub struct Meetings {
     /// That accept also opened the meeting's link ("Join and take notes").
     accepting_join: bool,
     pending_restore_mic: Option<(Option<String>, Option<String>)>,
+    mic_pick: Option<MicPick>,
+    mic_pick_seq: u64,
+    mic_follow_seq: u64,
     /// A start waiting for the computer audio's first open (Windows, no
     /// microphone): its note.
     starting_doc: Option<String>,
@@ -830,6 +923,82 @@ fn others_playing() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn system_audio_grant() -> health::AudioGrant {
     health::AudioGrant::Granted
+}
+
+#[derive(Default)]
+struct AutoPick {
+    name: Option<String>,
+    /// Only the cut-off built-in microphone: the lid line.
+    only_built_in: bool,
+    /// The closed lid moved it off this built-in microphone.
+    moved_off: Option<String>,
+}
+
+/// What Automatic picked while a note records moves it to: the system
+/// default, or with the lid closed what Start would choose from `current`
+/// (the feed's input). Asks the audio system, so off the main thread.
+fn auto_pick(current: Option<String>, heard: Vec<String>) -> AutoPick {
+    if !input_kind::lid_closed() {
+        return AutoPick {
+            name: MicrophoneFeed::default_device().map(|(name, _, _)| name),
+            ..AutoPick::default()
+        };
+    }
+    let (inputs, prefs) = lid_inputs(heard);
+    let Some(current) = current
+        .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
+        .map(|name| kind_in(&inputs, name))
+    else {
+        return AutoPick::default();
+    };
+    let built_in = (current.1 == input_kind::InputKind::BuiltIn).then(|| current.0.clone());
+    let (name, only_built_in) = input_kind::lid_closed_pick(current, &inputs, &prefs);
+    tracing::info!(%name, only_built_in, "the lid is closed: Automatic picked during the note");
+    AutoPick {
+        moved_off: built_in.filter(|built_in| *built_in != name),
+        name: Some(name),
+        only_built_in,
+    }
+}
+
+fn mic_opened(feeds: &crate::feeds::Feeds) -> bool {
+    use futures_util::FutureExt as _;
+    feeds
+        .input_readiness()
+        .microphone
+        .and_then(|ready| ready.now_or_never())
+        .is_some_and(|result| result.is_ok())
+}
+
+/// The inputs and what ranks them for a closed lid's move: `heard` and the
+/// ones on the default output's device. Asks the audio system, so off the
+/// main thread.
+fn lid_inputs(heard: Vec<String>) -> (Vec<(String, input_kind::InputKind)>, input_kind::LidPrefs) {
+    let (inputs, output_paired) = input_kind::survey(MicrophoneFeed::list_names());
+    (
+        inputs,
+        input_kind::LidPrefs {
+            heard,
+            output_paired,
+        },
+    )
+}
+
+fn kind_in(
+    inputs: &[(String, input_kind::InputKind)],
+    name: String,
+) -> (String, input_kind::InputKind) {
+    match inputs.iter().find(|(listed, _)| *listed == name) {
+        Some((_, kind)) => (name, *kind),
+        None => kind_of(name),
+    }
+}
+
+/// An input and its kind (`Other` when the audio system can't say). Asks
+/// the audio system, so off the main thread.
+fn kind_of(name: String) -> (String, input_kind::InputKind) {
+    let kind = input_kind::of(&name).unwrap_or(input_kind::InputKind::Other);
+    (name, kind)
 }
 
 /// Windows refuses to open a microphone with E_ACCESSDENIED while
@@ -1060,6 +1229,9 @@ impl Meetings {
             accepting: false,
             accepting_join: false,
             pending_restore_mic: None,
+            mic_pick: None,
+            mic_pick_seq: 0,
+            mic_follow_seq: 0,
             starting_doc: None,
             #[cfg(debug_assertions)]
             dev_mic: None,
@@ -1116,6 +1288,7 @@ impl Meetings {
         if next == self.settings {
             return;
         }
+        let mic_changed = next.recording.microphone != self.settings.recording.microphone;
         self.settings = next;
         if self.persist_settings
             && let Err(error) = persist::save_settings(&self.settings)
@@ -1123,8 +1296,252 @@ impl Meetings {
             tracing::warn!(%error, "could not save meeting settings");
         }
         self.apply_lifecycle(cx);
+        if mic_changed {
+            self.follow_mic_setting(cx);
+        }
         cx.emit(MeetingEvent::SettingsChanged);
         cx.notify();
+    }
+
+    pub fn pick_microphone(&mut self, picked: Microphone, cx: &mut Context<Self>) {
+        if pick_retries(&picked, &self.settings.recording.microphone) {
+            self.follow_mic_setting(cx);
+            return;
+        }
+        self.update_settings(|s| s.recording.microphone = picked, cx);
+    }
+
+    /// macOS: the microphone was changed while a note records, and the note
+    /// moves to it now, the way it moves when its own microphone stops: the
+    /// feed opens the new input before it lets the old one go, and keeps the
+    /// old one if the new one doesn't open. Elsewhere the change applies from
+    /// the next note (the picker says so).
+    fn follow_mic_setting(&mut self, cx: &mut Context<Self>) {
+        if !MIC_FOLLOWS_SETTING {
+            return;
+        }
+        let Some(recording) = self.recording.as_ref().filter(|r| r.mic_sender.is_some()) else {
+            return;
+        };
+        let doc_id = recording.doc_id.clone();
+        let opening = recording.mic_actor.is_none();
+        let wanted = self.settings.recording.microphone.clone();
+        self.mic_follow_seq += 1;
+        let seq = self.mic_follow_seq;
+        cx.spawn(async move |this, cx| {
+            // A note still finding its Automatic input takes the pick once it
+            // has one, however long that look takes: the pick waits for as
+            // long as the note records and nothing else has been picked.
+            if opening {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let opened = this
+                        .update(cx, |this, _| {
+                            this.recording
+                                .as_ref()
+                                .filter(|r| r.doc_id == doc_id && this.mic_follow_seq == seq)
+                                .map(|r| r.mic_actor.is_some())
+                        })
+                        .ok()
+                        .flatten();
+                    match opened {
+                        Some(true) => break,
+                        Some(false) => {}
+                        None => return,
+                    }
+                }
+            }
+            let pick = match wanted.clone() {
+                Microphone::Named(name) => AutoPick {
+                    name: Some(name),
+                    ..AutoPick::default()
+                },
+                Microphone::Auto => {
+                    let Ok((current, heard)) = this.update(cx, |this, cx| {
+                        (
+                            crate::feeds::Feeds::global(cx).read(cx).microphone.clone(),
+                            this.settings.recording.heard_inputs.clone(),
+                        )
+                    }) else {
+                        return;
+                    };
+                    cx.background_executor()
+                        .spawn(async move { auto_pick(current, heard) })
+                        .await
+                }
+            };
+            let Some(name) = pick.name else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                // A later pick has its own move, and so does a look asked
+                // for before another pick was made in between.
+                if this.mic_follow_seq != seq || this.settings.recording.microphone != wanted {
+                    return;
+                }
+                this.switch_mic_to(&doc_id, name.clone(), pick.moved_off.clone(), cx);
+                let on_it = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .microphone
+                    .as_deref()
+                    == Some(name.as_str());
+                if !on_it || this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+                    return;
+                }
+                if matches!(wanted, Microphone::Named(_)) {
+                    this.hide_lid_line(cx);
+                }
+                if let Some(built_in) = pick.moved_off {
+                    this.start_lid_trial(&doc_id, &name, built_in, Vec::new(), cx);
+                }
+                if pick.only_built_in {
+                    this.show_lid_line(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn switch_mic_to(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        lid_built_in: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let feeds = crate::feeds::Feeds::global(cx);
+        let current = feeds.read(cx).microphone.clone();
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return;
+        };
+        let attached = recording.mic_actor.is_some()
+            && feeds.read(cx).mic_actor().map(|actor| actor.id()) == recording.mic_actor;
+        if !attached || !pick_moves_note(MIC_FOLLOWS_SETTING, screen_idle) {
+            return;
+        }
+        let before = (recording.mic_own.clone(), recording.mic_moved.clone());
+        // The pick is the note's own microphone from now on, also when the
+        // feed is already on it (the watch moved there while the note's own
+        // was gone): the watch doesn't take it back.
+        recording.mic_own = Some(name.clone());
+        recording.mic_moved = None;
+        recording.mic_return = mic_watch::OwnReturn::default();
+        if current.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        tracing::info!(to = %name, "the meeting microphone moves to the one picked");
+        recording.opening_since = Some(Instant::now());
+        recording.mic_watch = mic_watch::MicWatch::default();
+        let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
+        recording.echo.devices_changed(at_ms);
+        let _ = recording.engine.send(EngineCommand::EchoStretches(
+            recording.echo.stretches().to_vec(),
+        ));
+        // What the note goes back to if this pick doesn't open: what an
+        // unfinished pick was made from, else the input the feed is on.
+        let (fallback, own, moved) = match self.mic_pick.take() {
+            Some(pick) if pick.doc_id == doc_id => (pick.fallback, pick.own, pick.moved),
+            _ => (current, before.0, before.1),
+        };
+        self.mic_pick_seq += 1;
+        let seq = self.mic_pick_seq;
+        self.mic_pick = Some(MicPick {
+            doc_id: doc_id.to_string(),
+            seq,
+            fallback,
+            own,
+            moved,
+            lid_built_in,
+        });
+        self.point_feed_at(&name, cx);
+        let began = self.opening_since();
+        self.watch_pick_open(doc_id, name, seq, began, cx);
+    }
+
+    /// `name`, picked for the note, is opening: if it does not open, the
+    /// note goes back to what it was on.
+    fn watch_pick_open(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        seq: u64,
+        began: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) {
+        use futures_util::FutureExt as _;
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            self.mic_pick = None;
+            self.open_answered(doc_id, began);
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let result = ready.await;
+            this.update(cx, |this, cx| {
+                if this.mic_pick.as_ref().is_none_or(|pick| pick.seq != seq) {
+                    // A later pick replaced this one.
+                    return;
+                }
+                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                let on_it = this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                    && feed.as_deref() == Some(name.as_str());
+                let newest = crate::feeds::Feeds::global(cx)
+                    .read(cx)
+                    .input_readiness()
+                    .microphone
+                    .map(|ready| ready.now_or_never().map(|newest| newest.is_ok()));
+                let step = mic_watch::pick_open(result.is_ok(), newest);
+                if on_it && step == mic_watch::PickOpen::Wait {
+                    this.watch_pick_open(&doc_id, name, seq, began, cx);
+                    return;
+                }
+                let Some(pick) = this.mic_pick.take() else {
+                    return;
+                };
+                this.open_answered(&doc_id, began);
+                let Err(error) = result else {
+                    return;
+                };
+                if !on_it || step == mic_watch::PickOpen::Stands {
+                    // The note ended, the feed was moved elsewhere since (the
+                    // main window's picker), or a newer open of this input
+                    // opened it: that stands.
+                    return;
+                }
+                let automatic = this.settings.recording.microphone == Microphone::Auto;
+                if let Some(built_in) = input_kind::failed_lid_pick(pick.lid_built_in, automatic) {
+                    this.lid_open_failed(&doc_id, &name, built_in, Vec::new(), cx);
+                    return;
+                }
+                tracing::warn!(%error, to = %name, "the picked microphone did not open; the note keeps its own");
+                if let Some(fallback) = pick.fallback.as_deref() {
+                    this.point_feed_at(fallback, cx);
+                }
+                if let Some(recording) = this.recording.as_mut() {
+                    recording.mic_own = pick.own;
+                    recording.mic_moved = pick.moved;
+                }
+                // Automatic was picked while this one was still opening, so
+                // nothing has chosen for the closed lid yet.
+                if input_kind::rechoose_after_failed_pick(automatic, input_kind::lid())
+                    && let Some(fallback) = pick.fallback.clone()
+                {
+                    this.move_off_built_in(&doc_id, fallback, cx);
+                }
+                cx.emit(MeetingEvent::MicNotSwitched { doc_id, name });
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1147,6 +1564,13 @@ impl Meetings {
 
     pub fn active(&self) -> Option<&ActiveMeeting> {
         self.active.as_ref()
+    }
+
+    /// Whether a microphone picked now moves the note that is recording.
+    pub fn mic_pick_moves_note(&self, cx: &App) -> bool {
+        let screen_idle = crate::session::RecordingSession::try_global(cx)
+            .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+        pick_moves_note(MIC_FOLLOWS_SETTING, screen_idle)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -2065,30 +2489,127 @@ impl Meetings {
         }
         let (tx, rx) = flume::bounded::<MicrophoneSamples>(256);
         let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let lid_closed = self.settings.recording.microphone == Microphone::Auto && {
+            let closed = input_kind::lid_closed();
+            tracing::info!(closed, "the lid at the meeting's start");
+            closed
+        };
         let named = match &self.settings.recording.microphone {
             Microphone::Named(name) => Some(name.clone()),
-            Microphone::Auto => current,
+            Microphone::Auto if lid_closed && current.is_none() => None,
+            Microphone::Auto => current.clone(),
         };
+        if lid_closed && let Some(current) = current.clone() {
+            self.move_off_built_in(doc_id, current, cx);
+        }
+        let heard = self.settings.recording.heard_inputs.clone();
         let actor = match named.clone() {
             Some(name) => self.attach_mic(name, tx.clone(), cx),
             None => {
                 let doc_id = doc_id.to_string();
                 let sender = tx.clone();
                 cx.spawn(async move |this, cx| {
-                    let name = cx
-                        .background_executor()
-                        .spawn(async { MicrophoneFeed::default_device().map(|(name, _, _)| name) })
-                        .await;
+                    let fallback = lid_closed.then(|| {
+                        cx.background_executor().spawn(async {
+                            MicrophoneFeed::default_device().map(|(name, _, _)| kind_of(name))
+                        })
+                    });
+                    let choice = cx.background_executor().spawn(async move {
+                        if !lid_closed {
+                            let name = MicrophoneFeed::default_device().map(|(name, _, _)| name);
+                            return (name, None);
+                        }
+                        let (inputs, prefs) = lid_inputs(heard);
+                        let current = current
+                            .or_else(|| MicrophoneFeed::default_device().map(|(name, _, _)| name))
+                            .map(|name| kind_in(&inputs, name));
+                        let built_in = current
+                            .as_ref()
+                            .filter(|(_, kind)| *kind == input_kind::InputKind::BuiltIn)
+                            .map(|(name, _)| name.clone());
+                        let name = input_kind::choose_lid_closed(current, &inputs, &prefs);
+                        tracing::info!(
+                            ?name,
+                            ?built_in,
+                            "the lid is closed: the meeting's microphone"
+                        );
+                        (name, built_in)
+                    });
+                    let (name, built_in) = match fallback {
+                        None => choice.await,
+                        Some(fallback) => {
+                            let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
+                            match futures_util::future::select(choice, bound).await {
+                                futures_util::future::Either::Left((choice, _)) => choice,
+                                futures_util::future::Either::Right((_, choice)) => {
+                                    let fallback = fallback.await;
+                                    let attached = this
+                                        .update(cx, |this, cx| {
+                                            this.attach_while_lid_lookup_waits(
+                                                &doc_id, fallback, sender, cx,
+                                            )
+                                        })
+                                        .ok()
+                                        .flatten();
+                                    let (name, built_in) = choice.await;
+                                    this.update(cx, |this, cx| {
+                                        this.lid_lookup_answered_late(
+                                            &doc_id, attached, name, built_in, cx,
+                                        )
+                                    })
+                                    .ok();
+                                    return;
+                                }
+                            }
+                        }
+                    };
                     this.update(cx, |this, cx| {
                         if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
                             return;
                         }
+                        // The watch gave the note an input while this was looked
+                        // up. Attaching again would deliver every sample twice:
+                        // the answer moves the note instead, as a late one does.
+                        if this
+                            .recording
+                            .as_ref()
+                            .is_some_and(|r| r.mic_actor.is_some())
+                        {
+                            let attached =
+                                crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                            this.lid_lookup_answered_late(&doc_id, attached, name, built_in, cx);
+                            return;
+                        }
+                        // The lid opened while this was looked up: the built-in
+                        // microphone hears again.
+                        let (name, built_in) = if built_in.is_some() && !input_kind::lid_closed() {
+                            (built_in, None)
+                        } else {
+                            (name, built_in)
+                        };
+                        let only_built_in = built_in.is_some() && name == built_in;
                         match name {
                             Some(name) => {
                                 let actor = this.attach_mic(name.clone(), sender, cx);
                                 if let Some(recording) = this.recording.as_mut() {
                                     recording.mic_actor = actor;
-                                    recording.mic_own.get_or_insert(name);
+                                    recording.mic_own.get_or_insert(name.clone());
+                                    recording.opening_since = mic_watch::first_open_mark(
+                                        MIC_FOLLOWS_SETTING,
+                                        Instant::now(),
+                                    );
+                                }
+                                if let Some(built_in) = built_in.filter(|b| *b != name) {
+                                    this.start_lid_trial(
+                                        &doc_id,
+                                        &name,
+                                        built_in.clone(),
+                                        Vec::new(),
+                                        cx,
+                                    );
+                                    this.watch_lid_open(&doc_id, name, built_in, Vec::new(), cx);
+                                } else {
+                                    this.watch_first_open(&doc_id, cx);
                                 }
                             }
                             None => {
@@ -2098,6 +2619,9 @@ impl Meetings {
                                 }
                                 this.mark_active(cx);
                             }
+                        }
+                        if only_built_in {
+                            this.show_lid_line(cx);
                         }
                     })
                     .ok();
@@ -2112,6 +2636,845 @@ impl Meetings {
             actor,
             own: named,
         }
+    }
+
+    /// The lid is closed and Auto attached `current` at once: off this thread,
+    /// if that is the built-in microphone (cut off with the lid closed), the
+    /// note moves to another input as the watch moves it, or says nothing else
+    /// can hear.
+    fn move_off_built_in(&mut self, doc_id: &str, current: String, cx: &mut Context<Self>) {
+        let doc_id = doc_id.to_string();
+        let judged = current.clone();
+        let heard = self.settings.recording.heard_inputs.clone();
+        cx.spawn(async move |this, cx| {
+            // Listing the inputs asks Core Audio about each one; asked while a
+            // cold launch opens its first microphone, it holds that open up.
+            for _ in 0..FIRST_SAMPLE_CHECKS {
+                let heard = this
+                    .update(cx, |this, _| {
+                        this.recording
+                            .as_ref()
+                            .filter(|r| r.doc_id == doc_id)
+                            .and_then(|r| r.capture.as_ref())
+                            .and_then(|capture| capture.stats().mic)
+                            .is_some_and(|mic| mic.real_at_ms > 0)
+                    })
+                    .unwrap_or(true);
+                if heard {
+                    break;
+                }
+                cx.background_executor().timer(FIRST_SAMPLE_CHECK).await;
+            }
+            // Its own thread, as the watch's: whether the input is the
+            // built-in microphone, for while the lookup is slow.
+            let (kind_tx, kind_rx) = flume::bounded(1);
+            let asked = judged.clone();
+            let _ = std::thread::Builder::new()
+                .name("cap-meeting-lid-kind".into())
+                .spawn(move || {
+                    let _ = kind_tx.send(input_kind::of(&asked));
+                });
+            let lookup = cx.background_executor().spawn(async move {
+                let (inputs, prefs) = lid_inputs(heard);
+                input_kind::lid_closed_move(kind_in(&inputs, current), &inputs, &prefs)
+            });
+            let bound = cx.background_executor().timer(LID_LOOKUP_BOUND);
+            let (step, lined) = match futures_util::future::select(lookup, bound).await {
+                futures_util::future::Either::Left((step, _)) => (step, false),
+                futures_util::future::Either::Right((_, lookup)) => {
+                    let built_in =
+                        kind_rx.try_recv().ok().flatten() == Some(input_kind::InputKind::BuiltIn);
+                    tracing::warn!(built_in, "the lid-closed lookup is slow");
+                    let lined = built_in
+                        && this
+                            .update(cx, |this, cx| {
+                                let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                                let still = this.settings.recording.microphone == Microphone::Auto
+                                    && feeds.microphone.as_deref() == Some(judged.as_str())
+                                    && this.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                                    && input_kind::lid_closed();
+                                if still {
+                                    this.show_lid_line(cx);
+                                }
+                                still
+                            })
+                            .unwrap_or(false);
+                    (lookup.await, lined)
+                }
+            };
+            tracing::info!(?step, lined, "the lid is closed: the meeting's microphone");
+            this.update(cx, |this, cx| {
+                let feeds = crate::feeds::Feeds::global(cx).read(cx);
+                if this.settings.recording.microphone != Microphone::Auto
+                    || feeds.microphone.as_deref() != Some(judged.as_str())
+                {
+                    // Picked since: that choice stands.
+                    return;
+                }
+                if this.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+                    return;
+                }
+                match input_kind::late_lid_move(step, input_kind::lid()) {
+                    input_kind::LidClosedMove::Stay => {
+                        if lined {
+                            this.hide_lid_line(cx);
+                        }
+                    }
+                    input_kind::LidClosedMove::MoveTo(name) => {
+                        if lined {
+                            this.hide_lid_line(cx);
+                        }
+                        if !this.lid_move_to(&doc_id, name, judged.clone(), Vec::new(), cx) {
+                            this.lid_move_blocked(&doc_id, cx);
+                        }
+                    }
+                    input_kind::LidClosedMove::OnlyBuiltIn => this.show_lid_line(cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The closed lid moves the note off `built_in` to `name`, as the watch
+    /// moves it (unless a screen recording holds the feed), and on if `name`
+    /// does not open. `tried`: the inputs moved to before. Whether it moved.
+    fn lid_move_to(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        built_in: String,
+        tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let attached = feeds.mic_actor().map(|actor| actor.id());
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return false;
+        };
+        if !screen_idle || recording.mic_actor.is_none() || recording.mic_actor != attached {
+            Self::end_lid_trial(recording);
+            return false;
+        }
+        recording.mic_own = Some(name.clone());
+        recording.opening_since = Some(Instant::now());
+        recording.mic_watch = mic_watch::MicWatch::default();
+        let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
+        recording.echo.devices_changed(at_ms);
+        let _ = recording.engine.send(EngineCommand::EchoStretches(
+            recording.echo.stretches().to_vec(),
+        ));
+        self.point_feed_at(&name, cx);
+        self.start_lid_trial(doc_id, &name, built_in.clone(), tried.clone(), cx);
+        self.watch_lid_open(doc_id, name, built_in, tried, cx);
+        true
+    }
+
+    /// `name`, which the closed lid chose, is opening: if it does not open,
+    /// the note moves on from it.
+    fn watch_lid_open(
+        &mut self,
+        doc_id: &str,
+        name: String,
+        built_in: String,
+        tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let began = self.opening_since();
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            self.open_answered(doc_id, began);
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let failed = ready.await.is_err();
+            this.update(cx, |this, cx| {
+                this.open_answered(&doc_id, began);
+                if failed {
+                    this.lid_open_failed(&doc_id, &name, built_in, tried, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The open the note was waiting on has answered, either way: the watch
+    /// over its microphone acts on its own schedule again.
+    fn open_answered(&mut self, doc_id: &str, began: Option<Instant>) {
+        if let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id)
+            && mic_watch::ends_wait(recording.opening_since, began)
+        {
+            recording.opening_since = None;
+        }
+    }
+
+    fn opening_since(&self) -> Option<Instant> {
+        self.recording.as_ref().and_then(|r| r.opening_since)
+    }
+
+    /// Ends the watch's wait once the note's first input has answered: no
+    /// closed-lid watch does it for an input the lid did not choose.
+    fn watch_first_open(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let began = self.opening_since();
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            self.open_answered(doc_id, began);
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = ready.await;
+            this.update(cx, |this, _| this.open_answered(&doc_id, began))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The closed lid's move off the built-in microphone did not happen
+    /// because a screen recording holds the feed: the lid line says why the
+    /// note hears nothing, and the move is made again when that ends.
+    fn lid_move_blocked(&mut self, doc_id: &str, cx: &mut Context<Self>) {
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return;
+        };
+        if screen_idle {
+            return;
+        }
+        recording.lid_retry = true;
+        self.show_lid_line(cx);
+    }
+
+    /// Once a second after [`Self::lid_move_blocked`]: with the feed free
+    /// again, the closed lid's choice is made as at the start of a note.
+    fn watch_lid_retry(&mut self, cx: &mut Context<Self>) {
+        if self.recording.as_ref().is_none_or(|r| !r.lid_retry) {
+            return;
+        }
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let automatic = self.settings.recording.microphone == Microphone::Auto;
+        let step = input_kind::lid_retry_step(screen_idle, automatic);
+        if step == input_kind::LidRetry::Wait {
+            return;
+        }
+        let current = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        recording.lid_retry = false;
+        let doc_id = recording.doc_id.clone();
+        if step == input_kind::LidRetry::Forget {
+            return;
+        }
+        self.hide_lid_line(cx);
+        if input_kind::lid_closed()
+            && let Some(current) = current
+        {
+            self.move_off_built_in(&doc_id, current, cx);
+        }
+    }
+
+    /// What `to`, which the closed lid chose, not opening means now: the
+    /// note may have been picked or moved since.
+    fn failed_lid_move(&self, doc_id: &str, to: &str, cx: &App) -> input_kind::FailedLidMove {
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        let on_it = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+            && feed.as_deref() == Some(to);
+        let picked_it = matches!(
+            &self.settings.recording.microphone,
+            Microphone::Named(name) if name == to
+        );
+        input_kind::failed_lid_move(
+            on_it,
+            self.settings.recording.microphone == Microphone::Auto,
+            picked_it,
+        )
+    }
+
+    /// `to`, which the closed lid chose and which was then picked by name,
+    /// did not open: as any pick that does not open, the note goes back to
+    /// what it was on, here `built_in`, and says so.
+    fn lid_pick_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(
+            to,
+            "the picked microphone did not open; back to the built-in one"
+        );
+        self.point_feed_at(&built_in, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_own = Some(built_in);
+            recording.mic_moved = None;
+            recording.lid_trial = None;
+        }
+        if input_kind::lid_closed() {
+            self.show_lid_line(cx);
+        }
+        cx.emit(MeetingEvent::MicNotSwitched {
+            doc_id: doc_id.to_string(),
+            name: to.to_string(),
+        });
+    }
+
+    /// `to`, which the closed lid chose, did not open: the note moves on to
+    /// the next input not tried, and with none left goes back to `built_in`
+    /// with the lid line, as it cannot stay on an input that is not open.
+    /// With the lid open by then it goes back to `built_in` without the line,
+    /// as soon as the feed is free.
+    fn lid_open_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        mut tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        use futures_util::FutureExt as _;
+        let step = self.failed_lid_move(doc_id, to, cx);
+        if step == input_kind::FailedLidMove::Leave {
+            return;
+        }
+        // The open that failed may have been replaced by a newer one of the
+        // same input (its format was changed): that one decides.
+        let newer = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+            .map(|ready| ready.now_or_never());
+        match newer {
+            Some(None) => {
+                self.watch_lid_open(doc_id, to.to_string(), built_in, tried, cx);
+                return;
+            }
+            Some(Some(Ok(_))) => return,
+            _ => {}
+        }
+        if step == input_kind::FailedLidMove::PickFailed {
+            self.lid_pick_failed(doc_id, to, built_in, cx);
+            return;
+        }
+        tracing::warn!(to, "the input the closed lid chose did not open");
+        if !tried.iter().any(|name| name == to) {
+            tried.push(to.to_string());
+        }
+        let heard = self.settings.recording.heard_inputs.clone();
+        let (doc_id, to) = (doc_id.to_string(), to.to_string());
+        cx.spawn(async move |this, cx| {
+            let next = {
+                let (tried, built_in) = (tried.clone(), built_in.clone());
+                cx.background_executor()
+                    .spawn(async move {
+                        let (inputs, prefs) = lid_inputs(heard);
+                        input_kind::next_lid_candidate(
+                            input_kind::lid_candidates(&inputs, &prefs),
+                            &tried,
+                            &built_in,
+                        )
+                    })
+                    .await
+            };
+            this.update(cx, |this, cx| {
+                match this.failed_lid_move(&doc_id, &to, cx) {
+                    input_kind::FailedLidMove::MoveOn => {}
+                    input_kind::FailedLidMove::PickFailed => {
+                        // Picked since, perhaps with a newer open of it: that
+                        // one decides, as when the failure was first heard.
+                        this.lid_open_failed(&doc_id, &to, built_in, tried, cx);
+                        return;
+                    }
+                    input_kind::FailedLidMove::Leave => return,
+                }
+                if input_kind::lid() == Some(false) {
+                    if !this.lid_back_to_built_in(&built_in, cx)
+                        && let Some(recording) = this.recording.as_mut()
+                    {
+                        // Nothing can move now: it is tried again each second.
+                        recording.lid_trial = None;
+                        recording.lid_stay = Some(LidStay {
+                            on: to,
+                            built_in,
+                            with_line: false,
+                        });
+                    }
+                    return;
+                }
+                let moved = next.is_some_and(|next| {
+                    this.lid_move_to(&doc_id, next, built_in.clone(), tried, cx)
+                });
+                if !moved {
+                    this.lid_move_failed(&doc_id, &to, built_in, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The closed lid just moved the note to `name`: unless a note has heard
+    /// it, it is judged from when its open finishes.
+    fn start_lid_trial(
+        &mut self,
+        doc_id: &str,
+        name: &str,
+        built_in: String,
+        mut tried: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let heard = self
+            .settings
+            .recording
+            .heard_inputs
+            .iter()
+            .any(|h| h == name);
+        let Some(recording) = self.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+            return;
+        };
+        recording.lid_trial = None;
+        if heard {
+            return;
+        }
+        tried.push(name.to_string());
+        recording.lid_trial = Some(LidTrial {
+            on: name.to_string(),
+            tried,
+            built_in,
+            judged_at: None,
+            moving_on: false,
+        });
+        let Some(ready) = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .input_readiness()
+            .microphone
+        else {
+            return;
+        };
+        let doc_id = doc_id.to_string();
+        let name = name.to_string();
+        cx.spawn(async move |this, cx| {
+            if ready.await.is_ok() {
+                this.update(cx, |this, _| {
+                    if let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id)
+                    {
+                        Self::judge_lid_trial(recording, &name);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn end_lid_trial(recording: &mut Recording) {
+        recording.lid_trial = None;
+    }
+
+    fn listen_to(recording: &mut Recording, name: &str) {
+        let input = recording.mic_signal.next_input(Instant::now());
+        recording.signal_for = Some((name.to_string(), input));
+    }
+
+    fn judge_lid_trial(recording: &mut Recording, name: &str) {
+        let Some(trial) = recording
+            .lid_trial
+            .as_mut()
+            .filter(|t| t.on == name && t.judged_at.is_none())
+        else {
+            return;
+        };
+        trial.judged_at = Some(Instant::now());
+        Self::listen_to(recording, name);
+        tracing::info!(name, "the lid-closed move's input: judging its signal");
+    }
+
+    /// Once a second, and when an input's signal is judged: the input a
+    /// closed lid moved the note to showed no real signal in its first 3 s
+    /// (or sent too little to judge), so the note moves on to the next input
+    /// that may hear, or stays with the lid line when there is none.
+    /// A pick stands.
+    fn watch_lid_trial(&mut self, cx: &mut Context<Self>) {
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let feed = feeds.microphone.clone();
+        let opened = mic_opened(feeds);
+        let auto = self.settings.recording.microphone == Microphone::Auto;
+        let heard = self.settings.recording.heard_inputs.clone();
+        // The lid opened during the trial: the built-in microphone hears again.
+        let opened_onto = self
+            .recording
+            .as_ref()
+            .and_then(|recording| recording.lid_trial.as_ref())
+            .filter(|trial| auto && feed.as_deref() == Some(trial.on.as_str()))
+            .filter(|_| input_kind::lid() == Some(false))
+            .map(|trial| trial.built_in.clone());
+        if let Some(built_in) = opened_onto
+            && self.lid_back_to_built_in(&built_in, cx)
+        {
+            return;
+        }
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        let Some(trial) = recording.lid_trial.as_ref() else {
+            return;
+        };
+        if !auto || feed.as_deref() != Some(trial.on.as_str()) {
+            // Picked, or moved by the watch, since.
+            Self::end_lid_trial(recording);
+            return;
+        }
+        let Some(judged_at) = trial.judged_at else {
+            if opened {
+                let name = trial.on.clone();
+                Self::judge_lid_trial(recording, &name);
+            }
+            return;
+        };
+        let judged = recording
+            .signal_for
+            .as_ref()
+            .filter(|(name, _)| *name == trial.on)
+            .and_then(|(_, input)| recording.mic_signal.judged(*input));
+        if judged.is_some_and(|j| j.alive) {
+            tracing::info!(on = %trial.on, "the lid-closed move's input carries a real signal");
+            Self::end_lid_trial(recording);
+            return;
+        }
+        let dead = judged.is_some_and(|j| j.frames >= input_kind::SIGNAL_FRAMES as u32)
+            || judged_at.elapsed() >= LID_TRIAL_LONGEST;
+        if trial.moving_on || !dead {
+            return;
+        }
+        let Some(trial) = recording.lid_trial.as_mut() else {
+            return;
+        };
+        trial.moving_on = true;
+        let doc_id = recording.doc_id.clone();
+        let (on, tried, built_in) = (
+            trial.on.clone(),
+            trial.tried.clone(),
+            trial.built_in.clone(),
+        );
+        tracing::info!(%on, ?judged, "the input the closed lid moved to shows no real signal");
+        cx.spawn(async move |this, cx| {
+            let next = {
+                let (tried, built_in) = (tried.clone(), built_in.clone());
+                cx.background_executor()
+                    .spawn(async move {
+                        let (inputs, prefs) = lid_inputs(heard);
+                        input_kind::next_lid_candidate(
+                            input_kind::lid_candidates(&inputs, &prefs),
+                            &tried,
+                            &built_in,
+                        )
+                    })
+                    .await
+            };
+            this.update(cx, |this, cx| {
+                let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+                let Some(recording) = this.recording.as_mut().filter(|r| r.doc_id == doc_id) else {
+                    return;
+                };
+                if this.settings.recording.microphone != Microphone::Auto
+                    || feed.as_deref() != Some(on.as_str())
+                    || recording
+                        .lid_trial
+                        .as_ref()
+                        .is_none_or(|t| t.on != on || !t.moving_on)
+                {
+                    return;
+                }
+                // Its signal can turn real while the inputs are looked up, with
+                // the event for it still on its way: then it keeps the note.
+                let alive = recording
+                    .signal_for
+                    .as_ref()
+                    .filter(|(name, _)| *name == on)
+                    .and_then(|(_, input)| recording.mic_signal.judged(*input))
+                    .is_some_and(|judged| judged.alive);
+                if alive {
+                    tracing::info!(%on, "the lid-closed move's input carries a real signal");
+                    Self::end_lid_trial(recording);
+                    return;
+                }
+                tracing::info!(?next, "the closed lid moves the note on");
+                match next {
+                    Some(next) => {
+                        // The move on can be blocked by a screen recording
+                        // that began since: then the note stays, as with no
+                        // input left.
+                        if !this.lid_move_to(&doc_id, next, built_in.clone(), tried, cx)
+                            && let Some(recording) =
+                                this.recording.as_mut().filter(|r| r.doc_id == doc_id)
+                        {
+                            recording.lid_stay = Some(LidStay {
+                                on,
+                                built_in,
+                                with_line: true,
+                            });
+                            this.show_lid_line(cx);
+                        }
+                    }
+                    None => {
+                        tracing::info!(%on, "no other input for the closed lid: the note stays");
+                        recording.lid_trial = None;
+                        recording.lid_stay = Some(LidStay {
+                            on,
+                            built_in,
+                            with_line: true,
+                        });
+                        this.show_lid_line(cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Once a second while a note stays where the closed lid left it
+    /// ([`LidStay`]): once the lid is open the built-in microphone hears
+    /// again, so the note goes back to it, once no screen recording holds
+    /// the feed. A pick, a move by the watch or, for a stay with the lid
+    /// line, a real signal on that input ends the watching, and with it this
+    /// watch's reads of the lid.
+    fn watch_lid_stay(&mut self, cx: &mut Context<Self>) {
+        let Some(stay) = self.recording.as_ref().and_then(|r| r.lid_stay.as_ref()) else {
+            return;
+        };
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let on_it = self.settings.recording.microphone == Microphone::Auto
+            && feeds.microphone.as_deref() == Some(stay.on.as_str());
+        let waiting =
+            !stay.with_line || self.active.as_ref().is_some_and(|active| active.lid_closed);
+        let built_in = stay.built_in.clone();
+        match input_kind::lid_stay_step(on_it, waiting, input_kind::lid) {
+            input_kind::LidStayStep::Keep => {}
+            input_kind::LidStayStep::Forget => {
+                if let Some(recording) = self.recording.as_mut() {
+                    recording.lid_stay = None;
+                }
+            }
+            input_kind::LidStayStep::BackToBuiltIn => {
+                self.lid_back_to_built_in(&built_in, cx);
+            }
+        }
+    }
+
+    /// The lid is open, so `built_in` hears again: the note goes back to it,
+    /// unless a screen recording holds the feed. Whether it went.
+    fn lid_back_to_built_in(&mut self, built_in: &str, cx: &mut Context<Self>) -> bool {
+        let attached = crate::feeds::Feeds::global(cx)
+            .read(cx)
+            .mic_actor()
+            .map(|actor| actor.id());
+        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
+            == crate::session::Phase::Idle;
+        let Some(recording) = self.recording.as_mut() else {
+            return false;
+        };
+        if !screen_idle || recording.mic_actor.is_none() || recording.mic_actor != attached {
+            return false;
+        }
+        tracing::info!(to = %built_in, "the lid opened: back to the built-in microphone");
+        recording.lid_trial = None;
+        recording.lid_stay = None;
+        recording.mic_own = Some(built_in.to_string());
+        recording.mic_moved = None;
+        let at_ms = recording.timeline_offset_ms + recording.started.elapsed().as_millis() as u64;
+        recording.echo.devices_changed(at_ms);
+        let _ = recording.engine.send(EngineCommand::EchoStretches(
+            recording.echo.stretches().to_vec(),
+        ));
+        self.point_feed_at(built_in, cx);
+        self.hide_lid_line(cx);
+        true
+    }
+
+    /// Once a second, and when an input's signal is judged: the input the
+    /// feed is on is judged from when its open finished, and once this note
+    /// has heard a second of loud frames from it, it joins the inputs a closed lid
+    /// prefers.
+    fn watch_signal(&mut self, cx: &mut Context<Self>) {
+        let feeds = crate::feeds::Feeds::global(cx).read(cx);
+        let input = feeds.microphone.clone();
+        let opened = mic_opened(feeds);
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        if recording.signal_for.as_ref().map(|(name, _)| name) != input.as_ref() {
+            recording.signal_for = None;
+            if let Some(name) = input.filter(|_| opened) {
+                Self::listen_to(recording, &name);
+            }
+            return;
+        }
+        let Some((name, input)) = recording.signal_for.clone() else {
+            return;
+        };
+        if !recording
+            .mic_signal
+            .judged(input)
+            .is_some_and(|judged| input_kind::heard_long_enough(judged.loud_frames))
+            || self.settings.recording.heard_inputs.contains(&name)
+        {
+            return;
+        }
+        tracing::info!(%name, "a note heard this microphone");
+        self.update_settings(|s| s.recording.heard_inputs.push(name), cx);
+    }
+
+    /// The lid-closed lookup at a start with no microphone is slow: the note
+    /// records from the default input meanwhile (the lid line if that is the
+    /// built-in microphone). The input attached.
+    fn attach_while_lid_lookup_waits(
+        &mut self,
+        doc_id: &str,
+        fallback: Option<(String, input_kind::InputKind)>,
+        sender: flume::Sender<MicrophoneSamples>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id) {
+            return None;
+        }
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.mic_actor.is_some())
+        {
+            // The watch gave the note an input already: nothing is attached
+            // twice, and the answer moves the note from where it is.
+            return crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        }
+        tracing::warn!(
+            ?fallback,
+            "the lid-closed lookup is slow: the default input until it answers"
+        );
+        let Some((name, kind)) = fallback else {
+            if let Some(active) = self.active.as_mut() {
+                active.mic.health = SourceHealth::Error(HealthIssue::NoInputDevice);
+            }
+            self.mark_active(cx);
+            return None;
+        };
+        let actor = self.attach_mic(name.clone(), sender, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_actor = actor;
+            recording.mic_own.get_or_insert(name.clone());
+        }
+        if kind == input_kind::InputKind::BuiltIn && input_kind::lid_closed() {
+            self.show_lid_line(cx);
+        }
+        Some(name)
+    }
+
+    /// The slow lid-closed lookup answered after the note went on from
+    /// `attached`: it moves the note as it would have at the start, unless the
+    /// microphone was picked or moved since.
+    fn lid_lookup_answered_late(
+        &mut self,
+        doc_id: &str,
+        attached: Option<String>,
+        name: Option<String>,
+        built_in: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::info!(?name, ?attached, "the slow lid-closed lookup answered");
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+            || self.settings.recording.microphone != Microphone::Auto
+            || attached.is_none()
+            || feed != attached
+        {
+            return;
+        }
+        if !input_kind::lid_closed() {
+            // Opened since: the built-in microphone hears again.
+            self.hide_lid_line(cx);
+            return;
+        }
+        match (name, built_in) {
+            (Some(name), Some(built_in)) if name != built_in => {
+                if feed.as_deref() != Some(name.as_str()) {
+                    self.hide_lid_line(cx);
+                    if !self.lid_move_to(doc_id, name, built_in, Vec::new(), cx) {
+                        self.lid_move_blocked(doc_id, cx);
+                    }
+                }
+            }
+            (Some(_), Some(_)) => self.show_lid_line(cx),
+            _ => self.hide_lid_line(cx),
+        }
+    }
+
+    fn hide_lid_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = self.active.as_mut()
+            && active.lid_closed
+        {
+            active.lid_closed = false;
+            self.mark_active(cx);
+        }
+    }
+
+    /// The lid line: only the cut-off built-in microphone is left. It goes
+    /// once the input the note is on carries a real signal, judged only from
+    /// its own audio: not on sound from before, nor on the input it left.
+    fn show_lid_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = self.recording.as_mut() {
+            let input = recording.signal_for.as_ref().map_or(0, |(_, input)| *input);
+            let alive = recording
+                .mic_signal
+                .judged(input)
+                .is_some_and(|judged| judged.alive);
+            recording.lid_line_from = (input, alive);
+        }
+        if let Some(active) = self.active.as_mut() {
+            active.lid_closed = true;
+        }
+        self.mark_active(cx);
+    }
+
+    /// The closed lid's move to `to` did not open and the note could not move
+    /// on (no other input is left, or a screen recording holds the feed), so
+    /// the built-in microphone is its own again: it is named again where the
+    /// feed is free, so its silence is judged, and the lid line says why. A
+    /// pick made since stands.
+    fn lid_move_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        cx: &mut Context<Self>,
+    ) {
+        let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
+        if self.recording.as_ref().is_none_or(|r| r.doc_id != doc_id)
+            || self.settings.recording.microphone != Microphone::Auto
+            || feed.as_deref() != Some(to)
+        {
+            return;
+        }
+        tracing::warn!(to, "the lid-closed move did not open");
+        self.point_feed_at(&built_in, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_own = Some(built_in);
+            recording.mic_moved = None;
+            recording.lid_trial = None;
+        }
+        self.show_lid_line(cx);
     }
 
     /// Hands the meeting's sender to the microphone feed, on `name` unless a
@@ -2185,6 +3548,9 @@ impl Meetings {
             return;
         };
         if recording.mic_sender.is_none() {
+            return;
+        }
+        if mic_watch::waits_for_open(recording.opening_since.map(|since| since.elapsed())) {
             return;
         }
         if recording.mic_moved.is_some() && recording.mic_moved != current {
@@ -2784,6 +4150,7 @@ impl Meetings {
         });
         let mic_issue = mic.as_ref().err().cloned();
         let mic_zeros = std::sync::Arc::<capture::MicZeros>::default();
+        let mic_signal = std::sync::Arc::<capture::MicSignal>::default();
         let mut capture = MeetingCapture::start(CaptureConfig {
             audio_dir: audio_dir.clone(),
             file_suffix: suffix.clone(),
@@ -2797,6 +4164,7 @@ impl Meetings {
             engine_busy: engine.busy.clone(),
             events: capture_tx,
             mic_zeros: mic_zeros.clone(),
+            mic_signal: mic_signal.clone(),
         });
         if !capture.has_source(Source::Mic) && !capture.has_source(Source::System) {
             let reason = mic_issue
@@ -2924,6 +4292,7 @@ impl Meetings {
                 not_hearing: false,
                 audio_failed: false,
                 low_disk,
+                lid_closed: false,
             };
             for source in [Source::Mic, Source::System] {
                 active.source_mut(source).health = if capture.has_source(source) {
@@ -2958,6 +4327,13 @@ impl Meetings {
                 mic_return: mic_watch::OwnReturn::default(),
                 mic_zeros,
                 mic_zeros_for: None,
+                mic_signal,
+                signal_for: None,
+                lid_trial: None,
+                lid_stay: None,
+                lid_retry: false,
+                opening_since: None,
+                lid_line_from: (0, false),
                 restore_mic,
                 awaiting_mode,
                 voices: live_voices,
@@ -3286,6 +4662,11 @@ impl Meetings {
                     active.source_mut(source).health = health;
                 }
             }
+            CaptureEvent::MicSignal { input, alive } => {
+                tracing::info!(input, alive, "the meeting microphone's signal");
+                self.watch_signal(cx);
+                self.watch_lid_trial(cx);
+            }
             CaptureEvent::Speech { source, ms } => {
                 if let Some(active) = self.active.as_mut() {
                     let state = active.source_mut(source);
@@ -3318,6 +4699,12 @@ impl Meetings {
             return;
         };
         let stats = capture.stats();
+        let (lid_input, lid_alive) = recording.lid_line_from;
+        let heard_since_lid_line = recording
+            .signal_for
+            .as_ref()
+            .and_then(|(_, input)| recording.mic_signal.judged(*input))
+            .is_some_and(|judged| judged.alive && (judged.input != lid_input || !lid_alive));
         // What the tap has delivered, once it has run long enough to judge.
         let heard = stats
             .tap
@@ -3339,6 +4726,9 @@ impl Meetings {
         if let Some(tap) = stats.tap {
             active.system.dropped_batches += tap.dropped;
         }
+        if active.lid_closed && heard_since_lid_line {
+            active.lid_closed = false;
+        }
         if let Some(health) = heard.and_then(|heard| {
             health::system_permission_health(
                 &active.system.health,
@@ -3356,6 +4746,10 @@ impl Meetings {
     fn health_tick(&mut self, cx: &mut Context<Self>) {
         self.watch_mic(cx);
         self.watch_mic_kind(cx);
+        self.watch_signal(cx);
+        self.watch_lid_trial(cx);
+        self.watch_lid_stay(cx);
+        self.watch_lid_retry(cx);
         self.watch_output(cx);
         // Debug builds: CAP_GPUI_MEETING_FAKE_CALL=1 acts as if a meeting app
         // held the microphone.

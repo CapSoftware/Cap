@@ -1,7 +1,7 @@
 {
 	"version": "5",
 	"dialect": "mysql",
-	"id": "ca699823-8f2d-4279-bc27-b1534d0d05b5",
+	"id": "1bd0d9d7-c85e-4839-9403-c55ee2868faf",
 	"prevId": "311c9931-221e-4b74-968f-9d6327944935",
 	"tables": {
 		"accounts": {
@@ -873,6 +873,14 @@
 					"notNull": true,
 					"autoincrement": false
 				},
+				"mode": {
+					"name": "mode",
+					"type": "varchar(8)",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": "'live'"
+				},
 				"keyPrefix": {
 					"name": "keyPrefix",
 					"type": "varchar(12)",
@@ -1742,6 +1750,14 @@
 					"notNull": false,
 					"autoincrement": false
 				},
+				"test": {
+					"name": "test",
+					"type": "boolean",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": false
+				},
 				"queuedAt": {
 					"name": "queuedAt",
 					"type": "timestamp",
@@ -2105,6 +2121,14 @@
 					"notNull": false,
 					"autoincrement": false
 				},
+				"test": {
+					"name": "test",
+					"type": "boolean",
+					"primaryKey": false,
+					"notNull": true,
+					"autoincrement": false,
+					"default": false
+				},
 				"deletedAt": {
 					"name": "deletedAt",
 					"type": "timestamp",
@@ -2141,6 +2165,11 @@
 				"app_created_idx": {
 					"name": "app_created_idx",
 					"columns": ["appId", "createdAt"],
+					"isUnique": false
+				},
+				"test_created_idx": {
+					"name": "test_created_idx",
+					"columns": ["test", "createdAt"],
 					"isUnique": false
 				},
 				"app_user_idx": {
@@ -6658,118 +6687,6 @@
 			"uniqueConstraints": {},
 			"checkConstraint": {}
 		},
-		"video_notes": {
-			"name": "video_notes",
-			"columns": {
-				"videoId": {
-					"name": "videoId",
-					"type": "varchar(15)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"ownerId": {
-					"name": "ownerId",
-					"type": "varchar(15)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"documentId": {
-					"name": "documentId",
-					"type": "varchar(64)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false
-				},
-				"excerpt": {
-					"name": "excerpt",
-					"type": "varchar(512)",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": "''"
-				},
-				"summaryMarkdown": {
-					"name": "summaryMarkdown",
-					"type": "mediumtext",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"notesMarkdown": {
-					"name": "notesMarkdown",
-					"type": "mediumtext",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"transcript": {
-					"name": "transcript",
-					"type": "json",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"participants": {
-					"name": "participants",
-					"type": "json",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"meetingStartedAt": {
-					"name": "meetingStartedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": false,
-					"autoincrement": false
-				},
-				"createdAt": {
-					"name": "createdAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": "(now())"
-				},
-				"updatedAt": {
-					"name": "updatedAt",
-					"type": "timestamp",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"onUpdate": true,
-					"default": "(now())"
-				}
-			},
-			"indexes": {
-				"owner_document_idx": {
-					"name": "owner_document_idx",
-					"columns": ["ownerId", "documentId"],
-					"isUnique": true
-				}
-			},
-			"foreignKeys": {
-				"video_notes_videoId_videos_id_fk": {
-					"name": "video_notes_videoId_videos_id_fk",
-					"tableFrom": "video_notes",
-					"tableTo": "videos",
-					"columnsFrom": ["videoId"],
-					"columnsTo": ["id"],
-					"onDelete": "cascade",
-					"onUpdate": "no action"
-				}
-			},
-			"compositePrimaryKeys": {
-				"video_notes_videoId": {
-					"name": "video_notes_videoId",
-					"columns": ["videoId"]
-				}
-			},
-			"uniqueConstraints": {},
-			"checkConstraint": {}
-		},
 		"video_processing_jobs": {
 			"name": "video_processing_jobs",
 			"columns": {
@@ -7280,14 +7197,6 @@
 					"autoincrement": false,
 					"default": false
 				},
-				"isNote": {
-					"name": "isNote",
-					"type": "boolean",
-					"primaryKey": false,
-					"notNull": true,
-					"autoincrement": false,
-					"default": false
-				},
 				"archivedAt": {
 					"name": "archivedAt",
 					"type": "timestamp",
@@ -7401,19 +7310,6 @@
 				"screenshot_transcription_created_idx": {
 					"name": "screenshot_transcription_created_idx",
 					"columns": ["isScreenshot", "transcriptionStatus", "createdAt"],
-					"isUnique": false
-				},
-				"org_owner_folder_archived_kind_effective_idx": {
-					"name": "org_owner_folder_archived_kind_effective_idx",
-					"columns": [
-						"orgId",
-						"ownerId",
-						"folderId",
-						"archivedAt",
-						"isNote",
-						"isScreenshot",
-						"effectiveCreatedAt"
-					],
 					"isUnique": false
 				}
 			},
