@@ -5583,3 +5583,9 @@ description = "Display screenshots of an app in full screen skip the black strip
 settings = { text = "Recording settings", context = "Tooltip and accessible name of the gear button beside the system audio switch; opens a small list of recording settings." }
 system_audio = "System audio"
 more = { text = "More settings", context = "Last row of the recording settings popover beside the system audio switch; opens Settings at the Recording section." }
+
+[screenshot_name]
+name = { text = "{target} ({kind}) {date} {time}", context = "Name of a new screenshot in the Library, also its folder name on disk. {target} is the display or window title, {kind} one of the words below, {date} like 2026-12-08, {time} like 14.05 (dots, never colons, so it is safe in a file name)." }
+area = { text = "Area", context = "Screenshot of a dragged area, shown in brackets in the screenshot's name." }
+display = { text = "Display", context = "Screenshot of a whole display, shown in brackets in the screenshot's name." }
+window = { text = "Window", context = "Screenshot of one window, shown in brackets in the screenshot's name." }
