@@ -119,6 +119,7 @@ window = "विंडो"
 
 [tray.section]
 more = "और"
+notes = "नोट्स"
 pins = "पिन"
 recent = "हाल के"
 record = "रिकॉर्ड"

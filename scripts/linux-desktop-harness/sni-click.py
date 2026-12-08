@@ -9,7 +9,7 @@ control. Stays connected until stdin closes.
 
 Cap's own tray item (Id "cap") is always there; it is the Stop control only
 when there is no separate "cap-recording-stop" item, so the Stop item comes
-first and Cap's item is clicked only without one.
+first, then Cap's item, then any other item.
 """
 import sys
 import time
@@ -57,13 +57,13 @@ def item_id(bus, item):
 
 
 def controls(bus):
-    """Every live item but Cap's app item, then Cap's app item. An item that
-    no longer answers (the watcher can list one for a moment after it left)
-    is skipped."""
+    """Live items, the recording Stop item first, then Cap's own item, then
+    any other. An item that no longer answers (the watcher can list one for
+    a moment after it left) is skipped."""
+    rank = {"cap-recording-stop": 0, "cap": 1}
     found = [(item, item_id(bus, item)) for item in items(bus)]
-    return [item for item, ident in found if ident and ident != "cap"] + [
-        item for item, ident in found if ident == "cap"
-    ]
+    live = [(item, ident) for item, ident in found if ident]
+    return [item for item, ident in sorted(live, key=lambda pair: rank.get(pair[1], 2))]
 
 
 def first_item(bus, seconds):
