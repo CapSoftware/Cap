@@ -1,19 +1,20 @@
-//! Run: cargo test -p cap-rendering --test shared_sampler
-
 /// A Vulkan device hands one sampler to every caller that describes it the
 /// same way, so the same description is created from many threads at once.
 #[test]
 fn one_sampler_description_from_many_threads() {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
+        flags: wgpu::InstanceFlags::DEBUG,
         ..Default::default()
     });
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("no Vulkan adapter; skipping");
         return;
     };
     let Ok((device, _queue)) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
     else {
+        eprintln!("no Vulkan device; skipping");
         return;
     };
     let descriptor = wgpu::SamplerDescriptor {
