@@ -10,8 +10,6 @@ Add-Type -AssemblyName System.Drawing
 
 $helperSrc = @'
 using System;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -22,7 +20,6 @@ public static class WinMicProbe {
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -59,58 +56,28 @@ public static class WinMicProbe {
         return best;
     }
 
-    public static string CaptureWindow(IntPtr hWnd, string outPng) {
+    public static int[] GetWindowGeom(IntPtr hWnd) {
         SetForegroundWindow(hWnd);
         BringWindowToTop(hWnd);
         Sleep(400);
-
         RECT wr, cr;
         GetWindowRect(hWnd, out wr);
         GetClientRect(hWnd, out cr);
-        int sw = GetSystemMetrics(0);
-        int sh = GetSystemMetrics(1);
-        int x1 = Math.Max(0, wr.Left);
-        int y1 = Math.Max(0, wr.Top);
-        int x2 = Math.Min(sw, wr.Right);
-        int y2 = Math.Min(sh, wr.Bottom);
-        int w = Math.Max(1, x2 - x1);
-        int h = Math.Max(1, y2 - y1);
-
-        int borderX = Math.Max(0, ((wr.Right - wr.Left) - (cr.Right - cr.Left)) / 2);
-        int borderBottom = Math.Max(0, (wr.Bottom - wr.Top) - (cr.Bottom - cr.Top) - borderX);
-        string cornerInfo = "";
-        using (var bmp = new Bitmap(w, h)) {
-            using (var g = Graphics.FromImage(bmp)) {
-                g.CopyFromScreen(x1, y1, 0, 0, new Size(w, h));
-            }
-            bmp.Save(outPng, ImageFormat.Png);
-
-            int cxL = Math.Min(w - 1, borderX + 2);
-            int cxR = Math.Max(0, w - borderX - 3);
-            int cyB = Math.Max(0, h - borderBottom - 3);
-            int cyMid = Math.Max(0, h - borderBottom - 24);
-            Color bl = bmp.GetPixel(cxL, cyB);
-            Color br = bmp.GetPixel(cxR, cyB);
-            Color refC = bmp.GetPixel(Math.Min(w - 1, borderX + 30), cyMid);
-            cornerInfo = string.Format("bl=({0},{1},{2}) br=({3},{4},{5}) inner=({6},{7},{8})",
-                bl.R, bl.G, bl.B, br.R, br.G, br.B, refC.R, refC.G, refC.B);
-        }
-
-        return string.Format("win={0}x{1} client={2}x{3} {4}",
-            wr.Right - wr.Left, wr.Bottom - wr.Top,
-            cr.Right - cr.Left, cr.Bottom - cr.Top, cornerInfo);
+        return new int[] {
+            wr.Left, wr.Top, wr.Right, wr.Bottom,
+            cr.Right - cr.Left, cr.Bottom - cr.Top,
+            GetSystemMetrics(0), GetSystemMetrics(1)
+        };
     }
 }
 '@
 
-$refs = @(
-    [System.Drawing.Bitmap].Assembly.Location,
-    [System.Drawing.Color].Assembly.Location
-) | Select-Object -Unique
-Add-Type -TypeDefinition $helperSrc -ReferencedAssemblies $refs
+Add-Type -TypeDefinition $helperSrc
 [WinMicProbe]::InitDpi()
 
 if ($CheckOnly) {
+    $tbmp = New-Object System.Drawing.Bitmap(16, 16)
+    $tbmp.Dispose()
     Write-Host "PREFLIGHT_OK"
     exit 0
 }
@@ -120,8 +87,37 @@ $HeadPath = (Resolve-Path $HeadExe).Path
 New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\logs" | Out-Null
 $Out = (Resolve-Path $OutDir).Path
 
+function Capture-Win {
+    param([IntPtr]$hWnd, [string]$OutPng)
+    $g = [WinMicProbe]::GetWindowGeom($hWnd)
+    $wl = $g[0]; $wt = $g[1]; $wr = $g[2]; $wb = $g[3]
+    $cw = $g[4]; $ch = $g[5]; $sw = $g[6]; $sh = $g[7]
+    $x1 = [Math]::Max(0, $wl); $y1 = [Math]::Max(0, $wt)
+    $x2 = [Math]::Min($sw, $wr); $y2 = [Math]::Min($sh, $wb)
+    $w = [Math]::Max(1, $x2 - $x1); $h = [Math]::Max(1, $y2 - $y1)
+
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen($x1, $y1, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+    $gfx.Dispose()
+    $bmp.Save($OutPng, [System.Drawing.Imaging.ImageFormat]::Png)
+
+    $borderX = [Math]::Max(0, [int]((($wr - $wl) - $cw) / 2))
+    $borderBottom = [Math]::Max(0, ($wb - $wt) - $ch - $borderX)
+    $cxL = [Math]::Min($w - 1, $borderX + 2)
+    $cxR = [Math]::Max(0, $w - $borderX - 3)
+    $cyB = [Math]::Max(0, $h - $borderBottom - 3)
+    $cyMid = [Math]::Max(0, $h - $borderBottom - 24)
+    $bl = $bmp.GetPixel($cxL, $cyB)
+    $br = $bmp.GetPixel($cxR, $cyB)
+    $refC = $bmp.GetPixel([Math]::Min($w - 1, $borderX + 30), $cyMid)
+    $bmp.Dispose()
+
+    return "win=$($wr-$wl)x$($wb-$wt) client=${cw}x${ch} bl=($($bl.R),$($bl.G),$($bl.B)) br=($($br.R),$($br.G),$($br.B)) inner=($($refC.R),$($refC.G),$($refC.B))"
+}
+
 $Report = Join-Path $Out "mic-warning-win-report.txt"
-Set-Content -Path $Report -Value "base=e58468961c head=bd3813f5fa`n| case | metrics | file |`n|---|---|---|" -Encoding UTF8
+Set-Content -Path $Report -Value "base=e58468961c96371c50f961e44b19a33c8a3a189d head=bd3813f5faf001266c8735fff2ac9b6a5d6e67b4`n| case | metrics | file |`n|---|---|---|" -Encoding UTF8
 
 function Capture-MicWarning {
     param(
@@ -160,7 +156,7 @@ function Capture-MicWarning {
         if ($h -eq [IntPtr]::Zero) { throw "MainWindow did not appear for $Tag" }
         Start-Sleep -Milliseconds 4200
 
-        $metrics = [WinMicProbe]::CaptureWindow($h, $OutPng)
+        $metrics = Capture-Win -hWnd $h -OutPng $OutPng
         $row = "| $Tag | $metrics | $(Split-Path $OutPng -Leaf) |"
         Write-Host $row
         Add-Content -Path $Report -Value $row -Encoding UTF8
