@@ -198,7 +198,7 @@ fn register_entry_points(cx: &mut App) {
             cx,
         );
     }
-    if crate::desktop_icons::SUPPORTED {
+    if crate::desktop_icons::supported() {
         screenshot_entry::register(
             ShotAction::ToggleDesktopIcons,
             Hook {
