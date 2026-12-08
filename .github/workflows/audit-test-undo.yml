@@ -1,0 +1,70 @@
+name: Audit Precheck Fix 4 Undo (Linux + Mutant)
+on:
+  push:
+    branches: [shots064-probe/audit-test-undo]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test-undo:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: undo-linux
+            ref: 8005e1667cdd0979f4d267a396795333b99c7a79
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine"
+            mutant: ""
+          - name: undo-mutant
+            ref: 8005e1667cdd0979f4d267a396795333b99c7a79
+            filter: "undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged"
+            mutant: undo
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Apply mutant
+        if: matrix.mutant != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'p="apps/desktop-gpui/src/screenshot_canvas/apply.rs"; s=open(p).read(); a="if self.cursor == 0"; assert a in s; open(p,"w").write(s.replace(a,"if true || self.cursor == 0",1))'
+          git diff --stat
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target x86_64-unknown-linux-gnu --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+          rc=$?
+          tail -n 60 /tmp/t.txt
+          if [ -n "${{ matrix.mutant }}" ]; then
+            echo "MUTANT exit=$rc"
+            [ $rc -ne 0 ] && grep -q "test result: FAILED" /tmp/t.txt
+          else
+            echo "FIX exit=$rc"
+            [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
+          fi
