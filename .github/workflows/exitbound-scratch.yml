@@ -49,7 +49,21 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p cap --no-run --message-format=json > "$RUNNER_TEMP/build.json" 2>"$RUNNER_TEMP/build.err" || { tail -40 "$RUNNER_TEMP/build.err"; exit 1; }
-          exe=$(grep '"reason":"compiler-artifact"' "$RUNNER_TEMP/build.json" | grep '"test":true' | grep '"kind":\["bin"\]' | grep '"name":"cap"' | sed -E 's/.*"executable":"([^"]+)".*/\1/' | tail -1 | sed 's/\\\\/\//g')
+          exe=$(python -I -c "
+          import json, sys
+          found = []
+          for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              t = m.get('target', {})
+              if m.get('reason') == 'compiler-artifact' and m.get('executable') and m.get('profile', {}).get('test') and t.get('name') == 'cap' and t.get('kind') == ['bin']:
+                  found.append(m['executable'])
+          assert len(set(found)) == 1, found
+          print(found[0].replace(chr(92), '/'))
+          " "$RUNNER_TEMP/build.json")
+          case "$exe" in */deps/cap-*.exe) ;; *) echo "::error::not the unit test binary: $exe"; exit 1;; esac
           echo "unit test binary: $exe"
           [ -f "$exe" ]
           pkg="$RUNNER_TEMP/pkg/cap-unit-tests"
@@ -61,7 +75,7 @@ jobs:
           for dll in dxcompiler.dll dxil.dll; do
             if [ ! -f "$pkg/$dll" ]; then cp "$(find target -iname "$dll" -type f | head -1)" "$pkg/$dll"; fi
           done
-          printf '@echo off\r\ncd /d "%%~dp0"\r\ncap-unit-tests.exe --test-threads=1 > test-output.txt 2>&1\r\necho exit code %%ERRORLEVEL%% >> test-output.txt\r\ntype test-output.txt\r\n' > "$pkg/run.cmd"
+          printf '@echo off\r\ncd /d "%%~dp0"\r\ncap-unit-tests.exe --test-threads=1 > test-output.txt 2>&1\r\n>>test-output.txt echo exit code %%ERRORLEVEL%%\r\ntype test-output.txt\r\n' > "$pkg/run.cmd"
           printf '%s\n' "commit $HEAD_SHA" "built from: cargo test --locked -p cap --no-run (unit test binary of the cap crate, debug profile)" "run: run.cmd in this folder (cap-unit-tests.exe --test-threads=1 > test-output.txt 2>&1)" > "$pkg/BUILT_FROM.txt"
           (cd "$pkg" && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
           ls -la "$pkg"
@@ -71,10 +85,21 @@ jobs:
         run: |
           $pkg = Join-Path $env:RUNNER_TEMP "pkg\cap-unit-tests"
           $env:PATH = "C:\Windows\System32;C:\Windows"
-          & cmd /c (Join-Path $pkg "run.cmd") | Select-String -Pattern "^test tests::exit|test result|exit code|FAILED|panicked"
+          & cmd /c (Join-Path $pkg "run.cmd") | Out-Null
+          $out = Get-Content (Join-Path $pkg "test-output.txt")
+          $out | Select-String -Pattern "^test tests::exit|^test result|^exit code|FAILED|panicked"
+          $need = @(
+            "test tests::exit_child ... ok",
+            "test tests::exit_after_finished_work_keeps_the_code_and_output_and_skips_thread_exit ... ok",
+            "test tests::exit_after_finished_work_ends_within_the_flush_limit_when_nothing_reads_the_output ... ok",
+            "exit code 0"
+          )
+          foreach ($line in $need) { if (-not ($out | Where-Object { $_.TrimEnd() -eq $line })) { throw "missing: $line" } }
+          if (-not ($out | Where-Object { $_ -like "test result: ok.*" })) { throw "no ok result line" }
+          "HOSTED SMOKE OK"
           Remove-Item (Join-Path $pkg "test-output.txt")
       - uses: actions/upload-artifact@v4
         with:
-          name: cap-unit-tests-83ee1ff7e1
+          name: cap-unit-tests-83ee1ff7e1-v2
           path: ${{ runner.temp }}\pkg
           retention-days: 14
