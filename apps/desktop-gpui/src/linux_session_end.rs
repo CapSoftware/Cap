@@ -286,7 +286,9 @@ mod tests {
     #[test]
     fn only_a_session_end_or_a_lost_display_waits_for_the_stop() {
         let now = Instant::now();
-        let signal = now - Duration::from_secs(10);
+        let signal = now
+            .checked_sub(Duration::from_secs(10))
+            .expect("the clock supports an instant ten seconds earlier");
         assert_eq!(
             exit_deadline(Some(signal), false, now),
             signal + SESSION_END_STOP_TIMEOUT,
