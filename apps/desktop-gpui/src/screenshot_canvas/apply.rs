@@ -437,6 +437,13 @@ impl ScreenshotEditorWindow {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
+                    // Probe: a slow canvas reload, to hold the window open.
+                    if let Some(ms) = std::env::var("CAP_GPUI_PROBE_SLOW_RELOAD_MS")
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
                     save_edit
                         .save(&bundle)
                         .map_err(|error| format!("Could not save the canvas edit: {error}"))?;
