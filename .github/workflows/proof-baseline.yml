@@ -143,7 +143,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ needs.plan.outputs.key }}
-        run: python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --target macos --wait-min 75
+          # Main's commits are built (and fetched) only by runs on main.
+          MAIN_KEYS: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.key || '' }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --main-keys $MAIN_KEYS --target macos --wait-min 75
 
   macos:
     name: Rows (macOS)
