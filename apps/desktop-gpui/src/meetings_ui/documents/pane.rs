@@ -3255,7 +3255,11 @@ impl Pane {
             self.mic_task = Some(cx.spawn(async move |this, cx| {
                 let names = cx
                     .background_executor()
-                    .spawn(async { cap_recording::feeds::microphone::MicrophoneFeed::list_names() })
+                    .spawn(async {
+                        crate::meetings::pickable_inputs(
+                            cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        )
+                    })
                     .await;
                 this.update(cx, |this, cx| {
                     this.microphones = names;

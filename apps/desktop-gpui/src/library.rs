@@ -4879,6 +4879,132 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn masked_config() -> cap_project::ProjectConfiguration {
+        let mut config = crate::screenshot_output::capture_config();
+        config.annotations.push(cap_project::Annotation {
+            id: "mask".into(),
+            annotation_type: cap_project::AnnotationType::Mask,
+            x: 0.,
+            y: 0.,
+            width: 4.,
+            height: 4.,
+            stroke_color: "#000000".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(4.),
+            points: None,
+            style: Some(cap_project::AnnotationStyle {
+                redact_style: Some(cap_project::RedactStyle::Pixelate),
+                ..Default::default()
+            }),
+        });
+        config
+    }
+
+    /// A solid PNG; with `drawn_from`, marked as an edit drawn from that
+    /// bundle's current project, the way Done writes one.
+    fn solid_png(path: &Path, color: [u8; 3], drawn_from: Option<&Path>) {
+        use crate::screenshot_canvas::{output, stale_edit};
+        let rgb: Vec<u8> = std::iter::repeat_n(color, 64 * 64).flatten().collect();
+        let png =
+            cap_gpui_kernels::png::encode(&rgb, 64, 64, image::ExtendedColorType::Rgb8).unwrap();
+        let png = match drawn_from {
+            Some(bundle) => stale_edit::with_project(
+                stale_edit::mark(png),
+                output::project_digest(bundle).as_deref(),
+            ),
+            None => png,
+        };
+        std::fs::write(path, png).unwrap();
+    }
+
+    #[test]
+    fn a_masked_capture_without_its_edit_never_thumbnails_the_capture() {
+        let root = temp_dir("screenshot-masked-unedited");
+        let bundle = write_screenshot_bundle(&root, "shot");
+        let png = bundle.join("shot.png");
+
+        masked_config().write(&bundle).unwrap();
+        let items = list_screenshots_in(&root);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path, png, "the row still lists the capture");
+        assert_eq!(items[0].thumbnail, None, "a masked capture before Done");
+
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        // The stale check is remembered per project mtime, and two writes
+        // this close can share one on a coarse clock.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(bundle.join("project-config.json"))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(later))
+            .unwrap();
+        assert_eq!(
+            list_screenshots_in(&root)[0].thumbnail.as_deref(),
+            Some(png.as_path()),
+            "a capture with nothing masked shows itself"
+        );
+
+        std::fs::remove_file(bundle.join("project-config.json")).unwrap();
+        assert_eq!(
+            list_screenshots_in(&root)[0].thumbnail.as_deref(),
+            Some(png.as_path()),
+            "a capture never opened in the editor shows itself"
+        );
+
+        // Last: reading it keeps a copy aside, which marks the project lost.
+        std::fs::write(bundle.join("project-config.json"), b"{ not json").unwrap();
+        assert_eq!(
+            list_screenshots_in(&root)[0].thumbnail,
+            None,
+            "an unreadable project"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_edit_written_after_the_thumbnail_replaces_its_pixels() {
+        let root = temp_dir("screenshot-edit-after-thumbnail");
+        let bundle = write_screenshot_bundle(&root, "shot");
+        let png = bundle.join("shot.png");
+        solid_png(&png, [250, 10, 10], None);
+
+        let before = list_screenshots_in(&root);
+        let first = before[0].thumbnail.clone().expect("the capture thumbnails");
+        assert_eq!(first, png);
+        let shown = thumbnail_rgba(&first).unwrap();
+        assert!(shown.get_pixel(0, 0)[0] > 200, "the capture's red");
+
+        masked_config().write(&bundle).unwrap();
+        let edited = crate::screenshot_canvas::output::edited_path(&bundle);
+        solid_png(&edited, [10, 10, 250], Some(&bundle));
+
+        let after = list_screenshots_in(&root);
+        assert_eq!(after[0].thumbnail.as_deref(), Some(edited.as_path()));
+        assert_ne!(after[0].thumbnail_version, before[0].thumbnail_version);
+        let shown = thumbnail_rgba(after[0].thumbnail.as_deref().unwrap()).unwrap();
+        let pixel = shown.get_pixel(0, 0);
+        assert!(
+            pixel[2] > 200 && pixel[0] < 60,
+            "the edit's blue, not the capture: {pixel:?}"
+        );
+
+        for path in [&png, &edited] {
+            if let Some(cache) = thumbnail_cache_file(path) {
+                std::fs::remove_file(cache).ok();
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The library panel drops and rebuilds its rows on every open; before
     /// the reconcile, that re-decoded all 20 thumbnails (a native PNG decode
     /// on the first pass, then a cache JPEG decode plus an atlas upload).

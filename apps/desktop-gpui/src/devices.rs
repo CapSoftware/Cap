@@ -710,7 +710,7 @@ pub fn camera_formats(device_id: &str) -> Result<Vec<CameraFormat>, String> {
 }
 
 fn list_microphone_names() -> Vec<MicrophoneOption> {
-    cap_recording::feeds::microphone::MicrophoneFeed::list_names()
+    crate::meetings::pickable_inputs(cap_recording::feeds::microphone::MicrophoneFeed::list_names())
         .into_iter()
         .map(|name| MicrophoneOption {
             name,
@@ -734,7 +734,7 @@ fn list_microphones() -> Vec<MicrophoneOption> {
 
     let mut push = |device: cpal::Device| {
         let Ok(name) = device.name() else { return };
-        if mics.iter().any(|mic| mic.name == name) {
+        if mics.iter().any(|mic| mic.name == name) || !crate::meetings::pickable_input(&name) {
             return;
         }
 

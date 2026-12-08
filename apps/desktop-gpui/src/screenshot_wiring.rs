@@ -159,6 +159,10 @@ fn register_card_hooks(cx: &mut App) {
 pub fn editor_done(original: &std::path::Path, edited: &std::path::Path, cx: &mut App) {
     crate::screenshot_card::edited(original, edited, cx);
     crate::pinned_screenshots::edited(original, edited, cx);
+    // The Library window, the main window and Settings lists, and the tray
+    // rows list the capture again, so their pictures become the edit. Done
+    // runs inside the editor window's update: the others update after it.
+    cx.defer(crate::app_windows::refresh_screenshot_surfaces);
 }
 
 fn register_entry_points(cx: &mut App) {
