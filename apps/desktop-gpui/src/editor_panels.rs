@@ -159,18 +159,27 @@ pub const ZOOM_SPEEDS: [(ZoomSpeed, fn() -> &'static str); 4] = [
 ];
 
 impl ZoomSpeed {
-    /// `None` for a speed set outside the panel (no preset matches).
+    /// `None` for a speed set outside the panel (no preset matches). Read as
+    /// the speed the zoom plays at, so a stored value that plays as a preset
+    /// shows as that preset.
     pub fn of(segment: &ZoomSegment, side: ZoomSide) -> Option<Self> {
         if segment.cuts(side) {
             return Some(Self::Instant);
         }
-        let speed = match side {
-            ZoomSide::In => segment.in_speed,
-            ZoomSide::Out => segment.out_speed,
-        };
+        let speed = segment.transition_speed(side);
         [Self::Slow, Self::Normal, Self::Fast]
             .into_iter()
             .find(|choice| choice.transition_speed() == Some(speed))
+    }
+
+    /// A speed no preset matches, named by its multiplier the way the amount
+    /// is.
+    pub fn custom_label(segment: &ZoomSegment, side: ZoomSide) -> Option<String> {
+        if Self::of(segment, side).is_some() {
+            return None;
+        }
+        let speed = (segment.transition_speed(side) * 100.0).round() / 100.0;
+        Some(format!("{speed}x"))
     }
 
     fn transition_speed(self) -> Option<f64> {
@@ -4604,14 +4613,19 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let speeds: Vec<Option<ZoomSpeed>> = self
+        let (speeds, custom): (Vec<Option<ZoomSpeed>>, Vec<Option<String>>) = self
             .timeline()
             .map(|timeline| {
                 indices
                     .iter()
                     .filter_map(|index| timeline.zoom_segments.get(*index))
-                    .map(|segment| ZoomSpeed::of(segment, side))
-                    .collect()
+                    .map(|segment| {
+                        (
+                            ZoomSpeed::of(segment, side),
+                            ZoomSpeed::custom_label(segment, side),
+                        )
+                    })
+                    .unzip()
             })
             .unwrap_or_default();
         let shared = speeds
@@ -4619,7 +4633,12 @@ impl EditorWindow {
             .copied()
             .flatten()
             .filter(|first| speeds.iter().all(|speed| *speed == Some(*first)));
-        let mixed = speeds.len() > 1 && shared.is_none();
+        let shared_custom = custom
+            .first()
+            .cloned()
+            .flatten()
+            .filter(|first| custom.iter().all(|label| label.as_ref() == Some(first)));
+        let mixed = speeds.len() > 1 && shared.is_none() && shared_custom.is_none();
         let (label, name, reason) = match side {
             ZoomSide::In => (tr::editor::panel::zoom::speed_in(), "in", "zoom-speed-in"),
             ZoomSide::Out => (
@@ -4656,7 +4675,9 @@ impl EditorWindow {
                 });
             })),
         );
-        if mixed {
+        if let Some(label) = shared_custom {
+            field = field.value(zoom_badge(&theme, label));
+        } else if mixed {
             field = field.value(zoom_mixed_badge(&theme));
         }
         field.into_any_element()
@@ -10190,6 +10211,10 @@ fn apply_zoom_speed(
 }
 
 fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
+    zoom_badge(theme, tr::editor::panel::zoom::mixed())
+}
+
+fn zoom_badge(theme: &crate::theme::Theme, label: impl Into<SharedString>) -> AnyElement {
     div()
         .px(px(6.))
         .py(px(2.))
@@ -10198,7 +10223,7 @@ fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
         .text_size(px(10.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(Hsla::from(theme.gray_11))
-        .child(tr::editor::panel::zoom::mixed())
+        .child(label.into())
         .into_any_element()
 }
 
@@ -10293,6 +10318,41 @@ mod zoom_speed_tests {
             assert_eq!(ZoomSpeed::of(&zoom, other(side)), Some(ZoomSpeed::Normal));
             assert!(ZoomSpeed::Normal.apply(&mut zoom, side));
             assert_eq!(zoom, segment());
+        }
+    }
+
+    #[test]
+    fn a_speed_no_choice_matches_is_named_by_its_multiplier() {
+        for side in SIDES {
+            let mut zoom = segment();
+            assert_eq!(ZoomSpeed::custom_label(&zoom, side), None);
+            for (stored, label) in [
+                (1.5, Some("1.5x")),
+                (1.25, Some("1.25x")),
+                (3.0, Some("3x")),
+                (0.333, Some("0.33x")),
+                (100.0, Some("4x")),
+                (2.0, None),
+                (f64::NAN, None),
+            ] {
+                match side {
+                    ZoomSide::In => zoom.in_speed = stored,
+                    ZoomSide::Out => zoom.out_speed = stored,
+                }
+                assert_eq!(
+                    ZoomSpeed::custom_label(&zoom, side).as_deref(),
+                    label,
+                    "{stored}"
+                );
+                assert_eq!(ZoomSpeed::custom_label(&zoom, other(side)), None);
+                assert_eq!(ZoomSpeed::of(&zoom, side).is_none(), label.is_some());
+            }
+            match side {
+                ZoomSide::In => zoom.in_speed = 1.5,
+                ZoomSide::Out => zoom.out_speed = 1.5,
+            }
+            zoom.set_cut(side, true);
+            assert_eq!(ZoomSpeed::custom_label(&zoom, side), None);
         }
     }
 
