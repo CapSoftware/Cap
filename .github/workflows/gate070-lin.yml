@@ -27,24 +27,32 @@ jobs:
         id: in
         run: |
           set -euo pipefail
-          for k in V063_RUN V063_ARTIFACT HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT NEWCFG_RUN FROZEN_SHA REPS; do
+          for k in V063_RUN V063_ARTIFACT HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT NEWCFG_RUN FROZEN_SHA REPS DEPS_REF; do
             v="$(grep -E "^$k=[A-Za-z0-9._-]*$" gate070/lin.env | tail -1 | cut -d= -f2-)"
             [ -n "$v" ] || { echo "::error::$k missing in gate070/lin.env"; exit 1; }
             echo "$k=$v" >> "$GITHUB_OUTPUT"
             echo "$k=$v"
           done
           date -u +"start %Y-%m-%dT%H:%M:%SZ" | tee start.txt
-      - name: Checkout the head's dependency list
+      # DEPS_REF is the commit whose package install script is used: the frozen sha, or, for a sha from before the
+      # mirror fix (#5134), the commit that carries the fixed script. Only .github/actions is taken from it.
+      - name: Checkout the dependency install action (DEPS_REF)
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.in.outputs.FROZEN_SHA }}
+          ref: ${{ steps.in.outputs.DEPS_REF }}
           persist-credentials: false
           path: src
           sparse-checkout: .github/actions
       - name: Install Linux desktop dependencies
         uses: ./src/.github/actions/install-desktop-deps
       - name: Rig packages
-        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy binutils
+        run: |
+          if [ -f src/.github/actions/install-desktop-deps/apt-install.sh ]; then
+            bash src/.github/actions/install-desktop-deps/apt-install.sh xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy binutils
+          else
+            sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy binutils
+          fi
+          echo "package install script from ${{ steps.in.outputs.DEPS_REF }}" | tee deps-ref.txt
       - uses: actions/download-artifact@v4
         with:
           name: ${{ steps.in.outputs.V063_ARTIFACT }}
