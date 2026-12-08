@@ -76,6 +76,17 @@ pub fn still_required() -> bool {
 /// macOS and Windows hand over.
 pub const CURSOR_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
 
+/// Whether this session can draw the cursor into screenshots: always on
+/// macOS and Windows; on Linux, X11 hands its cursor over through XFIXES,
+/// and Wayland gives an app none of it.
+pub fn cursor_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    let x11 = !cap_recording::screenshot::uses_wayland_portal();
+    #[cfg(not(target_os = "linux"))]
+    let x11 = false;
+    CURSOR_SUPPORTED || x11
+}
+
 /// The magnifier reads the same still of the desktop as the picker's glass,
 /// or the frozen frame. Linux has no glass: it reads the frozen frame, or
 /// the still grabbed as the picker opened.
@@ -203,7 +214,7 @@ impl CaptureSettings {
     }
 
     pub fn cursor_enabled(&self) -> bool {
-        CURSOR_SUPPORTED && self.show_cursor
+        cursor_supported() && self.show_cursor
     }
 }
 
