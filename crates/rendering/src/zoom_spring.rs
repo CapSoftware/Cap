@@ -4827,6 +4827,56 @@ mod tests {
     }
 
     #[test]
+    fn a_faster_segment_taking_over_mid_zoom_moves_on_without_a_kink() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let timeline = precomputed(
+                &[
+                    speed_segment(1.0, 1.2, 2.0, 1.0),
+                    speed_segment(1.2, 4.0, 2.0, 2.0),
+                ],
+                spring,
+                6.0,
+            );
+            let hand_over = (1.2 * 1000.0 / STEP_MS) as usize;
+            let moved: Vec<f32> = (hand_over - 3..hand_over + 4)
+                .map(|step| timeline.samples[step + 1].amount - timeline.samples[step].amount)
+                .collect();
+            for pair in moved.windows(2) {
+                assert!(
+                    pair[1] <= pair[0] * 1.3,
+                    "the zoom lurched across the hand-over: {moved:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn early_zooms_land_as_the_segment_opens_at_every_speed() {
+        for spring in [
+            early(ScreenMovementSpring::default()),
+            early(ScreenMovementSpring::NEW_PROJECT),
+        ] {
+            let at_start = |speed: f64| {
+                amount_at(
+                    &precomputed(&[speed_segment(2.0, 5.0, 2.0, speed)], spring, 6.0),
+                    2.0,
+                )
+            };
+            let normal = at_start(1.0);
+            for speed in [0.5, 2.0] {
+                let scaled = at_start(speed);
+                assert!(
+                    (scaled - normal).abs() < 0.02,
+                    "speed {speed}: {scaled} as the segment opens vs {normal}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn zoom_out_keeps_the_speed_of_the_segment_it_leaves() {
         let spring = ScreenMovementSpring::NEW_PROJECT;
         // A slow segment followed by a gap then a fast one: the zoom-out of the
