@@ -425,4 +425,21 @@ describe("onboarding organization authorization", () => {
 			});
 		},
 	);
+
+	it.each([
+		["Jane", "Jane"],
+		[null, null],
+	])(
+		"keeps the stored name %s when skipping before the welcome step",
+		async (name, expected) => {
+			const fixture = makeFixture({
+				user: { name, onboardingSteps: null },
+			});
+
+			await fixture.run((service) => service.skipToDashboard());
+
+			expect(fixture.user.name).toBe(expected);
+			expect(fixture.user.onboardingSteps).toMatchObject({ welcome: true });
+		},
+	);
 });

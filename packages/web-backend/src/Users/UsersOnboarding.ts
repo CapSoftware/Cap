@@ -280,7 +280,6 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 					);
 
 					const shouldUsePlaceholder = !user.onboardingSteps?.welcome;
-					const userName = shouldUsePlaceholder ? "Your name" : user.name;
 					const orgName = shouldUsePlaceholder
 						? "Your Organization"
 						: `${user.name}'s organization`;
@@ -290,7 +289,6 @@ export class UsersOnboarding extends Effect.Service<UsersOnboarding>()(
 							await tx
 								.update(Db.users)
 								.set({
-									name: userName,
 									onboardingSteps: {
 										welcome: true,
 										organizationSetup: true,
