@@ -125,6 +125,9 @@ pub struct OutputState {
     /// A close asked for while a project copy was queued or running: the
     /// window closes once the copy ends.
     close_after_project: bool,
+    /// Done or Pin finished while a project copy was queued or running: the
+    /// window closes once the copy ends.
+    close_editor_after_project: bool,
     /// What waits for the running export or upload to end: a Get Link's
     /// upload, a save's close. In order; one that starts another export
     /// leaves the rest for when that one ends.
@@ -702,7 +705,9 @@ impl ScreenshotEditorWindow {
         self.canvas.output.closing = true;
         self.commit_edit(true, window, cx, |this, _, window, cx| {
             // An export still running finishes before the window goes.
-            this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
+            this.after_export(window, cx, |this, window, cx| {
+                this.close_after_copies(window, cx)
+            });
         });
     }
 
@@ -858,7 +863,7 @@ impl ScreenshotEditorWindow {
             cx.background_executor()
                 .timer(crate::screenshot_editor::TOAST_DURATION)
                 .await;
-            this.update_in(cx, |this, window, cx| this.close_editor(window, cx))
+            this.update_in(cx, |this, window, cx| this.close_after_copies(window, cx))
                 .ok();
         }));
     }
@@ -1050,12 +1055,26 @@ impl ScreenshotEditorWindow {
     fn project_copy_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let output = &mut self.canvas.output;
         output.projects_running = output.projects_running.saturating_sub(1);
-        if output.close_after_project && !self.project_copy_pending() {
-            self.canvas.output.close_after_project = false;
-            self.close_saving_edits(window, cx);
-            return;
+        if !self.project_copy_pending() {
+            if std::mem::take(&mut self.canvas.output.close_editor_after_project) {
+                self.close_editor(window, cx);
+                return;
+            }
+            if std::mem::take(&mut self.canvas.output.close_after_project) {
+                self.close_saving_edits(window, cx);
+                return;
+            }
         }
         self.drain_queued_writes(window, cx);
+    }
+
+    /// Done and Pin close once every Save As Project asked for has ended.
+    fn close_after_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_copy_pending() {
+            self.canvas.output.close_editor_after_project = true;
+            return;
+        }
+        self.close_editor(window, cx);
     }
 
     pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
@@ -1227,7 +1246,9 @@ impl ScreenshotEditorWindow {
         };
         self.commit_edit(true, window, cx, move |this, path, window, cx| {
             hook(path, cx);
-            this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
+            this.after_export(window, cx, |this, window, cx| {
+                this.close_after_copies(window, cx)
+            });
         });
     }
 
@@ -2386,6 +2407,38 @@ mod tests {
         fixture.editor.read_with(cx, |editor, _| {
             assert!(!editor.project_copy_pending());
         });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Done while two Save As Project copies wait behind a render: the edit
+    /// is saved, both copies complete, then the window closes.
+    #[gpui::test]
+    fn done_during_queued_project_copies_closes_after_them(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let first = dest_dir.path().join("First.cap");
+        let second = dest_dir.path().join("Second.cap");
+        let targets = (first.clone(), second.clone());
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, targets.0, window, cx);
+            editor.save_to(SaveFormat::Project, targets.1, window, cx);
+            editor.save_and_close(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!first.exists() && !second.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 4, "the copies and Done's write");
+        assert!(
+            edited_path(&fixture.bundle).is_file(),
+            "Done saved the edit"
+        );
+        assert!(edited_path(&first).is_file(), "the first copy is saved");
+        assert!(edited_path(&second).is_file(), "and the second");
+        assert!(cx.windows().is_empty(), "then the window closes");
         crate::store::set_test_tauri_store_path(None);
     }
 
