@@ -1545,7 +1545,7 @@ impl ZoomTransformTimeline {
         } else {
             0.0
         };
-        let transitions = segment_transitions(&zoom_segments, spring, lead_in_secs);
+        let (transitions, paced) = segment_transitions(&zoom_segments, spring, lead_in_secs);
         let longest_lead_secs = transitions.iter().fold(0.0f64, |longest, transition| {
             longest.max(transition.lead_secs)
         });
@@ -1622,18 +1622,14 @@ impl ZoomTransformTimeline {
             activity: initial.activity.clamp(0.0, 1.0),
             snapped: false,
         });
-        let pace = timeline
-            .transitions
-            .iter()
-            .any(SegmentTransition::is_paced)
-            .then(|| {
-                Pace::new(
-                    spring_config,
-                    initial.segment,
-                    &timeline.transitions,
-                    timeline.follow,
-                )
-            });
+        let pace = paced.then(|| {
+            Pace::new(
+                spring_config,
+                initial.segment,
+                &timeline.transitions,
+                timeline.follow,
+            )
+        });
         timeline.state = Some(PrecomputeState {
             center_sim,
             aux_sim,
@@ -2049,7 +2045,9 @@ impl ZoomTransformTimeline {
 /// earlier than it would after a normal zoom-out. A zoom of no length
 /// never plays, so nothing is handed to it or from it. Only a project that
 /// already has a speed or a one-sided cut somewhere gets this: one without
-/// keeps the motion it has always had.
+/// keeps the motion it has always had. Whether the project has one is
+/// returned with the moves: it is read off them before a zoom-out is
+/// refitted, which can leave one at exactly normal speed.
 ///
 /// A zoom-out faster than the zoom after it eases down to that zoom's speed
 /// just before it starts: a zoom that began while the gap still ran faster
@@ -2058,7 +2056,7 @@ fn segment_transitions(
     zoom_segments: &[ZoomSegment],
     spring: ScreenMovementSpring,
     lead_in_secs: f64,
-) -> Vec<SegmentTransition> {
+) -> (Vec<SegmentTransition>, bool) {
     let mut normal_landing_secs = None;
     let mut landing_secs =
         || *normal_landing_secs.get_or_insert_with(|| spring_landing_secs(spring));
@@ -2161,7 +2159,7 @@ fn segment_transitions(
             transitions[index - 1].yield_rate = transitions[index].into;
         }
     }
-    transitions
+    (transitions, paced)
 }
 
 /// Whether a segment is ever active: one that ends where it starts or before,
@@ -4983,7 +4981,7 @@ mod tests {
     }
 
     fn into_speed(segment: ZoomSegment, spring: ScreenMovementSpring) -> f32 {
-        segment_transitions(&[segment], spring, 0.0)[0].into
+        segment_transitions(&[segment], spring, 0.0).0[0].into
     }
 
     /// Segments, cursor and springs covering auto (both follow rules), manual,
@@ -5140,6 +5138,7 @@ mod tests {
             let into = |segments: &[ZoomSegment], lead_in_secs: f64| {
                 f64::from(
                     segment_transitions(segments, spring, lead_in_secs)
+                        .0
                         .last()
                         .unwrap()
                         .into,
