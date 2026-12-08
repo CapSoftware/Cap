@@ -2045,6 +2045,7 @@ fn wayland_layer_kind(
         namespace: "cap-card".into(),
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::LEFT,
+        exclusive_zone: Some(gpui::px(-1.)),
         margin: Some((
             bounds.origin.y - display.origin.y,
             gpui::px(0.),
@@ -2054,6 +2055,23 @@ fn wayland_layer_kind(
         keyboard_interactivity: KeyboardInteractivity::OnDemand,
         ..Default::default()
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod layer_shell_tests {
+    use super::*;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn stack_layer_is_placed_from_the_display_edge_not_below_bars() {
+        let display = Bounds::new(point(px(1920.), px(0.)), size(px(1920.), px(1080.)));
+        let bounds = Bounds::new(point(px(1936.), px(700.)), size(px(320.), px(364.)));
+        let WindowKind::LayerShell(options) = wayland_layer_kind(bounds, display) else {
+            panic!("the stack is not a layer-shell surface");
+        };
+        assert_eq!(options.exclusive_zone, Some(px(-1.)));
+        assert_eq!(options.margin, Some((px(700.), px(0.), px(0.), px(16.))));
+    }
 }
 
 /// Wayland popups opened on the cards' window (its tip note), as
