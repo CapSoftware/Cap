@@ -16,32 +16,17 @@ wait_log() {
   return 1
 }
 
-shot_desktop() {
-  local dest="$1"
-  local tmp="/tmp/cap-shot-$$.png"
-  rm -f "$tmp"
-  if [[ "${SHOT_TOOL:-gnome}" == "gnome" ]]; then
-    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
-      --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1 || true
-    sleep 2.0
-    bash "$here/shot.sh" "$tmp" >>"$out/actions.log" 2>&1 || true
-    sleep 1.0
-    if [[ -s "$tmp" ]]; then cp "$tmp" "$dest"; fi
-  else
-    spectacle -b -n -f -o "$tmp" >>"$out/actions.log" 2>&1 || timeout 30 python3 "$here/portal-shot.py" "$tmp" 2>>"$out/actions.log" || true
-    sleep 0.5
-    if [[ -s "$tmp" ]]; then cp "$tmp" "$dest"; fi
-  fi
-}
-
 for theme in light dark; do
   rm -rf "$out/profile"
   mkdir -p "$out/profile/recordings" "$out/profile/logs"
   printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"didAskAboutUrlSchemeApi":true,"allowUrlSchemeApi":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0,"theme":"%s"},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}\n' "$theme" > "$out/profile/store"
   bash "$here/launch-cap.sh" "cap-$theme" CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en >/dev/null
   if wait_log "cap-$theme" "main window opened" 35; then
-    sleep 2.5
-    shot_desktop "$out/main-$theme.png"
+    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+      --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1 || true
+    sleep 3.0
+    bash "$here/shot.sh" "$out/main-$theme.png" >>"$out/actions.log" 2>&1 || true
+    sleep 1.0
     result "shot_$theme" "$( [ -s "$out/main-$theme.png" ] && echo ok || echo empty )"
   else
     result "shot_$theme" "timeout"
