@@ -1865,6 +1865,12 @@ mod tests {
                 cx,
             );
             assert!(editor.project.background.padding > 0., "a picked background pads the capture");
+            // Pointer input, clamps and canvas edits map through the new
+            // layout's frame at once, not the one still shown.
+            assert_eq!(
+                editor.frame_size,
+                super::super::apply::frame_layout((200, 100), &editor.project).0
+            );
             let written = editor.save_edits_in_place(window, cx);
             editor.write_edit(false, window, cx, move |_, _, _, _| flushed.set(true));
             editor.export_image(ExportDestination::Harness(harness.clone()), window, cx);
