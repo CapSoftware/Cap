@@ -1485,6 +1485,9 @@ pub struct HistoryView {
     /// The decode in flight: which capture, and whether it waits for the
     /// selection to settle first.
     preview_decode: Option<(PathBuf, bool, gpui::Task<()>)>,
+    /// A capture whose preview image did not decode: not tried again ahead
+    /// of Space, only when Space asks for it.
+    preview_failed: Option<PathBuf>,
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
@@ -1551,6 +1554,7 @@ impl HistoryView {
             decoding: HashSet::new(),
             preview_image: None,
             preview_decode: None,
+            preview_failed: None,
             durations: HashMap::new(),
             drag_copies: HashMap::new(),
             drag_preparing: HashSet::new(),
@@ -1822,7 +1826,8 @@ impl HistoryView {
             .preview_decode
             .as_ref()
             .is_some_and(|(asked, settling, _)| *asked == path && (settle || !*settling));
-        if ready || pending {
+        let failed = settle && self.preview_failed.as_ref() == Some(&path);
+        if ready || pending || failed {
             return;
         }
         let display = self.display;
@@ -1843,13 +1848,18 @@ impl HistoryView {
                 }
                 match image {
                     Some(image) => {
+                        view.preview_failed = None;
                         view.preview_image = Some((source, image.clone()));
                         if view.preview {
                             cx.defer(move |cx| open_preview(&display, image, cx));
                         }
                     }
-                    None if view.preview => cx.defer(close_preview),
-                    None => {}
+                    None => {
+                        view.preview_failed = Some(source);
+                        if view.preview {
+                            cx.defer(close_preview);
+                        }
+                    }
                 }
             })
             .ok();
