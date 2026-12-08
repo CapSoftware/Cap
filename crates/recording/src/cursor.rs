@@ -23,6 +23,12 @@ pub use keyboard_privacy::{HiddenKeyboardInput, hide_keyboard_input};
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
+/// Maximum in-memory cursor move events buffered before incremental disk flush.
+/// Prevents unbounded Vec growth (5GB+ RSS on 2min+ high-DPI recordings).
+const MAX_IN_MEMORY_CURSOR_MOVES: usize = 4_096;
+/// Minimum Euclidean distance (in normalized coordinates) required to record a redundant cursor move.
+const MIN_CURSOR_MOVE_DELTA_SQ: f64 = 1e-7;
+
 #[derive(Clone)]
 pub struct Cursor {
     pub file_name: String,
@@ -40,6 +46,33 @@ pub struct CursorActorResponse {
     pub moves: Vec<CursorMoveEvent>,
     pub clicks: Vec<CursorClickEvent>,
     pub keyboard_presses: Vec<KeyPressEvent>,
+}
+
+impl CursorActorResponse {
+    #[inline]
+    pub fn push_move_deduped(
+        &mut self,
+        ev: CursorMoveEvent,
+        last_flushed: Option<&CursorMoveEvent>,
+    ) {
+        if let Some(last) = self.moves.last().or(last_flushed) {
+            let dx = ev.x - last.x;
+            let dy = ev.y - last.y;
+            if last.cursor_id == ev.cursor_id && (dx * dx + dy * dy) < MIN_CURSOR_MOVE_DELTA_SQ {
+                return;
+            }
+        }
+        if self.moves.len() >= MAX_IN_MEMORY_CURSOR_MOVES {
+            let half = self.moves.len() / 2;
+            let mut idx = 0;
+            self.moves.retain(|_| {
+                let keep = idx >= half || idx % 2 == 0;
+                idx += 1;
+                keep
+            });
+        }
+        self.moves.push(ev);
+    }
 }
 
 pub struct CursorActor {
@@ -73,11 +106,14 @@ struct CursorBoundary {
 }
 
 impl CursorBoundary {
+    /// `last_flushed` is the latest move already drained to the incremental
+    /// cursor file, used when `response.moves` was emptied by a flush.
     fn includes(
         &mut self,
         position: Option<(f64, f64)>,
         time_ms: f64,
         response: &mut CursorActorResponse,
+        last_flushed: Option<&CursorMoveEvent>,
     ) -> bool {
         if position.is_some_and(|(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)) {
             self.outside = false;
@@ -88,6 +124,7 @@ impl CursorBoundary {
             let cursor_id = response
                 .moves
                 .last()
+                .or(last_flushed)
                 .map(|event| event.cursor_id.clone())
                 .unwrap_or_default();
             for cursor_num in self.pressed.drain(..) {
@@ -371,33 +408,59 @@ struct IncrementalDelta {
     keyboard_presses: Vec<KeyPressEvent>,
 }
 
-/// How many of the recorder's events were already handed to the incremental
-/// files, so each flush clones only the newer ones on the sampling thread.
+/// Drains buffered events from `CursorActorResponse` into each incremental
+/// delta and tracks the trailing flushed cursor moves so deduplication,
+/// final still-pointer shape confirmation, and in-memory bounds hold across flushes.
+/// The last flushed event of each key is kept too, so a key that was pressed
+/// before a flush can still be released after it.
 #[derive(Default)]
 struct FlushedEvents {
-    moves: usize,
-    clicks: usize,
-    keyboard_presses: usize,
+    prev_move: Option<CursorMoveEvent>,
+    last_move: Option<CursorMoveEvent>,
+    last_key_presses: HashMap<String, KeyPressEvent>,
 }
 
 impl FlushedEvents {
     fn take(
         &mut self,
         outputs: &IncrementalCaptureOutputs,
-        response: &CursorActorResponse,
+        response: &mut CursorActorResponse,
     ) -> IncrementalDelta {
         let mut delta = IncrementalDelta::default();
         if outputs.cursor.is_some() {
-            delta.moves = response.moves[self.moves..].to_vec();
-            delta.clicks = response.clicks[self.clicks..].to_vec();
+            match response.moves.as_slice() {
+                [.., second_last, last] => {
+                    self.prev_move = Some(second_last.clone());
+                    self.last_move = Some(last.clone());
+                }
+                [only] => {
+                    self.prev_move = self.last_move.take();
+                    self.last_move = Some(only.clone());
+                }
+                [] => {}
+            }
+            delta.moves = std::mem::take(&mut response.moves);
+            delta.clicks = std::mem::take(&mut response.clicks);
         }
         if outputs.keyboard.is_some() {
-            delta.keyboard_presses = response.keyboard_presses[self.keyboard_presses..].to_vec();
+            delta.keyboard_presses = std::mem::take(&mut response.keyboard_presses);
+            for press in &delta.keyboard_presses {
+                self.last_key_presses
+                    .insert(press.key_code.clone(), press.clone());
+            }
         }
-        self.moves = response.moves.len();
-        self.clicks = response.clicks.len();
-        self.keyboard_presses = response.keyboard_presses.len();
         delta
+    }
+
+    fn trailing_move_pair<'a>(
+        &'a self,
+        moves: &'a [CursorMoveEvent],
+    ) -> Option<(&'a CursorMoveEvent, &'a CursorMoveEvent)> {
+        match moves {
+            [.., previous, last] => Some((previous, last)),
+            [last] => self.last_move.as_ref().map(|previous| (previous, last)),
+            [] => self.prev_move.as_ref().zip(self.last_move.as_ref()),
+        }
     }
 }
 
@@ -480,6 +543,28 @@ impl IncrementalFiles {
         self.append(delta);
         self.write();
     }
+
+    fn take_unpersisted(&mut self) -> IncrementalDelta {
+        let mut delta = IncrementalDelta::default();
+        if self.outputs.cursor.is_some() && self.cursor_pending {
+            let json = [
+                b"{\"clicks\":[" as &[u8],
+                &self.clicks_json,
+                b"],\"moves\":[",
+                &self.moves_json,
+                b"]}",
+            ]
+            .concat();
+            if let Ok(events) = serde_json::from_slice::<cap_project::CursorEvents>(&json) {
+                delta.clicks = events.clicks;
+                delta.moves = events.moves;
+            }
+        }
+        if self.outputs.keyboard.is_some() && self.keyboard_pending {
+            delta.keyboard_presses = std::mem::take(&mut self.keyboard.presses);
+        }
+        delta
+    }
 }
 
 fn append_json(buffer: &mut Vec<u8>, event: &impl serde::Serialize) {
@@ -511,6 +596,7 @@ enum WriterMessage {
 struct CursorFileWriter {
     tx: std::sync::mpsc::Sender<WriterMessage>,
     pending_deltas: Arc<AtomicUsize>,
+    unpersisted: Arc<std::sync::Mutex<IncrementalDelta>>,
     thread: std::thread::JoinHandle<Vec<PathBuf>>,
 }
 
@@ -521,6 +607,8 @@ impl CursorFileWriter {
         let (tx, rx) = std::sync::mpsc::channel::<WriterMessage>();
         let pending_deltas = Arc::new(AtomicUsize::new(0));
         let pending = pending_deltas.clone();
+        let unpersisted = Arc::new(std::sync::Mutex::new(IncrementalDelta::default()));
+        let unpersisted_out = unpersisted.clone();
         let thread = std::thread::Builder::new()
             .name("cursor-writer".to_string())
             .spawn(move || {
@@ -556,12 +644,19 @@ impl CursorFileWriter {
                         failed_images.retain(|(path, image)| !save_cursor_image(path, image));
                     }
                 }
+                if files.cursor_pending || files.keyboard_pending {
+                    files.write();
+                    if let Ok(mut guard) = unpersisted_out.lock() {
+                        *guard = files.take_unpersisted();
+                    }
+                }
                 failed_images.retain(|(path, image)| !save_cursor_image(path, image));
                 failed_images.into_iter().map(|(path, _)| path).collect()
             })?;
         Ok(Self {
             tx,
             pending_deltas,
+            unpersisted,
             thread,
         })
     }
@@ -744,15 +839,27 @@ fn push_key_changes(
     }
 }
 
-fn release_recorded_key(code: &str, time_ms: f64, presses: &mut Vec<KeyPressEvent>) {
-    if let Some(event) = presses.iter().rev().find(|event| event.key_code == code)
-        && event.down
-    {
-        presses.push(KeyPressEvent {
+/// Releases `code` if its latest event is a press. `flushed` is the key's
+/// last event already drained to the incremental keyboard file, if any.
+fn release_recorded_key(
+    code: &str,
+    time_ms: f64,
+    presses: &mut Vec<KeyPressEvent>,
+    flushed: Option<&KeyPressEvent>,
+) {
+    let release = presses
+        .iter()
+        .rev()
+        .find(|event| event.key_code == code)
+        .or(flushed)
+        .filter(|event| event.down)
+        .map(|event| KeyPressEvent {
             down: false,
             time_ms,
             ..event.clone()
         });
+    if let Some(release) = release {
+        presses.push(release);
     }
 }
 
@@ -988,7 +1095,12 @@ pub fn spawn_cursor_recorder(
                     .map(|p| (p.x(), p.y()))
             });
             if boundary.as_mut().is_none_or(|boundary| {
-                boundary.includes(*normalized_position, elapsed, &mut response)
+                boundary.includes(
+                    *normalized_position,
+                    elapsed,
+                    &mut response,
+                    flushed.last_move.as_ref(),
+                )
             }) {
                 // Reading the cursor image builds a full TIFF of every
                 // representation (~0.5 ms, ~580 KB on a Retina Mac), so a still
@@ -1069,7 +1181,7 @@ pub fn spawn_cursor_recorder(
                             x,
                             y,
                         };
-                        response.moves.push(mouse_event);
+                        response.push_move_deduped(mouse_event, flushed.last_move.as_ref());
                     }
 
                     for (num, &pressed) in mouse_state.button_pressed.iter().enumerate() {
@@ -1114,12 +1226,21 @@ pub fn spawn_cursor_recorder(
             } else {
                 for key in last_keys.drain(..) {
                     let (_, code) = keycode_to_string(&key);
-                    release_recorded_key(&code, elapsed, &mut response.keyboard_presses);
+                    release_recorded_key(
+                        &code,
+                        elapsed,
+                        &mut response.keyboard_presses,
+                        flushed.last_key_presses.get(&code),
+                    );
                 }
             }
 
-            if has_incremental_outputs && last_flush.elapsed() >= flush_interval {
-                let delta = flushed.take(&incremental_outputs, &response);
+            let cursor_buffer_full = incremental_outputs.cursor.is_some()
+                && response.moves.len() >= MAX_IN_MEMORY_CURSOR_MOVES;
+            if has_incremental_outputs
+                && (last_flush.elapsed() >= flush_interval || cursor_buffer_full)
+            {
+                let delta = flushed.take(&incremental_outputs, &mut response);
                 match &writer {
                     Some(writer) => writer.flush(delta),
                     None => inline_files.flush(delta),
@@ -1134,28 +1255,42 @@ pub fn spawn_cursor_recorder(
         #[cfg(windows)]
         let stopped_at = input_stop_instant(stop_cut.as_ref(), stopped_at);
         if let Some(epoch) = input_epoch(start_gate.as_ref(), start_time)
-            && let Some(confirmation) = still_shape_confirmation(
-                &response.moves,
+            && let Some((previous, last)) = flushed.trailing_move_pair(&response.moves)
+            && let Some(confirmation) = still_shape_confirmation_pair(
+                previous,
+                last,
                 stopped_at.saturating_duration_since(epoch).as_secs_f64() * 1000.0,
             )
         {
             response.moves.push(confirmation);
         }
 
-        let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
-        match writer {
+        let delta =
+            has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &mut response));
+        let unpersisted = match writer {
             Some(writer) => {
+                let unpersisted = writer.unpersisted.clone();
                 let unsaved = writer.finish(delta);
                 response.cursors.retain(|_, cursor| {
                     !unsaved.iter().any(|path| path.ends_with(&cursor.file_name))
                 });
+                unpersisted
+                    .lock()
+                    .map(|mut guard| std::mem::take(&mut *guard))
+                    .unwrap_or_default()
             }
             None => {
                 if let Some(delta) = delta {
                     inline_files.flush(delta);
                 }
+                inline_files.take_unpersisted()
             }
-        }
+        };
+        response.moves.extend(unpersisted.moves);
+        response.clicks.extend(unpersisted.clicks);
+        response
+            .keyboard_presses
+            .extend(unpersisted.keyboard_presses);
 
         let _ = tx.send(response);
     });
@@ -1202,12 +1337,23 @@ fn records_cursor_move(
 /// under a still pointer. The stationary check kept seeing that shape until
 /// the stop, but on its own the event is zero milliseconds long, and loading
 /// replaces short-lived final shapes with the pointer.
+#[cfg(test)]
 fn still_shape_confirmation(moves: &[CursorMoveEvent], stop_ms: f64) -> Option<CursorMoveEvent> {
     let [.., previous, last] = moves else {
         return None;
     };
+    still_shape_confirmation_pair(previous, last, stop_ms)
+}
+
+fn still_shape_confirmation_pair(
+    previous: &CursorMoveEvent,
+    last: &CursorMoveEvent,
+    stop_ms: f64,
+) -> Option<CursorMoveEvent> {
+    let dx = last.x - previous.x;
+    let dy = last.y - previous.y;
     let shape_only =
-        previous.x == last.x && previous.y == last.y && previous.cursor_id != last.cursor_id;
+        (dx * dx + dy * dy) < MIN_CURSOR_MOVE_DELTA_SQ && previous.cursor_id != last.cursor_id;
     (shape_only && stop_ms > last.time_ms).then(|| CursorMoveEvent {
         time_ms: stop_ms,
         ..last.clone()
@@ -2037,10 +2183,15 @@ fn get_cursor_data() -> Option<CursorData> {
 
 #[cfg(test)]
 mod stationary_shape_tests {
-    use super::{records_cursor_move, should_sample_cursor_image, still_shape_confirmation};
+    use super::{
+        CursorActorResponse, Cursors, FlushedEvents, IncrementalCaptureOutputs,
+        records_cursor_move, should_sample_cursor_image, still_shape_confirmation,
+        still_shape_confirmation_pair,
+    };
     use cap_project::{
         CursorEvents, CursorMoveEvent, MIN_VISIBLE_CURSOR_SHAPE_MS, SHORT_CURSOR_SHAPE_DEBOUNCE_MS,
     };
+    use std::path::PathBuf;
 
     fn cursor_move(time_ms: f64, x: f64, cursor_id: &str) -> CursorMoveEvent {
         CursorMoveEvent {
@@ -2139,6 +2290,43 @@ mod stationary_shape_tests {
         assert!(records_cursor_move(true, Some("1"), "1"));
         assert!(records_cursor_move(true, None, "1"));
     }
+
+    #[test]
+    fn final_still_shape_confirmation_survives_incremental_flushes() {
+        let outputs = IncrementalCaptureOutputs {
+            cursor: Some(PathBuf::from("unused-cursor.json")),
+            keyboard: None,
+        };
+        let mut flushed = FlushedEvents::default();
+        let mut response = CursorActorResponse {
+            cursors: Cursors::default(),
+            next_cursor_id: 0,
+            moves: vec![
+                cursor_move(0.0, 0.2, "arrow"),
+                cursor_move(500.0, 0.4, "arrow"),
+            ],
+            clicks: vec![],
+            keyboard_presses: vec![],
+        };
+
+        flushed.take(&outputs, &mut response);
+        response.push_move_deduped(
+            cursor_move(3000.0, 0.4, "ibeam"),
+            flushed.last_move.as_ref(),
+        );
+
+        let (prev, last) = flushed.trailing_move_pair(&response.moves).unwrap();
+        let confirmation = still_shape_confirmation_pair(prev, last, 10_000.0).unwrap();
+        assert_eq!(confirmation.time_ms, 10_000.0);
+        assert_eq!(confirmation.cursor_id, "ibeam");
+
+        flushed.take(&outputs, &mut response);
+        assert!(response.moves.is_empty());
+        let (prev, last) = flushed.trailing_move_pair(&response.moves).unwrap();
+        let confirmation = still_shape_confirmation_pair(prev, last, 12_000.0).unwrap();
+        assert_eq!(confirmation.time_ms, 12_000.0);
+        assert_eq!(confirmation.cursor_id, "ibeam");
+    }
 }
 
 #[cfg(test)]
@@ -2179,7 +2367,7 @@ mod key_change_tests {
         let control = press("LControl", "LControl", true);
         let mut presses = vec![control.clone()];
         for code in ["LShift", "LControl", "LControl"] {
-            release_recorded_key(code, 48.0, &mut presses);
+            release_recorded_key(code, 48.0, &mut presses, None);
         }
         assert_eq!(
             presses,
@@ -2192,6 +2380,51 @@ mod key_change_tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_key_pressed_before_a_flush_is_still_released_once_after_it() {
+        let control = press("LControl", "LControl", true);
+        let outputs = IncrementalCaptureOutputs {
+            cursor: None,
+            keyboard: Some(PathBuf::from("unused-keyboard.json")),
+        };
+        let mut response = CursorActorResponse {
+            cursors: Cursors::default(),
+            next_cursor_id: 0,
+            moves: vec![],
+            clicks: vec![],
+            keyboard_presses: vec![control.clone()],
+        };
+        let mut flushed = FlushedEvents::default();
+        let delta = flushed.take(&outputs, &mut response);
+        assert_eq!(delta.keyboard_presses, vec![control.clone()]);
+        assert!(response.keyboard_presses.is_empty());
+
+        for code in ["LShift", "LControl", "LControl"] {
+            release_recorded_key(
+                code,
+                48.0,
+                &mut response.keyboard_presses,
+                flushed.last_key_presses.get(code),
+            );
+        }
+        let release = KeyPressEvent {
+            down: false,
+            time_ms: 48.0,
+            ..control
+        };
+        assert_eq!(response.keyboard_presses, vec![release.clone()]);
+
+        flushed.take(&outputs, &mut response);
+        release_recorded_key(
+            "LControl",
+            64.0,
+            &mut response.keyboard_presses,
+            flushed.last_key_presses.get("LControl"),
+        );
+        assert!(response.keyboard_presses.is_empty());
+        assert_eq!(flushed.last_key_presses.get("LControl"), Some(&release));
     }
 
     #[test]
@@ -2340,7 +2573,10 @@ mod incremental_writer_tests {
             response.moves.extend(new.moves);
             response.clicks.extend(new.clicks);
             response.keyboard_presses.extend(new.keyboard_presses);
-            let taken = flushed.take(&outputs, &response);
+            let taken = flushed.take(&outputs, &mut response);
+            assert!(response.moves.is_empty());
+            assert!(response.clicks.is_empty());
+            assert!(response.keyboard_presses.is_empty());
             handed_over.moves.extend(taken.moves);
             handed_over.clicks.extend(taken.clicks);
             handed_over.keyboard_presses.extend(taken.keyboard_presses);
@@ -2350,16 +2586,24 @@ mod incremental_writer_tests {
         assert_eq!(handed_over.clicks, expected.clicks);
         assert_eq!(handed_over.keyboard_presses, expected.keyboard_presses);
 
+        response.moves = expected.moves.clone();
+        response.clicks = expected.clicks.clone();
+        response.keyboard_presses = expected.keyboard_presses.clone();
         let mut cursor_only = FlushedEvents::default();
         let taken = cursor_only.take(
             &IncrementalCaptureOutputs {
                 cursor: outputs.cursor.clone(),
                 keyboard: None,
             },
-            &response,
+            &mut response,
         );
         assert_eq!(taken.moves.len(), 95);
+        assert!(response.moves.is_empty());
         assert!(taken.keyboard_presses.is_empty());
+        assert_eq!(
+            response.keyboard_presses.len(),
+            expected.keyboard_presses.len()
+        );
     }
 
     #[test]
@@ -2657,19 +2901,19 @@ mod cursor_image_tests {
             Some((f64::NAN, 0.5)),
             None,
         ] {
-            assert!(!boundary.includes(position, 10.0, &mut response));
+            assert!(!boundary.includes(position, 10.0, &mut response, None));
         }
         assert_eq!(response.moves.len(), 1);
         let hidden = &response.moves[0];
         assert!(hidden.is_visibility_break());
         assert!(response.clicks.is_empty());
         assert!(response.cursors.is_empty());
-        assert!(boundary.includes(Some((0.0, 0.0)), 30.0, &mut response));
-        assert!(boundary.includes(Some((0.999, 0.999)), 40.0, &mut response));
+        assert!(boundary.includes(Some((0.0, 0.0)), 30.0, &mut response, None));
+        assert!(boundary.includes(Some((0.999, 0.999)), 40.0, &mut response, None));
         assert!(!boundary.accept_button_change(0, false));
         assert!(boundary.accept_button_change(0, true));
         assert!(boundary.accept_button_change(0, false));
-        assert!(!boundary.includes(None, 50.0, &mut response));
+        assert!(!boundary.includes(None, 50.0, &mut response, None));
         assert!(response.clicks.is_empty());
     }
 
@@ -2677,7 +2921,7 @@ mod cursor_image_tests {
     fn target_cursor_ends_a_drag_once_when_leaving_the_frame() {
         let mut boundary = CursorBoundary::default();
         let mut response = empty_response();
-        assert!(boundary.includes(Some((0.5, 0.2)), 0.0, &mut response));
+        assert!(boundary.includes(Some((0.5, 0.2)), 0.0, &mut response, None));
         response.moves.push(CursorMoveEvent {
             active_modifiers: vec![],
             cursor_id: "arrow".into(),
@@ -2686,8 +2930,8 @@ mod cursor_image_tests {
             y: 0.2,
         });
         assert!(boundary.accept_button_change(1, true));
-        assert!(!boundary.includes(Some((2.1, 0.6)), 10.0, &mut response));
-        assert!(!boundary.includes(Some((2.2, 0.7)), 20.0, &mut response));
+        assert!(!boundary.includes(Some((2.1, 0.6)), 10.0, &mut response, None));
+        assert!(!boundary.includes(Some((2.2, 0.7)), 20.0, &mut response, None));
         assert_eq!(response.moves.len(), 2);
         assert!(response.moves[1].is_visibility_break());
         assert_eq!(response.clicks.len(), 1);
@@ -2696,9 +2940,44 @@ mod cursor_image_tests {
         assert_eq!(release.cursor_id, "arrow");
         assert_eq!(release.cursor_num, 1);
         assert_eq!(release.time_ms, 10.0);
-        assert!(boundary.includes(Some((0.2, 0.8)), 30.0, &mut response));
+        assert!(boundary.includes(Some((0.2, 0.8)), 30.0, &mut response, None));
         assert!(!boundary.accept_button_change(1, false));
         assert!(boundary.accept_button_change(1, true));
+    }
+
+    #[test]
+    fn target_cursor_keeps_the_flushed_cursor_when_leaving_after_a_flush() {
+        let mut boundary = CursorBoundary::default();
+        let mut response = empty_response();
+        let mut flushed = FlushedEvents::default();
+        let outputs = IncrementalCaptureOutputs {
+            cursor: Some(PathBuf::from("unused-cursor.json")),
+            keyboard: None,
+        };
+        assert!(boundary.includes(Some((0.5, 0.2)), 0.0, &mut response, None));
+        response.moves.push(CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "arrow".into(),
+            time_ms: 0.0,
+            x: 0.5,
+            y: 0.2,
+        });
+        assert!(boundary.accept_button_change(1, true));
+        flushed.take(&outputs, &mut response);
+        assert!(response.moves.is_empty());
+
+        assert!(!boundary.includes(
+            Some((2.1, 0.6)),
+            10.0,
+            &mut response,
+            flushed.last_move.as_ref(),
+        ));
+        assert_eq!(response.moves.len(), 1);
+        assert!(response.moves[0].is_visibility_break());
+        assert_eq!(response.moves[0].cursor_id, "arrow");
+        assert_eq!(response.clicks.len(), 1);
+        assert_eq!(response.clicks[0].cursor_id, "arrow");
+        assert!(!response.clicks[0].down);
     }
 
     #[test]
