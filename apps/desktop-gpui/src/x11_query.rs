@@ -10,7 +10,9 @@
 use std::sync::Mutex;
 
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, KeyButMask, Keycode, Window};
+use x11rb::protocol::xproto::{
+    AtomEnum, ConfigureWindowAux, ConnectionExt as _, KeyButMask, Keycode, Window,
+};
 use x11rb::rust_connection::RustConnection;
 
 struct Server {
@@ -157,6 +159,41 @@ pub fn pointer() -> Option<(f64, f64)> {
     query_pointer().map(|(x, y, _)| (f64::from(x), f64::from(y)))
 }
 
+/// Where an override-redirect window is, in root window pixels. `None` for a
+/// window that a window manager places, which moves through the manager.
+pub fn unmanaged_window_origin(window: Window) -> Option<(i32, i32)> {
+    with_server(|server| {
+        let connection = &server.connection;
+        let attributes = connection
+            .get_window_attributes(window)
+            .ok()?
+            .reply()
+            .ok()?;
+        if !attributes.override_redirect {
+            return None;
+        }
+        let at = connection
+            .translate_coordinates(window, server.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some((i32::from(at.dst_x), i32::from(at.dst_y)))
+    })
+}
+
+/// Puts an override-redirect window's origin at `origin`, in root window
+/// pixels. No window manager moves these windows.
+pub fn move_unmanaged_window(window: Window, origin: (i32, i32)) -> bool {
+    with_server(|server| {
+        server
+            .connection
+            .configure_window(window, &ConfigureWindowAux::new().x(origin.0).y(origin.1))
+            .ok()?;
+        server.connection.flush().ok()
+    })
+    .is_some()
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub shift: bool,
@@ -278,6 +315,51 @@ mod tests {
         assert_eq!(keycode_in(&keysyms, 2, 8, 0x41), Some(8));
         assert_eq!(keycode_in(&keysyms, 2, 8, 0xffff), None);
         assert_eq!(keycode_in(&keysyms, 0, 8, XK_ESCAPE), None);
+    }
+
+    /// Needs an X server; CI runs the Linux tests under `xvfb-run`.
+    #[test]
+    fn an_override_redirect_window_moves_through_the_x_server() {
+        use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
+
+        let (connection, screen) = x11rb::connect(None).expect("an X server (xvfb-run)");
+        let root = connection.setup().roots[screen].root;
+        let open = |override_redirect: bool| {
+            let id = connection.generate_id().unwrap();
+            connection
+                .create_window(
+                    x11rb::COPY_DEPTH_FROM_PARENT,
+                    id,
+                    root,
+                    40,
+                    50,
+                    100,
+                    80,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    x11rb::COPY_FROM_PARENT,
+                    &CreateWindowAux::new().override_redirect(u32::from(override_redirect)),
+                )
+                .unwrap()
+                .check()
+                .unwrap();
+            connection.map_window(id).unwrap().check().unwrap();
+            id
+        };
+        let bubble = open(true);
+        let managed = open(false);
+
+        assert_eq!(unmanaged_window_origin(bubble), Some((40, 50)));
+        // A managed window keeps moving through its window manager.
+        assert_eq!(unmanaged_window_origin(managed), None);
+        assert!(move_unmanaged_window(bubble, (340, 250)));
+        assert_eq!(unmanaged_window_origin(bubble), Some((340, 250)));
+        let at = connection
+            .translate_coordinates(bubble, root, 0, 0)
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!((at.dst_x, at.dst_y), (340, 250));
     }
 
     #[test]

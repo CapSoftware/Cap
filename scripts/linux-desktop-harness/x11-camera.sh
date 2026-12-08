@@ -70,10 +70,43 @@ wait_log() {
   return 1
 }
 
-camera=no started=no finished=no
+# The camera preview's origin and size, as the X server has them.
+bubble_geometry() {
+  local id
+  id=$(xdotool search --onlyvisible --name '^Cap Camera$' 2>/dev/null | head -1)
+  [[ -n $id ]] || return 1
+  xdotool getwindowgeometry --shell "$id" |
+    awk -F= '$1 == "X" || $1 == "Y" || $1 == "WIDTH" || $1 == "HEIGHT" { printf "%s ", $2 }'
+}
+
+camera=no started=no finished=no moved=no
 wait_log "auto-selecting camera" 30 && camera=yes
 wait_log "auto-record start requested" 30
-sleep 2
+# The preview is an override-redirect window on X11, which no window manager
+# moves: dragging it with the pointer must move it all the same.
+bx="" ax=""
+for _ in $(seq 40); do
+  read -r bx by bw bh <<<"$(bubble_geometry)"
+  [[ -n $bx ]] && break
+  sleep 0.25
+done
+if [[ -n $bx ]]; then
+  px=$((bx + bw / 2)) py=$((by + bh * 2 / 3))
+  xdotool mousemove "$px" "$py"
+  sleep 0.3
+  xdotool mousedown 1
+  for step in $(seq 10); do
+    xdotool mousemove "$((px - 30 * step))" "$((py - 20 * step))"
+    sleep 0.05
+  done
+  xdotool mouseup 1
+  sleep 1
+  read -r ax ay _ <<<"$(bubble_geometry)"
+  # Within 2 px of where the pointer took it.
+  [[ -n $ax ]] && (( dx = ax - bx + 300, dy = ay - by + 200, dx * dx <= 4 && dy * dy <= 4 )) && moved=yes
+fi
+echo "camera preview: ${bx:-none},${by:-} dragged to ${ax:-none},${ay:-}" >>"$out/actions.log"
+sleep 1
 xdotool key ctrl+shift+F9
 wait_log "recording started" 30 && started=yes
 if [[ $started == yes ]]; then
@@ -87,6 +120,7 @@ sleep 2
 result camera_selected "$camera"
 result started "$started"
 result finished "$finished"
+result camera_preview_moved "$moved"
 
 probe() {
   ffprobe -v error -select_streams v:0 -count_packets \
@@ -108,7 +142,7 @@ kill "$pid" 2>/dev/null
 
 cat "$out/result.txt" "$out/actions.log"
 failed=0
-for key in camera_selected started finished camera_size camera_matches_display cap_alive panics; do
+for key in camera_selected camera_preview_moved started finished camera_size camera_matches_display cap_alive panics; do
   grep -q "^$key=" "$out/result.txt" || { echo "x11-camera: no $key result" >&2; failed=1; }
 done
 while IFS== read -r key value; do
