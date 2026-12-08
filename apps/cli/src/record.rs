@@ -74,7 +74,7 @@ pub struct RecordParams {
     #[cfg_attr(
         target_os = "linux",
         arg(
-            help = "Video encoder for Studio recordings. On Linux, auto and hardware both use NVENC or VA-API when the GPU offers it, and the software encoder when it does not or when the GPU encoder fails"
+            help = "Video encoder for Studio recordings. On Linux, auto and hardware both use NVENC or VA-API when the GPU offers it, and the software encoder when it does not, or when the GPU encoder fails to start"
         )
     )]
     #[arg(long, value_enum, default_value_t = VideoEncoderArg::Auto)]
