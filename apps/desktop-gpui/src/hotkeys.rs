@@ -457,6 +457,7 @@ pub fn editing_blocked(cx: &App) -> bool {
     if cx
         .try_global::<Hotkeys>()
         .is_some_and(|hotkeys| hotkeys.capture_stop.is_some())
+        || crate::wayland_shortcuts::held_by_recording(cx)
     {
         return true;
     }
@@ -772,17 +773,29 @@ async fn run_wayland_stop(
 ) -> Result<(), String> {
     let mut ready = false;
     let mut fallback_safe = true;
-    if let Some(idle_session) = hold.idle_session {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(4), idle_session).await;
-    }
-    let result = run_portal_stop(
-        &hold.screenshots,
-        &cancel,
-        &events,
-        &mut ready,
-        &mut fallback_safe,
-    )
-    .await;
+    // Two Cap sessions binding the same shortcuts must not overlap: without a
+    // confirmed close of the screenshot session, use the tray instead.
+    let idle_closed = match hold.idle_session {
+        Some(idle_session) => matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(8), idle_session).await,
+            Ok(Ok(true))
+        ),
+        None => true,
+    };
+    let result = if idle_closed {
+        run_portal_stop(
+            &hold.screenshots,
+            &cancel,
+            &events,
+            &mut ready,
+            &mut fallback_safe,
+        )
+        .await
+    } else {
+        Err(anyhow::anyhow!(
+            "The screenshot shortcut session has not closed"
+        ))
+    };
     if cancel.is_disconnected() || !cancel.is_empty() {
         return result.map_err(|error| error.to_string());
     }
