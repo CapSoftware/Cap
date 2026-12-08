@@ -9263,12 +9263,15 @@ impl EditorWindow {
     ) {
         self.add_track = None;
         let items = self.toolbar_menu_items(kind);
+        // Add clips and Frame Image are action menus on icon buttons: they keep
+        // the drawn menu, which shows their shortcut hints and pressed state.
+        let select = !matches!(kind, ToolbarMenu::AddClips | ToolbarMenu::FrameImage);
         let pick = cx.listener(ui::native_menu::follow_row(
             &items,
             move |this: &Self| this.toolbar_menu_items(kind),
             move |this, index, window, cx| this.choose_toolbar_menu(kind, index, window, cx),
         ));
-        if ui::native_menu::pop_up_items(trigger_bounds, &items, window, cx, pick) {
+        if select && ui::native_menu::pop_up_items(trigger_bounds, &items, window, cx, pick) {
             cx.notify();
             return;
         }
