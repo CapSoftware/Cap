@@ -159,9 +159,10 @@ pub fn pointer() -> Option<(f64, f64)> {
     query_pointer().map(|(x, y, _)| (f64::from(x), f64::from(y)))
 }
 
-/// Where an override-redirect window is, in root window pixels. `None` for a
-/// window that a window manager places, which moves through the manager.
-pub fn unmanaged_window_origin(window: Window) -> Option<(i32, i32)> {
+/// Where an override-redirect window is and its size, in root window pixels.
+/// `None` for a window that a window manager places, which moves through the
+/// manager.
+pub fn unmanaged_window_frame(window: Window) -> Option<(i32, i32, u32, u32)> {
     with_server(|server| {
         let connection = &server.connection;
         let attributes = connection
@@ -172,12 +173,18 @@ pub fn unmanaged_window_origin(window: Window) -> Option<(i32, i32)> {
         if !attributes.override_redirect {
             return None;
         }
+        let geometry = connection.get_geometry(window).ok()?.reply().ok()?;
         let at = connection
             .translate_coordinates(window, server.root, 0, 0)
             .ok()?
             .reply()
             .ok()?;
-        Some((i32::from(at.dst_x), i32::from(at.dst_y)))
+        Some((
+            i32::from(at.dst_x),
+            i32::from(at.dst_y),
+            u32::from(geometry.width),
+            u32::from(geometry.height),
+        ))
     })
 }
 
@@ -349,11 +356,11 @@ mod tests {
         let bubble = open(true);
         let managed = open(false);
 
-        assert_eq!(unmanaged_window_origin(bubble), Some((40, 50)));
+        assert_eq!(unmanaged_window_frame(bubble), Some((40, 50, 100, 80)));
         // A managed window keeps moving through its window manager.
-        assert_eq!(unmanaged_window_origin(managed), None);
+        assert_eq!(unmanaged_window_frame(managed), None);
         assert!(move_unmanaged_window(bubble, (340, 250)));
-        assert_eq!(unmanaged_window_origin(bubble), Some((340, 250)));
+        assert_eq!(unmanaged_window_frame(bubble), Some((340, 250, 100, 80)));
         let at = connection
             .translate_coordinates(bubble, root, 0, 0)
             .unwrap()

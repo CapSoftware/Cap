@@ -1795,42 +1795,82 @@ struct BlurBridge {
 
 /// X11: the bubble is an override-redirect window, which no window manager
 /// moves, so `start_window_move` leaves it where it is. While the button is
-/// held the bubble follows the pointer itself, kept where it was grabbed.
+/// held the bubble follows the pointer itself, kept where it was grabbed and
+/// inside the display under the pointer: Instant draws the camera where the
+/// bubble is, and refuses one outside the recorded display.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct X11Move {
     window: u32,
     /// Pointer minus window origin at the press, in root window pixels.
     grab: (i32, i32),
+    size: (u32, u32),
+    /// Display rects (x, y, width, height) in root window pixels.
+    displays: Vec<(i32, i32, u32, u32)>,
 }
 
 #[cfg(target_os = "linux")]
 impl X11Move {
-    fn new(window: u32, origin: (i32, i32), pointer: (f64, f64)) -> Self {
+    fn new(
+        window: u32,
+        frame: (i32, i32, u32, u32),
+        pointer: (f64, f64),
+        displays: Vec<(i32, i32, u32, u32)>,
+    ) -> Self {
         Self {
             window,
             grab: (
-                pointer.0.round() as i32 - origin.0,
-                pointer.1.round() as i32 - origin.1,
+                pointer.0.round() as i32 - frame.0,
+                pointer.1.round() as i32 - frame.1,
             ),
+            size: (frame.2, frame.3),
+            displays,
         }
     }
 
-    fn origin_for(self, pointer: (f64, f64)) -> (i32, i32) {
-        (
-            pointer.0.round() as i32 - self.grab.0,
-            pointer.1.round() as i32 - self.grab.1,
-        )
+    fn origin_for(&self, pointer: (f64, f64)) -> (i32, i32) {
+        let (px, py) = (pointer.0.round() as i32, pointer.1.round() as i32);
+        let (x, y) = (px - self.grab.0, py - self.grab.1);
+        let inside = |&&(dx, dy, dw, dh): &&(i32, i32, u32, u32)| {
+            px >= dx
+                && py >= dy
+                && i64::from(px) < i64::from(dx) + i64::from(dw)
+                && i64::from(py) < i64::from(dy) + i64::from(dh)
+        };
+        let Some(&(dx, dy, dw, dh)) = self.displays.iter().find(inside) else {
+            return (x, y);
+        };
+        let clamp = |value: i32, start: i32, room: u32, size: u32| {
+            let end = i64::from(start) + i64::from(room) - i64::from(size);
+            i64::from(value).clamp(i64::from(start), end.max(i64::from(start))) as i32
+        };
+        (clamp(x, dx, dw, self.size.0), clamp(y, dy, dh, self.size.1))
     }
 
     fn start(window: &Window) -> Option<Self> {
         let id = platform::x11_window_id(window)?;
-        let origin = crate::x11_query::unmanaged_window_origin(id)?;
+        let frame = crate::x11_query::unmanaged_window_frame(id)?;
         let pointer = crate::x11_query::pointer()?;
-        Some(Self::new(id, origin, pointer))
+        let displays = scap_targets::Display::list()
+            .into_iter()
+            .filter_map(|display| display.raw_handle().physical_bounds())
+            .filter_map(|bounds| {
+                let (x, y) = (bounds.position().x(), bounds.position().y());
+                let (width, height) = (bounds.size().width(), bounds.size().height());
+                (width >= 1.0 && height >= 1.0).then(|| {
+                    (
+                        x.round() as i32,
+                        y.round() as i32,
+                        width.round() as u32,
+                        height.round() as u32,
+                    )
+                })
+            })
+            .collect();
+        Some(Self::new(id, frame, pointer, displays))
     }
 
-    fn follow(self) {
+    fn follow(&self) {
         if let Some(pointer) = crate::x11_query::pointer() {
             crate::x11_query::move_unmanaged_window(self.window, self.origin_for(pointer));
         }
@@ -3286,12 +3326,12 @@ impl CameraWindow {
     /// The window's bounds observer saves the new place, as after any move.
     fn follow_move(&mut self, dragging: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "linux")]
-        if let Some(drag) = self.x11_move {
-            if dragging {
+        if dragging {
+            if let Some(drag) = &self.x11_move {
                 drag.follow();
-            } else {
-                self.end_move(cx);
             }
+        } else {
+            self.end_move(cx);
         }
         #[cfg(not(target_os = "linux"))]
         let _ = (dragging, cx);
@@ -3769,12 +3809,26 @@ mod x11_move_tests {
 
     #[test]
     fn the_bubble_stays_held_where_it_was_grabbed() {
-        let drag = X11Move::new(7, (1362, 520), (1477.0, 710.0));
+        let drag = X11Move::new(7, (1362, 520, 230, 286), (1477.0, 710.0), Vec::new());
         assert_eq!(drag.grab, (115, 190));
         assert_eq!(drag.origin_for((1477.0, 710.0)), (1362, 520));
-        assert_eq!(drag.origin_for((977.0, 410.0)), (862, 220));
-        // Past the screen's top-left corner, as a drag there can go.
-        assert_eq!(drag.origin_for((20.4, 10.6)), (-95, -179));
+        assert_eq!(drag.origin_for((977.4, 409.6)), (862, 220));
+    }
+
+    #[test]
+    fn the_bubble_stays_on_the_display_under_the_pointer() {
+        let displays = vec![(0, 0, 1366, 768), (1366, 0, 1920, 1080)];
+        let drag = X11Move::new(7, (806, 208, 230, 286), (921.0, 398.0), displays);
+        // Up and left past the corner: held at the display's edges.
+        assert_eq!(drag.origin_for((421.0, 98.0)), (306, 0));
+        assert_eq!(drag.origin_for((20.0, 5.0)), (0, 0));
+        // Past the bottom-right: the whole bubble stays on the display.
+        assert_eq!(drag.origin_for((1365.0, 767.0)), (1136, 482));
+        // On the next display, its own edges.
+        assert_eq!(drag.origin_for((1400.0, 1000.0)), (1366, 794));
+        assert_eq!(drag.origin_for((2000.0, 500.0)), (1885, 310));
+        // Off every display (a gap in the layout): the pointer alone.
+        assert_eq!(drag.origin_for((2000.0, 1500.0)), (1885, 1310));
     }
 }
 
