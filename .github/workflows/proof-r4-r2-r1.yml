@@ -12,62 +12,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-r4-win:
-    runs-on: blacksmith-8vcpu-windows-2025
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-pc-windows-msvc
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build base (#5114) and head (#5132) and stage for windows-2022
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/r4-stage"
-          mkdir -p "$stage/gpui-windows-shaders"
-          git fetch origin aa392bc848bb3fb7b202031e947c02994e941341 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
-          for pair in "base:aa392bc848bb3fb7b202031e947c02994e941341" "head:6d8842b27814b353627df4b0fd9ca3c3b913e8f3"; do
-            k="${pair%%:*}"; sha="${pair#*:}"
-            git checkout --force "$sha"
-            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
-            node scripts/sync-desktop-versions.mjs
-            ./scripts/prepare-gpui-dependency.sh
-            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-$k.exe"
-          done
-          zed="$(cd ../zed-cap && pwd -W)"
-          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
-          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
-          printf '%s' "$zed" > "$stage/build-zed.txt"
-          ls -la "$stage" "$stage/gpui-windows-shaders"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: r4-win-bins
-          path: ${{ runner.temp }}/r4-stage
-          retention-days: 2
-
   run-r4-win-kept:
-    needs: build-r4-win
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: r4-win-bins
-          path: ${{ runner.temp }}/r4-stage
+      - name: Download built base (#5114) and head (#5132) binaries from run 48123033301
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\r4-stage" | Out-Null
+          gh run download 48123033301 -n r4-win-bins -D "$env:RUNNER_TEMP\r4-stage"
+          Get-ChildItem "$env:RUNNER_TEMP\r4-stage"
       - name: Restore build paths and shaders on windows-2022
         shell: pwsh
         run: |

@@ -322,7 +322,13 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         [WinR4]::Click(($mr[0] + $mr[2] - 134), ($mr[1] + 18), 1)
         $ewin = Wait-Win $p.Id "Cap Editor" 600 400 0 15000
         if ($ewin -eq [IntPtr]::Zero) { throw "editor window timeout ($label row2)" }
-        Start-Sleep -Milliseconds 5500
+        $swWait = [System.Diagnostics.Stopwatch]::StartNew()
+        $summary = Read-ProjectSummary $prof
+        while ($swWait.ElapsedMilliseconds -lt 15000 -and $summary.textCount -lt 1) {
+            Start-Sleep -Milliseconds 250
+            $summary = Read-ProjectSummary $prof
+        }
+        Start-Sleep -Milliseconds 800
         $openCnt = (Get-CapDirs $prof).Count
         $summary = Read-ProjectSummary $prof
         $er = [WinR4]::GetClientScreenRect($ewin)
@@ -420,7 +426,13 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         [WinR4]::Click(($mr[0] + $mr[2] - 134), ($mr[1] + 18), 1)
         $ewin = Wait-Win $p.Id "Cap Editor" 600 400 0 15000
         if ($ewin -eq [IntPtr]::Zero) { throw "editor window timeout ($label row4)" }
-        Start-Sleep -Milliseconds 5500
+        $swWait = [System.Diagnostics.Stopwatch]::StartNew()
+        $summary = Read-ProjectSummary $prof
+        while ($swWait.ElapsedMilliseconds -lt 15000 -and -not ($summary.bgType -eq "wallpaper" -and -not [string]::IsNullOrWhiteSpace($summary.bgPath))) {
+            Start-Sleep -Milliseconds 250
+            $summary = Read-ProjectSummary $prof
+        }
+        Start-Sleep -Milliseconds 800
         $openCnt = (Get-CapDirs $prof).Count
         $summary = Read-ProjectSummary $prof
         $er = [WinR4]::GetClientScreenRect($ewin)
