@@ -1038,9 +1038,20 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rereco
             .map(|(_, gap)| *gap)
             .fold(0.0, f64::max)
     };
+    // The sentinel keeps only wake gaps of at least RECORD_GAP_MS.
+    let describe_gap = |gap: f64| {
+        if gap > 0.0 {
+            format!("sentinel longest wake gap {gap:.0} ms")
+        } else {
+            format!(
+                "no sentinel wake gap of {:.0} ms or more",
+                cap_verify::sentinel::RECORD_GAP_MS
+            )
+        }
+    };
     case.note(format!(
-        "machine while recording: sentinel longest wake gap {:.0} ms",
-        longest_gap(f64::INFINITY)
+        "machine while recording: {}",
+        describe_gap(longest_gap(f64::INFINITY))
     ));
     // What was stamped before the gate opened is neither in the file nor
     // expected, so a slow pipeline start-up shows here and only here. Past
@@ -1051,8 +1062,9 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rereco
         let late = armed - planned;
         let gap_ms = longest_gap(armed);
         case.note(format!(
-            "start gate armed {:.2} ms after its planned time (sentinel longest wake gap before it {gap_ms:.0} ms)",
-            late * 1e3
+            "start gate armed {:.2} ms after its planned time (before it: {})",
+            late * 1e3,
+            describe_gap(gap_ms)
         ));
         eprintln!(
             "[cap-verify] instant start: gate armed {:.2} ms after its planned time",

@@ -24,7 +24,7 @@ use std::{
 const PERIOD: Duration = Duration::from_millis(2);
 /// Gaps at or above this are kept (Windows timers tick at about 15.6 ms, so a
 /// healthy sentinel there wakes up to about 32 ms apart).
-const RECORD_GAP_MS: f64 = 50.0;
+pub const RECORD_GAP_MS: f64 = 50.0;
 /// A wake gap this long during a case proves the machine starved it (the
 /// real-capture freeze sentinel uses the same limit).
 pub const STARVATION_GAP_MS: f64 = 100.0;
