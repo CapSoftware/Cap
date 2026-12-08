@@ -1039,7 +1039,7 @@ record_new = "नई क्लिप रिकॉर्ड करें"
 [main.device]
 camera = "कैमरा"
 fallback_camera = "कैमरा"
-heading = "अपना कैमरा और माइक्रोफ़ोन चुनें"
+heading = "अपनी रिकॉर्डिंग सेटिंग्स चुनें"
 microphone = "माइक्रोफ़ोन"
 no_camera = "कोई कैमरा नहीं"
 no_cameras = "कोई कैमरा नहीं मिला"
@@ -1047,6 +1047,7 @@ no_matching_cameras = "कोई मिलता-जुलता कैमरा
 no_matching_microphones = "कोई मिलता-जुलता माइक्रोफ़ोन नहीं"
 no_microphone = "कोई माइक्रोफ़ोन नहीं"
 no_microphones = "कोई माइक्रोफ़ोन नहीं मिला"
+open_teleprompter = "टेलीप्रॉम्प्टर खोलें"
 
 [main.device.picture]
 label = "तस्वीर"
@@ -1101,7 +1102,6 @@ notes = "नोट्स"
 recordings = "रिकॉर्डिंग"
 screenshots = "स्क्रीनशॉट"
 settings = "सेटिंग्स"
-teleprompter = "टेलीप्रॉम्प्टर"
 
 [main.library]
 clips = { one = "{count} क्लिप", other = "{count} क्लिप" }
