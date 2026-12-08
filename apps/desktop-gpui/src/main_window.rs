@@ -4087,7 +4087,13 @@ impl MainWindow {
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.gray_12)
-                                    .child(recording.pretty_name),
+                                    .child(
+                                        crate::streaming_mode::title(
+                                            crate::streaming_mode::TitleKind::Recording,
+                                            &recording.pretty_name,
+                                        )
+                                        .into_owned(),
+                                    ),
                             )
                             .child(
                                 div()
@@ -4574,6 +4580,12 @@ impl MainWindow {
             if !self.matches_search(&title) {
                 continue;
             }
+            let title = if note.title.trim().is_empty() {
+                title
+            } else {
+                crate::streaming_mode::title(crate::streaming_mode::TitleKind::Note, &title)
+                    .into_owned()
+            };
             let local = crate::meetings_ui::documents::format::local(note.at);
             let when = format!(
                 "{} · {}",
@@ -5701,7 +5713,11 @@ impl MainWindow {
             )
             .child(library_caption(
                 theme,
-                entry.pretty_name.clone(),
+                crate::streaming_mode::title(
+                    crate::streaming_mode::TitleKind::Recording,
+                    &entry.pretty_name,
+                )
+                .into_owned(),
                 Some(entry.message.clone()),
             ))
     }
@@ -5742,7 +5758,11 @@ impl MainWindow {
             } else {
                 "icons/square-play.svg"
             },
-            item.pretty_name.clone(),
+            crate::streaming_mode::title(
+                crate::streaming_mode::TitleKind::Recording,
+                &item.pretty_name,
+            )
+            .into_owned(),
             Some(subtitle),
             item.clip_count,
             cx.listener(move |_, _, _window, cx| {
@@ -5876,7 +5896,11 @@ impl MainWindow {
             gpui::ElementId::Path(item.path.as_path().into()),
             row.thumbnail.clone(),
             "icons/image.svg",
-            item.pretty_name.clone(),
+            crate::streaming_mode::title(
+                crate::streaming_mode::TitleKind::Screenshot,
+                &item.pretty_name,
+            )
+            .into_owned(),
             None,
             0,
             move |_, _, cx| {
@@ -5990,6 +6014,10 @@ impl MainWindow {
         actions: impl IntoElement,
         theme: Theme,
     ) -> impl IntoElement {
+        let veil = thumbnail
+            .is_some()
+            .then(|| crate::streaming_mode::veil(LIBRARY_THUMB_RADIUS, theme.gray_2.into()))
+            .flatten();
         let thumb = match thumbnail {
             Some(image) => {
                 use gpui::StyledImage as _;
@@ -6012,6 +6040,7 @@ impl MainWindow {
                     .child(
                         library_thumb_frame(theme)
                             .child(thumb)
+                            .children(veil)
                             .child(library_thumb_rim(theme))
                             .when(clip_count > 1, |this| {
                                 this.child(library_badge(tr::main::library::clips(

@@ -799,16 +799,23 @@ fn account_name(signed_in: bool, profile: Option<&UserProfile>) -> String {
     if !signed_in {
         return tr::settings::sidebar::click_to_sign_in().to_string();
     }
-    profile
-        .and_then(|profile| {
-            [&profile.name, &profile.email]
-                .into_iter()
-                .filter_map(Option::as_deref)
-                .map(str::trim)
-                .find(|value| !value.is_empty())
-        })
-        .unwrap_or(tr::settings::sidebar::signed_in())
-        .to_string()
+    let Some(profile) = profile else {
+        return tr::settings::sidebar::signed_in().to_string();
+    };
+    let present = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(name) = present(&profile.name) {
+        return crate::streaming_mode::person(&name).into_owned();
+    }
+    if let Some(email) = present(&profile.email) {
+        return crate::streaming_mode::email(&email).into_owned();
+    }
+    tr::settings::sidebar::signed_in().to_string()
 }
 
 async fn fetch_user_profile() -> Result<UserProfile, crate::auth::AuthApiError> {
@@ -1031,6 +1038,17 @@ impl SettingsWindow {
 
         let pages = crate::settings_pages::PagesState::new(window, cx);
         let page_scroll = ScrollHandle::new();
+        #[cfg(debug_assertions)]
+        if page != Page::Meetings
+            && let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+        {
+            let scroll = page_scroll.clone();
+            window.on_next_frame(move |_, _| {
+                scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
+            });
+        }
         let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
             this.menu.is_some() || this.shortcut_listening()
         });
@@ -2141,12 +2159,16 @@ impl SettingsWindow {
         let avatar = match self.profile_image.clone() {
             Some(image) if signed_in => {
                 use gpui::StyledImage as _;
-                img(image)
-                    .size(px(32.))
-                    .flex_shrink_0()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded_full()
-                    .into_any_element()
+                crate::streaming_mode::veiled(
+                    img(image)
+                        .size(px(32.))
+                        .flex_shrink_0()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded_full(),
+                    gpui::size(px(32.), px(32.)),
+                    16.,
+                    theme.gray_2.into(),
+                )
             }
             _ => div()
                 .flex()
@@ -2817,12 +2839,16 @@ impl SettingsWindow {
         let thumbnail = match row.thumbnail.clone() {
             Some(image) => {
                 use gpui::StyledImage as _;
-                img(image)
-                    .size(px(48.))
-                    .flex_shrink_0()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded(px(4.))
-                    .into_any_element()
+                crate::streaming_mode::veiled(
+                    img(image)
+                        .size(px(48.))
+                        .flex_shrink_0()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded(px(4.)),
+                    gpui::size(px(48.), px(48.)),
+                    4.,
+                    theme.gray_2.into(),
+                )
             }
             None => div()
                 .size(px(44.))
@@ -2842,11 +2868,13 @@ impl SettingsWindow {
             .min_w_0()
             .child(thumbnail)
             .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .text_size(px(14.))
-                    .child(item.pretty_name.clone()),
+                div().w_full().truncate().text_size(px(14.)).child(
+                    crate::streaming_mode::title(
+                        crate::streaming_mode::TitleKind::Screenshot,
+                        &item.pretty_name,
+                    )
+                    .into_owned(),
+                ),
             );
 
         let actions = div()
@@ -3126,12 +3154,16 @@ impl SettingsWindow {
             // `object-cover rounded-sm size-12`
             Some(image) => {
                 use gpui::StyledImage as _;
-                img(image)
-                    .size(px(48.))
-                    .flex_shrink_0()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded(px(4.))
-                    .into_any_element()
+                crate::streaming_mode::veiled(
+                    img(image)
+                        .size(px(48.))
+                        .flex_shrink_0()
+                        .object_fit(gpui::ObjectFit::Cover)
+                        .rounded(px(4.)),
+                    gpui::size(px(48.), px(48.)),
+                    4.,
+                    theme.gray_2.into(),
+                )
             }
             // `<img onError>`'s fallback: `mr-4 rounded-sm bg-gray-10 size-11`.
             // `bg-gray-10` is not one of the steps the settings material
@@ -3169,11 +3201,13 @@ impl SettingsWindow {
                     .gap(px(8.))
                     .min_w_0()
                     .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(item.pretty_name.clone()),
+                        div().w_full().truncate().text_size(px(14.)).child(
+                            crate::streaming_mode::title(
+                                crate::streaming_mode::TitleKind::Recording,
+                                &item.pretty_name,
+                            )
+                            .into_owned(),
+                        ),
                     )
                     .child(self.render_recording_badges(item)),
             );
@@ -5178,7 +5212,7 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// `TelemetryCard` -- `enableTelemetry`.
+    /// `TelemetryCard` -- `enableTelemetry`, and streaming mode.
     fn render_privacy(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.section(
             tr::settings::general::privacy::title(),
@@ -5198,6 +5232,23 @@ impl SettingsWindow {
                                 this.settings.enable_telemetry = !this.settings.enable_telemetry;
                                 let value = this.settings.enable_telemetry;
                                 this.write_bool("enableTelemetry", value, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    ),
+                    self.setting_row(
+                        tr::settings::general::privacy::streaming_mode::label(),
+                        Some(tr::settings::general::privacy::streaming_mode::description()),
+                        self.toggle(
+                            "streaming-mode",
+                            tr::settings::general::privacy::streaming_mode::label(),
+                            crate::streaming_mode::enabled(),
+                            cx,
+                            |this, cx| {
+                                let on = !crate::streaming_mode::enabled();
+                                this.settings.streaming_mode = on;
+                                cx.defer(move |cx| crate::streaming_mode::set(on, cx));
+                                cx.notify();
                             },
                         )
                         .into_any_element(),

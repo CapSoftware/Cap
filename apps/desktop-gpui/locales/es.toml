@@ -85,12 +85,21 @@ screenshot_display = "Capturar pantalla"
 screenshot_window = "Capturar ventana"
 select_mode = "Seleccionar modo"
 settings = "Ajustes"
+streaming_mode = "Modo streaming"
 take_screenshot = "Hacer una captura de pantalla"
 tooltip_recording = "Cap - Detener grabación"
 upload_logs = "Subir registros"
 version = "Cap v{version}"
 view_all_recordings = "Ver todas las grabaciones"
 view_all_screenshots = "Ver todas las capturas de pantalla"
+
+[streaming_mode]
+meeting = "Reunión"
+note = "Nota"
+person = "Persona"
+recording = "Grabación"
+rename_blocked = "Desactiva el modo streaming para cambiar el nombre."
+screenshot = "Captura de pantalla"
 
 [tray.mode]
 instant = "Instant"
@@ -261,6 +270,11 @@ title = "Privacidad"
 [settings.general.privacy.telemetry]
 description = "Cap usa telemetría anónima para mejorar la fiabilidad y corregir errores. Nunca recopilamos el contenido de las grabaciones, los títulos de las ventanas, las rutas de los archivos ni información personal."
 label = "Compartir telemetría anónima"
+
+[settings.general.privacy.streaming_mode]
+description = "Oculta títulos, correos, nombres y miniaturas en Cap mientras compartes tu pantalla. Tus archivos y enlaces no cambian."
+label = "Modo streaming"
+
 [settings.prompt]
 ok = "Aceptar"
 

@@ -85,12 +85,21 @@ screenshot_display = "डिस्प्ले का स्क्रीनश�
 screenshot_window = "विंडो का स्क्रीनशॉट लें"
 select_mode = "मोड चुनें"
 settings = "सेटिंग्स"
+streaming_mode = "स्ट्रीमिंग मोड"
 take_screenshot = "स्क्रीनशॉट लें"
 tooltip_recording = "Cap - रिकॉर्डिंग रोकें"
 upload_logs = "लॉग अपलोड करें"
 version = "Cap v{version}"
 view_all_recordings = "सभी रिकॉर्डिंग देखें"
 view_all_screenshots = "सभी स्क्रीनशॉट देखें"
+
+[streaming_mode]
+meeting = "मीटिंग"
+note = "नोट"
+person = "व्यक्ति"
+recording = "रिकॉर्डिंग"
+rename_blocked = "नाम बदलने के लिए स्ट्रीमिंग मोड बंद करें।"
+screenshot = "स्क्रीनशॉट"
 
 [tray.mode]
 instant = "Instant"
@@ -261,6 +270,11 @@ title = "गोपनीयता"
 [settings.general.privacy.telemetry]
 description = "Cap विश्वसनीयता बेहतर करने और गड़बड़ियाँ ठीक करने के लिए अनाम टेलीमेट्री का उपयोग करता है। हम रिकॉर्डिंग की सामग्री, विंडो के शीर्षक, फ़ाइल पाथ या निजी जानकारी कभी इकट्ठा नहीं करते।"
 label = "अनाम टेलीमेट्री साझा करें"
+
+[settings.general.privacy.streaming_mode]
+description = "स्क्रीन शेयर करते समय Cap में टाइटल, ईमेल, नाम और थंबनेल छिपाता है। आपकी फ़ाइलें और लिंक नहीं बदलते।"
+label = "स्ट्रीमिंग मोड"
+
 [settings.prompt]
 ok = "ठीक है"
 

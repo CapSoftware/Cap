@@ -91,7 +91,13 @@ impl MainWindow {
                 let title = if title.is_empty() {
                     tr::meeting::row::untitled().to_string()
                 } else {
-                    model::short_title(title, 32)
+                    model::short_title(
+                        &crate::streaming_mode::title(
+                            crate::streaming_mode::TitleKind::Meeting,
+                            title,
+                        ),
+                        32,
+                    )
                 };
                 (
                     tr::meeting::row::recording(title, model::elapsed(*secs)),
@@ -107,7 +113,13 @@ impl MainWindow {
                 let title = if title.is_empty() {
                     tr::meeting::prompt::upcoming().to_string()
                 } else {
-                    model::short_title(title, 32)
+                    model::short_title(
+                        &crate::streaming_mode::title(
+                            crate::streaming_mode::TitleKind::Meeting,
+                            title,
+                        ),
+                        32,
+                    )
                 };
                 (
                     match starts_in_minutes {

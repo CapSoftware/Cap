@@ -85,12 +85,21 @@ screenshot_display = "ディスプレイのスクリーンショット"
 screenshot_window = "ウィンドウのスクリーンショット"
 select_mode = "モードを選択"
 settings = "設定"
+streaming_mode = "配信モード"
 take_screenshot = "スクリーンショットを撮る"
 tooltip_recording = "Cap - 録画を停止"
 upload_logs = "ログをアップロード"
 version = "Cap v{version}"
 view_all_recordings = "すべての録画を表示"
 view_all_screenshots = "すべてのスクリーンショットを表示"
+
+[streaming_mode]
+meeting = "会議"
+note = "メモ"
+person = "人物"
+recording = "録画"
+rename_blocked = "名前を変更するには配信モードをオフにしてください。"
+screenshot = "スクリーンショット"
 
 [tray.mode]
 instant = "Instant"
@@ -261,6 +270,11 @@ title = "プライバシー"
 [settings.general.privacy.telemetry]
 description = "Capは信頼性の向上と不具合の修正のために匿名のテレメトリを使用します。録画の内容、ウィンドウのタイトル、ファイルパス、個人情報を収集することはありません。"
 label = "匿名のテレメトリを共有"
+
+[settings.general.privacy.streaming_mode]
+description = "画面共有中、Cap内のタイトル、メールアドレス、名前、サムネイルを隠します。ファイルやリンクは変わりません。"
+label = "配信モード"
+
 [settings.prompt]
 ok = "OK"
 

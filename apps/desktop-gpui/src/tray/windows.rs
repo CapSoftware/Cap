@@ -4,8 +4,8 @@ use gpui::{App, Global};
 use tray_icon::{
     Icon, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{
-        self, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
-        Submenu,
+        self, CheckMenuItem, IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
+        PredefinedMenuItem, Submenu,
     },
 };
 
@@ -184,6 +184,12 @@ fn build_native_item(
                 menu::accelerator::Accelerator::new(Some(accelerator.modifiers), accelerator.code)
             });
             let native_item: Box<dyn IsMenuItem> = match icon {
+                _ if *item == Some(TrayItem::StreamingMode) => Box::new(CheckMenuItem::new(
+                    menu_text(title),
+                    enabled,
+                    crate::streaming_mode::enabled(),
+                    accelerator,
+                )),
                 Some(icon) => Box::new(IconMenuItem::new(
                     menu_text(title),
                     enabled,

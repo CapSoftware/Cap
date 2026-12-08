@@ -1621,6 +1621,12 @@ impl OverlayView {
             .bg(theme.gray_12)
             .shadow_md()
             .child(thumbnail)
+            .when(entry.thumbnail.is_some(), |this| {
+                this.children(crate::streaming_mode::veil(
+                    CARD_INNER_RADIUS,
+                    theme.gray_5.into(),
+                ))
+            })
             .when_some(details, |this, details| this.child(details))
             .child(actions)
             .when_some(status, |this, (title, message, progress, state)| {

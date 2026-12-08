@@ -1192,6 +1192,9 @@ pub struct GeneralSettings {
     /// GPUI-only `keepDrawingsOnScreen`: strokes drawn on screen while
     /// recording stay until cleared instead of fading out.
     pub keep_drawings: bool,
+    /// GPUI-only `streamingMode`: hide titles, emails, names and stills in
+    /// what the app draws. See [`crate::streaming_mode`].
+    pub streaming_mode: bool,
     pub max_fps: u32,
     pub max_fps_match_display: bool,
     pub recordings_path: Option<String>,
@@ -1769,6 +1772,7 @@ impl GeneralSettings {
             macbook_notch_overlay: bool_at(general, "macbookNotchOverlay", false),
             recording_marker_sound: bool_at(general, RECORDING_MARKER_SOUND_KEY, false),
             keep_drawings: bool_at(general, KEEP_DRAWINGS_KEY, false),
+            streaming_mode: bool_at(general, crate::streaming_mode::STORE_KEY, false),
             max_fps: u32_at(general, "maxFps", 60),
             max_fps_match_display: bool_at(general, MAX_FPS_MATCH_DISPLAY_KEY, false),
             recordings_path: opt_string_at(general, "recordingsPath"),
@@ -4068,6 +4072,18 @@ mod tests {
         ));
         assert!(recording_marker_sound_enabled());
         assert!(GeneralSettings::load().recording_marker_sound);
+    }
+
+    #[test]
+    fn streaming_mode_is_off_until_turned_on() {
+        let _store = TempStore::new("streaming-mode", Some(r#"{ "general_settings": {} }"#));
+        assert!(!GeneralSettings::load().streaming_mode);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            crate::streaming_mode::STORE_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().streaming_mode);
     }
 
     /// The automations model against the JSON `crates/automation/src/types.rs`

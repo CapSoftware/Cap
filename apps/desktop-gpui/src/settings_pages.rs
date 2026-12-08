@@ -4938,7 +4938,9 @@ impl SettingsWindow {
                 match result {
                     Ok((200, body)) => {
                         let message = match body.get("email").and_then(Value::as_str) {
-                            Some(email) => tr::settings::integrations::gdrive::working_for(email),
+                            Some(email) => tr::settings::integrations::gdrive::working_for(
+                                &crate::streaming_mode::email(email),
+                            ),
                             None => tr::settings::integrations::gdrive::working().to_string(),
                         };
                         this.info_dialog(&message, window, cx);
@@ -5255,7 +5257,9 @@ impl SettingsWindow {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(theme.settings_muted())
-                    .child(tr::settings::integrations::managed_by(organization)),
+                    .child(tr::settings::integrations::managed_by(
+                        &crate::streaming_mode::text(&organization),
+                    )),
             );
         }
         form = form.child(
@@ -5444,7 +5448,9 @@ impl SettingsWindow {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(theme.settings_muted())
-                    .child(tr::settings::integrations::managed_by(organization)),
+                    .child(tr::settings::integrations::managed_by(
+                        &crate::streaming_mode::text(&organization),
+                    )),
             );
         }
         card = card.child(

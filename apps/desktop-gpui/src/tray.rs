@@ -78,6 +78,7 @@ pub enum TrayItem {
     ViewAllScreenshots,
     OpenSettings,
     UploadLogs,
+    StreamingMode,
     RequestPermissions,
     Quit,
     PreviousItem(PathBuf),
@@ -461,11 +462,17 @@ fn previous_submenu(previous: &[PreviousItem]) -> Entry {
                 title: format!(
                     "{}{}",
                     type_indicator(item.kind),
-                    truncate_title(&item.pretty_name)
+                    truncate_title(&crate::streaming_mode::title(
+                        item.kind.into(),
+                        &item.pretty_name
+                    ))
                 ),
                 item: Some(TrayItem::PreviousItem(item.path.clone())),
                 enabled: true,
-                icon: item.thumbnail.clone(),
+                icon: item
+                    .thumbnail
+                    .clone()
+                    .filter(|_| !crate::streaming_mode::enabled()),
                 accelerator: None,
             })
             .collect(),
@@ -630,6 +637,10 @@ pub fn build_menu(mode: Mode, previous: &[PreviousItem], version: &str) -> Vec<E
         tr::tray::settings(),
         TrayItem::OpenSettings,
         "settings",
+    ));
+    entries.push(Entry::item(
+        tr::tray::streaming_mode(),
+        TrayItem::StreamingMode,
     ));
     entries.push(Entry::item(tr::tray::upload_logs(), TrayItem::UploadLogs));
     entries.push(Entry::Separator);
@@ -805,6 +816,7 @@ pub fn handle_item(item: TrayItem, cx: &mut App) {
             cx.activate(true);
         }
         TrayItem::UploadLogs => upload_logs(cx),
+        TrayItem::StreamingMode => crate::streaming_mode::toggle(cx),
         TrayItem::RequestPermissions => {
             app_windows::open_onboarding(cx);
             cx.activate(true);
@@ -1103,6 +1115,7 @@ fn harness_item(spec: &str, cx: &App) -> Option<TrayItem> {
         "screenshots" => TrayItem::ViewAllScreenshots,
         "settings" => TrayItem::OpenSettings,
         "upload_logs" => TrayItem::UploadLogs,
+        "streaming_mode" => TrayItem::StreamingMode,
         "quit" => TrayItem::Quit,
         "mode_studio" => TrayItem::ModeStudio,
         "mode_instant" => TrayItem::ModeInstant,
@@ -1786,6 +1799,13 @@ mod mac {
                     menu_item.setKeyEquivalent(&NSString::from_str(&key));
                     menu_item.setKeyEquivalentModifierMask(modifier_flags(accelerator.modifiers));
                 }
+                if *item == Some(TrayItem::StreamingMode) {
+                    menu_item.setState(if crate::streaming_mode::enabled() {
+                        objc2_app_kit::NSControlStateValueOn
+                    } else {
+                        objc2_app_kit::NSControlStateValueOff
+                    });
+                }
                 if *item == Some(TrayItem::OpenSettings) {
                     menu_item.setKeyEquivalent(&NSString::from_str(","));
                     menu_item.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
@@ -1808,7 +1828,7 @@ mod mac {
                     let image = icon
                         .as_deref()
                         .and_then(|bytes| ns_image(bytes, ICON_HEIGHT));
-                    if image.is_none() {
+                    if image.is_none() && !crate::streaming_mode::enabled() {
                         tracing::warn!(%title, "no thumbnail for a previous row");
                     }
                     image
@@ -2475,6 +2495,7 @@ mod tests {
             "-",
             "Import Media...",
             "Settings",
+            "Streaming Mode",
             "Upload Logs",
             "-",
         ]);
