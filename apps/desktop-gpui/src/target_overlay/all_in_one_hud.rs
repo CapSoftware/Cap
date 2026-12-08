@@ -491,7 +491,7 @@ impl OverlayWindow {
     fn hud_menu(&self, id: &'static str, state: &crate::ui::MenuState) -> crate::ui::Menu {
         crate::ui::Menu::settings(&Theme::dark(), id, self.hud_ratio_items(), state)
             .min_width(px(125.))
-            .max_height(px(420.))
+            .max_height(crate::ui::menu_height(all_in_one::RATIOS.len()).max(px(420.)))
             .surface(
                 gpui::hsla(0., 0., 0., 0.06),
                 gpui::hsla(0., 0., 0., 0.5),
