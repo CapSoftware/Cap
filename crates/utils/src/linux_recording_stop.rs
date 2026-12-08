@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tokio::task::JoinHandle;
@@ -21,6 +21,11 @@ const MENU_ROOT: i32 = 0;
 const MENU_ENTRY: i32 = 1;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(1);
+/// One click or double click on a tray icon can reach the item as several
+/// activations (waybar sends one per GTK button press, a double click among
+/// them), and a person who double clicks an icon means one action. Repeats
+/// inside this window belong to the activation before them.
+const SAME_GESTURE: Duration = Duration::from_millis(600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopTrayEvent {
@@ -108,6 +113,7 @@ struct ActivationState {
     /// The capture is over; the control takes no more activations and waits
     /// to be removed.
     ended: bool,
+    last_activation: Option<Instant>,
 }
 
 /// Tray hosts are told only when this returns true.
@@ -209,7 +215,13 @@ impl StopItem {
     }
 
     fn activate_for(&self, sender: Option<&str>) -> zbus::fdo::Result<()> {
-        activate(self.generation, &self.events, &self.state, sender)
+        activate(
+            self.generation,
+            &self.events,
+            &self.state,
+            sender,
+            Instant::now(),
+        )
     }
 
     fn start_or_stop(&self, sender: Option<&str>) -> zbus::fdo::Result<bool> {
@@ -223,6 +235,7 @@ fn activate(
     events: &flume::Sender<StopTrayEvent>,
     state: &Mutex<ActivationState>,
     sender: Option<&str>,
+    now: Instant,
 ) -> zbus::fdo::Result<()> {
     let sender = sender.ok_or_else(|| {
         zbus::fdo::Error::AccessDenied("The Stop activation has no bus sender".into())
@@ -250,6 +263,13 @@ fn activate(
         ));
     }
     state.activated_host = Some(sender.to_owned());
+    if state
+        .last_activation
+        .is_some_and(|last| now.saturating_duration_since(last) < SAME_GESTURE)
+    {
+        return Ok(());
+    }
+    state.last_activation = Some(now);
     match events.try_send(StopTrayEvent::Activated { generation }) {
         Ok(()) | Err(flume::TrySendError::Full(_)) => Ok(()),
         Err(flume::TrySendError::Disconnected(_)) => Err(zbus::fdo::Error::Failed(
@@ -433,7 +453,13 @@ fn menu_properties(id: i32, entry_label: &str) -> MenuProperties {
 impl StopMenu {
     fn handle_event(&self, id: i32, event: &str, sender: Option<&str>) -> zbus::fdo::Result<bool> {
         if id == MENU_ENTRY && event == "clicked" {
-            activate(self.generation, &self.events, &self.state, sender)?;
+            activate(
+                self.generation,
+                &self.events,
+                &self.state,
+                sender,
+                Instant::now(),
+            )?;
             Ok(enter_recording_state(&self.state))
         } else {
             Ok(false)
@@ -613,6 +639,7 @@ impl StopTray {
             activated_host: None,
             recording: false,
             ended: false,
+            last_activation: None,
         }));
         let labels = Arc::new(labels);
         let tray_state = state.clone();
@@ -861,6 +888,7 @@ mod tests {
                     activated_host: None,
                     recording: false,
                     ended: false,
+                    last_activation: None,
                 })),
                 turn: Arc::new(tokio::sync::Mutex::new(())),
             },
@@ -919,18 +947,23 @@ mod tests {
         );
     }
 
+    fn activate_at(item: &StopItem, sender: &str, at: Instant) -> zbus::fdo::Result<()> {
+        activate(item.generation, &item.events, &item.state, Some(sender), at)
+    }
+
     #[test]
     fn stop_activation_is_bound_to_its_generation_and_first_host() {
         let (item, receiver) = item();
+        let start = Instant::now();
         assert!(item.activate_for(None).is_err());
-        item.activate_for(Some(":1.42")).unwrap();
+        activate_at(&item, ":1.42", start).unwrap();
         assert_eq!(
             receiver.recv().unwrap(),
             StopTrayEvent::Activated { generation: 42 }
         );
-        assert!(item.activate_for(Some(":1.43")).is_err());
+        assert!(activate_at(&item, ":1.43", start + SAME_GESTURE).is_err());
         assert!(receiver.is_empty());
-        item.activate_for(Some(":1.42")).unwrap();
+        activate_at(&item, ":1.42", start + SAME_GESTURE).unwrap();
         assert_eq!(
             receiver.recv().unwrap(),
             StopTrayEvent::Activated { generation: 42 }
@@ -940,8 +973,9 @@ mod tests {
     #[test]
     fn loss_invalidates_queued_activation_and_prevents_further_events() {
         let (item, receiver) = item();
-        for _ in 0..16 {
-            item.activate_for(Some(":1.42")).unwrap();
+        let start = Instant::now();
+        for step in 0..16 {
+            activate_at(&item, ":1.42", start + SAME_GESTURE * step).unwrap();
         }
         assert_eq!(receiver.len(), 8);
         report_unavailable(&item.state, &item.events, &receiver, item.generation);
@@ -951,6 +985,33 @@ mod tests {
         );
         assert!(item.activate_for(Some(":1.42")).is_err());
         assert!(receiver.is_empty());
+    }
+
+    #[test]
+    fn one_click_or_double_click_is_one_start_or_stop() {
+        let (item, receiver) = item();
+        let start = Instant::now();
+        // waybar: Activate for each press of a double click and one more for
+        // the double click itself.
+        for offset in [0, 1, 150, 152] {
+            activate_at(&item, ":1.42", start + Duration::from_millis(offset)).unwrap();
+        }
+        assert_eq!(receiver.len(), 1);
+        // The menu entry is the same control as the icon: a click on it right
+        // after is part of the same gesture.
+        let menu = menu_for(&item);
+        menu.handle_event(MENU_ENTRY, "clicked", Some(":1.42"))
+            .unwrap();
+        assert_eq!(receiver.len(), 1);
+        // The next deliberate activation still stops or cancels at once.
+        activate_at(&item, ":1.42", start + SAME_GESTURE).unwrap();
+        assert_eq!(
+            receiver.drain().collect::<Vec<_>>(),
+            [
+                StopTrayEvent::Activated { generation: 42 },
+                StopTrayEvent::Activated { generation: 42 }
+            ]
+        );
     }
 
     #[test]
@@ -1012,11 +1073,8 @@ mod tests {
         assert_eq!(menu.get_layout(MENU_ROOT, -1, Vec::new()).unwrap().0, 2);
         assert_eq!(item.icon_pixmap(), vec![(1, 1, vec![255, 200, 0, 0])]);
 
-        assert!(
-            !menu
-                .handle_event(MENU_ENTRY, "clicked", Some(":1.42"))
-                .unwrap()
-        );
+        activate_at(&item, ":1.42", Instant::now() + SAME_GESTURE).unwrap();
+        assert!(!enter_recording_state(&item.state));
         assert_eq!(receiver.len(), 2);
         assert_eq!(item.title(), "Stop Cap recording");
     }
