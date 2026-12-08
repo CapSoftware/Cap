@@ -621,3 +621,9 @@ fn pins_sit_over_the_menu_bar_under_menus_and_the_picker() {
     assert!(pin < platform::target_overlay_level());
     assert!(pin < platform::screenshot_picker_level());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pins_offer_the_drag_out_handle_on_linux() {
+    assert!(DRAG_OUT_SUPPORTED);
+}

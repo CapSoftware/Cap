@@ -1,0 +1,361 @@
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 8332356..ee76e3c 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -807,6 +807,26 @@ pub enum FrameRequests {
+ }
+ 
+ #[expect(missing_docs)]
++/// A picture that follows the pointer during a drag started with
++/// [`PlatformWindow::start_file_drag`]: premultiplied BGRA pixels, row by
++/// row, `scale` pixels per logical point.
++#[derive(Clone, Debug)]
++pub struct DragIcon {
++    pub width: u32,
++    pub height: u32,
++    pub scale: u32,
++    pub pixels: Vec<u8>,
++}
++
++/// How a drag started with [`PlatformWindow::start_file_drag`] ended.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct DragEnd {
++    /// A target took the files.
++    pub dropped: bool,
++    /// Alt was held as it ended (only known while the app has the keyboard).
++    pub alt: bool,
++}
++
+ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     fn wayland_surface(&self) -> Option<wayland_client::protocol::wl_surface::WlSurface> {
+@@ -859,6 +879,20 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         false
+     }
+ 
++    /// Starts dragging files out of this window, from the mouse press being
++    /// held now. `uri_list` is a `text/uri-list` body. `done` runs once the
++    /// drag ends. False where the platform has no such drag; only the
++    /// Wayland backend has one.
++    fn start_file_drag(
++        &self,
++        uri_list: &str,
++        icon: Option<DragIcon>,
++        done: Box<dyn FnOnce(DragEnd)>,
++    ) -> bool {
++        let _ = (uri_list, icon, done);
++        false
++    }
++
+     /// Asks again for a fullscreen window to fill the output it was opened
+     /// for. False where there is no such window or request.
+     fn fullscreen_on_preferred_output(&self) -> bool {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index a8f4f07..dace0be 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5964,6 +5964,18 @@ impl Window {
+             .set_layer_shell_margin(top, right, bottom, left)
+     }
+ 
++    /// Starts dragging files out of this window. See
++    /// [`PlatformWindow::start_file_drag`].
++    pub fn start_file_drag(
++        &self,
++        uri_list: &str,
++        icon: Option<crate::DragIcon>,
++        done: impl FnOnce(crate::DragEnd) + 'static,
++    ) -> bool {
++        self.platform_window
++            .start_file_drag(uri_list, icon, Box::new(done))
++    }
++
+     /// See [`PlatformWindow::fullscreen_on_preferred_output`].
+     pub fn fullscreen_on_preferred_output(&self) -> bool {
+         self.platform_window.fullscreen_on_preferred_output()
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index c52fd34..0155c03 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -331,6 +331,7 @@ pub(crate) struct WaylandClientState {
+     keymap_state: Option<xkb::State>,
+     compose_state: Option<xkb::compose::State>,
+     drag: DragState,
++    outgoing_drag: Option<OutgoingDrag>,
+     click: ClickState,
+     repeat: KeyRepeat,
+     pub modifiers: Modifiers,
+@@ -360,6 +361,58 @@ pub(crate) struct WaylandClientState {
+     ime_enabled: Option<bool>,
+ }
+ 
++/// A drag this client started out of one of its own surfaces.
++pub(crate) struct OutgoingDrag {
++    source: wl_data_source::WlDataSource,
++    uri_list: String,
++    icon: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer)>,
++    dropped: bool,
++    done: Option<Box<dyn FnOnce(gpui::DragEnd)>>,
++}
++
++/// Tells a drag's data source apart from the clipboard's.
++pub(crate) struct OutgoingDragSource;
++
++/// How long a drop may go without the target's finish before it counts as
++/// taken: some targets never send it.
++const DROP_FINISH_WAIT: Duration = Duration::from_secs(10);
++
++/// A surface showing `icon`, for `wl_data_device.start_drag`.
++fn drag_icon_surface(
++    globals: &Globals,
++    icon: &gpui::DragIcon,
++) -> Option<(wl_surface::WlSurface, wl_buffer::WlBuffer)> {
++    use std::io::Write as _;
++    use std::os::fd::{AsFd as _, FromRawFd as _, OwnedFd};
++
++    let stride = icon.width.checked_mul(4)?;
++    let size = stride.checked_mul(icon.height)?;
++    if icon.width == 0 || icon.height == 0 || icon.pixels.len() != size as usize {
++        return None;
++    }
++    let size = i32::try_from(size).ok()?;
++    let fd = unsafe { libc::memfd_create(c"gpui-drag-icon".as_ptr(), libc::MFD_CLOEXEC) };
++    if fd < 0 {
++        return None;
++    }
++    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++    let mut file = std::fs::File::from(fd);
++    file.write_all(&icon.pixels).ok()?;
++    let pool = globals.shm.create_pool(file.as_fd(), size, &globals.qh, ());
++    let buffer = pool.create_buffer(
++        0,
++        icon.width as i32,
++        icon.height as i32,
++        stride as i32,
++        wl_shm::Format::Argb8888,
++        &globals.qh,
++        (),
++    );
++    pool.destroy();
++    let surface = globals.compositor.create_surface(&globals.qh, ());
++    Some((surface, buffer))
++}
++
+ pub struct DragState {
+     data_offer: Option<wl_data_offer::WlDataOffer>,
+     window: Option<WaylandWindowStatePtr>,
+@@ -413,6 +466,98 @@ impl WaylandClientStatePtr {
+             .expect("The pointer should always be valid when dispatching in wayland")
+     }
+ 
++    /// Starts dragging `uri_list` out of `origin` with the press being held
++    /// now. False without a data device or a held press, or while another
++    /// drag of ours runs.
++    pub(crate) fn start_file_drag(
++        &self,
++        origin: &wl_surface::WlSurface,
++        uri_list: &str,
++        icon: Option<gpui::DragIcon>,
++        done: Box<dyn FnOnce(gpui::DragEnd)>,
++    ) -> bool {
++        let client = self.get_client();
++        let mut state = client.borrow_mut();
++        if state.outgoing_drag.is_some() || state.button_pressed.is_none() {
++            return false;
++        }
++        let (Some(manager), Some(device)) = (
++            state.globals.data_device_manager.clone(),
++            state.data_device.clone(),
++        ) else {
++            return false;
++        };
++        let serial = state.serial_tracker.get(SerialKind::MousePress);
++        if serial == 0 {
++            return false;
++        }
++        let source = manager.create_data_source(&state.globals.qh, OutgoingDragSource);
++        source.offer(FILE_LIST_MIME_TYPE.to_string());
++        source.set_actions(DndAction::Copy);
++        let scale = icon.as_ref().map_or(1, |icon| icon.scale.max(1));
++        let picture = icon
++            .as_ref()
++            .and_then(|icon| drag_icon_surface(&state.globals, icon).map(|s| (s, icon)));
++        let (hot_x, hot_y) = picture.as_ref().map_or((0, 0), |(_, icon)| {
++            (
++                -((icon.width / scale / 2) as i32),
++                -((icon.height / scale / 2) as i32),
++            )
++        });
++        let icon = picture.map(|(surface, _)| surface);
++        device.start_drag(
++            Some(&source),
++            origin,
++            icon.as_ref().map(|(surface, _)| surface),
++            serial,
++        );
++        if let Some((surface, buffer)) = &icon {
++            surface.set_buffer_scale(scale as i32);
++            if surface.version() >= 5 {
++                surface.offset(hot_x, hot_y);
++                surface.attach(Some(buffer), 0, 0);
++            } else {
++                surface.attach(Some(buffer), hot_x, hot_y);
++            }
++            surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
++            surface.commit();
++        }
++        state.outgoing_drag = Some(OutgoingDrag {
++            source,
++            uri_list: uri_list.to_string(),
++            icon,
++            dropped: false,
++            done: Some(done),
++        });
++        true
++    }
++
++    fn end_file_drag(&self, source: &wl_data_source::WlDataSource, dropped: bool) {
++        let client = self.get_client();
++        let mut state = client.borrow_mut();
++        if state
++            .outgoing_drag
++            .as_ref()
++            .is_none_or(|drag| drag.source != *source)
++        {
++            return;
++        }
++        let Some(mut drag) = state.outgoing_drag.take() else {
++            return;
++        };
++        let alt = state.modifiers.alt;
++        drag.source.destroy();
++        if let Some((surface, buffer)) = drag.icon.take() {
++            surface.destroy();
++            buffer.destroy();
++        }
++        let done = drag.done.take();
++        drop(state);
++        if let Some(done) = done {
++            done(gpui::DragEnd { dropped, alt });
++        }
++    }
++
+     pub fn get_serial(&self, kind: SerialKind) -> u32 {
+         self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
+     }
+@@ -804,6 +949,7 @@ impl WaylandClient {
+                 window: None,
+                 position: Point::default(),
+             },
++            outgoing_drag: None,
+             click: ClickState {
+                 last_click: Instant::now(),
+                 last_mouse_button: None,
+@@ -2493,6 +2639,9 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+             } => {
+                 state.serial_tracker.update(SerialKind::DataDevice, serial);
+                 if let Some(data_offer) = data_offer {
++                    if state.outgoing_drag.is_some() {
++                        return;
++                    }
+                     let Some(drag_window) = get_window(&mut state, &surface.id()) else {
+                         return;
+                     };
+@@ -2627,7 +2776,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+ 
+         if let wl_data_offer::Event::Offer { mime_type } = event {
+             // Drag and drop
+-            if mime_type == FILE_LIST_MIME_TYPE {
++            if mime_type == FILE_LIST_MIME_TYPE && state.outgoing_drag.is_none() {
+                 let serial = state.serial_tracker.get(SerialKind::DataDevice);
+                 let mime_type = mime_type.clone();
+                 data_offer.accept(serial, Some(mime_type));
+@@ -2669,6 +2818,64 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
+     }
+ }
+ 
++impl Dispatch<wl_data_source::WlDataSource, OutgoingDragSource> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        source: &wl_data_source::WlDataSource,
++        event: wl_data_source::Event,
++        _: &OutgoingDragSource,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            wl_data_source::Event::Send { mime_type, fd } => {
++                use std::io::Write as _;
++                let client = this.get_client();
++                let state = client.borrow();
++                let Some(drag) = state
++                    .outgoing_drag
++                    .as_ref()
++                    .filter(|drag| drag.source == *source)
++                else {
++                    return;
++                };
++                if mime_type == FILE_LIST_MIME_TYPE {
++                    let mut file = std::fs::File::from(fd);
++                    if let Err(error) = file.write_all(drag.uri_list.as_bytes()) {
++                        log::warn!("writing a dragged file list failed: {error}");
++                    }
++                }
++            }
++            wl_data_source::Event::DndDropPerformed => {
++                let client = this.get_client();
++                let mut state = client.borrow_mut();
++                let Some(drag) = state
++                    .outgoing_drag
++                    .as_mut()
++                    .filter(|drag| drag.source == *source)
++                else {
++                    return;
++                };
++                drag.dropped = true;
++                let this = this.clone();
++                let source = source.clone();
++                let timer = state.common.background_executor.timer(DROP_FINISH_WAIT);
++                state
++                    .common
++                    .foreground_executor
++                    .spawn(async move {
++                        timer.await;
++                        this.end_file_drag(&source, true);
++                    })
++                    .detach();
++            }
++            wl_data_source::Event::DndFinished => this.end_file_drag(source, true),
++            wl_data_source::Event::Cancelled => this.end_file_drag(source, false),
++            _ => {}
++        }
++    }
++}
++
+ impl Dispatch<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1, ()>
+     for WaylandClientStatePtr
+ {
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 17ccb77..a24a413 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -2173,6 +2173,19 @@ impl PlatformWindow for WaylandWindow {
+         true
+     }
+ 
++    fn start_file_drag(
++        &self,
++        uri_list: &str,
++        icon: Option<gpui::DragIcon>,
++        done: Box<dyn FnOnce(gpui::DragEnd)>,
++    ) -> bool {
++        let state = self.borrow();
++        let client = state.client.clone();
++        let surface = state.surface.clone();
++        drop(state);
++        client.start_file_drag(&surface, uri_list, icon, done)
++    }
++
+     fn fullscreen_on_preferred_output(&self) -> bool {
+         let state = self.borrow();
+         if !state.fullscreen {
