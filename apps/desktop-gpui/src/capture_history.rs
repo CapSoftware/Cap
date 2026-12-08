@@ -4422,28 +4422,39 @@ mod tests {
 
     /// Two captures with the same folder name in different places: each
     /// one's drag copy is its own, and dropping one's copies keeps the other's.
+    /// A folder an earlier version kept under the capture's name is never
+    /// handed out or written to, so the age sweep clears it.
     #[test]
     fn same_named_captures_keep_their_own_drag_copies() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store.json");
         std::fs::write(&store, "{}").unwrap();
         crate::store::set_test_tauri_store_path(Some(store));
-        let first = dir.path().join("a").join("Shot.cap");
-        let second = dir.path().join("b").join("Shot.cap");
+        let name = format!("Shot-{}.cap", std::process::id());
+        let first = dir.path().join("a").join(&name);
+        let second = dir.path().join("b").join(&name);
         for (bundle, bytes) in [(&first, b"first"), (&second, b"other")] {
             std::fs::create_dir_all(bundle).unwrap();
             std::fs::write(bundle.join("edited.png"), bytes).unwrap();
         }
+        let earlier = drag_dir().join(&name);
+        let earlier_copy = earlier.join(drag_out_name(&first, &first.join("edited.png")));
+        std::fs::create_dir_all(&earlier).unwrap();
+        std::fs::write(&earlier_copy, b"stale").unwrap();
+
         let first_copy = named_drag_copy(&first, &first.join("edited.png")).unwrap();
         let second_copy = named_drag_copy(&second, &second.join("edited.png")).unwrap();
         assert_ne!(first_copy, second_copy);
         assert_eq!(std::fs::read(&first_copy).unwrap(), b"first");
         assert_eq!(std::fs::read(&second_copy).unwrap(), b"other");
+        assert!(!first_copy.starts_with(&earlier) && !second_copy.starts_with(&earlier));
+        assert_eq!(std::fs::read(&earlier_copy).unwrap(), b"stale");
 
         drop_drag_copies(&first);
         assert!(!first_copy.exists());
         assert_eq!(std::fs::read(&second_copy).unwrap(), b"other");
         drop_drag_copies(&second);
+        std::fs::remove_dir_all(&earlier).unwrap();
         crate::store::set_test_tauri_store_path(None);
     }
 }
