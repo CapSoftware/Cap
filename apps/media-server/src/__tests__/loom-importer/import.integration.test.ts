@@ -699,7 +699,7 @@ describe("runLoomImport", () => {
 			"video",
 		]);
 		expect(job?.metadata?.duration).toBeCloseTo(9, 0);
-	}, 60_000);
+	});
 
 	test("fails on segments past the end when the recording length is unknown", async () => {
 		const job = await run(
@@ -710,7 +710,7 @@ describe("runLoomImport", () => {
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toMatch(/Loom is missing 2 of 7 (audio|video) segments/);
-	}, 60_000);
+	});
 
 	test("fails when the missing segments fall inside the recording length", async () => {
 		const job = await run(
@@ -722,7 +722,7 @@ describe("runLoomImport", () => {
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toMatch(/Loom is missing 2 of 7 (audio|video) segments/);
-	}, 60_000);
+	});
 
 	test("still fails on holes inside the recording when its length is known", async () => {
 		const job = await run(
@@ -734,7 +734,7 @@ describe("runLoomImport", () => {
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toContain("Loom is missing 2 of 5 audio segments");
-	}, 60_000);
+	});
 
 	test("imports an audio-only HLS recording with a still video track", async () => {
 		const job = await run(
