@@ -66,6 +66,12 @@ pub fn section(view: &SettingsWindow, cx: &mut Context<SettingsWindow>) -> Optio
             cx,
         ));
     }
+    // X11 with no compositing manager: pins draw no shadow, so the Shadow
+    // row just added goes.
+    #[cfg(target_os = "linux")]
+    if !super::linux_shadow::active() {
+        rows.pop();
+    }
     rows.push(row(
         "pin-border",
         tr::pinned_screenshots::settings::border(),
