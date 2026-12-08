@@ -52,10 +52,17 @@ export const promotionForPlan = (
 		? parsePromotionCode(value)
 		: null;
 
-export type CheckoutSource = "team_path";
+const CHECKOUT_SOURCES = [
+	"team_path",
+	"recovery_email",
+	"length_limit",
+	"link_limit",
+] as const;
+
+export type CheckoutSource = (typeof CHECKOUT_SOURCES)[number];
 
 export const parseCheckoutSource = (value: unknown): CheckoutSource | null =>
-	value === "team_path" ? value : null;
+	CHECKOUT_SOURCES.find((source) => source === value) ?? null;
 
 export const checkoutPath = ({
 	plan,

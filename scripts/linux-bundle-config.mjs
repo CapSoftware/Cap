@@ -24,6 +24,13 @@ export const RPM_DEPENDS = [
 	"libvulkan.so.1()(64bit)",
 ];
 
+// Capture Text reads with the system's Tesseract. Recommended, not required:
+// Cap installs and runs without it, and says which package to add. RPM
+// distributions name the package and its English data differently, so the
+// binary is named instead (as the libraries above are by soname).
+export const DEB_RECOMMENDS = ["tesseract-ocr", "tesseract-ocr-eng"];
+export const RPM_RECOMMENDS = ["/usr/bin/tesseract"];
+
 // Paths are relative to apps/desktop-gpui, where the config is written.
 const root = "../..";
 
@@ -39,6 +46,7 @@ export function createLinuxBundleConfig(libraryNames, debDependencies = []) {
 			linux: {
 				deb: {
 					depends: [...new Set([...debDependencies, "libasound2-plugins"])],
+					recommends: [...DEB_RECOMMENDS],
 					files: {
 						...files,
 						"/usr/lib/cap/package-format": `${root}/packaging/linux/deb`,
@@ -47,6 +55,7 @@ export function createLinuxBundleConfig(libraryNames, debDependencies = []) {
 				rpm: {
 					compression: { type: "zstd", level: 9 },
 					depends: [...RPM_DEPENDS],
+					recommends: [...RPM_RECOMMENDS],
 					files: {
 						...files,
 						// Loaded only when the host has no ALSA pulse plugin of its own:

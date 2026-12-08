@@ -43,6 +43,7 @@ import type { GoogleDriveIntegrationConfig } from "./StorageRepo.ts";
 import { StorageRepo } from "./StorageRepo.ts";
 
 type UploadTargetInput = {
+	cacheControl?: string;
 	contentType: string;
 	contentLength?: number;
 	fields?: Record<string, string>;
@@ -124,11 +125,13 @@ const toS3UploadTarget = (data: {
 const toPutUploadTarget = (
 	url: string,
 	contentType: string,
+	cacheControl?: string,
 ): StorageDomain.UploadTarget => ({
 	type: "put",
 	url,
 	headers: {
 		"Content-Type": contentType,
+		...(cacheControl ? { "Cache-Control": cacheControl } : {}),
 	},
 });
 
@@ -545,7 +548,12 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 				const url = yield* s3
 					.getPresignedPutUrl(
 						key,
-						{ ContentType: input.contentType },
+						{
+							ContentType: input.contentType,
+							...(input.cacheControl
+								? { CacheControl: input.cacheControl }
+								: {}),
+						},
 						{
 							expiresIn: 1800,
 							...(input.unsignedContentType
@@ -554,7 +562,7 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 						},
 					)
 					.pipe(mapStorageError);
-				return toPutUploadTarget(url, input.contentType);
+				return toPutUploadTarget(url, input.contentType, input.cacheControl);
 			}
 
 			const data = yield* s3

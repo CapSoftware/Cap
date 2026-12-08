@@ -118,27 +118,6 @@ export const getMimeType = (format: string): string => {
 	}
 };
 
-export const getAcceptAttribute = (format: string): string => {
-	switch (format) {
-		case "mp4":
-			return "video/mp4";
-		case "webm":
-			return "video/webm";
-		case "mov":
-			return "video/quicktime";
-		case "avi":
-			return "video/x-msvideo";
-		case "mkv":
-			return "video/x-matroska";
-		case "mp3":
-			return "audio/mp3";
-		case "gif":
-			return "image/gif";
-		default:
-			return "";
-	}
-};
-
 interface MediaFormatConverterProps {
 	initialConversionPath: string;
 }
@@ -984,7 +963,7 @@ export const MediaFormatConverter = ({
 			>
 				<input
 					type="file"
-					accept={getAcceptAttribute(currentSourceFormat)}
+					accept={getMimeType(currentSourceFormat)}
 					disabled={isConverting}
 					className="hidden"
 					onChange={handleFileChange}

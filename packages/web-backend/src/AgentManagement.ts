@@ -31,6 +31,7 @@ const developerVideoColumns = {
 	transcriptionStatus: Db.developerVideos.transcriptionStatus,
 	processing: Db.developerVideos.processing,
 	takenDown: developerVideoTakenDownSql(),
+	test: Db.developerVideos.test,
 	createdAt: Db.developerVideos.createdAt,
 	updatedAt: Db.developerVideos.updatedAt,
 };
@@ -608,6 +609,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 									.select({
 										id: Db.developerApiKeys.id,
 										keyType: Db.developerApiKeys.keyType,
+										mode: Db.developerApiKeys.mode,
 										keyPrefix: Db.developerApiKeys.keyPrefix,
 										lastUsedAt: Db.developerApiKeys.lastUsedAt,
 										revokedAt: Db.developerApiKeys.revokedAt,

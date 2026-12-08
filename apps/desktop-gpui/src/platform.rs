@@ -605,7 +605,7 @@ pub fn active_material(cx: &gpui::App) -> Option<MaterialKind> {
         .and_then(|material| material.0)
 }
 
-fn clipboard_file_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+pub(crate) fn clipboard_file_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let path = std::path::absolute(path)
         .map_err(|error| format!("Could not resolve the clipboard file: {error}"))?;
     let metadata = std::fs::metadata(&path)
@@ -646,6 +646,16 @@ pub fn copy_image_to_clipboard(
     path: std::path::PathBuf,
     cx: &gpui::App,
 ) -> gpui::Task<Result<(), String>> {
+    copy_image_to_clipboard_while(path, cx, || true)
+}
+
+/// [`copy_image_to_clipboard`] whose write also goes only if `current`,
+/// asked right before it, still says so.
+pub fn copy_image_to_clipboard_while(
+    path: std::path::PathBuf,
+    cx: &gpui::App,
+    current: impl FnOnce() -> bool + 'static,
+) -> gpui::Task<Result<(), String>> {
     let id = CLIPBOARD_WRITES.request();
     cx.spawn(async move |cx| {
         let image = cx
@@ -657,7 +667,7 @@ pub fn copy_image_to_clipboard(
             })
             .await?;
         cx.update(|cx| {
-            if !CLIPBOARD_WRITES.is_current(id) {
+            if !CLIPBOARD_WRITES.is_current(id) || !current() {
                 tracing::debug!("skipping a superseded clipboard image write");
                 return Ok(());
             }
@@ -689,6 +699,33 @@ pub struct PanelBehavior {
 #[cfg(target_os = "macos")]
 pub use mac::*;
 
+/// The app in front when it is not Cap, so focus can go back to it later.
+/// macOS only; elsewhere there is nothing to hand back.
+pub fn frontmost_other_app() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_other_app_pid()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Bring the app `pid` to the front again, if Cap is still in front (the user
+/// has not moved on to another app meanwhile).
+pub fn return_focus_to(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::frontmost_app_pid() == Some(std::process::id() as i32) && mac::activate_app_pid(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// GPUI keeps its own Reduce Motion flag and never reads the OS setting, so
 /// every animation ignored it until this fed it in.
 pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
@@ -696,6 +733,15 @@ pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
     mac::follow_system_reduce_motion(cx);
     #[cfg(not(target_os = "macos"))]
     let _ = cx;
+}
+
+/// Text renders grayscale-antialiased with no stroke dilation, the way the
+/// web app's `-webkit-font-smoothing: antialiased` draws it. gpui only
+/// dilates glyphs when `AppleFontSmoothing` allows it, and reads that once,
+/// so this must run before the first frame.
+pub fn use_antialiased_text() {
+    #[cfg(target_os = "macos")]
+    mac::use_antialiased_text();
 }
 
 #[cfg(target_os = "macos")]
@@ -706,6 +752,31 @@ mod macos_occlusion;
 
 #[cfg(target_os = "macos")]
 mod mac {
+    pub fn use_antialiased_text() {
+        use core_foundation::base::TCFType;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::{CFString, CFStringRef};
+
+        unsafe extern "C" {
+            static kCFPreferencesCurrentApplication: CFStringRef;
+            fn CFPreferencesSetAppValue(
+                key: CFStringRef,
+                value: core_foundation::base::CFTypeRef,
+                application: CFStringRef,
+            );
+        }
+
+        let key = CFString::new("AppleFontSmoothing");
+        let value = CFNumber::from(0i32);
+        unsafe {
+            CFPreferencesSetAppValue(
+                key.as_concrete_TypeRef(),
+                value.as_CFTypeRef(),
+                kCFPreferencesCurrentApplication,
+            );
+        }
+    }
+
     pub fn follow_system_reduce_motion(cx: &mut gpui::App) {
         use objc2_app_kit::{
             NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
@@ -966,6 +1037,16 @@ mod mac {
             ))
         });
         if has_recent_menu {
+            return;
+        }
+
+        if crate::streaming_mode::enabled() {
+            let hidden_item = NSMenuItem::new(main_thread);
+            hidden_item.setTitle(&NSString::from_str(
+                crate::i18n::tr::menu::file::open_recent(),
+            ));
+            hidden_item.setEnabled(false);
+            file_menu.insertItem_atIndex(&hidden_item, OPEN_RECENT_ROW);
             return;
         }
 
@@ -1571,6 +1652,8 @@ mod mac {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGWindowLevelForKey(key: i32) -> i32;
+        fn CGShieldingWindowLevel() -> i32;
+        fn CGPreflightScreenCaptureAccess() -> bool;
     }
 
     /// The level the recording controls bar runs at.
@@ -1598,12 +1681,23 @@ mod mac {
         super::MAIN_WINDOW_LEVEL + 1
     }
 
-    /// The target picker runs one level above the menu bar's status items
-    /// (`kCGStatusWindowLevelKey`, level 25; the menu bar itself is 24). At the
-    /// Tauri app's level 7 the menu bar sat over the overlay, so an area could
-    /// not be started or dragged into it (#1852).
+    /// The target picker runs at the screen saver level
+    /// (`kCGScreenSaverWindowLevelKey`, 1000). It has to clear the menu bar
+    /// (#1852) and also apps whose full-screen view is an ordinary window just
+    /// below that, like Adobe Premiere Pro at level 999 (#5008).
     pub fn target_overlay_level() -> isize {
-        unsafe { CGWindowLevelForKey(9) as isize + 1 }
+        unsafe { CGWindowLevelForKey(13) as isize }
+    }
+
+    /// The screenshot pickers' level. Shielding, above every window (menus
+    /// and other apps' floating panels included), as the reference; until
+    /// Screen Recording is granted they keep the recording pickers' level so
+    /// the system's prompt can show over them. Anything that must sit over a
+    /// screenshot picker goes above this.
+    pub fn screenshot_picker_level() -> isize {
+        let shielding = unsafe { CGShieldingWindowLevel() } as isize;
+        let granted = unsafe { CGPreflightScreenCaptureAccess() };
+        crate::platform::picker_level_for(true, granted, shielding, target_overlay_level())
     }
 
     /// Where an Area overlay kept on screen as the recording outline goes once
@@ -1612,6 +1706,17 @@ mod mac {
     /// stacking while recording is unchanged.
     pub fn recording_area_level() -> isize {
         recording_controls_level() - 1
+    }
+
+    /// Cap windows that float over every app and the menu bar but step under
+    /// the capture picker (pins, and the screenshot cards while a picker or
+    /// History is up): the status item level (25), and never at or above the
+    /// picker. Pop-up menus (101) stay over them, so their own menus show.
+    /// Pinned to the status level rather than following the picker, which
+    /// #5035 raised to 1000 over full-screen apps.
+    pub fn under_picker_level() -> isize {
+        let status = unsafe { CGWindowLevelForKey(9) as isize };
+        status.min(target_overlay_level() - 1)
     }
 
     /// Set a panel's level outright, lowering it if needed. Same task-only rule
@@ -1632,9 +1737,8 @@ mod mac {
         ns_window(window).map(NativeWindow)
     }
 
-    /// Re-assert the buttonless style mask the main window was created with:
-    /// `NSTitledWindowMask | NSFullSizeContentViewWindowMask` (gpui's
-    /// `titlebar: None`). During the recording flow -- after the hidden main
+    /// Re-assert the buttonless style mask the main window was created with,
+    /// [`BORDERLESS_STYLE_MASK`]. During the recording flow -- after the hidden main
     /// window's `orderOut:` and the in-process ScreenCaptureKit start -- macOS
     /// 26 adds `NSMiniaturizableWindowMask` to the hidden window on its own
     /// (no app or gpui code writes the mask), which materializes all three
@@ -1654,9 +1758,11 @@ mod mac {
         }
     }
 
-    /// `NSTitledWindowMask | NSFullSizeContentViewWindowMask`: what gpui's
-    /// `titlebar: None` creates the main window with.
-    const BORDERLESS_STYLE_MASK: usize = (1 << 0) | (1 << 15);
+    /// `NSTitledWindowMask | NSWindowStyleMaskNonactivatingPanel |
+    /// NSFullSizeContentViewWindowMask`: what gpui's `titlebar: None` and
+    /// `WindowKind::PopUp` create the main window with. Dropping the
+    /// non-activating bit takes the window off other apps' fullscreen Spaces.
+    const BORDERLESS_STYLE_MASK: usize = (1 << 0) | (1 << 7) | (1 << 15);
 
     static STYLE_MASK_LOCK_KEY: u8 = 0;
     static SET_STYLE_MASK_SUPER: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
@@ -1832,6 +1938,48 @@ mod mac {
         ns_window.orderFrontRegardless();
     }
 
+    /// A placed panel made fully clear, or opaque again, through the window
+    /// server. Two such flips in one turn land on the same screen refresh.
+    pub fn set_panel_clear(native: &NativeWindow, clear: bool) {
+        native.0.setAlphaValue(if clear { 0. } else { 1. });
+    }
+
+    /// Shows a panel with `show`, fading it in from transparent through the
+    /// window server on the cubic bezier `curve`. The compositor runs the
+    /// fade at the display's rate from the moment it starts; one drawn frame
+    /// by frame starts late on a newly shown window and drops frames while
+    /// the window server is busy grabbing.
+    pub fn fade_in_native(
+        native: &NativeWindow,
+        duration: std::time::Duration,
+        curve: (f32, f32, f32, f32),
+        show: impl FnOnce(),
+    ) {
+        use objc2::{class, msg_send};
+        let ns_window = &native.0;
+        ns_window.setAlphaValue(0.);
+        show();
+        let (x1, y1, x2, y2) = curve;
+        let timing =
+            objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
+        unsafe {
+            let context_class = class!(NSAnimationContext);
+            let _: () = msg_send![context_class, beginGrouping];
+            let context: *mut AnyObject = msg_send![context_class, currentContext];
+            if !context.is_null() {
+                let _: () = msg_send![context, setDuration: duration.as_secs_f64()];
+                let _: () = msg_send![context, setTimingFunction: &*timing];
+            }
+            let animator: *mut AnyObject = msg_send![&**ns_window, animator];
+            if animator.is_null() {
+                ns_window.setAlphaValue(1.);
+            } else {
+                let _: () = msg_send![animator, setAlphaValue: 1.0f64];
+            }
+            let _: () = msg_send![context_class, endGrouping];
+        }
+    }
+
     /// The window's raw AppKit frame (bottom-left origin). The dev-restore
     /// snapshot stores frames in AppKit coordinates and hands them straight
     /// back to [`set_window_frame`], so the roundtrip needs no flip math and
@@ -1844,6 +1992,27 @@ mod mac {
             frame.size.width,
             frame.size.height,
         )
+    }
+
+    /// The visible frame (menu bar and Dock excluded) of the screen the window
+    /// is on, in the same AppKit coordinates as [`window_frame`].
+    pub fn window_visible_frame(native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        use objc2::{msg_send, runtime::AnyObject};
+        use objc2_foundation::NSRect;
+
+        // Raw messages: the typed `NSScreen` binding needs a feature that
+        // would pull in a second objc2-app-kit build.
+        let screen: *mut AnyObject = unsafe { msg_send![&*native.0, screen] };
+        if screen.is_null() {
+            return None;
+        }
+        let visible: NSRect = unsafe { msg_send![screen, visibleFrame] };
+        Some((
+            visible.origin.x,
+            visible.origin.y,
+            visible.size.width,
+            visible.size.height,
+        ))
     }
 
     /// Counterpart of [`window_frame`]: `setFrame:display:` with the captured
@@ -2104,6 +2273,14 @@ mod mac {
         native.0.ignoresMouseEvents() == click_through
     }
 
+    /// No AppKit fade when the window is shown or closed: the window draws
+    /// its own.
+    pub fn set_window_unanimated(native: &NativeWindow) {
+        native
+            .0
+            .setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+    }
+
     thread_local! {
         static DRAW_CURSOR: std::cell::OnceCell<Option<Retained<AnyObject>>> =
             const { std::cell::OnceCell::new() };
@@ -2219,6 +2396,7 @@ mod mac {
     }
 
     const KEY_ON_CLICK: &str = "so.cap.key-on-click";
+    const KEY_WHEN_ACTIVE: &str = "so.cap.key-when-active";
 
     type CanBecomeKey = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> objc2::runtime::Bool;
 
@@ -2243,23 +2421,50 @@ mod mac {
         }
     }
 
+    /// Let `window`, a non-activating panel, become key only while Cap is the
+    /// active app or from a click inside it, so it never takes the keyboard
+    /// from the app in use when another Cap window hides.
+    pub fn take_key_only_when_active(window: &Window) {
+        use objc2::msg_send;
+        let Some(ns_window) = ns_window(window) else {
+            return;
+        };
+        if !install_key_on_click_shim() {
+            return;
+        }
+        let identifier = NSString::from_str(KEY_WHEN_ACTIVE);
+        unsafe {
+            let _: () = msg_send![&*ns_window, setIdentifier: &*identifier];
+        }
+    }
+
     /// `canBecomeKeyWindow` for gpui's panel class: unchanged for every panel
-    /// except those [`take_key_only_on_click`] tagged, which say yes only
-    /// while AppKit handles a mouse-down inside them.
+    /// except those [`take_key_only_on_click`] or [`take_key_only_when_active`]
+    /// tagged, which say yes while AppKit handles a mouse-down inside them,
+    /// and the latter also while Cap is active.
     unsafe extern "C-unwind" fn panel_can_become_key(
         this: *mut AnyObject,
         selector: Sel,
     ) -> objc2::runtime::Bool {
         use objc2::{class, msg_send, runtime::Bool};
         let identifier: Option<Retained<NSString>> = unsafe { msg_send![this, identifier] };
-        if identifier.is_none_or(|identifier| identifier.to_string() != KEY_ON_CLICK) {
-            return match PANEL_CAN_BECOME_KEY.get() {
-                Some(original) => unsafe { original(this, selector) },
-                None => Bool::YES,
-            };
+        let identifier = identifier.map(|identifier| identifier.to_string());
+        let inherited = || match PANEL_CAN_BECOME_KEY.get() {
+            Some(original) => unsafe { original(this, selector) },
+            None => Bool::YES,
+        };
+        let when_active = identifier.as_deref() == Some(KEY_WHEN_ACTIVE);
+        if !when_active && identifier.as_deref() != Some(KEY_ON_CLICK) {
+            return inherited();
         }
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if when_active {
+                let active: bool = msg_send![app, isActive];
+                if active {
+                    return inherited();
+                }
+            }
             let event: *mut AnyObject = msg_send![app, currentEvent];
             if event.is_null() {
                 return Bool::NO;
@@ -2525,6 +2730,47 @@ mod mac {
         })
     }
 
+    /// The frontmost app's pid.
+    pub fn frontmost_app_pid() -> Option<i32> {
+        use objc2::{class, msg_send};
+
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+            if app.is_null() {
+                return None;
+            }
+            // `pid_t`, an `i32`.
+            let pid: i32 = msg_send![app, processIdentifier];
+            (pid > 0).then_some(pid)
+        }
+    }
+
+    /// The frontmost app's pid when it is not Cap.
+    pub fn frontmost_other_app_pid() -> Option<i32> {
+        frontmost_app_pid().filter(|pid| *pid != std::process::id() as i32)
+    }
+
+    /// Activate the running app `pid`, as [`focus_capture_target_window`]
+    /// does for a picked window's owner.
+    pub fn activate_app_pid(pid: i32) -> bool {
+        use objc2::{class, msg_send};
+
+        /// `NSApplicationActivationOptions::ActivateIgnoringOtherApps`, an
+        /// `NSUInteger`.
+        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+        unsafe {
+            let running: *mut AnyObject = msg_send![
+                class!(NSRunningApplication),
+                runningApplicationWithProcessIdentifier: pid
+            ];
+            if running.is_null() {
+                return false;
+            }
+            msg_send![running, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS]
+        }
+    }
+
     /// Whether the user is in System Settings or one of the authentication
     /// sheets a privacy-list change raises.
     pub fn system_settings_frontmost() -> bool {
@@ -2701,6 +2947,9 @@ mod mac {
         const K_EVENT_CLASS_KEYBOARD: u32 = 0x6b65_7962;
         const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
         const KVK_ESCAPE: u32 = 53;
+        const KVK_RETURN: u32 = 36;
+        const ESCAPE_ID: u32 = 1;
+        const RETURN_ID: u32 = 2;
         const SIGNATURE: u32 = 0x4361_7047;
         /// `kEventParamDirectObject` (`'----'`) / `typeEventHotKeyID` (`'hkid'`) /
         /// `eventNotHandledErr`.
@@ -2741,7 +2990,9 @@ mod mac {
 
         thread_local! {
             static ESCAPE_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
+            static RETURN_TX: RefCell<Option<flume::Sender<()>>> = const { RefCell::new(None) };
             static HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+            static RETURN_HOTKEY: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
             static HANDLER_INSTALLED: Cell<bool> = const { Cell::new(false) };
         }
 
@@ -2773,12 +3024,92 @@ mod mac {
             if status != 0 || pressed.signature != SIGNATURE {
                 return EVENT_NOT_HANDLED_ERR;
             }
-            ESCAPE_TX.with(|tx| {
+            let channel = if pressed.id == RETURN_ID {
+                &RETURN_TX
+            } else {
+                &ESCAPE_TX
+            };
+            channel.with(|tx| {
                 if let Some(sender) = tx.borrow().as_ref() {
                     let _ = sender.send(());
                 }
             });
             0
+        }
+
+        /// Return presses while [`register_return`] holds the key. Each call
+        /// replaces the previous stream.
+        pub fn return_events() -> flume::Receiver<()> {
+            let (tx, rx) = flume::unbounded();
+            RETURN_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+            rx
+        }
+
+        /// Register the global Return, for as long as a capture runs. It
+        /// takes Return from every app, so it is never held longer.
+        pub fn register_return() {
+            if !RETURN_HOTKEY.with(|slot| slot.get().is_null()) || !install_handler() {
+                return;
+            }
+            let id = EventHotKeyId {
+                signature: SIGNATURE,
+                id: RETURN_ID,
+            };
+            let mut hotkey = std::ptr::null_mut();
+            let status = unsafe {
+                RegisterEventHotKey(
+                    KVK_RETURN,
+                    0,
+                    id,
+                    GetEventDispatcherTarget(),
+                    0,
+                    &mut hotkey,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "RegisterEventHotKey(Return) failed");
+                return;
+            }
+            RETURN_HOTKEY.with(|slot| slot.set(hotkey));
+            tracing::info!("global Return hotkey registered");
+        }
+
+        pub fn unregister_return() {
+            let hotkey = RETURN_HOTKEY.with(|slot| slot.replace(std::ptr::null_mut()));
+            if hotkey.is_null() {
+                return;
+            }
+            unsafe {
+                let _ = UnregisterEventHotKey(hotkey);
+            }
+            tracing::info!("global Return hotkey unregistered");
+        }
+
+        fn install_handler() -> bool {
+            if HANDLER_INSTALLED.with(Cell::get) {
+                return true;
+            }
+            let spec = EventTypeSpec {
+                event_class: K_EVENT_CLASS_KEYBOARD,
+                event_kind: K_EVENT_HOT_KEY_PRESSED,
+            };
+            let mut handler_ref = std::ptr::null_mut();
+            let status = unsafe {
+                InstallEventHandler(
+                    GetEventDispatcherTarget(),
+                    escape_pressed,
+                    1,
+                    &spec,
+                    std::ptr::null_mut(),
+                    &mut handler_ref,
+                )
+            };
+            if status != 0 {
+                tracing::warn!(status, "InstallEventHandler failed; no global keys");
+                return false;
+            }
+            HANDLER_INSTALLED.with(|slot| slot.set(true));
+            true
         }
 
         /// The press stream. First call wires the channel; the handler itself
@@ -2796,31 +3127,13 @@ mod mac {
             if !HOTKEY.with(|slot| slot.get().is_null()) {
                 return;
             }
+            if !install_handler() {
+                return;
+            }
             unsafe {
-                let target = GetEventDispatcherTarget();
-                if !HANDLER_INSTALLED.with(Cell::get) {
-                    let spec = EventTypeSpec {
-                        event_class: K_EVENT_CLASS_KEYBOARD,
-                        event_kind: K_EVENT_HOT_KEY_PRESSED,
-                    };
-                    let mut handler_ref = std::ptr::null_mut();
-                    let status = InstallEventHandler(
-                        target,
-                        escape_pressed,
-                        1,
-                        &spec,
-                        std::ptr::null_mut(),
-                        &mut handler_ref,
-                    );
-                    if status != 0 {
-                        tracing::warn!(status, "InstallEventHandler failed; no global Escape");
-                        return;
-                    }
-                    HANDLER_INSTALLED.with(|slot| slot.set(true));
-                }
                 let id = EventHotKeyId {
                     signature: SIGNATURE,
-                    id: 1,
+                    id: ESCAPE_ID,
                 };
                 let mut hotkey = std::ptr::null_mut();
                 let status = RegisterEventHotKey(
@@ -2861,6 +3174,15 @@ mod mac {
     }
     pub fn unregister_escape_hotkey() {
         escape_hotkey::unregister();
+    }
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        escape_hotkey::return_events()
+    }
+    pub fn register_return_hotkey() {
+        escape_hotkey::register_return();
+    }
+    pub fn unregister_return_hotkey() {
+        escape_hotkey::unregister_return();
     }
 
     /// `performMiniaturize:` -- the selector muda gives the Window menu's
@@ -3189,6 +3511,54 @@ mod mac {
         }
     }
 
+    /// [`confirm_dialog`] with only a title, over everything at the capture
+    /// overlay level: an alert's own modal level sits beneath those panels.
+    /// Cap comes forward so the alert takes the keyboard. Same borrow rule:
+    /// call it from a spawned task.
+    pub fn ask_above_panels(title: &str, accept: &str, cancel: &str) -> bool {
+        confirm_above_panels(title, None, accept, cancel)
+    }
+
+    /// [`ask_above_panels`] with a message under the title. Esc picks
+    /// `cancel` whatever it is called (AppKit only maps it to "Cancel").
+    pub fn confirm_above_panels(
+        title: &str,
+        message: Option<&str>,
+        accept: &str,
+        cancel: &str,
+    ) -> bool {
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+
+        const NS_ALERT_STYLE_INFORMATIONAL: usize = 1;
+        const NS_ALERT_FIRST_BUTTON_RETURN: isize = 1000;
+
+        activate_app();
+        unsafe {
+            let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
+            let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
+            if let Some(message) = message {
+                let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            }
+            let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
+            let _: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(accept)];
+            let cancel_button: *mut AnyObject =
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(cancel)];
+            if !cancel_button.is_null() {
+                let _: () =
+                    msg_send![cancel_button, setKeyEquivalent: &*NSString::from_str("\u{1b}")];
+            }
+            let _: () = msg_send![&*alert, layout];
+            let window: *mut AnyObject = msg_send![&*alert, window];
+            if !window.is_null() {
+                let _: () = msg_send![window, setLevel: target_overlay_level() + 1];
+            }
+            let response: isize = msg_send![&*alert, runModal];
+            response == NS_ALERT_FIRST_BUTTON_RETURN
+        }
+    }
+
     pub fn alert_dialog(title: &str, message: &str) {
         use objc2::{class, msg_send};
         use objc2_foundation::NSString;
@@ -3440,6 +3810,14 @@ mod mac {
         applied
     }
 
+    pub fn app_is_active() -> bool {
+        use objc2::{class, msg_send};
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            !app.is_null() && msg_send![app, isActive]
+        }
+    }
+
     /// The policy AppKit currently reports, for the dock-policy probe.
     pub fn activation_policy() -> isize {
         use objc2::{class, msg_send};
@@ -3547,7 +3925,13 @@ mod stub {
     pub fn target_overlay_level() -> isize {
         0
     }
+    pub fn screenshot_picker_level() -> isize {
+        0
+    }
     pub fn recording_area_level() -> isize {
+        0
+    }
+    pub fn under_picker_level() -> isize {
         0
     }
     pub fn set_panel_level(_native: &NativeWindow, _level: isize) {}
@@ -3567,6 +3951,8 @@ mod stub {
     pub fn set_window_click_through(_native: &NativeWindow, _click_through: bool) -> bool {
         false
     }
+
+    pub fn set_window_unanimated(_native: &NativeWindow) {}
     pub fn set_draw_cursor() {}
     pub fn reset_cursor() {}
     pub fn native_window(_window: &Window) -> Option<NativeWindow> {
@@ -3586,8 +3972,10 @@ mod stub {
         _level: isize,
     ) {
     }
+    pub fn set_panel_clear(_native: &NativeWindow, _clear: bool) {}
     pub fn kick_display_link(_window: &Window) {}
     pub fn take_key_only_on_click(_window: &Window) {}
+    pub fn take_key_only_when_active(_window: &Window) {}
     pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
         let _ = (behavior.level, behavior.join_all_spaces, behavior.shadow);
         apply_always_on_top(window);
@@ -3661,6 +4049,11 @@ mod stub {
         let _ = conn.flush();
     }
     pub fn hide_native(_native: &NativeWindow) {}
+    #[cfg(target_os = "linux")]
+    pub fn begin_file_drag(_window: &Window, path: &std::path::Path) -> bool {
+        crate::x11_drag::start(path, |_| {})
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn begin_file_drag(_window: &Window, _path: &std::path::Path) -> bool {
         false
     }
@@ -3700,6 +4093,215 @@ mod stub {
         Ok(())
     }
 
+    /// The X11 window behind a gpui window; `None` on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn x11_window_id(window: &Window) -> Option<u32> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+            RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+            _ => None,
+        }
+    }
+
+    /// Let the pointer through an X11 window (an empty input shape), or give
+    /// it back its whole input area. False where the window is not an X11
+    /// one or the X server refused. What the window draws is unchanged.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_click_through(window: &Window, click_through: bool) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        x11_input_shape(window_id, click_through)
+            .inspect_err(|error| tracing::debug!(%error, "x11 input shape not set"))
+            .is_ok()
+    }
+
+    /// Cut `hole` (x, y, width, height in the window's points) out of an X11
+    /// window: what lies under the hole is on screen there, for the eye and
+    /// for a screen grab alike, compositor or not. False on Wayland or when
+    /// the X server refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_shape_hole(window: &Window, hole: (f64, f64, f64, f64)) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = f64::from(window.scale_factor());
+        let size = window.viewport_size();
+        let size = (
+            (f64::from(f32::from(size.width)) * scale).round() as i32,
+            (f64::from(f32::from(size.height)) * scale).round() as i32,
+        );
+        let hole = (
+            (hole.0 * scale).round() as i32,
+            (hole.1 * scale).round() as i32,
+            (hole.2 * scale).round() as i32,
+            (hole.3 * scale).round() as i32,
+        );
+        x11_bounding_shape(window_id, &rects_around(size, hole))
+            .inspect_err(|error| tracing::debug!(%error, "x11 shape hole not set"))
+            .is_ok()
+    }
+
+    /// The parts of a `size` window outside `hole`, as rectangles: the band
+    /// above, the band below, and the two sides between them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn rects_around(
+        size: (i32, i32),
+        hole: (i32, i32, i32, i32),
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let (width, height) = size;
+        let left = hole.0.clamp(0, width);
+        let top = hole.1.clamp(0, height);
+        let right = (hole.0 + hole.2).clamp(left, width);
+        let bottom = (hole.1 + hole.3).clamp(top, height);
+        let rect = |x: i32, y: i32, w: i32, h: i32| x11rb::protocol::xproto::Rectangle {
+            x: x as i16,
+            y: y as i16,
+            width: w as u16,
+            height: h as u16,
+        };
+        [
+            rect(0, 0, width, top),
+            rect(0, bottom, width, height - bottom),
+            rect(0, top, left, bottom - top),
+            rect(right, top, width - right, bottom - top),
+        ]
+        .into_iter()
+        .filter(|rect| rect.width > 0 && rect.height > 0)
+        .collect()
+    }
+
+    /// Shape an X11 window to a disc (centre and radius in the window's
+    /// points), or to nothing: the rest of the window is not on screen, for
+    /// the eye and for a screen grab alike, compositor or not. Returns once
+    /// the X server has applied it. False on Wayland or when it refused.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_disc_shape(window: &Window, disc: Option<((f32, f32), f32)>) -> bool {
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let rects = disc.map_or_else(Vec::new, |(center, radius)| {
+            disc_rows(
+                (
+                    (center.0 * scale).round() as i32,
+                    (center.1 * scale).round() as i32,
+                ),
+                (radius * scale).ceil() as i32,
+            )
+        });
+        x11_bounding_shape(window_id, &rects)
+            .inspect_err(|error| tracing::debug!(%error, "x11 disc shape not set"))
+            .is_ok()
+    }
+
+    /// A disc of `radius` pixels about `center`, one rectangle a pixel row.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn disc_rows(
+        center: (i32, i32),
+        radius: i32,
+    ) -> Vec<x11rb::protocol::xproto::Rectangle> {
+        let r = f64::from(radius);
+        (-radius..radius)
+            .filter_map(|row| {
+                let middle = f64::from(row) + 0.5;
+                let half = (r * r - middle * middle).max(0.).sqrt();
+                let left = (f64::from(center.0) - half).round() as i32;
+                let right = (f64::from(center.0) + half).round() as i32;
+                (right > left).then(|| x11rb::protocol::xproto::Rectangle {
+                    x: left as i16,
+                    y: (center.1 + row) as i16,
+                    width: (right - left) as u16,
+                    height: 1,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_bounding_shape(
+        window_id: u32,
+        rects: &[x11rb::protocol::xproto::Rectangle],
+    ) -> anyhow::Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        use x11rb::protocol::xproto::ClipOrdering;
+
+        let (connection, _) = x11rb::connect(None)?;
+        connection
+            .shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, window_id, 0, 0, rects)?
+            .check()?;
+        connection.flush()?;
+        Ok(())
+    }
+
+    /// Move and resize an X11 window to `frame` (x, y, width, height in
+    /// gpui's global points). For windows the window manager leaves alone
+    /// (override-redirect), which gpui places only as they open.
+    #[cfg(target_os = "linux")]
+    pub fn set_x11_window_frame(window: &Window, frame: (f32, f32, f32, f32)) -> bool {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        let scale = window.scale_factor();
+        let px = |value: f32| (value * scale).round() as i32;
+        let configure = || -> anyhow::Result<()> {
+            let (connection, _) = x11rb::connect(None)?;
+            connection
+                .configure_window(
+                    window_id,
+                    &ConfigureWindowAux::new()
+                        .x(px(frame.0))
+                        .y(px(frame.1))
+                        .width(px(frame.2).max(1) as u32)
+                        .height(px(frame.3).max(1) as u32),
+                )?
+                .check()?;
+            connection.flush()?;
+            Ok(())
+        };
+        configure()
+            .inspect_err(|error| tracing::debug!(%error, "x11 window frame not set"))
+            .is_ok()
+    }
+
+    /// Whether an X11 window is mapped and viewable; false on Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn x11_window_viewable(window: &Window) -> bool {
+        use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
+        let Some(window_id) = x11_window_id(window) else {
+            return false;
+        };
+        x11rb::connect(None)
+            .ok()
+            .and_then(|(connection, _)| connection.get_window_attributes(window_id).ok()?.reply().ok())
+            .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn x11_input_shape(window_id: u32, click_through: bool) -> anyhow::Result<()> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        use x11rb::protocol::xproto::ClipOrdering;
+
+        let (connection, _) = x11rb::connect(None)?;
+        if click_through {
+            connection
+                .shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window_id, 0, 0, &[])?
+                .check()?;
+        } else {
+            // No mask: the input shape is the window's whole area again.
+            connection
+                .shape_mask(SO::SET, SK::INPUT, window_id, 0, 0, x11rb::NONE)?
+                .check()?;
+        }
+        connection.flush()?;
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     pub fn set_x11_window_visible(window: &Window, visible: bool) -> anyhow::Result<()> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -3725,6 +4327,9 @@ mod stub {
         (0., 0., 0., 0.)
     }
     pub fn set_window_frame(_native: &NativeWindow, _x: f64, _y: f64, _width: f64, _height: f64) {}
+    pub fn window_visible_frame(_native: &NativeWindow) -> Option<(f64, f64, f64, f64)> {
+        None
+    }
     pub fn order_front_native(_native: &NativeWindow) {}
     pub fn raise_panel_native(_native: &NativeWindow, _level: isize) {}
     pub fn frame_is_on_screen(_x: f64, _y: f64, _width: f64, _height: f64) -> bool {
@@ -3740,6 +4345,11 @@ mod stub {
     }
     pub fn register_escape_hotkey() {}
     pub fn unregister_escape_hotkey() {}
+    pub fn return_hotkey_events() -> flume::Receiver<()> {
+        flume::unbounded().1
+    }
+    pub fn register_return_hotkey() {}
+    pub fn unregister_return_hotkey() {}
     pub fn minimize_native(_native: &NativeWindow) {}
     pub fn window_is_minimized(_window: &Window) -> bool {
         false
@@ -3772,6 +4382,7 @@ mod stub {
                 message: message.to_string(),
                 accept: accept.to_string(),
                 cancel: Some(cancel.to_string()),
+                cancel_filled: false,
             })
         {
             return accepted;
@@ -3800,6 +4411,7 @@ mod stub {
                 message: message.to_string(),
                 accept: "OK".to_string(),
                 cancel: None,
+                cancel_filled: false,
             })
             .is_some()
         {
@@ -3826,10 +4438,13 @@ mod stub {
 
     pub fn copy_file_to_clipboard(path: &std::path::Path, cx: &gpui::App) -> Result<(), String> {
         let path = super::clipboard_file_path(path)?;
-        cx.try_write_to_clipboard(
-            gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())).into(),
-        )
-        .map_err(crate::i18n::tr::dialog::clipboard::copy_file)
+        let item: gpui::ClipboardItem =
+            gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![path].into())).into();
+        #[cfg(target_os = "linux")]
+        let written = crate::wayland_clipboard::write(item, cx);
+        #[cfg(not(target_os = "linux"))]
+        let written = cx.try_write_to_clipboard(item);
+        written.map_err(crate::i18n::tr::dialog::clipboard::copy_file)
     }
 
     pub struct ClipboardImage(gpui::ClipboardItem);
@@ -3851,8 +4466,11 @@ mod stub {
     }
 
     pub fn write_clipboard_image(image: ClipboardImage, cx: &gpui::App) -> Result<(), String> {
-        cx.try_write_to_clipboard(image.0)
-            .map_err(crate::i18n::tr::dialog::clipboard::copy_image)
+        #[cfg(target_os = "linux")]
+        let written = crate::wayland_clipboard::write(image.0, cx);
+        #[cfg(not(target_os = "linux"))]
+        let written = cx.try_write_to_clipboard(image.0);
+        written.map_err(crate::i18n::tr::dialog::clipboard::copy_image)
     }
     pub fn desktop_picture_path() -> Option<std::path::PathBuf> {
         #[cfg(target_os = "linux")]
@@ -3875,17 +4493,39 @@ mod stub {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub use stub::*;
 
+/// The level a picker overlay takes: shielding for a screenshot picker once
+/// Screen Recording is granted, the recording pickers' level otherwise.
+pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize, picker: isize) -> isize {
+    if screenshot && screen_granted {
+        shielding
+    } else {
+        picker
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
+        let (shielding, picker) = (2_147_483_628, 26);
+        assert_eq!(super::picker_level_for(true, true, shielding, picker), shielding);
+        // Until it is granted the system's prompt must be able to show.
+        assert_eq!(super::picker_level_for(true, false, shielding, picker), picker);
+        // Recording pickers keep their level.
+        assert_eq!(super::picker_level_for(false, true, shielding, picker), picker);
+        assert_eq!(super::picker_level_for(false, false, shielding, picker), picker);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn target_picker_sits_above_the_menu_bar_and_recording_stacking_is_unchanged() {
         const MAIN_MENU_LEVEL: isize = 24;
         const STATUS_LEVEL: isize = 25;
-        const POP_UP_MENU_LEVEL: isize = 101;
+        const FULL_SCREEN_APP_LEVEL: isize = 999;
         let picker = super::target_overlay_level();
         assert!(picker > STATUS_LEVEL && picker > MAIN_MENU_LEVEL);
-        assert!(picker < POP_UP_MENU_LEVEL);
+        assert!(picker > FULL_SCREEN_APP_LEVEL);
         assert_eq!(super::recording_controls_level(), 8);
         assert_eq!(super::recording_area_level(), 7);
     }

@@ -382,6 +382,7 @@ struct PipewireCaptureState {
     scaler: Option<FrameScaler>,
     video_info: VideoInfo,
     crop_bounds: Option<CropBounds>,
+    video_crop_meta: bool,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -580,11 +581,115 @@ fn capture_wayland(
             node_id,
             fps,
             crop_bounds,
+            video_crop_meta: false,
         },
         video_tx,
         stop_token,
         health_tx,
     )
+}
+
+/// How long a window screenshot waits for the window's first frame once the
+/// user has picked it.
+const WAYLAND_WINDOW_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const WAYLAND_WINDOW_FRAME_FPS: u32 = 30;
+
+/// One frame of a window the user picks in the desktop's own window picker
+/// (the ScreenCast portal's window source): Wayland lets no app find or grab
+/// another app's window itself. The frame keeps the size the compositor
+/// shares it at.
+pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result<image::RgbImage> {
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false).await?;
+    let node_id = stream.pipe_wire_node_id();
+    tracing::info!(
+        node_id,
+        size = ?stream.size(),
+        "window picked for a screenshot; waiting for its frame"
+    );
+    let (video_tx, mut video_rx) = mpsc::channel(2);
+    let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+    let stop = CancellationToken::new();
+    let capture = tokio::task::spawn_blocking({
+        let stop = stop.clone();
+        move || {
+            capture_pipewire_node(
+                native_size_video_info(),
+                PipewireNodeInput {
+                    fd,
+                    node_id,
+                    fps: WAYLAND_WINDOW_FRAME_FPS,
+                    crop_bounds: None,
+                    video_crop_meta: true,
+                },
+                video_tx,
+                stop,
+                health_tx,
+            )
+        }
+    });
+    let frame = tokio::time::timeout(WAYLAND_WINDOW_FRAME_TIMEOUT, video_rx.next()).await;
+    stop.cancel();
+    drop(video_rx);
+    // The capture loop checks the stop every 20 ms; a PipeWire call that never
+    // returns must not hold the screenshot up with it.
+    let ended = match tokio::time::timeout(Duration::from_secs(3), capture).await {
+        Ok(joined) => joined.context("Wayland window capture task failed")?,
+        Err(_) => Err(anyhow!("The window capture did not stop")),
+    };
+    drop(portal_session);
+    match frame {
+        Ok(Some(frame)) => {
+            tracing::info!(
+                width = frame.inner.width(),
+                height = frame.inner.height(),
+                "window frame received"
+            );
+            if let Err(error) = ended {
+                tracing::debug!(%error, "Wayland window stream ended after its frame");
+            }
+            bgrz_frame_to_rgb(&frame.inner)
+        }
+        Ok(None) => Err(ended
+            .err()
+            .unwrap_or_else(|| anyhow!("The window stream ended before its first frame"))),
+        Err(_) => Err(anyhow!(
+            "The selected window shared no frame within {} seconds",
+            WAYLAND_WINDOW_FRAME_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// No size: frames keep the size they arrive at (see [`prepare_pipewire_frame`]).
+fn native_size_video_info() -> VideoInfo {
+    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 0, 0, WAYLAND_WINDOW_FRAME_FPS)
+}
+
+fn bgrz_frame_to_rgb(frame: &ffmpeg::frame::Video) -> anyhow::Result<image::RgbImage> {
+    if frame.format() != ffmpeg::format::Pixel::BGRZ {
+        bail!("Unexpected window frame format {:?}", frame.format());
+    }
+    let (width, height) = (frame.width(), frame.height());
+    if width == 0 || height == 0 {
+        bail!("The window frame is empty");
+    }
+    let stride = frame.stride(0);
+    let data = frame.data(0);
+    let row_len = width as usize * 4;
+    if stride < row_len || data.len() < stride * (height as usize - 1) + row_len {
+        bail!("The window frame is shorter than its size");
+    }
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for row in data.chunks(stride).take(height as usize) {
+        for pixel in row[..row_len].chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    image::RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| anyhow!("The window frame could not be read"))
 }
 
 /// A PipeWire video node to capture: the portal's remote and node, or in
@@ -594,6 +699,10 @@ struct PipewireNodeInput {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    /// Cut each frame to the region the producer marks as its content
+    /// (`SPA_META_VideoCrop`): GNOME shares a window in a monitor-sized
+    /// buffer with the window in one corner.
+    video_crop_meta: bool,
 }
 
 fn capture_pipewire_node(
@@ -635,6 +744,7 @@ fn capture_pipewire_node(
         scaler: None,
         video_info,
         crop_bounds: input.crop_bounds,
+        video_crop_meta: input.video_crop_meta,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -668,6 +778,15 @@ fn capture_pipewire_node(
         })
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
+                Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
+                    if state.video_crop_meta =>
+                {
+                    if let Err(error) =
+                        request_crop_meta(stream, change == PipewireFormatChange::DmaBuf)
+                    {
+                        state.set_fatal_error(error.to_string());
+                    }
+                }
                 Ok(PipewireFormatChange::DmaBuf) => {
                     // A compositor that only shares DMA-BUFs (niri) still has to
                     // be told the consumer takes them.
@@ -816,7 +935,47 @@ fn update_pipewire_format(
     })
 }
 
+/// Asks for each buffer's crop region, and for DMA-BUFs as
+/// [`request_dmabuf_buffers`] does when `dmabuf`.
+fn request_crop_meta(stream: &pw::stream::Stream, dmabuf: bool) -> anyhow::Result<()> {
+    let meta = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+        )
+    );
+    let mut params = vec![serialize_pod(meta, "PipeWire crop metadata parameter")?];
+    if dmabuf {
+        params.push(dmabuf_buffers_param()?);
+    }
+    let mut pods = params
+        .iter()
+        .map(|bytes| {
+            spa::pod::Pod::from_bytes(bytes)
+                .ok_or_else(|| anyhow!("create PipeWire stream parameter"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    stream
+        .update_params(&mut pods)
+        .context("ask PipeWire for the screen capture crop region")
+}
+
 fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
+    let bytes = dmabuf_buffers_param()?;
+    let pod = spa::pod::Pod::from_bytes(&bytes)
+        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
+    stream
+        .update_params(&mut [pod])
+        .context("ask PipeWire for DMA-BUF screen capture buffers")
+}
+
+fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
     let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
     let object = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamBuffers,
@@ -832,12 +991,7 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
             ))),
         )
     );
-    let bytes = serialize_pod(object, "PipeWire buffers parameter")?;
-    let pod = spa::pod::Pod::from_bytes(&bytes)
-        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
-    stream
-        .update_params(&mut [pod])
-        .context("ask PipeWire for DMA-BUF screen capture buffers")
+    serialize_pod(object, "PipeWire buffers parameter")
 }
 
 /// A DMA-BUF or memfd PipeWire did not map readable, mapped for reading one frame. LINEAR
@@ -939,6 +1093,27 @@ fn process_pipewire_frame(
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
+    let crop_bounds = if state.video_crop_meta {
+        buffer
+            .find_meta::<spa::buffer::meta::MetaVideoCrop>()
+            .map(|crop| crop.meta_region().clone())
+            .filter(|region| region.is_valid())
+            .map(|region| {
+                CropBounds::new(
+                    PhysicalPosition::new(
+                        f64::from(region.position().x),
+                        f64::from(region.position().y),
+                    ),
+                    PhysicalSize::new(
+                        f64::from(region.size().width),
+                        f64::from(region.size().height),
+                    ),
+                )
+            })
+            .or(state.crop_bounds)
+    } else {
+        state.crop_bounds
+    };
     let datas = buffer.datas_mut();
     if datas.is_empty() {
         return Ok(None);
@@ -967,12 +1142,12 @@ fn process_pipewire_frame(
         imported_pipewire_frame(
             &datas[0],
             state.format,
-            state.crop_bounds,
+            crop_bounds,
             importer,
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, state.crop_bounds)?
+        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -996,6 +1171,16 @@ fn prepare_pipewire_frame(
     scaler: &mut Option<FrameScaler>,
     output: VideoInfo,
 ) -> anyhow::Result<ffmpeg::frame::Video> {
+    // A one-frame capture asks for no size: keep the frame's own.
+    let output = if output.width == 0 || output.height == 0 {
+        VideoInfo {
+            width: frame.width(),
+            height: frame.height(),
+            ..output
+        }
+    } else {
+        output
+    };
     if frame.format() == output.pixel_format
         && frame.width() == output.width
         && frame.height() == output.height
@@ -4971,6 +5156,7 @@ mod pipewire_frame_tests {
                         node_id,
                         fps: 30,
                         crop_bounds: None,
+                        video_crop_meta: false,
                     },
                     video_tx,
                     stop,
@@ -5322,5 +5508,40 @@ mod shm_publish_tests {
             SHM_PLANE_PADDING,
             ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize
         );
+    }
+}
+
+#[cfg(test)]
+mod wayland_window_frame_tests {
+    use super::{bgrz_frame_to_rgb, native_size_video_info, prepare_pipewire_frame};
+
+    #[test]
+    fn a_window_frame_keeps_its_own_size_and_colours() {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, 3, 2);
+        let stride = frame.stride(0);
+        for y in 0..2usize {
+            for x in 0..3usize {
+                let offset = y * stride + x * 4;
+                frame.data_mut(0)[offset..offset + 4].copy_from_slice(&[
+                    10 * x as u8,
+                    20,
+                    30 + y as u8,
+                    0,
+                ]);
+            }
+        }
+        let mut scaler = None;
+        let frame = prepare_pipewire_frame(frame, &mut scaler, native_size_video_info()).unwrap();
+        assert!(scaler.is_none(), "a frame at its own size needs no scaler");
+        let rgb = bgrz_frame_to_rgb(&frame).unwrap();
+        assert_eq!(rgb.dimensions(), (3, 2));
+        assert_eq!(rgb.get_pixel(2, 1).0, [31, 20, 20]);
+        assert_eq!(rgb.get_pixel(0, 0).0, [30, 20, 0]);
+    }
+
+    #[test]
+    fn frames_in_other_formats_are_not_misread() {
+        let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
+        assert!(bgrz_frame_to_rgb(&frame).is_err());
     }
 }

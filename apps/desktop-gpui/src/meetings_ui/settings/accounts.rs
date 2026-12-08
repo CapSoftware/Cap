@@ -175,7 +175,7 @@ pub(crate) fn detail(row: &AccountRow) -> String {
         Phase::Connected(account) if account.trim().is_empty() => {
             tr::settings::meetings::accounts::connected().to_string()
         }
-        Phase::Connected(account) => account.clone(),
+        Phase::Connected(account) => crate::streaming_mode::contact(account).into_owned(),
     }
 }
 

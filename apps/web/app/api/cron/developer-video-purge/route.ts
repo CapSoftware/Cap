@@ -9,6 +9,10 @@ import {
 } from "@effect/platform";
 import { Effect, Layer, Schema } from "effect";
 import { purgeDeletedDeveloperVideos } from "@/lib/developer-video-purge";
+import {
+	expireTestDeveloperVideos,
+	removePurgedTestDeveloperVideos,
+} from "@/lib/infra-test-video-expiry";
 import { reapStalledImports } from "@/lib/infra-video-import";
 import { apiToHandler } from "@/lib/server";
 
@@ -20,6 +24,8 @@ class Api extends HttpApi.make("DeveloperVideoPurgeApi").add(
 					purged: Schema.Number,
 					failed: Schema.Number,
 					reapedImports: Schema.Number,
+					expiredTestVideos: Schema.Number,
+					removedTestVideos: Schema.Number,
 				}),
 			)
 			.addError(HttpApiError.Unauthorized)
@@ -55,6 +61,18 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 							),
 						),
 					);
+					const expired = yield* Effect.either(
+						Effect.tryPromise(() => expireTestDeveloperVideos()).pipe(
+							Effect.tapError((error) =>
+								Effect.sync(() =>
+									console.error(
+										"[developer-video-purge] Failed to expire test videos",
+										error,
+									),
+								),
+							),
+						),
+					);
 					const result = yield* Effect.tryPromise(() =>
 						purgeDeletedDeveloperVideos(),
 					).pipe(
@@ -68,13 +86,32 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 						),
 						Effect.mapError(() => new HttpApiError.InternalServerError()),
 					);
+					const removed = yield* Effect.either(
+						Effect.tryPromise(() => removePurgedTestDeveloperVideos()).pipe(
+							Effect.tapError((error) =>
+								Effect.sync(() =>
+									console.error(
+										"[developer-video-purge] Failed to remove purged test videos",
+										error,
+									),
+								),
+							),
+						),
+					);
 					if (
 						result.failed > 0 ||
 						reap._tag === "Left" ||
-						reap.right.failed > 0
+						reap.right.failed > 0 ||
+						expired._tag === "Left" ||
+						removed._tag === "Left"
 					)
 						return yield* new HttpApiError.InternalServerError();
-					return { ...result, reapedImports: reap.right.reaped };
+					return {
+						...result,
+						reapedImports: reap.right.reaped,
+						expiredTestVideos: expired.right,
+						removedTestVideos: removed.right,
+					};
 				}),
 			),
 		),

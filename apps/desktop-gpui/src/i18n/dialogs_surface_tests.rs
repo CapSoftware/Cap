@@ -41,6 +41,7 @@ const FORMATTED: &[&str] = &[
     "dialog.clipboard.unavailable_error",
     "dialog.file.failed",
     "import.audio_failed",
+    "import.blank_failed",
     "import.image_failed",
     "import.video_failed",
     "import.progress.converting",
@@ -49,14 +50,10 @@ const FORMATTED: &[&str] = &[
     "overlay.area.too_small",
     "screenshot_editor.error.encode",
     "screenshot_editor.error.load_meta",
-    "screenshot_editor.error.load_metadata",
     "screenshot_editor.error.no_image",
     "screenshot_editor.error.open_image",
     "screenshot_editor.error.renderer_failed",
-    "screenshot_editor.error.save_project",
-    "screenshot_editor.error.serialize",
     "screenshot_editor.error.too_large",
-    "screenshot_editor.error.upload_task",
     "transcription.download.failed",
     "transcription.download.file_progress",
     "transcription.download.no_space",
@@ -339,12 +336,13 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Paste or type your script…",
         ),
         (tr::auth::sign_in_failed(), "Sign in failed"),
-        (tr::import::error_title(), "Import Error"),
+        (tr::import::error_title(), "Import error"),
+        (tr::import::blank_name(), "Untitled"),
         (tr::import::unsupported(), "Unsupported media file."),
-        (tr::import::filter::image(), "Image Files"),
-        (tr::import::filter::media(), "Media Files"),
-        (tr::import::filter::video(), "Video Files"),
-        (tr::import::filter::audio(), "Audio Files"),
+        (tr::import::filter::image(), "Image files"),
+        (tr::import::filter::media(), "Media files"),
+        (tr::import::filter::video(), "Video files"),
+        (tr::import::filter::audio(), "Audio files"),
         (tr::import::progress::analyzing(), "Analyzing video file..."),
         (tr::import::progress::complete(), "Import complete!"),
         (tr::import::progress::image(), "Importing image..."),
@@ -439,8 +437,8 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Recording only this window",
         ),
         (tr::overlay::window::focus_off(), "Record only this window"),
-        (tr::overlay::window::focus_enable(), "Enable Focus mode"),
-        (tr::overlay::window::focus_disable(), "Turn off Focus mode"),
+        (tr::overlay::window::focus_enable(), "Enable focus mode"),
+        (tr::overlay::window::focus_disable(), "Turn off focus mode"),
         (
             tr::overlay::window::focus_body(),
             "Only what's inside this window is recorded. Other windows, even ones on top of it, and the rest of your screen stay out of the video.",
@@ -480,7 +478,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::overlay::audio_only::choose_source(),
             "Choose a microphone or turn on system audio",
         ),
-        (tr::overlay::audio_only::system_audio(), "System audio"),
         (
             tr::overlay::camera_only::select_camera(),
             "Please select a camera",
@@ -500,19 +497,19 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::overlay::start::instant(),
-            "Instant Mode — Record shareable link",
+            "Instant mode · Record shareable link",
         ),
         (
             tr::overlay::start::instant_sign_in(),
-            "Instant Mode — Sign in to record instantly",
+            "Instant mode · Sign in to record instantly",
         ),
-        (tr::overlay::start::sign_in(), "Sign In To Use"),
-        (tr::overlay::start::start_recording(), "Start Recording"),
+        (tr::overlay::start::sign_in(), "Sign in to use"),
+        (tr::overlay::start::start_recording(), "Start recording"),
         (
             tr::overlay::start::studio(),
-            "Studio Mode — Record and edit locally",
+            "Studio mode · Record and edit locally",
         ),
-        (tr::overlay::start::take_screenshot(), "Take Screenshot"),
+        (tr::overlay::start::take_screenshot(), "Take screenshot"),
         (
             tr::dialog::mode_select::instant(),
             "Share instantly with a link. Uploads as you record.",
@@ -529,7 +526,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::mode_select::subtitle(),
             "Select how you want to capture your screen",
         ),
-        (tr::dialog::mode_select::title(), "Choose Recording Mode"),
+        (tr::dialog::mode_select::title(), "Choose recording mode"),
         (
             tr::permission::onboarding::open_settings_again(),
             "Open System Settings again",
@@ -857,9 +854,12 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::loading_preview(),
             "Loading preview...",
         ),
-        (tr::screenshot_editor::zoom_in(), "Zoom In"),
-        (tr::screenshot_editor::zoom_out(), "Zoom Out"),
-        (tr::screenshot_editor::annotation::default_text(), "Text"),
+        (
+            tr::screenshot_editor::project_lost(),
+            "Cap couldn't read this capture's edits. Its redactions aren't shown, so add them again before sharing.",
+        ),
+        (tr::screenshot_editor::zoom_in(), "Zoom in"),
+        (tr::screenshot_editor::zoom_out(), "Zoom out"),
         (tr::screenshot_editor::annotation::done(), "Done"),
         (tr::screenshot_editor::annotation::fill(), "Fill"),
         (tr::screenshot_editor::annotation::intensity(), "Intensity"),
@@ -870,19 +870,13 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::annotation::transparent(),
             "Transparent",
         ),
-        (tr::screenshot_editor::aspect::auto(), "Auto"),
-        (tr::screenshot_editor::aspect::classic(), "Classic ⋅4:3"),
-        (tr::screenshot_editor::aspect::square(), "Square ⋅1:1"),
-        (tr::screenshot_editor::aspect::tall(), "Tall ⋅3:4"),
-        (tr::screenshot_editor::aspect::vertical(), "Vertical ⋅9:16"),
-        (tr::screenshot_editor::aspect::wide(), "Wide ⋅16:9"),
         (
             tr::screenshot_editor::background::animated_gradient(),
             "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it.",
         ),
         (
             tr::screenshot_editor::background::blur_title(),
-            "Background Blur",
+            "Background blur",
         ),
         (
             tr::screenshot_editor::background::choose_image(),
@@ -894,12 +888,12 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::background::image_files(), "Image"),
         (
             tr::screenshot_editor::background::image_title(),
-            "Background Image",
+            "Background image",
         ),
         (tr::screenshot_editor::background::wallpaper(), "Wallpaper"),
         (tr::screenshot_editor::corner::rounded(), "Rounded"),
         (tr::screenshot_editor::corner::squircle(), "Squircle"),
-        (tr::screenshot_editor::corner::style(), "CORNER STYLE"),
+        (tr::screenshot_editor::corner::style(), "Corner style"),
         (tr::screenshot_editor::crop::full(), "Full"),
         (
             tr::screenshot_editor::crop::loading_frame(),
@@ -918,24 +912,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::error::renderer_stopped(),
             "The renderer stopped before the export finished",
         ),
-        (
-            tr::screenshot_editor::error::sign_in_to_share(),
-            "Sign in to Cap in your browser, then share again",
-        ),
-        (
-            tr::screenshot_editor::error::upgrade_required(),
-            "This feature requires an upgraded plan",
-        ),
-        (
-            tr::screenshot_editor::header::aspect_ratio(),
-            "Aspect Ratio",
-        ),
-        (tr::screenshot_editor::header::copy(), "Copy to Clipboard"),
-        (tr::screenshot_editor::header::crop_image(), "Crop Image"),
-        (
-            tr::screenshot_editor::header::more_actions(),
-            "More Actions",
-        ),
         (tr::screenshot_editor::layers::empty(), "No layers yet"),
         (
             tr::screenshot_editor::layers::empty_hint(),
@@ -946,12 +922,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Drag to reorder • Top = front",
         ),
         (tr::screenshot_editor::layers::title(), "Layers"),
-        (tr::screenshot_editor::menu::delete(), "Delete"),
-        (tr::screenshot_editor::menu::open_folder(), "Open Folder"),
-        (
-            tr::screenshot_editor::share::create_link(),
-            "Create shareable link",
-        ),
         (
             tr::screenshot_editor::share::preparing(),
             "Preparing upload",
@@ -974,7 +944,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::style::color(), "Color"),
         (
             tr::screenshot_editor::style::corner_rounding(),
-            "Corner Rounding",
+            "Corner rounding",
         ),
         (tr::screenshot_editor::style::opacity(), "Opacity"),
         (tr::screenshot_editor::style::padding(), "Padding"),
@@ -988,7 +958,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::screenshot_editor::toast::link_copied(),
-            "Share link copied to clipboard",
+            "Link copied to clipboard",
         ),
         (tr::screenshot_editor::toast::saved(), "Screenshot saved!"),
         (tr::screenshot_editor::tool::arrow(), "Arrow"),
@@ -996,7 +966,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::tool::draw(), "Draw"),
         (tr::screenshot_editor::tool::mask(), "Mask"),
         (tr::screenshot_editor::tool::rectangle(), "Rectangle"),
-        (tr::screenshot_editor::tool::select(), "Select"),
         (tr::screenshot_editor::tool::text_label(), "Text"),
         (tr::transcription::download::complete(), "Download complete"),
         (
@@ -1025,7 +994,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::dialog::quit::still_open(), "Cap is still open"),
         (tr::dialog::startup::failed_title(), "Cap couldn't start"),
-        (tr::dialog::startup::quit_and_reopen(), "Quit and Reopen"),
+        (tr::dialog::startup::quit_and_reopen(), "Quit and reopen"),
         (
             tr::dialog::startup::unresponsive(),
             "Cap is already running but isn't responding. Quit that copy and open Cap again?",
@@ -1038,7 +1007,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::quit::files_kept(),
             "Everything recorded so far stays in the recording's folder.",
         ),
-        (tr::dialog::quit::keep_open(), "Keep Cap Open"),
+        (tr::dialog::quit::keep_open(), "Keep Cap open"),
         (
             tr::dialog::quit::meeting_title(),
             "Stop recording this meeting?",
@@ -1047,9 +1016,9 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::quit::meeting_message(),
             "Quitting stops the recording. Cap keeps everything so far and finishes the transcript.",
         ),
-        (tr::dialog::quit::meeting_quit(), "Stop and Quit"),
-        (tr::dialog::quit::meeting_keep(), "Keep Recording"),
-        (tr::dialog::quit::quit_anyway(), "Quit Anyway"),
+        (tr::dialog::quit::meeting_quit(), "Stop and quit"),
+        (tr::dialog::quit::meeting_keep(), "Keep recording"),
+        (tr::dialog::quit::quit_anyway(), "Quit anyway"),
         (
             tr::dialog::quit::pending(),
             "Quit canceled because recording shutdown is still pending. Cap will stay open. Use Stop once available, then try Quit again.",
@@ -1064,14 +1033,14 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::update::busy(),
             "Finish your recording, export, upload, import, or transcription task before updating Cap.",
         ),
-        (tr::dialog::update::no_update_title(), "No Update Available"),
+        (tr::dialog::update::no_update_title(), "No update available"),
         (
             tr::dialog::update::no_update(),
             "You're already using the latest version of Cap.",
         ),
         (tr::dialog::update::download(), "Download"),
-        (tr::dialog::update::not_now(), "Not Now"),
-        (tr::dialog::update::restart_now(), "Restart Now"),
+        (tr::dialog::update::not_now(), "Not now"),
+        (tr::dialog::update::restart_now(), "Restart now"),
         (tr::dialog::update::later(), "Later"),
         (
             tr::dialog::update::package_not_installed(),
@@ -1238,6 +1207,10 @@ fn assembled_dialog_messages_match_the_code_they_replaced() {
         assert_eq!(formatted, format!("Failed to import {media}: {message}"));
     }
     assert_eq!(
+        tr::import::blank_failed(message),
+        format!("Failed to create a project: {message}")
+    );
+    assert_eq!(
         tr::dialog::capture::shortcut_hint("Ctrl+Shift+F9"),
         "Press and release Ctrl+Shift+F9 to start. Use the same shortcut to stop. This temporary shortcut does not change your settings."
     );
@@ -1344,10 +1317,6 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             format!("Failed to load screenshot meta: {error}"),
         ),
         (
-            tr::screenshot_editor::error::load_metadata(error),
-            format!("Failed to load screenshot metadata: {error}"),
-        ),
-        (
             tr::screenshot_editor::error::no_image(path.display()),
             format!("No PNG found in {}", path.display()),
         ),
@@ -1358,18 +1327,6 @@ fn dialog_messages_format_like_the_code_they_replaced() {
         (
             tr::screenshot_editor::error::renderer_failed(error),
             format!("The GPU renderer failed to start: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::save_project(error),
-            format!("Error saving project: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::serialize(error),
-            format!("Failed to serialize screenshot config: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::upload_task(error),
-            format!("The upload task failed: {error}"),
         ),
         (
             tr::transcription::download::failed(error),
