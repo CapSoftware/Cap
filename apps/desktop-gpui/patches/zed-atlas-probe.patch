@@ -68,6 +68,17 @@ diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 +    let key = format!("{:?}", window.window_id());
 +    CAP_ATLAS_PROBE_DROPPED.with(|set| set.borrow().contains(&key))
 +}
+diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atlas.rs
+--- a/crates/gpui_wgpu/src/wgpu_atlas.rs
++++ b/crates/gpui_wgpu/src/wgpu_atlas.rs
+@@ -197,6 +197,7 @@
+             texture.allocator.deallocate(tile.tile_id.into());
+             texture.decrement_ref_count();
+             if texture.is_unreferenced() {
++                log::info!("cap-atlas-probe freed texture {:?}", texture.id);
+                 lock.pending_uploads
+                     .retain(|upload| upload.id != texture.id);
+                 lock.storage[id.kind]
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs

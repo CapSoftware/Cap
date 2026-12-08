@@ -178,9 +178,9 @@ jobs:
           result="$RUNNER_TEMP/out/gnome-loop/result.txt"
           sudo -E timeout 100m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-loop" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
-            "STEPS=copyloop" ROUNDS=70
+            "STEPS=copyframes" ROUNDS=60
           cat "$result"
-          grep -q '^copyloop=' "$result"
+          grep -q '^copyframes=' "$result"
 
       - name: Upload logs
         if: always()
@@ -233,10 +233,10 @@ jobs:
           sudo -E timeout 100m env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
             DOCKER_EXTRA="-v /run/udev:/run/udev:ro -v $RUNNER_TEMP/uinput:/uinput" \
             bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/build/cap-gpui" \
-            "$RUNNER_TEMP/out/kde-loop" KDE_BACKEND=drm "STEPS=inputcheck copyloop" ROUNDS=70 \
+            "$RUNNER_TEMP/out/kde-loop" KDE_BACKEND=drm "STEPS=inputcheck copyframes" ROUNDS=60 \
             VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select
           cat "$result"
-          grep -q '^copyloop=' "$result"
+          grep -q '^copyframes=' "$result"
 
       - name: Upload logs
         if: always()
