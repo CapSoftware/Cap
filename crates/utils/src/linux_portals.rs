@@ -98,10 +98,17 @@ pub async fn portal_versions() -> Result<Vec<(Portal, Option<u32>)>, String> {
             InterfaceName::try_from(portal.interface()).map_err(|error| error.to_string())?;
         let version = match proxy.get(interface, "version").await {
             Ok(value) => u32::try_from(value).ok(),
-            Err(zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)) => {
-                return Err("xdg-desktop-portal is not running".to_string());
+            // The portal service answered: it just does not offer this one.
+            Err(
+                zbus::fdo::Error::InvalidArgs(_)
+                | zbus::fdo::Error::UnknownInterface(_)
+                | zbus::fdo::Error::UnknownProperty(_),
+            ) => None,
+            Err(error) => {
+                return Err(format!(
+                    "The desktop portal service could not be reached ({error})"
+                ));
             }
-            Err(_) => None,
         };
         versions.push((portal, version));
     }
