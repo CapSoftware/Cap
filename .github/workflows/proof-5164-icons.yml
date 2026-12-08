@@ -2,7 +2,7 @@ name: Proof PR #5164 3-OS App, Dock, Taskbar & Tray Icons
 
 on:
   push:
-    branches: [shots064-probe/proof-5164-icons]
+    branches: [shots064-probe/proof-5164-mac-linux]
 
 permissions:
   contents: read
@@ -49,6 +49,9 @@ jobs:
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
 
+          frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/Frameworks"
+          mkdir -p "$frameworks"
+          ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
           cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" tray::tests
           cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
 
@@ -149,126 +152,6 @@ jobs:
           path: ${{ runner.temp }}/cap-5164-mac-bin
           retention-days: 5
 
-  build-win-5164:
-    runs-on: blacksmith-8vcpu-windows-2025
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Stage probe scripts before PR head checkout
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/probe-5164"
-          cp scripts/proof-5164/verify-win-pe-icon.py "$RUNNER_TEMP/probe-5164/"
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-pc-windows-msvc
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build PR #5164 head, run tray tests, verify embedded ICO, and stage for windows-2022
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin "$PR_HEAD"
-          git checkout --force "$PR_HEAD"
-
-          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
-          node scripts/sync-desktop-versions.mjs
-          ./scripts/prepare-gpui-dependency.sh
-
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" tray::tests
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-
-          stage="$RUNNER_TEMP/win-5164-stage"
-          mkdir -p "$stage/gpui-windows-shaders"
-          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-gpui.exe"
-          cp "apps/desktop-gpui/icons/icon.ico" "$stage/icon.ico"
-
-          python "$RUNNER_TEMP/probe-5164/verify-win-pe-icon.py" \
-            "$(cygpath -w "$stage/cap-gpui.exe")" \
-            "$(cygpath -w "$stage/icon.ico")" \
-            "$(cygpath -w "$stage/pe-icon-check.txt")"
-
-          zed="$(cd ../zed-cap && pwd -W)"
-          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
-          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
-          printf '%s' "$zed" > "$stage/build-zed.txt"
-          git rev-parse HEAD > "$stage/sha.txt"
-          ls -la "$stage" "$stage/gpui-windows-shaders"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win-5164-bin
-          path: ${{ runner.temp }}/win-5164-stage
-          retention-days: 2
-
-  run-win-5164:
-    needs: build-win-5164
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Preflight-check Windows PowerShell probe
-        shell: pwsh
-        run: pwsh -NoProfile -File "scripts\proof-5164\probe-win-5164.ps1" -CheckOnly
-      - uses: actions/download-artifact@v4
-        with:
-          name: win-5164-bin
-          path: ${{ runner.temp }}/win-5164-stage
-      - name: Restore build paths and shaders on windows-2022
-        shell: pwsh
-        run: |
-          $app = "$env:RUNNER_TEMP\win-5164-stage"
-          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
-          if ($workspace -ne $env:GITHUB_WORKSPACE) {
-            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
-            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
-            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
-          }
-          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
-          New-Item -ItemType Directory -Force $shaders | Out-Null
-          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
-          Get-ChildItem $shaders
-      - name: Stage native DLLs (DXC, FFmpeg, ONNX, vcruntime)
-        shell: bash
-        env:
-          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
-        run: |
-          set -euo pipefail
-          node scripts/setup.js
-          mkdir -p "$RUNNER_TEMP/winbin-5164"
-          cp "$RUNNER_TEMP/win-5164-stage/cap-gpui.exe" "$RUNNER_TEMP/winbin-5164/cap-gpui.exe"
-          cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-5164/"
-          cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-5164/" 2>/dev/null || true
-          cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-5164/" 2>/dev/null || true
-          cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-5164/" 2>/dev/null || true
-          ls -la "$RUNNER_TEMP/winbin-5164/"
-      - name: Capture Windows Taskbar, Tray & Overflow, and Alt+Tab stills on windows-2022
-        shell: pwsh
-        run: |
-          $env:PATH = "$env:RUNNER_TEMP\winbin-5164;$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-win-5164" | Out-Null
-          Copy-Item "$env:RUNNER_TEMP\win-5164-stage\pe-icon-check.txt" "$env:RUNNER_TEMP\out-win-5164\pe-icon-build-check.txt" -ErrorAction SilentlyContinue
-          pwsh -NoProfile -File "scripts\proof-5164\probe-win-5164.ps1" `
-            -ExePath "$env:RUNNER_TEMP\winbin-5164\cap-gpui.exe" `
-            -IcoPath "$env:RUNNER_TEMP\win-5164-stage\icon.ico" `
-            -OutDir "$env:RUNNER_TEMP\out-win-5164" `
-            -VerifyScript "$env:GITHUB_WORKSPACE\scripts\proof-5164\verify-win-pe-icon.py"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: result-5164-win
-          path: ${{ runner.temp }}\out-win-5164
-          retention-days: 5
-
   linux-5164-icons:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
@@ -306,7 +189,8 @@ jobs:
           ./scripts/prepare-gpui-dependency.sh
 
           node --test scripts/bundle-gpui.test.mjs scripts/finalize-linux-gpui-packages.test.mjs
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked -p cap-utils linux_recording_stop
+          LIBS="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug"
+          LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked tray::tests
           cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui \
             --config 'profile.dev.package.wgpu-types.debug-assertions=false'
       - name: Verify Linux packaging icon mappings and patch Cap.deb with PR #5164 icons
