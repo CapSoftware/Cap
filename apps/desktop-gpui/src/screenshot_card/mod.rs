@@ -761,6 +761,13 @@ fn link_now_current(bundle: &Path, cx: &mut App) {
     }
 }
 
+thread_local! {
+    /// Captures whose open editor has just written what it shows, while the
+    /// hand-out that asked for it runs.
+    static EDITS_TAKEN: std::cell::RefCell<std::collections::HashSet<PathBuf>> =
+        std::cell::RefCell::default();
+}
+
 /// How often a card asks an open editor to write its edits before giving up,
 /// while a render or export holds the editor's output.
 const OPEN_EDIT_TRIES: usize = 10;
@@ -4137,6 +4144,9 @@ impl Stack {
     }
 
     pub fn reveal(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.wait_on_stack(id, cx, move |stack, cx| stack.reveal(id, cx)) {
+            return;
+        }
         if let Some(card) = self.card(id) {
             let path = card.saved_to.clone().filter(|path| path.exists()).unwrap_or_else(|| card.content().to_path_buf());
             crate::library::reveal_path(&path, cx);
@@ -4369,10 +4379,24 @@ impl Stack {
         let Some(bundle) = self.card(id).map(|card| card.bundle.clone()) else {
             return false;
         };
-        if !crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+        let stale = crate::screenshot_canvas::stale_edit::is_stale(&bundle);
+        // An editor open on the capture writes what it shows first too; the
+        // retry that follows that write goes on without asking again.
+        let open = crate::screenshot_output::editor_open(&bundle, cx);
+        if !stale && (!open || EDITS_TAKEN.with(|taken| taken.borrow().contains(&bundle))) {
             return false;
         }
-        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, retry);
+        let taken = bundle.clone();
+        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, move |cx| {
+            // Outside the update that asked, which may still be running.
+            cx.defer(move |cx| {
+                let fresh = EDITS_TAKEN.with(|all| all.borrow_mut().insert(taken.clone()));
+                retry(cx);
+                if fresh {
+                    EDITS_TAKEN.with(|all| all.borrow_mut().remove(&taken));
+                }
+            });
+        });
         true
     }
 
@@ -5269,6 +5293,70 @@ mod editor_done_tests {
 
     /// A card made before its edit existed makes its thumbnails and drag
     /// copy from the edit on disk once there is one, and stands for it.
+    /// Open In, Email, Share, Print, Copy Text, Pin, Reveal and Quick Look
+    /// wait on the card: with an editor open on the capture, the hand-out
+    /// runs once, after the editor has written what it shows.
+    #[gpui::test]
+    fn a_card_hand_off_waits_for_an_open_editor(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack {
+                next_id: 4_069_000,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let (id, bundle) = stack.read_with(cx, |stack, _| {
+            (stack.cards[0].id, stack.cards[0].bundle.clone())
+        });
+
+        // A hand-out as the card runs one: it asks again when its retry runs.
+        let ran = Rc::new(Cell::new(0));
+        let looped = Rc::new(Cell::new(false));
+        let hand_off = |cx: &mut gpui::TestAppContext| {
+            let (ran, looped, again) = (ran.clone(), looped.clone(), stack.clone());
+            cx.update(|cx| {
+                stack.update(cx, |stack, cx| {
+                    stack.wait_for_edit(id, cx, move |cx| {
+                        let waits = again.update(cx, |stack, cx| {
+                            stack.wait_for_edit(id, cx, move |_| looped.set(true))
+                        });
+                        if !waits {
+                            ran.set(ran.get() + 1);
+                        }
+                    })
+                })
+            })
+        };
+        assert!(!hand_off(cx), "no editor open: at once");
+
+        crate::screenshot_output::TEST_EDITORS
+            .with(|editors| editors.borrow_mut().insert(bundle.clone(), Ok(())));
+        assert!(hand_off(cx), "an editor open: it writes first");
+        cx.run_until_parked();
+        crate::screenshot_output::TEST_EDITORS.with(|editors| editors.borrow_mut().remove(&bundle));
+        assert_eq!(ran.get(), 1, "the hand-out runs once, after the write");
+        assert!(!looped.get(), "and does not ask again");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     #[gpui::test]
     fn a_card_drags_an_edit_drawn_behind_its_back(cx: &mut gpui::TestAppContext) {
         let store = tempfile::tempdir().unwrap();

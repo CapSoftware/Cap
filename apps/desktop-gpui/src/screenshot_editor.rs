@@ -2524,7 +2524,21 @@ impl ScreenshotEditorWindow {
             let shared =
                 crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
             if let Ok(Some(_)) = &shared {
-                crate::automation::upload_completed(&bundle, Some(shown), None);
+                // A change made while the upload ran is written first, so the
+                // rules never hand out an edit older than the one shown.
+                let written = this
+                    .update_in(cx, |this, window, cx| this.save_edits_in_place(window, cx))
+                    .ok();
+                let ready = match written {
+                    Some(written) => written.await == Ok(true),
+                    None => true,
+                };
+                match crate::screenshot_canvas::output::display_image(&bundle) {
+                    Some(image) if ready => {
+                        crate::automation::upload_completed(&bundle, Some(image), None)
+                    }
+                    _ => tracing::warn!("upload rules skipped: the editor's edits were not written"),
+                }
             }
             this.update_in(cx, |this, window, cx| match shared {
                 Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
