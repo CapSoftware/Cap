@@ -17,6 +17,9 @@ use crate::i18n::tr;
 const KEYWORD: &str = "Cap render";
 const VERSION: &str = "2";
 const REDRAWN: &str = "Cap redrawn";
+/// Beside `edited.png` when a write of a newer edit failed: the image on disk
+/// no longer shows the project, so it is stale whatever it covers.
+const SUPERSEDED: &str = "edited.superseded";
 
 pub fn mark(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(png, KEYWORD, VERSION)
@@ -34,6 +37,32 @@ fn head_text(edited: &Path, keyword: &str) -> Option<String> {
         .and_then(|file| file.take(1 << 16).read_to_end(&mut head))
         .ok()?;
     image_meta::read_text(&head, keyword)
+}
+
+/// A write of the editor's newer edit failed: the older `edited.png` stays on
+/// disk but is never handed out as current. It is drawn again from the
+/// project first, or refused. The next written edit clears this.
+pub fn supersede(bundle: &Path) {
+    if super::output::edited_image(bundle).is_none() {
+        return;
+    }
+    if let Err(error) = std::fs::write(bundle.join(SUPERSEDED), b"") {
+        tracing::error!(bundle = %bundle.display(), %error, "could not mark the older edit as replaced");
+    }
+}
+
+/// An edit was written: what it replaced is current again.
+pub fn clear_superseded(bundle: &Path) {
+    match std::fs::remove_file(bundle.join(SUPERSEDED)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::error!(bundle = %bundle.display(), %error, "could not clear the replaced-edit mark");
+        }
+        _ => {}
+    }
+}
+
+fn superseded(bundle: &Path) -> bool {
+    bundle.join(SUPERSEDED).is_file()
 }
 
 fn marked(edited: &Path) -> bool {
@@ -118,6 +147,9 @@ pub fn is_stale(bundle: &Path) -> bool {
     let Some(edit_time) = modified(&edited) else {
         return false;
     };
+    if superseded(bundle) {
+        return true;
+    }
     let key = (edit_time, modified(&bundle.join("project-config.json")));
     if let Some((at, stale)) = seen()
         .lock()
@@ -194,12 +226,18 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     // Drawn only from a project that reads: without it the render would be
-    // the capture itself, redactions and all left out.
+    // the capture itself, redactions and all left out. A replaced edit is
+    // drawn from any project that reads: what it misses may be any edit.
     let readable = bundle.to_path_buf();
-    if tokio::task::spawn_blocking(move || has_redaction(&readable))
-        .await
-        .map_err(|error| error.to_string())?
-        != Some(true)
+    if !tokio::task::spawn_blocking(move || {
+        if superseded(&readable) {
+            ProjectConfiguration::load(&readable).is_ok()
+        } else {
+            has_redaction(&readable) == Some(true)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
     {
         return Err("The capture's project cannot be read".into());
     }
@@ -513,6 +551,33 @@ mod tests {
             is_stale(unreadable.path()),
             "a project read again after it was lost is never trusted"
         );
+    }
+
+    /// A marked edit whose newer edit failed to write is stale whatever the
+    /// project covers (Black Out included), and current again once a new
+    /// edit is written.
+    #[test]
+    fn a_replaced_edit_is_stale_until_a_new_edit_is_written() {
+        use cap_project::RedactStyle;
+        for redaction in [
+            Some(RedactStyle::BlackOut),
+            Some(RedactStyle::Pixelate),
+            None,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            bundle_with(dir.path(), redaction, true);
+            assert!(!is_stale(dir.path()), "{redaction:?}");
+            supersede(dir.path());
+            assert!(is_stale(dir.path()), "{redaction:?} replaced");
+            assert!(super::super::output::display_image(dir.path()).is_none());
+            assert!(redacted_edit(dir.path()).is_none());
+
+            super::super::output::write_edit(&image::RgbaImage::new(4, 4), dir.path()).unwrap();
+            assert!(!is_stale(dir.path()), "{redaction:?} written again");
+        }
+        let none = tempfile::tempdir().unwrap();
+        supersede(none.path());
+        assert!(!none.path().join(SUPERSEDED).exists(), "nothing to replace");
     }
 
     #[test]
