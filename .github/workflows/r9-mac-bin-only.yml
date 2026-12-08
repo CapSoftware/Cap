@@ -1,0 +1,47 @@
+name: Build R9 Mac Bin (#5128 c9e70ef854)
+on:
+  push:
+    branches: [shots064-probe/r9-mac-bin-only]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-r9-mac-bin:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build #5128 (c9e70ef854) cap-gpui macOS binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+          git checkout --force c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          mkdir -p /tmp/r9-mac-bin
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" /tmp/r9-mac-bin/cap-gpui
+          ls -lh /tmp/r9-mac-bin/cap-gpui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cap-gpui-r9-mac-c9e70ef854
+          path: /tmp/r9-mac-bin/cap-gpui
+          retention-days: 2
