@@ -1,0 +1,164 @@
+name: Audit Wave 2 3-OS Verification
+on:
+  push:
+    branches: [shots064-probe/audit-verify-wave2]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: notes-linux
+            ref: 557a64983b7978b17dcfc9f1ef31e1fed9e9a43e
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-macos
+            ref: 557a64983b7978b17dcfc9f1ef31e1fed9e9a43e
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-windows
+            ref: 557a64983b7978b17dcfc9f1ef31e1fed9e9a43e
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-mutant-3
+            ref: 557a64983b7978b17dcfc9f1ef31e1fed9e9a43e
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: notes3
+          - name: undo-linux
+            ref: 634bd5e241bad0f0d3050ac0ac6e2ecd7a5ced36
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine a_flatten_ending_during_an_inset_reload_keeps_the_annotations a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas a_failed_reload_drops_the_flatten_waiting_on_it"
+            mutant: ""
+          - name: undo-macos
+            ref: 634bd5e241bad0f0d3050ac0ac6e2ecd7a5ced36
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine a_flatten_ending_during_an_inset_reload_keeps_the_annotations a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas a_failed_reload_drops_the_flatten_waiting_on_it"
+            mutant: ""
+          - name: undo-windows
+            ref: 634bd5e241bad0f0d3050ac0ac6e2ecd7a5ced36
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine a_flatten_ending_during_an_inset_reload_keeps_the_annotations a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas a_failed_reload_drops_the_flatten_waiting_on_it"
+            mutant: ""
+          - name: library-linux
+            ref: 14c4b3f3cfe8350ec31fb8705ab731782ca3000d
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "restores_main_when_library_hid_it_and_app_is_idle skips_restore_when_library_did_not_hide_main skips_restore_when_recording_or_editor_or_overlay_is_active skips_restore_after_user_reopens_and_closes_main cmd_or_ctrl_digits_jump_to_primary_sections bare_digit_keys_never_switch_sections up_and_down_step_sidebar_only_when_idle_and_unfocused escape_blurs_search_and_respects_menu_and_editor_priority"
+            mutant: ""
+          - name: library-macos
+            ref: 14c4b3f3cfe8350ec31fb8705ab731782ca3000d
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "restores_main_when_library_hid_it_and_app_is_idle skips_restore_when_library_did_not_hide_main skips_restore_when_recording_or_editor_or_overlay_is_active skips_restore_after_user_reopens_and_closes_main cmd_or_ctrl_digits_jump_to_primary_sections bare_digit_keys_never_switch_sections up_and_down_step_sidebar_only_when_idle_and_unfocused escape_blurs_search_and_respects_menu_and_editor_priority"
+            mutant: ""
+          - name: library-windows
+            ref: 14c4b3f3cfe8350ec31fb8705ab731782ca3000d
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "restores_main_when_library_hid_it_and_app_is_idle skips_restore_when_library_did_not_hide_main skips_restore_when_recording_or_editor_or_overlay_is_active skips_restore_after_user_reopens_and_closes_main cmd_or_ctrl_digits_jump_to_primary_sections bare_digit_keys_never_switch_sections up_and_down_step_sidebar_only_when_idle_and_unfocused escape_blurs_search_and_respects_menu_and_editor_priority"
+            mutant: ""
+          - name: scrolling-linux
+            ref: c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "picker_hint_shows_only_at_the_dim_step scrolling_capture::tests target_overlay::tests"
+            mutant: ""
+          - name: scrolling-macos
+            ref: c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "picker_hint_shows_only_at_the_dim_step scrolling_capture::tests target_overlay::tests"
+            mutant: ""
+          - name: scrolling-windows
+            ref: c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "picker_hint_shows_only_at_the_dim_step scrolling_capture::tests target_overlay::tests"
+            mutant: ""
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Apply mutant
+        if: matrix.mutant != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.mutant }}" in
+            notes3)
+              python3 -c 'p="apps/desktop-gpui/src/meetings_ui/live/indicator.rs"; s=open(p).read(); n=s.replace("std::mem::take(&mut self.button_pressed)","self.button_pressed"); assert n!=s; open(p,"w").write(n)'
+              ;;
+          esac
+          git diff --stat
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 30 /tmp/t.txt
+          if [ -n "${{ matrix.mutant }}" ]; then
+            echo "MUTANT exit=$rc"
+            [ $rc -ne 0 ] && grep -q "test result: FAILED" /tmp/t.txt
+          else
+            echo "FIX exit=$rc"
+            [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
+          fi
