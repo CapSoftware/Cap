@@ -1,0 +1,1 @@
+SW1-launch-with-an-unreadable-note-record|auto|BlackHole 2ch=wired;BlackHole 16ch=wired|BlackHole 2ch|CAP_GPUI_MEETING_LID=open CAP_GPUI_MEETING_TAP_DEAD=0|12|gap:12

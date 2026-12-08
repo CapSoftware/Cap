@@ -1,0 +1,42 @@
+{
+ "build": [
+  {
+   "label": "fixa",
+   "ref": "f598f2fe78734c16219db62a269f3740a654d6eb"
+  },
+  {
+   "label": "basea",
+   "ref": "54e7511f57dc3e858607556cf7299006403c737c"
+  }
+ ],
+ "drive": [
+  {
+   "build": "fixa",
+   "rows": "rows-sweep.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "w1"
+  },
+  {
+   "build": "fixa",
+   "rows": "rows-sweep.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "w2"
+  },
+  {
+   "build": "basea",
+   "rows": "rows-sweep.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "w1"
+  },
+  {
+   "build": "basea",
+   "rows": "rows-sweep.txt",
+   "run": "",
+   "devices": "many",
+   "slot": "w2"
+  }
+ ]
+}
