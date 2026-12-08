@@ -5203,7 +5203,12 @@ mod editor_done_tests {
             .save(&original)
             .unwrap();
         let stack = cx.update(|cx| {
-            let stack = cx.new(|_| Stack::default());
+            // Card ids start again in every stack and name the card's
+            // thumbnail folder: other tests' cards must not share this one.
+            let stack = cx.new(|_| Stack {
+                next_id: 4_068_000,
+                ..Stack::default()
+            });
             cx.set_global(StackGlobal(stack.clone()));
             stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
             stack
