@@ -1655,9 +1655,16 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let extension = crate::screenshot_output::OutputSettings::load()
+            .file_format
+            .extension();
         cx.spawn_in(window, async move |this, cx| {
-            let dest =
-                crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
+            let dest = crate::platform::save_file_panel_async(
+                &format!("{name}.{extension}"),
+                &[extension],
+                cx,
+            )
+            .await;
             if this.update_in(cx, |_, _, _| ()).is_err() {
                 return;
             }

@@ -1663,7 +1663,9 @@ impl OverlayView {
             .unwrap_or_default();
         let extension = match kind {
             MediaKind::Recording => "mp4",
-            MediaKind::Screenshot => "png",
+            MediaKind::Screenshot => crate::screenshot_output::OutputSettings::load()
+                .file_format
+                .extension(),
         };
         let suggested = crate::editor_export::export_file_name(&pretty_name, extension);
         let model = self.model.clone();

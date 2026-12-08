@@ -129,9 +129,9 @@ impl LibraryWindow {
             (Action::SaveAudio, Target::Recording { item, .. }) => {
                 crate::audio_project::save_audio_as(item.path, window, cx);
             }
-            (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.path, cx),
+            (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.bundle, cx),
             (Action::SaveAs, Target::Screenshot(shot)) => {
-                save_screenshot(shot.path, shot.pretty_name, window, cx)
+                save_screenshot(shot.bundle, shot.pretty_name, window, cx)
             }
             (Action::Delete, Target::Recording { item, in_progress }) => {
                 if !in_progress {
@@ -184,8 +184,8 @@ fn retry_upload(path: PathBuf, window: &mut Window, cx: &mut Context<LibraryWind
     .detach();
 }
 
-fn copy_screenshot(png: PathBuf, cx: &mut Context<LibraryWindow>) {
-    let copied = crate::platform::copy_image_to_clipboard(png, cx);
+fn copy_screenshot(bundle: PathBuf, cx: &mut Context<LibraryWindow>) {
+    let copied = crate::screenshot_output::copy_bundle(bundle, cx);
     cx.spawn(async move |_, _| {
         if let Err(error) = copied.await {
             tracing::warn!("copying screenshot failed: {error}");
@@ -196,22 +196,32 @@ fn copy_screenshot(png: PathBuf, cx: &mut Context<LibraryWindow>) {
 }
 
 fn save_screenshot(
-    src: PathBuf,
+    bundle: PathBuf,
     name: String,
     window: &mut Window,
     cx: &mut Context<LibraryWindow>,
 ) {
+    let extension = crate::screenshot_output::OutputSettings::load()
+        .file_format
+        .extension();
     cx.spawn_in(window, async move |this, cx| {
-        let dest =
-            crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
-        if this.update(cx, |_, _| ()).is_err() {
-            return;
-        }
+        let dest = crate::platform::save_file_panel_async(
+            &format!("{name}.{extension}"),
+            &[extension],
+            cx,
+        )
+        .await;
         let Some(dest) = dest else {
             return;
         };
-        if let Err(error) = library::copy_file_to_path(&src, &dest) {
+        let Ok(saved) = this.update(cx, |_, cx| {
+            crate::screenshot_output::save_bundle_to(bundle, dest, cx)
+        }) else {
+            return;
+        };
+        if let Err(error) = saved.await {
             tracing::error!("saving screenshot failed: {error}");
+            crate::platform::alert_dialog(tr::recordings_overlay::progress::save_failed(), &error);
         }
     })
     .detach();
