@@ -34,12 +34,23 @@ env CAP_GPUI_APP_DATA_DIR="$OUT/profile" \
     RUST_LOG="${RUST_LOG:-cap_gpui=info}" \
     "$APP" > "$OUT/app.log" 2>&1 &
 pid=$!
-for _ in $(seq 1 120); do
-    [ -f "$A/edited.png" ] && break
+# The editor redraws an older edit when it opens; only the file Done writes
+# after its harness step counts.
+for _ in $(seq 1 160); do
+    grep -q "step=Done" "$OUT/app.log" && break
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.5
 done
-sleep 4
+opened=$(md5 -q "$A/edited.png" 2>/dev/null || echo none)
+cp "$A/project-config.json" "$OUT/project-before-done.json" 2>/dev/null
+echo "edited.png before Done: $opened" > "$OUT/done.txt"
+for _ in $(seq 1 60); do
+    now=$(md5 -q "$A/edited.png" 2>/dev/null || echo none)
+    [ "$now" != "$opened" ] && break
+    sleep 0.5
+done
+echo "edited.png after Done: $(md5 -q "$A/edited.png" 2>/dev/null || echo none)" >> "$OUT/done.txt"
+sleep 3
 screencapture -x "$OUT/screen.png"
 kill "$pid" 2>/dev/null
 sleep 2
@@ -52,6 +63,10 @@ ls -la "$A" > "$OUT/bundle.txt" 2>&1
     echo "== edited.png"
     if [ -f "$OUT/edited.png" ]; then "$TOOLS/ocr" "$OUT/edited.png"; else echo "NO EDITED PNG"; fi
 } > "$OUT/ocr.txt" 2>&1
+for f in project-before-done project-after; do
+    python3 -c "import json,sys; p=json.load(open(sys.argv[1])); a=p['annotations'][0]; print(sys.argv[2], 'padding', p['background'].get('padding'), 'mask', a['x'], a['y'], a['width'], a['height'])" "$OUT/$f.json" "$f" >> "$OUT/ocr.txt" 2>&1
+done
+cat "$OUT/done.txt" >> "$OUT/ocr.txt"
 echo "secret words in edited.png: $(sed -n '/== edited.png/,$p' "$OUT/ocr.txt" | grep -ci pelican)" >> "$OUT/ocr.txt"
 grep -iE "probe|harness|frame|save|edit|error|panic|warn" "$OUT/app.log" | tail -n 80 > "$OUT/grep.txt"
 exit 0
