@@ -16,6 +16,9 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+#[cfg(target_os = "linux")]
+pub mod wayland;
+
 #[derive(Clone)]
 pub struct Cursor {
     pub file_name: String,
