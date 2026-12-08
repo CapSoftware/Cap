@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { ServerSecret } from "../server-secrets.ts";
 
 export const SSO_INTENT_MAX_AGE = 10 * 60;
 
@@ -71,7 +72,7 @@ export function createSsoLoginIntent(
 		| "actorId"
 		| "returnTo"
 	>,
-	secret: string,
+	secret: ServerSecret,
 	now = Date.now(),
 ) {
 	const payload = Buffer.from(
@@ -93,23 +94,27 @@ export function createSsoLoginIntent(
 
 export function verifySsoLoginIntent(
 	value: string | undefined,
-	secret: string,
+	secrets: ServerSecret | readonly ServerSecret[],
 	now = Date.now(),
 ): SsoLoginIntent | null {
 	if (!value || value.length > 2048) return null;
 	const [payload, signature, extra] = value.split(".");
 	if (!payload || !signature || extra) return null;
-	const expected = createHmac("sha256", secret)
-		.update(payload)
-		.digest("base64url");
 	const actualBuffer = Buffer.from(signature);
-	const expectedBuffer = Buffer.from(expected);
-	if (
-		actualBuffer.length !== expectedBuffer.length ||
-		!timingSafeEqual(actualBuffer, expectedBuffer)
-	) {
-		return null;
-	}
+	const keys: readonly ServerSecret[] =
+		typeof secrets === "string" || Buffer.isBuffer(secrets)
+			? [secrets]
+			: secrets;
+	const signed = keys.some((secret) => {
+		const expectedBuffer = Buffer.from(
+			createHmac("sha256", secret).update(payload).digest("base64url"),
+		);
+		return (
+			actualBuffer.length === expectedBuffer.length &&
+			timingSafeEqual(actualBuffer, expectedBuffer)
+		);
+	});
+	if (!signed) return null;
 	try {
 		const data: unknown = JSON.parse(
 			Buffer.from(payload, "base64url").toString("utf8"),

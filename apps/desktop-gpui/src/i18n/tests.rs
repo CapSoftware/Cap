@@ -12,12 +12,15 @@ fn english_matches_the_literals_it_replaced() {
     let app_name = crate::menus::APP_NAME;
     let pairs: &[(&str, String)] = &[
         (tr::common::add(), "Add".into()),
-        (tr::editor::audio_only::add_visuals(), "Add Visuals".into()),
+        (tr::recording_options::system_audio(), "System audio".into()),
+        (tr::recording_options::more(), "More settings".into()),
+        (tr::recording_options::settings(), "Recording settings".into()),
         (
             tr::editor::audio_only::body(),
             "This recording has no video. Export the sound as MP3 or WAV, or add visuals to turn it into a video.".into(),
         ),
         (tr::editor::audio_only::export_audio(), "Export Audio".into()),
+        (tr::editor::audio_only::make_video(), "Make it a video".into()),
         (tr::editor::audio_only::show_visuals(), "Show visuals".into()),
         (tr::editor::audio_only::size_large(), "Large".into()),
         (tr::editor::audio_only::size_medium(), "Medium".into()),
@@ -43,6 +46,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::menu::file::open_prompt(), "Open Recording".into()),
         (tr::menu::file::open_recent(), "Open Recent".into()),
         (tr::menu::file::import_media(), "Import Media…".into()),
+        (tr::menu::file::new_blank_project(), "New Blank Project".into()),
         (tr::menu::file::title(), "File".into()),
         (tr::menu::edit::copy(), "Copy".into()),
         (tr::menu::edit::cut(), "Cut".into()),
@@ -84,11 +88,10 @@ fn english_matches_the_literals_it_replaced() {
             "Downloading update…".into(),
         ),
         (tr::menu::update::restart(), "Restart to update…".into()),
-        (tr::tray::import_media(), "Import Media...".into()),
-        (tr::tray::no_recent_items(), "No recent items".into()),
+        (tr::tray::import_media(), "Import Media…".into()),
+        (tr::tray::library(), "Library…".into()),
         (tr::tray::recording_mode(), "Recording Mode".into()),
         (tr::tray::open_main_window(), "Open Main Window".into()),
-        (tr::tray::previous(), "Previous".into()),
         (tr::tray::quit(), "Quit Cap".into()),
         (tr::tray::record_area(), "Record Area".into()),
         (tr::tray::record_display(), "Record Display".into()),
@@ -101,18 +104,11 @@ fn english_matches_the_literals_it_replaced() {
         (tr::tray::screenshot_display(), "Screenshot Display".into()),
         (tr::tray::screenshot_window(), "Screenshot Window".into()),
         (tr::tray::select_mode(), "Select Mode".into()),
-        (tr::tray::settings(), "Settings".into()),
+        (tr::tray::settings(), "Settings…".into()),
+        (tr::tray::status_paused(), "Paused".into()),
+        (tr::tray::status_recording(), "Recording".into()),
         (tr::tray::take_screenshot(), "Take a Screenshot".into()),
-        (tr::tray::tooltip_recording(), "Cap - Stop Recording".into()),
         (tr::tray::upload_logs(), "Upload Logs".into()),
-        (
-            tr::tray::view_all_recordings(),
-            "View all recordings".into(),
-        ),
-        (
-            tr::tray::view_all_screenshots(),
-            "View all screenshots".into(),
-        ),
         (tr::tray::mode::instant(), "Instant".into()),
         (tr::tray::mode::screenshot(), "Screenshot".into()),
         (tr::tray::mode::studio(), "Studio".into()),
@@ -127,6 +123,7 @@ fn english_matches_the_literals_it_replaced() {
         (tr::settings::nav::quality(), "Recording quality".into()),
         (tr::settings::nav::recordings(), "Recordings".into()),
         (tr::settings::nav::screenshots(), "Screenshots".into()),
+        (tr::settings::nav::annotate(), "Image editor".into()),
         (tr::settings::nav::shortcuts(), "Shortcuts".into()),
         (tr::settings::nav::transcription(), "Dictionary".into()),
         (
@@ -154,6 +151,24 @@ fn english_matches_the_literals_it_replaced() {
             "Always show dock icon".into(),
         ),
         (
+            tr::settings::general::app::menu_bar_icon::description(),
+            "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::description_windows(),
+            "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+                .into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label(),
+            "Show menu bar icon".into(),
+        ),
+        (
+            tr::settings::general::app::menu_bar_icon::label_windows(),
+            "Show icon in the taskbar".into(),
+        ),
+        (
             tr::settings::general::app::notifications::description(),
             "Show notifications for clipboard copies, saved files, and more. \
                              You may need to allow Cap in your system's notification settings."
@@ -165,7 +180,7 @@ fn english_matches_the_literals_it_replaced() {
         ),
         (
             tr::settings::general::recording::description(),
-            "Behaviour while you record and after you stop.".into(),
+            "Behavior while you record and after you stop.".into(),
         ),
         (
             tr::settings::general::recording::title(),
@@ -312,6 +327,73 @@ fn english_matches_the_literals_it_replaced() {
             tr::settings::general::recording::marker_sound::label(),
             "Play a sound for markers".into(),
         ),
+        (
+            tr::settings::general::privacy::streaming_mode::label(),
+            "Streaming mode".into(),
+        ),
+        (
+            tr::settings::general::privacy::streaming_mode::description(),
+            "Hides titles, emails, names and thumbnails in Cap while you share your screen. \
+                             Your files and links do not change."
+                .into(),
+        ),
+        (tr::tray::streaming_mode(), "Streaming Mode".into()),
+        (tr::streaming_mode::meeting(), "Meeting".into()),
+        (tr::streaming_mode::note(), "Note".into()),
+        (tr::streaming_mode::person(), "Person".into()),
+        (tr::streaming_mode::recording(), "Recording".into()),
+        (tr::streaming_mode::screenshot(), "Screenshot".into()),
+        (
+            tr::streaming_mode::rename_blocked(),
+            "Turn off streaming mode to rename.".into(),
+        ),
+        (
+            tr::all_in_one::help(),
+            "Drag for an area · click a window · R records · Esc".into(),
+        ),
+        (
+            tr::all_in_one::help_selected(),
+            "⏎ capture · drag the edges to adjust · Esc".into(),
+        ),
+        (tr::all_in_one::capture(), "Capture".into()),
+        (tr::all_in_one::mode::area(), "Area".into()),
+        (tr::all_in_one::mode::fullscreen(), "Display".into()),
+        (tr::all_in_one::mode::record(), "Record".into()),
+        (tr::all_in_one::mode::scrolling(), "Scrolling".into()),
+        (tr::all_in_one::mode::text_capture(), "Copy Text".into()),
+        (tr::all_in_one::mode::timer(), "Timer".into()),
+        (tr::all_in_one::mode::window(), "Window".into()),
+        (tr::all_in_one::hint::area(), "Area".into()),
+        (tr::all_in_one::hint::fullscreen(), "Whole display".into()),
+        (tr::all_in_one::hint::toggle_fullscreen(), "Fill the display".into()),
+        (tr::all_in_one::hint::not_available(), "Not available yet".into()),
+        (tr::all_in_one::hint::record(), "Record".into()),
+        (tr::all_in_one::hint::scrolling(), "Scrolling screenshot".into()),
+        (tr::all_in_one::hint::text_capture(), "Copy text from screen".into()),
+        (tr::all_in_one::hint::timer(), "Timer".into()),
+        (tr::all_in_one::hint::window(), "Window".into()),
+        (tr::all_in_one::ratio::freeform(), "Freeform".into()),
+        (tr::all_in_one::ratio::square(), "Square".into()),
+        (tr::all_in_one::ratio::title(), "Aspect ratio".into()),
+        (tr::pro_link::badge(), "Pro".into()),
+        (tr::pro_link::tooltip(), "Get link · Pro".into()),
+        (tr::pro_link::title(), "Get link is part of Cap Pro".into()),
+        (
+            tr::pro_link::message(),
+            "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.".into(),
+        ),
+        (tr::pro_link::upgrade(), "Upgrade".into()),
+        (tr::pro_link::not_now(), "Not Now".into()),
+        (
+            tr::all_in_one::settings::description(),
+            "One shortcut opens an area selection with every capture mode next to it.".into(),
+        ),
+        (tr::all_in_one::settings::remember(), "Start from the last area".into()),
+        (
+            tr::all_in_one::settings::remember_description(),
+            "Open with last time's area already selected.".into(),
+        ),
+        (tr::all_in_one::settings::title(), "Quick Capture".into()),
         (
             tr::settings::general::recording::keep_drawings::label(),
             "Keep drawings on screen".into(),
@@ -491,6 +573,42 @@ fn english_matches_the_literals_it_replaced() {
             tr::settings::general::privacy::telemetry::label(),
             "Share anonymous telemetry".into(),
         ),
+        (tr::capture_output::background(), "Background".into()),
+        (tr::capture_output::choose_image(), "Choose…".into()),
+        (tr::capture_output::color(), "Plain color".into()),
+        (tr::capture_output::desktop(), "Your wallpaper".into()),
+        (tr::capture_output::follow_spaces(), "Match the wallpaper on each Space".into()),
+        (tr::capture_output::hide_while_capturing(), "Hide desktop icons in screenshots".into()),
+        (
+            tr::capture_output::hide_while_capturing_description(),
+            "Uses the wallpaper below to cover them.".into(),
+        ),
+        (tr::capture_output::image(), "An image".into()),
+        (
+            tr::capture_output::no_image(),
+            "No image chosen yet, so the desktop wallpaper is used.".into(),
+        ),
+        (tr::capture_output::padding(), "Padding".into()),
+        (tr::capture_output::reset(), "Reset".into()),
+        (tr::capture_output::shadow(), "Window shadow".into()),
+        (tr::capture_output::transparent(), "Transparent".into()),
+        (tr::capture_output::wallpaper(), "Wallpaper".into()),
+        (
+            tr::capture_output::wallpaper_description(),
+            "Covers desktop icons and sits behind window screenshots.".into(),
+        ),
+        (tr::capture_output::wallpaper_link(), "wallpaper".into()),
+        (tr::capture_output::wallpaper_title(), "Wallpaper".into()),
+        (
+            tr::capture_output::window_description(),
+            "Hold Shift for a transparent background.".into(),
+        ),
+        (
+            tr::capture_output::window_description_mac(),
+            "Hold ⇧ for a transparent background.".into(),
+        ),
+        (tr::capture_output::window_title(), "Window screenshots".into()),
+        (tr::capture_output::with_wallpaper(), "With wallpaper".into()),
     ];
     for (translated, literal) in pairs {
         assert_eq!(*translated, literal.as_str());
@@ -512,11 +630,31 @@ fn english_matches_the_literals_it_replaced() {
                 && !key.starts_with("cap_ai.")
                 && !key.starts_with("local_page.")
                 && !key.starts_with("library.")
+                && !key.starts_with("shot_entry.")
+                && !key.starts_with("tray.row.")
+                && !key.starts_with("tray.section.")
+                && !key.starts_with("tray.recent.")
+                && !key.starts_with("screenshot_output.")
+                && !key.starts_with("capture_overlay.")
+                && !key.starts_with("screenshot_card.")
+                && !key.starts_with("text_capture.")
+                && !key.starts_with("pinned_screenshots.")
+                && !key.starts_with("capture_history.")
+                && !key.starts_with("settings.capture_history.")
+                && !key.starts_with("scrolling_capture.")
+                && !key.starts_with("screenshot_tools.")
+                && !key.starts_with("screenshot_canvas.")
+                && !key.starts_with("url_api.")
+                && !key.starts_with("login_item.")
+                && !key.starts_with("settings.general.app.open_at_login.")
+                && !key.starts_with("print_screen.")
+                && !key.starts_with("wayland_shortcuts.")
         })
         .count()
         // `tray.version`, `excluded_windows.missing_body`, `self_host.confirm_change`,
-        // `menu.update.badge_progress` and `menu.update.badge_version` take arguments.
-        - 5;
+        // `menu.update.badge_progress`, `menu.update.badge_version` and
+        // `all_in_one.hint.with_key` take arguments.
+        - 6;
     assert_eq!(
         pairs.len(),
         plain_keys,
@@ -903,6 +1041,14 @@ fn english_messages_format_like_the_literals_they_replaced() {
         "v0.4.0 · 42%"
     );
     assert_eq!(tr::menu::update::badge_version("0.4.0"), "v0.4.0");
+    assert_eq!(
+        tr::all_in_one::hint::with_key("Window", "Space/W"),
+        "Window (Space/W)"
+    );
+    assert_eq!(
+        tr::screenshot_tools::tool::with_key("Rectangle", "R"),
+        "Rectangle (R)"
+    );
 }
 
 #[test]
@@ -1104,4 +1250,43 @@ fn the_notes_pro_row_never_needs_more_than_its_two_lines() {
         "more lines than the row keeps:\n{}",
         failures.join("\n")
     );
+}
+
+/// Off macOS the image editor's hints name keys (Ctrl, Shift) rather than
+/// showing the Mac's ⌘ ⌥ ⌃ ⇧, in every language; the macOS ones keep them.
+#[test]
+fn editor_hints_off_macos_name_their_keys_in_every_language() {
+    const CHILD: &str = "CAP_GPUI_TEST_EDITOR_HINT_KEYS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "i18n::tests::editor_hints_off_macos_name_their_keys_in_every_language",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove(LOCALE_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const MAC_GLYPHS: [char; 4] = ['⌘', '⌥', '⌃', '⇧'];
+    for locale in Locale::ALL.iter().copied().chain([Locale::En]) {
+        init(Some(locale.code()));
+        let other = crate::screenshot_canvas::editor_hints(false);
+        for hint in [other.snap, other.done, other.export] {
+            assert!(!hint.contains(MAC_GLYPHS), "{}: {hint}", locale.code());
+        }
+        let mac = crate::screenshot_canvas::editor_hints(true);
+        for hint in [mac.snap, mac.done, mac.export] {
+            assert!(hint.contains(MAC_GLYPHS), "{}: {hint}", locale.code());
+        }
+    }
 }

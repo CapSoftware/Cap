@@ -574,6 +574,259 @@ fn sample_horizontal_general(src_row: &[f32], dst_row: &mut [u8], axis: &AxisSam
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Redaction {
+    #[default]
+    Legacy,
+    NoisyPixelate,
+    SecureBlur,
+}
+
+pub fn redact_filter(
+    rgba: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+    region: (u32, u32, u32, u32),
+    redaction: Redaction,
+    level: f64,
+    seed: u64,
+) -> Option<image::RgbaImage> {
+    if redaction == Redaction::Legacy {
+        return mask_filter(rgba, frame_width, frame_height, region, true, level);
+    }
+    if frame_width == 0 || frame_height == 0 {
+        return None;
+    }
+    let stride = frame_width as usize * 4;
+    if rgba.len() < stride * frame_height as usize {
+        return None;
+    }
+    let (x0, y0, width, height) = region;
+    if x0.saturating_add(width) > frame_width || y0.saturating_add(height) > frame_height {
+        return None;
+    }
+    let block = match redaction {
+        Redaction::SecureBlur => ((level / 2.).round() as u32).max(2),
+        _ => (level.round() as u32).max(2),
+    };
+    let pixelated = noisy_pixelate(rgba, stride, region, block, seed);
+    if redaction == Redaction::SecureBlur {
+        let bytes = pixelated.into_raw();
+        return blur_triangle(
+            &bytes,
+            width as usize * 4,
+            0,
+            0,
+            width,
+            height,
+            level.max(8.),
+        );
+    }
+    Some(pixelated)
+}
+
+/// Redacts `region` at the chosen `level`, never weaker than the floor for the
+/// tallest line of text inside it (see `redact_level`). Every redaction the
+/// editor shows or an export writes goes through here.
+#[allow(clippy::too_many_arguments)]
+pub fn redact_region(
+    rgba: &[u8],
+    frame_width: u32,
+    frame_height: u32,
+    region: (u32, u32, u32, u32),
+    redaction: Redaction,
+    pixelate: bool,
+    level: f64,
+    seed: u64,
+) -> Option<image::RgbaImage> {
+    if frame_width == 0 || frame_height == 0 {
+        return None;
+    }
+    let stride = frame_width as usize * 4;
+    let (x0, y0, width, height) = region;
+    if rgba.len() < stride * frame_height as usize
+        || x0.saturating_add(width) > frame_width
+        || y0.saturating_add(height) > frame_height
+    {
+        return None;
+    }
+    let level = redact_level(redaction, pixelate, level, ink_height(rgba, stride, region));
+    if redaction == Redaction::Legacy {
+        return mask_filter(rgba, frame_width, frame_height, region, pixelate, level);
+    }
+    redact_filter(
+        rgba,
+        frame_width,
+        frame_height,
+        region,
+        redaction,
+        level,
+        seed,
+    )
+}
+
+/// The level a redaction draws at: the chosen one, raised so the tallest line
+/// of text it covers (`text_height` pixels) is never readable. Above the floor
+/// half the chosen level still counts, so lighter levels stay lighter, and the
+/// result scales with the image, so a larger export matches the preview.
+pub fn redact_level(redaction: Redaction, pixelate: bool, level: f64, text_height: u32) -> f64 {
+    let per_pixel = match (redaction, pixelate) {
+        (Redaction::NoisyPixelate, _) => REDACT_FLOOR_PIXELATE,
+        (Redaction::SecureBlur, _) => REDACT_FLOOR_SECURE_BLUR,
+        (Redaction::Legacy, true) => REDACT_FLOOR_PIXELATE,
+        (Redaction::Legacy, false) => REDACT_FLOOR_SMOOTH_BLUR,
+    };
+    let floor = f64::from(text_height) * per_pixel;
+    level.max(floor + level.max(0.) / 2.)
+}
+
+/// Floor levels per pixel of text height. Text recognition over 11 to 40 pt
+/// text at 1x and 2x, dark on light and light on dark, read nothing from
+/// 0.40 (pixelate), 0.75 (secure blur) and 1.52 (smooth blur) up, reading the
+/// redacted box alone or the whole image around it; these are at least twice
+/// that.
+pub const REDACT_FLOOR_PIXELATE: f64 = 0.8;
+pub const REDACT_FLOOR_SECURE_BLUR: f64 = 1.5;
+pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 3.05;
+
+/// Steps between neighbouring pixels below this (on the 0..=765 sum of a
+/// pixel's colour bytes) are never edges.
+const INK_MIN_STEP: u32 = 24;
+/// A row with this many edges crosses text. With two, it does when they close a
+/// band no wider than half the region (a stroke, as in a lone digit) rather
+/// than the sides of a panel.
+const INK_MIN_EDGES: u32 = 3;
+
+fn colour_sum(pixel: &[u8]) -> u32 {
+    u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])
+}
+
+/// The tallest run of rows inside `region` that cross text: rows with at
+/// least three edges, or two that close a narrow band, an edge being a
+/// visible step between neighbouring pixels (a soft edge over several pixels
+/// counts once). The step is fixed,
+/// not relative to the strongest one, so faint text next to black text
+/// still counts. Text lines are separated by rows with no such edges,
+/// and so are lines on a panel whose sides are the only edges in the row, so
+/// this is the height of the largest line. A region with no quiet row, such as
+/// a photo, reports its own height; a flat one reports 0. The sum of the colour
+/// bytes is the same for RGBA and BGRA, so the editor and the export agree.
+pub fn ink_height(
+    rgba: &[u8],
+    stride: usize,
+    (x0, y0, width, height): (u32, u32, u32, u32),
+) -> u32 {
+    if width < 2 || height == 0 {
+        return 0;
+    }
+    let start = x0 as usize * 4;
+    let end = start + width as usize * 4;
+    let (mut longest, mut run) = (0, 0);
+    for y in y0..y0 + height {
+        let row = &rgba[y as usize * stride..][start..end];
+        let (mut edges, mut last) = (0, 0i8);
+        let mut first: Option<(usize, i8)> = None;
+        let mut band = None;
+        let mut previous = colour_sum(&row[..4]);
+        for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
+            let sum = colour_sum(pixel);
+            let sign = if sum >= previous + INK_MIN_STEP {
+                1
+            } else if previous >= sum + INK_MIN_STEP {
+                -1
+            } else {
+                0
+            };
+            if sign != 0 && sign != last {
+                edges += 1;
+                match first {
+                    None => first = Some((x, sign)),
+                    Some((at, opening)) if edges == 2 && opening != sign => band = Some(x - at),
+                    _ => {}
+                }
+            }
+            last = sign;
+            previous = sum;
+        }
+        let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width as usize);
+        run = if edges >= INK_MIN_EDGES || stroke {
+            run + 1
+        } else {
+            0
+        };
+        longest = longest.max(run);
+    }
+    longest
+}
+
+pub const REDACT_NOISE: i32 = 28;
+
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+pub fn redact_noise(seed: u64, block_x: u32, block_y: u32, channel: u32) -> i32 {
+    let key = seed
+        ^ (u64::from(block_x) << 40)
+        ^ (u64::from(block_y) << 16)
+        ^ u64::from(channel);
+    let span = (REDACT_NOISE * 2 + 1) as u64;
+    (splitmix64(key) % span) as i32 - REDACT_NOISE
+}
+
+fn noisy_pixelate(
+    rgba: &[u8],
+    stride: usize,
+    (x0, y0, width, height): (u32, u32, u32, u32),
+    block: u32,
+    seed: u64,
+) -> image::RgbaImage {
+    let mut out = image::RgbaImage::new(width, height);
+    let mut by = 0;
+    while by < height {
+        let bh = block.min(height - by);
+        let mut bx = 0;
+        while bx < width {
+            let bw = block.min(width - bx);
+            let mut sum = [0u64; 4];
+            for y in by..by + bh {
+                let row = (y0 + y) as usize * stride;
+                for x in bx..bx + bw {
+                    let at = row + (x0 + x) as usize * 4;
+                    for (total, value) in sum.iter_mut().zip(&rgba[at..at + 4]) {
+                        *total += u64::from(*value);
+                    }
+                }
+            }
+            let count = u64::from(bw * bh).max(1);
+            let mut color = [0u8; 4];
+            for (channel, (slot, total)) in color.iter_mut().zip(sum).enumerate() {
+                let average = (total / count) as i32;
+                *slot = if channel == 3 {
+                    average as u8
+                } else {
+                    // Red and blue share their noise, so BGRA (preview) and RGBA
+                    // (export) bytes redact to the same colours.
+                    let key = if channel == 2 { 0 } else { channel as u32 };
+                    (average + redact_noise(seed, bx / block, by / block, key)).clamp(0, 255)
+                        as u8
+                };
+            }
+            for y in by..by + bh {
+                for x in bx..bx + bw {
+                    out.put_pixel(x, y, image::Rgba(color));
+                }
+            }
+            bx += block;
+        }
+        by += block;
+    }
+    out
+}
+
 fn pixelate_region(
     rgba: &[u8],
     stride: usize,
@@ -614,6 +867,302 @@ fn nearest_sample(output: u32, input: u32, output_size: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gradient(width: u32, height: u32) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgba.extend_from_slice(&[(x * 7 % 256) as u8, (y * 5 % 256) as u8, 90, 255]);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn a_noisy_pixelate_fills_each_block_with_one_colour_off_its_average() {
+        let rgba = gradient(40, 30);
+        let out = redact_filter(&rgba, 40, 30, (4, 2, 24, 16), Redaction::NoisyPixelate, 8., 7)
+            .unwrap();
+        assert_eq!((out.width(), out.height()), (24, 16));
+        for (bx, by) in [(0u32, 0u32), (8, 8), (16, 0)] {
+            let first = *out.get_pixel(bx, by);
+            for y in by..by + 8 {
+                for x in bx..bx + 8 {
+                    assert_eq!(*out.get_pixel(x, y), first);
+                }
+            }
+            let mut sum = [0i32; 3];
+            for y in by..by + 8 {
+                for x in bx..bx + 8 {
+                    let at = (((2 + y) * 40 + 4 + x) * 4) as usize;
+                    for (total, value) in sum.iter_mut().zip(&rgba[at..at + 3]) {
+                        *total += i32::from(*value);
+                    }
+                }
+            }
+            for (total, value) in sum.iter().zip(first.0.iter()) {
+                let delta = i32::from(*value) - total / 64;
+                assert!(delta.abs() <= REDACT_NOISE, "{delta}");
+            }
+            assert_eq!(first[3], 255);
+        }
+    }
+
+    #[test]
+    fn the_noise_is_stable_per_seed_and_differs_between_seeds() {
+        let rgba = gradient(32, 32);
+        let run = |seed| {
+            redact_filter(&rgba, 32, 32, (0, 0, 32, 32), Redaction::NoisyPixelate, 8., seed)
+                .unwrap()
+                .into_raw()
+        };
+        assert_eq!(run(1), run(1));
+        assert_ne!(run(1), run(2));
+        let spread: std::collections::HashSet<i32> =
+            (0..64).map(|x| redact_noise(3, x, 0, 0)).collect();
+        assert!(spread.len() > 16);
+    }
+
+    #[test]
+    fn bgra_and_rgba_bytes_redact_to_the_same_colours() {
+        let rgba = gradient(32, 32);
+        let swap = |bytes: &[u8]| -> Vec<u8> {
+            bytes
+                .chunks_exact(4)
+                .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
+                .collect()
+        };
+        let bgra = swap(&rgba);
+        for redaction in [Redaction::NoisyPixelate, Redaction::SecureBlur] {
+            let run = |bytes: &[u8]| {
+                redact_filter(bytes, 32, 32, (0, 0, 32, 32), redaction, 8., 9)
+                    .unwrap()
+                    .into_raw()
+            };
+            assert_eq!(swap(&run(&bgra)), run(&rgba), "{redaction:?}");
+        }
+    }
+
+    #[test]
+    fn a_secure_blur_leaves_no_block_edges_and_no_source_pixels() {
+        let rgba = gradient(48, 48);
+        let pixelated =
+            redact_filter(&rgba, 48, 48, (0, 0, 48, 48), Redaction::NoisyPixelate, 16., 5)
+                .unwrap();
+        let secure =
+            redact_filter(&rgba, 48, 48, (0, 0, 48, 48), Redaction::SecureBlur, 16., 5).unwrap();
+        assert_eq!((secure.width(), secure.height()), (48, 48));
+        assert_ne!(secure.as_raw(), pixelated.as_raw());
+        assert_ne!(secure.as_raw().as_slice(), rgba.as_slice());
+    }
+
+    #[test]
+    fn a_region_past_the_frame_is_refused() {
+        let rgba = gradient(16, 16);
+        assert!(
+            redact_filter(&rgba, 16, 16, (10, 0, 10, 4), Redaction::NoisyPixelate, 4., 1).is_none()
+        );
+    }
+
+    /// White with `lines` bands of dark glyph-like strokes, `line` rows tall
+    /// and `gap` rows apart, starting at row `top`.
+    fn text_like(width: u32, height: u32, top: u32, line: u32, gap: u32, lines: u32) -> Vec<u8> {
+        let mut rgba = vec![255u8; (width * height * 4) as usize];
+        for index in 0..lines {
+            let start = top + index * (line + gap);
+            for y in start..(start + line).min(height) {
+                for x in (0..width).filter(|x| (x / 3 + y) % 4 == 0) {
+                    let at = ((y * width + x) * 4) as usize;
+                    rgba[at..at + 3].copy_from_slice(&[20, 20, 24]);
+                }
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn ink_height_is_the_tallest_line_whatever_the_channel_order() {
+        let rgba = text_like(120, 100, 10, 18, 9, 3);
+        let stride = 120 * 4;
+        assert_eq!(ink_height(&rgba, stride, (0, 0, 120, 100)), 18);
+        let first = text_like(120, 100, 10, 18, 9, 1);
+        let second = text_like(120, 100, 40, 30, 0, 1);
+        let tall: Vec<u8> = first.iter().zip(&second).map(|(a, b)| *a.min(b)).collect();
+        assert_eq!(ink_height(&tall, stride, (0, 0, 120, 100)), 30);
+        let bgra: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        assert_eq!(ink_height(&bgra, stride, (0, 0, 120, 100)), 18);
+        assert_eq!(ink_height(&[200u8; 40 * 40 * 4], 160, (0, 0, 40, 40)), 0);
+        let noise: Vec<u8> = (0..40 * 30 * 4u32)
+            .map(|i| (i.wrapping_mul(37) % 251) as u8)
+            .collect();
+        assert_eq!(ink_height(&noise, 160, (0, 0, 40, 30)), 30);
+        let ramp: Vec<u8> = (0..40 * 30u32)
+            .flat_map(|i| [(i % 40 * 6) as u8, 90, 90, 255])
+            .collect();
+        assert_eq!(ink_height(&ramp, 160, (0, 0, 40, 30)), 0);
+        let mut panel = text_like(120, 100, 10, 18, 9, 1);
+        for y in 35..95 {
+            for x in 0..60 {
+                let at = ((y * 120 + x) * 4) as usize;
+                panel[at..at + 3].copy_from_slice(&[30, 30, 34]);
+            }
+        }
+        assert_eq!(ink_height(&panel, stride, (0, 0, 120, 100)), 18);
+
+        let mut faint = vec![255u8; 160 * 100 * 4];
+        let mut strokes = |rows: std::ops::Range<u32>, columns: std::ops::Range<u32>, grey: u8| {
+            for y in rows {
+                for x in columns.clone().filter(|x| (x / 3 + y) % 4 == 0) {
+                    let at = ((y * 160 + x) * 4) as usize;
+                    faint[at..at + 3].copy_from_slice(&[grey; 3]);
+                }
+            }
+        };
+        strokes(10..18, 0..40, 0);
+        strokes(30..90, 50..150, 200);
+        assert_eq!(ink_height(&faint, 160 * 4, (0, 0, 160, 100)), 60);
+
+        let mut digit = vec![255u8; 100 * 80 * 4];
+        for y in 10..70 {
+            for x in 46..52 {
+                let at = ((y * 100 + x) * 4) as usize;
+                digit[at..at + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        assert_eq!(ink_height(&digit, 100 * 4, (0, 0, 100, 80)), 60);
+
+        let mut wide = text_like(120, 100, 10, 18, 9, 1);
+        for y in 35..95 {
+            for x in 20..100 {
+                let at = ((y * 120 + x) * 4) as usize;
+                wide[at..at + 3].copy_from_slice(&[30, 30, 34]);
+            }
+        }
+        assert_eq!(ink_height(&wide, stride, (0, 0, 120, 100)), 18);
+        assert_eq!(ink_height(&rgba, stride, (0, 0, 0, 10)), 0);
+    }
+
+    #[test]
+    fn the_floor_follows_the_text_and_lighter_levels_stay_lighter() {
+        for redaction in [
+            Redaction::NoisyPixelate,
+            Redaction::SecureBlur,
+            Redaction::Legacy,
+        ] {
+            for pixelate in [true, false] {
+                let per_pixel = match (redaction, pixelate) {
+                    (Redaction::NoisyPixelate, _) | (Redaction::Legacy, true) => {
+                        REDACT_FLOOR_PIXELATE
+                    }
+                    (Redaction::SecureBlur, _) => REDACT_FLOOR_SECURE_BLUR,
+                    (Redaction::Legacy, false) => REDACT_FLOOR_SMOOTH_BLUR,
+                };
+                let minimum = redact_level(redaction, pixelate, 4., 60);
+                assert!(minimum >= 60. * per_pixel, "{redaction:?} {pixelate}");
+                assert!(redact_level(redaction, pixelate, 1., 60) >= 60. * per_pixel);
+                let mut previous = 0.;
+                for level in [4., 6., 10., 16., 17.4, 24., 34., 46., 50.] {
+                    let drawn = redact_level(redaction, pixelate, level, 60);
+                    assert!(drawn > previous, "{redaction:?} {pixelate} {level}");
+                    assert!(drawn >= level);
+                    previous = drawn;
+                }
+                assert_eq!(redact_level(redaction, pixelate, 46., 4), 46.);
+                assert_eq!(redact_level(redaction, pixelate, 4., 0), 4.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_larger_export_draws_the_preview_scaled() {
+        for redaction in [
+            Redaction::NoisyPixelate,
+            Redaction::SecureBlur,
+            Redaction::Legacy,
+        ] {
+            for (level, height) in [(4., 60), (20., 60), (46., 8), (17.4, 31)] {
+                for scale in [2u32, 3] {
+                    let preview = redact_level(redaction, false, level, height);
+                    let export =
+                        redact_level(redaction, false, level * f64::from(scale), height * scale);
+                    assert!(
+                        (export - preview * f64::from(scale)).abs() < 1e-9,
+                        "{redaction:?} {level} {height}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_region_is_redacted_at_its_floor_not_the_chosen_level() {
+        let (width, height) = (160u32, 90u32);
+        let rgba = text_like(width, height, 20, 40, 10, 1);
+        let region = (0, 0, width, height);
+        for (redaction, pixelate) in [
+            (Redaction::NoisyPixelate, true),
+            (Redaction::SecureBlur, false),
+            (Redaction::Legacy, false),
+            (Redaction::Legacy, true),
+        ] {
+            let drawn = redact_level(redaction, pixelate, 4., 40);
+            assert!(drawn > 4.);
+            let out =
+                redact_region(&rgba, width, height, region, redaction, pixelate, 4., 3).unwrap();
+            let expected = if redaction == Redaction::Legacy {
+                mask_filter(&rgba, width, height, region, pixelate, drawn)
+            } else {
+                redact_filter(&rgba, width, height, region, redaction, drawn, 3)
+            }
+            .unwrap();
+            assert_eq!(out, expected, "{redaction:?} {pixelate}");
+            let weak = if redaction == Redaction::Legacy {
+                mask_filter(&rgba, width, height, region, pixelate, 4.)
+            } else {
+                redact_filter(&rgba, width, height, region, redaction, 4., 3)
+            }
+            .unwrap();
+            assert_ne!(out, weak, "{redaction:?} {pixelate}");
+        }
+        assert!(
+            redact_region(
+                &rgba,
+                width,
+                height,
+                (100, 0, 80, 10),
+                Redaction::NoisyPixelate,
+                true,
+                4.,
+                3
+            )
+            .is_none()
+        );
+        assert!(
+            redact_region(
+                &rgba[..16],
+                width,
+                height,
+                region,
+                Redaction::Legacy,
+                true,
+                4.,
+                3
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn the_legacy_redaction_is_the_original_pixelate() {
+        let rgba = gradient(20, 20);
+        let legacy =
+            redact_filter(&rgba, 20, 20, (0, 0, 20, 20), Redaction::Legacy, 5., 9).unwrap();
+        let original = mask_filter(&rgba, 20, 20, (0, 0, 20, 20), true, 5.).unwrap();
+        assert_eq!(legacy.as_raw(), original.as_raw());
+    }
 
     fn reference_pixelate(
         rgba: &[u8],

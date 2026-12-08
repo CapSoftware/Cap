@@ -151,7 +151,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::settings::screenshots::load_more(), "Load more"),
         (tr::settings::screenshots::copy(), "Copy to clipboard"),
-        (tr::settings::screenshots::save_as(), "Save as"),
+        (tr::settings::screenshots::save_as(), "Export…"),
         (tr::settings::screenshots::open_folder(), "Open folder"),
         (tr::settings::screenshots::delete(), "Delete"),
         (
@@ -404,31 +404,6 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             "The share link is always copied",
         ),
         (
-            tr::settings::shortcuts::outcome::screenshot_open_editor(),
-            "Open editor",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_open_editor_hint(),
-            "Annotate first",
-        ),
-        (tr::settings::shortcuts::outcome::screenshot_copy(), "Copy"),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_hint(),
-            "Paste anywhere",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_and_edit(),
-            "Copy and edit",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_copy_and_edit_hint(),
-            "Both at once",
-        ),
-        (
-            tr::settings::shortcuts::outcome::screenshot_do_nothing(),
-            "Do nothing",
-        ),
-        (
             tr::settings::shortcuts::outcome::saved_to_library(),
             "Saved to library",
         ),
@@ -526,15 +501,15 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::shortcuts::label::screenshot_area(),
-            "Screenshot an area",
+            "Screenshot area",
         ),
         (
             tr::settings::shortcuts::label::screenshot_window(),
-            "Screenshot a window",
+            "Screenshot window",
         ),
         (
             tr::settings::shortcuts::label::screenshot_display(),
-            "Screenshot the display",
+            "Screenshot display",
         ),
         (
             tr::settings::shortcuts::label::start_studio(),
@@ -657,14 +632,6 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (
             tr::settings::experimental::muxer_description(),
             "Run the fragmented-MP4 muxer in an isolated subprocess so muxer crashes can't take down your recording. Requires the bundled cap-muxer binary.",
-        ),
-        (
-            tr::settings::experimental::library_window(),
-            "Library window",
-        ),
-        (
-            tr::settings::experimental::library_window_description(),
-            "Open the Library button in its own window, with a sidebar, smart folders and a list or magazine layout.",
         ),
         (tr::settings::feedback::title(), "Feedback"),
         (
@@ -803,7 +770,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
             tr::settings::changelog::fetch_failed(),
             "Failed to fetch changelog",
         ),
-        (tr::settings::changelog::new(), "NEW"),
+        (tr::settings::changelog::new(), "New"),
         (tr::settings::license::title(), "Plan & license"),
         (
             tr::settings::license::description(),
@@ -1144,7 +1111,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::automations::no_presets(),
-            "No presets yet — create one in the editor first.",
+            "No presets yet. Create one in the editor first.",
         ),
         (tr::settings::automations::field::source(), "Source"),
         (tr::settings::automations::field::folder(), "Folder"),
@@ -1634,7 +1601,7 @@ fn settings_surface_messages_format_like_the_code_they_replaced() {
         format!("Installing v{version}…")
     );
 
-    let keys = "⌘⇧4".to_string();
+    let keys = "⇧⌘4".to_string();
     let effect = tr::settings::shortcuts::effect::screenshot_area_copy();
     let mut moved = format!("Saved. Press {} in any app to {effect}.", keys);
     assert_eq!(tr::settings::shortcuts::saved(&keys, effect), moved);

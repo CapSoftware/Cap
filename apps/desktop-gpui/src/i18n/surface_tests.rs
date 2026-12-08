@@ -21,6 +21,9 @@ pub(super) fn is_main_surface_key(key: &str) -> bool {
 }
 
 const FORMATTED: &[&str] = &[
+    "main.after_capture.list",
+    "main.after_capture.pair",
+    "main.after_capture.summary",
     "main.device.format.available",
     "main.device.format.apply_failed",
     "main.device.format.channels",
@@ -54,7 +57,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::mode::name::screenshot(), "Screenshot"),
         (
             tr::main::mode::hover::instant_description(),
-            "No rendering required — uploads on the fly so you can share the link the moment you stop.",
+            "No rendering required. It uploads on the fly so you can share the link the moment you stop.",
         ),
         (
             tr::main::mode::hover::studio_description(),
@@ -155,6 +158,10 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::target::area(), "Area"),
         (tr::main::target::camera_only(), "Camera Only"),
         (tr::main::target::audio_only(), "Audio Only"),
+        (tr::main::target::camera(), "Camera"),
+        (tr::main::target::audio(), "Audio"),
+        (tr::main::target::notes(), "Notes"),
+        (tr::main::target::choose_camera(), "Choose a camera"),
         (tr::main::target::choose_display(), "Choose a display"),
         (tr::main::target::choose_window(), "Choose a window"),
         (tr::main::target::no_displays(), "No displays found"),
@@ -186,8 +193,6 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::main::device::heading(),
             "Choose your camera and microphone",
         ),
-        (tr::main::device::system_audio_on(), "Record System Audio"),
-        (tr::main::device::system_audio_off(), "No System Audio"),
         (tr::main::device::pill::on(), "On"),
         (tr::main::device::pill::off(), "Off"),
         (tr::main::device::pill::not_connected(), "Not connected"),
@@ -220,6 +225,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::device::format::loading(), "Loading formats..."),
         (tr::main::device::format::applying(), "Applying format..."),
         (tr::main::library::import_recordings(), "Import"),
+        (tr::main::library::new_project(), "New"),
         (tr::main::library::import_screenshots(), "Import image"),
         (tr::main::library::no_recordings(), "No recordings yet"),
         (tr::main::library::no_screenshots(), "No screenshots yet"),
@@ -275,6 +281,30 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::header::recordings(), "Recordings"),
         (tr::main::header::notes(), "Notes"),
         (tr::main::header::teleprompter(), "Teleprompter"),
+        (tr::main::header::editor(), "Editor"),
+        (tr::main::after_shot::heading(), "After a screenshot"),
+        (tr::main::after_shot::copy(), "Copy to clipboard"),
+        (tr::main::after_shot::editor(), "Open in editor"),
+        (tr::main::after_shot::shortcuts(), "Keyboard shortcuts"),
+        (tr::main::after_shot::set_up(), "Set up"),
+        (tr::main::after_shot::edit(), "Edit"),
+        (tr::main::target::scrolling(), "Scrolling"),
+        (tr::main::target::read_text(), "Copy Text"),
+        (tr::main::target::timer(), "Timer"),
+        (tr::main::after_capture::show_card(), "show a card"),
+        (tr::main::after_capture::copy(), "copy it"),
+        (tr::main::after_capture::save(), "save it"),
+        (tr::main::after_capture::upload(), "get a link"),
+        (
+            tr::main::after_capture::open_editor(),
+            "open it in the editor",
+        ),
+        (tr::main::after_capture::pin(), "pin it"),
+        (tr::main::after_capture::keep(), "keep it in Recent"),
+        (tr::main::after_capture::change(), "Change"),
+        (tr::main::after_capture::freeze(), "Freeze screen"),
+        (tr::main::after_capture::recent(), "Recent captures"),
+        (tr::main::after_capture::open(), "Open"),
         (tr::main::header::library(), "Library"),
         (tr::main::plan::personal(), "Personal"),
         (tr::main::plan::commercial(), "Commercial"),
@@ -510,7 +540,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::onboarding::modes::instant::description(),
-            "Your recording uploads as you capture. Stop recording and instantly get a shareable link — no waiting.",
+            "Your recording uploads as you capture. Stop recording and instantly get a shareable link, no waiting.",
         ),
         (
             tr::onboarding::modes::instant::feature_1(),
@@ -592,7 +622,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::onboarding::faq::instant_vs_studio::answer(),
-            "Instant mode uploads as you record — stop recording and you'll have a shareable link immediately. Studio mode records locally in full quality, letting you edit with backgrounds, effects, and more before sharing.",
+            "Instant mode uploads as you record. Stop recording and you'll have a shareable link immediately. Studio mode records locally in full quality, letting you edit with backgrounds, effects, and more before sharing.",
         ),
         (
             tr::onboarding::faq::storage::question(),
@@ -631,7 +661,8 @@ fn main_surfaces_match_the_literals_they_replaced() {
             tr::onboarding::welcome::click_or_press(),
             "Click here, or press",
         ),
-        (tr::onboarding::welcome::space_key(), "Space"),
+        (tr::onboarding::welcome::enter_key(), "Enter"),
+        (tr::onboarding::welcome::title(), "Welcome"),
         (
             tr::onboarding::welcome::tagline(),
             "The open source screen sharing app for everyone.",
@@ -639,7 +670,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::onboarding::overview::title(), "One app, every workflow"),
         (
             tr::onboarding::overview::subtitle(),
-            "Whether you need speed, studio quality, or a quick screenshot — Cap has a mode for it.",
+            "Whether you need speed, studio quality, or a quick screenshot, Cap has a mode for it.",
         ),
         (tr::onboarding::customize::title(), "Make Cap yours"),
         (

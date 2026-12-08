@@ -1,5 +1,6 @@
 pub mod codec;
 pub mod frame;
+pub mod image_meta;
 pub mod mask_cache;
 pub mod png;
 pub mod screenshot;

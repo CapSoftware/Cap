@@ -108,6 +108,7 @@ pub fn health_text(active: &ActiveMeeting) -> Option<String> {
     Some(match concern {
         Concern::MicPermission => tr::meeting::health::mic_permission().into(),
         Concern::NoMicrophone => tr::meeting::health::mic_no_device().into(),
+        Concern::LidClosed => tr::meeting::health::lid_closed().into(),
         Concern::MicNotWorking => tr::meeting::health::mic_failed().into(),
         Concern::MicSilent => tr::meeting::health::mic_no_audio().into(),
         Concern::SystemPermission => tr::meeting::health::system_permission().into(),
@@ -767,7 +768,11 @@ impl Indicator {
                 let title = if active.title.trim().is_empty() {
                     tr::meeting::live::untitled().to_string()
                 } else {
-                    active.title.clone()
+                    crate::streaming_mode::title(
+                        crate::streaming_mode::TitleKind::Meeting,
+                        &active.title,
+                    )
+                    .into_owned()
                 };
                 let problem = health_text(active);
                 column
