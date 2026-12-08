@@ -36,9 +36,15 @@ fn key_for(keystroke: &Keystroke) -> Option<Key> {
     })
 }
 
-/// A key went down in the focused card window. A card key acts once per
-/// press on the card under the pointer, the way `super::hotkey_event` does
-/// for a held key; any other key is left alone.
+/// Esc or Space alone: they close the preview from its own window.
+pub(super) fn closes_preview(keystroke: &Keystroke) -> bool {
+    !keystroke.modifiers.modified() && matches!(keystroke.key.as_str(), "escape" | "space")
+}
+
+/// A key went down in the focused card window. Esc closes an open preview,
+/// after Recent takes it; a card key acts once per press on the card under
+/// the pointer, the way `super::hotkey_event` does for a held key; any
+/// other key is left alone.
 pub(super) fn key_down(
     view: &mut CardView,
     model: Entity<Stack>,
@@ -46,6 +52,16 @@ pub(super) fn key_down(
     window: &mut Window,
     cx: &mut Context<CardView>,
 ) {
+    if event.keystroke.key == "escape"
+        && !event.keystroke.modifiers.modified()
+        && model.read(cx).preview.is_some()
+    {
+        cx.stop_propagation();
+        if !event.is_held && !crate::capture_history::escape(cx) {
+            model.update(cx, |stack, cx| stack.close_preview(cx));
+        }
+        return;
+    }
     let Some(key) = key_for(&event.keystroke) else {
         return;
     };
@@ -85,6 +101,16 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("-");
             assert_eq!(press(&combo), Some(key), "{combo}");
+        }
+    }
+
+    #[test]
+    fn only_space_or_esc_alone_close_the_preview() {
+        for combo in ["space", "escape"] {
+            assert!(closes_preview(&Keystroke::parse(combo).unwrap()), "{combo}");
+        }
+        for combo in ["shift-space", "ctrl-space", "ctrl-escape", "alt-escape", "c", "enter"] {
+            assert!(!closes_preview(&Keystroke::parse(combo).unwrap()), "{combo}");
         }
     }
 
