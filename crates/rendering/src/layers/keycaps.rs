@@ -433,7 +433,8 @@ fn keys_for(text: &str, style: KeycapStyle, shift_is_a_key: bool) -> Vec<Keycap>
             .into_iter()
             .map(|symbol| modifier_cap(symbol, style)),
     );
-    // Shift alone before text is typing in capitals, not a shortcut.
+    // Shift alone before text is typing in capitals, unless the caller made
+    // it a key of the shortcut.
     let shortcut = (shift_is_a_key && !caps.is_empty())
         || caps
             .iter()
