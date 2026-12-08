@@ -2704,6 +2704,7 @@ impl EditorWindow {
             return;
         }
         self.sidebar.importing_desktop = true;
+        crate::library::release_fresh_blank(&self.project_path, cx);
         let project_path = self.project_path.clone();
         let from_none = is_none_background(&self.style_control_project());
         let style_target = self.sidebar.style_target;

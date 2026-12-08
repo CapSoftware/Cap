@@ -1997,13 +1997,19 @@ impl EditorWindow {
                 return;
             }
             let imported = match source {
-                Some(source) => Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            crate::camera_picture::import_into_project(&project_path, &source)
-                        })
-                        .await,
-                ),
+                Some(source) => {
+                    this.update_in(cx, |this, _, cx| {
+                        crate::library::release_fresh_blank(&this.project_path, cx);
+                    })
+                    .ok();
+                    Some(
+                        cx.background_executor()
+                            .spawn(async move {
+                                crate::camera_picture::import_into_project(&project_path, &source)
+                            })
+                            .await,
+                    )
+                }
                 None => None,
             };
             this.update_in(cx, |this, window, cx| {
