@@ -9265,8 +9265,11 @@ impl MainWindow {
     }
 
     fn start_note_in_app(cx: &mut gpui::App) {
-        match NoteStart::for_click(crate::meetings_ui::live::active(cx).is_some()) {
-            NoteStart::OpenLive => crate::meetings_ui::documents::open(None, cx),
+        let active = crate::meetings_ui::live::active(cx);
+        match NoteStart::for_click(active.is_some()) {
+            NoteStart::OpenLive => {
+                crate::meetings_ui::documents::open(active.map(|meeting| meeting.doc_id), cx);
+            }
             NoteStart::Record => {
                 crate::meetings_ui::documents::start_listening(
                     crate::meetings::StartSource::Manual,
