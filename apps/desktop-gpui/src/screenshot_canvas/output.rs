@@ -827,9 +827,18 @@ impl ScreenshotEditorWindow {
             cx.background_executor()
                 .timer(crate::screenshot_editor::TOAST_DURATION)
                 .await;
-            // An export still running finishes first, as it does for Done.
             this.update_in(cx, |this, window, cx| {
-                this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
+                // This timer is done: a later failed save may set its own.
+                if let Some(task) = this.canvas.output.close_task.take() {
+                    task.detach();
+                }
+                if this.retrying_failed_edit() {
+                    // An export still running finishes first, as it does for Done.
+                    this.after_export(window, cx, |this, window, cx| this.close_editor(window, cx));
+                } else {
+                    // Edited while the error showed: that edit is saved first.
+                    this.close_saving_edits(window, cx);
+                }
             })
             .ok();
         }));
@@ -1906,6 +1915,36 @@ mod tests {
         cx.run_until_parked();
         assert!(harness.is_file(), "the export's file is written");
         assert!(cx.windows().is_empty(), "then the window closes");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// An edit made while the failed save's error shows is saved before the
+    /// window closes, not dropped with it.
+    #[gpui::test]
+    fn an_edit_during_the_failed_save_error_is_saved_before_closing(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.history.record(&editor.project);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        fixture.editor.update_in(cx, |editor, _, _| {
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.history.record(&editor.project);
+        });
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "the newer edit's save was tried");
+        assert_eq!(cx.windows().len(), 1, "its error shows in turn");
+
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty(), "then the window closes");
+        assert_eq!(fixture.renders(), 2);
         crate::store::set_test_tauri_store_path(None);
     }
 
