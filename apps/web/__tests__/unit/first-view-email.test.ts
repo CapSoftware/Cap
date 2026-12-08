@@ -198,6 +198,28 @@ describe("first view Slack message", () => {
 		expect(mocks.sendEmail).not.toHaveBeenCalled();
 	});
 
+	it("stays quiet in Slack for owners who turned off every view alert", async () => {
+		storeVideo({ pauseViews: true, pauseAnonViews: true });
+
+		await anonymousView();
+
+		expect(mocks.sendSlack).not.toHaveBeenCalled();
+		expect(mocks.sendEmail).not.toHaveBeenCalled();
+	});
+
+	it("still messages in Slack when the owner turned it on but paused the email", async () => {
+		storeVideo({
+			pauseViews: true,
+			pauseAnonViews: true,
+			pauseSlackFirstView: false,
+		});
+
+		await anonymousView();
+
+		expect(mocks.sendSlack).toHaveBeenCalledOnce();
+		expect(mocks.sendEmail).not.toHaveBeenCalled();
+	});
+
 	it("still emails when the Slack message fails", async () => {
 		storeVideo({});
 		mocks.sendSlack.mockRejectedValue(new Error("Slack down"));

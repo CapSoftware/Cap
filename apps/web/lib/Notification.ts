@@ -11,6 +11,7 @@ import { and, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { UserPreferences } from "@/app/(org)/dashboard/dashboard-data";
 import { getSessionHash } from "@/lib/anonymous-names";
 import { queueNotificationPush } from "@/lib/mobile-push";
+import { isSlackFirstViewPaused } from "@/lib/notification-preferences";
 import { sendFirstViewSlackMessage } from "@/lib/slack/first-view";
 
 export type NotificationType = Notification["type"];
@@ -486,8 +487,7 @@ export async function sendFirstViewEmail(
 		const emailPaused = params.isAnonymous
 			? preferences?.notifications?.pauseAnonViews === true
 			: preferences?.notifications?.pauseViews === true;
-		const slackPaused =
-			preferences?.notifications?.pauseSlackFirstView === true;
+		const slackPaused = isSlackFirstViewPaused(preferences?.notifications);
 		if (emailPaused && slackPaused) return;
 
 		let viewerName: string;

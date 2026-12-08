@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { updatePreferences } from "@/actions/notifications/update-preferences";
+import { isSlackFirstViewPaused } from "@/lib/notification-preferences";
 import { useDashboardContext } from "../../Contexts";
 import {
 	SettingsCard,
@@ -77,6 +78,9 @@ export const NotificationsSettings = () => {
 		() => ({
 			...DEFAULT_PREFERENCES,
 			...(userPreferences?.notifications ?? {}),
+			pauseSlackFirstView: isSlackFirstViewPaused(
+				userPreferences?.notifications,
+			),
 		}),
 	);
 
