@@ -643,7 +643,8 @@ const probeMicrophone = async (
 // behind real time on a busy machine: on Windows with the CPU saturated it
 // produced 269 s of audio over a 300 s recording, so long recordings drifted
 // out of sync. Switching the default output device mid-recording did not
-// interrupt this context on Windows.
+// interrupt this context on Windows; the case sinkId "none" was added for, an
+// AirPods profile switch on macOS, has not been measured either way.
 const createRecordingAudioContext = () => new AudioContext();
 
 const addAudioTracks = ({
