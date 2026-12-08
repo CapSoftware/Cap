@@ -1119,10 +1119,14 @@ struct SegmentTransition {
     cut_in: bool,
     cut_out: bool,
     /// How far ahead of its start the camera begins moving to the segment:
-    /// an early zoom's lead, or the whole gap after a zoom too close for a
-    /// rest between the two. Negative for a segment never moved to ahead of
-    /// its start.
+    /// an early zoom's lead, or the part of the gap after a zoom too close
+    /// for a rest between the two that the pointer has left that zoom's
+    /// picture for. Negative for a segment never moved to ahead of its start.
     lead_secs: f64,
+    /// How far ahead of its start the zoom before it is kept on screen after
+    /// ending, until the camera moves on: the gap between two zooms too close
+    /// for a rest. Negative when nothing is kept.
+    hold_secs: f64,
     /// When the segment itself begins: before it, the segment can only be
     /// aimed at ahead of its start.
     start: f64,
@@ -1598,6 +1602,8 @@ impl ZoomTransformTimeline {
             total_samples,
         };
 
+        timeline.wait_for_the_pointer(cursor_events, &crops, spring);
+
         // Seed the simulations at rest on the t=0 target so the very first
         // frame is already correct and `samples` is never empty.
         // Seeded without the lead-in: a zoom starting within it still has to
@@ -1935,6 +1941,94 @@ impl ZoomTransformTimeline {
         }
     }
 
+    /// Between two zooms too close for a rest the camera makes one move from
+    /// the first to the second. Starting it as the first ends would leave a
+    /// pointer still working there out of the picture, so the first zoom's
+    /// framing is kept until the pointer leaves it, and at the latest until
+    /// the second zoom starts. Without the pointer's path through the gap,
+    /// because the recording has none or a cut between clips falls inside
+    /// it, the move starts as the first zoom ends.
+    fn wait_for_the_pointer(
+        &mut self,
+        cursor_events: &CursorEvents,
+        crops: &CursorCropMaps,
+        spring: ScreenMovementSpring,
+    ) {
+        let moves = &cursor_events.moves;
+        if moves.is_empty()
+            || !self.transitions.iter().any(|next| next.hold_secs > 0.0)
+            || !moves.is_sorted_by(|a, b| a.time_ms <= b.time_ms)
+        {
+            return;
+        }
+        let step_secs = STEP_MS / 1000.0;
+        for index in 1..self.transitions.len() {
+            let across = self.transitions[index].hold_secs;
+            let (ends, starts) = (
+                self.zoom_segments[index - 1].end,
+                self.zoom_segments[index].start,
+            );
+            let one_clip = self.time_map.is_empty()
+                || self
+                    .time_map
+                    .iter()
+                    .any(|clip| clip.timeline_start <= ends && starts <= clip.timeline_end);
+            if across <= 0.0 || !one_clip {
+                continue;
+            }
+            // Asked for with nothing led into, the targets part-way through
+            // the gap are the framing the camera keeps.
+            let join_lead = std::mem::replace(&mut self.transitions[index].lead_secs, -1.0);
+            let kept = self.targets_at(ends + across / 2.0, XY::new(0.5, 0.5));
+            if kept.segment != Some(index - 1) {
+                self.transitions[index].lead_secs = join_lead;
+                continue;
+            }
+            let picture = KeptPicture::new(&kept);
+            let leaves = (0..(across / step_secs).ceil() as usize)
+                .map(|step| ends + step as f64 * step_secs)
+                .find(|secs| {
+                    self.pointer_at(moves, crops, *secs)
+                        .is_some_and(|pointer| !picture.keeps(pointer))
+                });
+            let lead = leaves.map_or(0.0, |secs| (starts - secs).clamp(0.0, across));
+            let next = &self.zoom_segments[index];
+            let chosen = next.transition_speed(ZoomSide::In);
+            if chosen < 1.0 {
+                // The move in has from where it starts to the end of the
+                // segment to land in.
+                let to_land = spring_landing_secs(spring) / (next.end - next.start + lead);
+                self.transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
+            }
+            self.transitions[index].lead_secs = lead;
+        }
+    }
+
+    /// Where the recorded pointer is at a time on the timeline, in the
+    /// picture's own coordinates.
+    fn pointer_at(
+        &self,
+        moves: &[cap_project::CursorMoveEvent],
+        crops: &CursorCropMaps,
+        timeline_secs: f64,
+    ) -> Option<(f64, f64)> {
+        let recording_ms = map_timeline_to_recording_secs(
+            time_map_at(&self.time_map, timeline_secs, self.time_map_ordered),
+            timeline_secs,
+            self.recording_clip,
+            self.prefer_outgoing,
+        ) * 1000.0;
+        let after = moves.partition_point(|event| event.time_ms <= recording_ms);
+        let event = moves.get(after.saturating_sub(1))?;
+        let crop = crops
+            .styles
+            .iter()
+            .rev()
+            .find(|style| timeline_secs >= style.start && timeline_secs < style.end)
+            .map_or(crops.base, |style| style.crop);
+        Some(crop.map_or((event.x, event.y), |crop| crop.map(event.x, event.y)))
+    }
+
     fn targets_at(&self, timeline_secs: f64, held_center: XY<f32>) -> StepTargets {
         self.targets_with_lead(timeline_secs, held_center, self.lead_in_secs)
     }
@@ -1950,28 +2044,40 @@ impl ZoomTransformTimeline {
             FollowRule::BoxMiddle => self.segment_index.active_at(timeline_secs),
             FollowRule::TimeWeighted => self.segment_index.active_from(timeline_secs),
         };
+        let mut kept = false;
         let active = active.or_else(|| {
             // A zoom led into ahead of its start is aimed at as it opens: an
             // early zoom, whose lead stretches with a slower spring so that it
             // still lands as the segment opens, or a zoom taking over from one
-            // too close before it. A segment that cuts in keeps its cut.
-            (lead_in_secs > 0.0 && !snap)
+            // too close before it. A segment that cuts in keeps its cut. Until
+            // such a take-over begins, the zoom before stays on screen.
+            let next = (lead_in_secs > 0.0 && !snap)
                 .then(|| {
                     self.segment_index
                         .starting_within(timeline_secs, self.longest_lead_secs)
                 })
-                .flatten()
-                .filter(|&index| {
-                    self.zoom_segments[index].start - timeline_secs
-                        <= self.transitions[index].lead_secs
-                })
+                .flatten()?;
+            let until_start = self.zoom_segments[next].start - timeline_secs;
+            if until_start <= self.transitions[next].lead_secs {
+                Some(next)
+            } else if until_start <= self.transitions[next].hold_secs {
+                kept = true;
+                next.checked_sub(1)
+            } else {
+                None
+            }
         });
 
         match active {
             Some(index) => {
                 let segment = &self.zoom_segments[index];
-                // During the lead-in, frame the segment as it opens.
-                let timeline_secs = timeline_secs.max(segment.start);
+                // During the lead-in, frame the segment as it opens; kept on
+                // screen past its end, as it closed.
+                let timeline_secs = if kept {
+                    segment.end
+                } else {
+                    timeline_secs.max(segment.start)
+                };
                 let amount = if segment.amount.is_finite() {
                     segment.amount.max(1.0)
                 } else {
@@ -2038,7 +2144,9 @@ impl ZoomTransformTimeline {
 /// frame and rest there, it does, and the next zoom starts from the full
 /// frame. With less, the picture would go part of the way out and turn
 /// round, so the next zoom is led into from the moment this one ends and the
-/// camera makes one move from one framing to the other. A zoom-out slower
+/// camera makes one move from one framing to the other. Where the recording
+/// has the pointer, that move waits until the pointer leaves the first
+/// zoom's picture. A zoom-out slower
 /// than normal is not given more than a normal one to do it in: in a gap a
 /// normal zoom-out could land and rest in, it speeds up just enough to do the
 /// same, never past normal, so the camera never leaves for the next zoom
@@ -2109,6 +2217,7 @@ fn segment_transitions(
                 } else {
                     -1.0
                 },
+                hold_secs: -1.0,
                 start: segment.start,
             }
         })
@@ -2133,6 +2242,7 @@ fn segment_transitions(
             if free_secs < to_rest.min(to_rest_at_normal) {
                 let across = after.start - before.end;
                 transitions[index].lead_secs = transitions[index].lead_secs.max(across);
+                transitions[index].hold_secs = across;
                 // The move in starts as the zoom before ends, so that gap is
                 // room for a slowed zoom to land in, as an early start is.
                 let chosen = after.transition_speed(ZoomSide::In);
@@ -2160,6 +2270,34 @@ fn segment_transitions(
         }
     }
     (transitions, paced)
+}
+
+/// Share of the way from the middle of a kept picture to its edge that the
+/// pointer may go before the camera leaves for the next zoom. Under one, so
+/// that the move begins before the pointer reaches the edge.
+const KEPT_PICTURE_SHARE: f64 = 0.8;
+
+/// The part of the frame a zoom's framing shows, as the renderer lays it out
+/// from the amount and the centre.
+struct KeptPicture {
+    middle: (f64, f64),
+    reach: f64,
+}
+
+impl KeptPicture {
+    fn new(targets: &StepTargets) -> Self {
+        let amount = f64::from(targets.amount).max(1.0);
+        let middle = |center: f32| (f64::from(center) * (amount - 1.0) + 0.5) / amount;
+        Self {
+            middle: (middle(targets.center.x), middle(targets.center.y)),
+            reach: 0.5 / amount * KEPT_PICTURE_SHARE,
+        }
+    }
+
+    fn keeps(&self, pointer: (f64, f64)) -> bool {
+        (pointer.0 - self.middle.0).abs() <= self.reach
+            && (pointer.1 - self.middle.1).abs() <= self.reach
+    }
 }
 
 /// Whether a segment is ever active: one that ends where it starts or before,
