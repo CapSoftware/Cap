@@ -279,7 +279,8 @@ static APPS: &[AppInfo] = &[
             "com.webex.meetingmanager",
         ],
         &["webex", "ciscocollabhost", "atmgr"],
-        &[],
+        // The Linux client's executable is /opt/Webex/bin/CiscoCollabHost.
+        &["CiscoCollabHost", "webex"],
     ),
     app(
         GOOGLE_MEET_APP_ID,
@@ -387,7 +388,8 @@ static APPS: &[AppInfo] = &[
         CallNoun::Meeting,
         &["com.gather.Gather", "com.gather.GatherV2"],
         &["gather"],
-        &[],
+        // No Linux app from Gather; gather-linux is the community client.
+        &["gather-linux"],
     ),
     app(
         "lark",
@@ -405,7 +407,7 @@ static APPS: &[AppInfo] = &[
         CallNoun::Meeting,
         &["com.tencent.tencentmeeting"],
         &["wemeetapp", "voovmeetingapp"],
-        &[],
+        &["wemeetapp", "wemeet", "com.tencent.wemeet"],
     ),
     app(
         "dingtalk",
@@ -414,7 +416,7 @@ static APPS: &[AppInfo] = &[
         CallNoun::Meeting,
         &["com.alibaba.DingTalkMac"],
         &["dingtalk"],
-        &[],
+        &["com.alibabainc.dingtalk", "dingtalk", "com.dingtalk.DingTalk"],
     ),
     app(
         "dialpad",
