@@ -342,7 +342,8 @@ fn a_panic_in_the_crash_record_is_seen() {
         "2026-12-08T17:18:51.000Z panic thread=main at x.rs:1:1: boom\n",
     )
     .unwrap();
-    assert_eq!(sandbox.panics().len(), 1, "{:?}", sandbox.panics());
+    let panics = sandbox.panics();
+    assert_eq!(panics.len(), 1, "{panics:?}");
 }
 
 fn without_ansi(line: &str) -> String {
@@ -394,6 +395,8 @@ async fn real_app_instant_recording_uploads_and_verifies() {
     );
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// An Instant recording with the camera on uploads and verifies. On Linux the
@@ -1127,6 +1130,8 @@ async fn real_app_recovered_recording_uploads() {
         );
     }
     assert!(!mock.deleted().contains(&video));
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Stops the recording while its start is still in flight: the server video
@@ -1167,6 +1172,8 @@ async fn real_app_cancelled_start_deletes_its_video() {
             "{:?}",
             sandbox.journal()
         );
+        let panics = sandbox.panics();
+        assert!(panics.is_empty(), "the app panicked: {panics:?}");
         return;
     }
     panic!("no stop landed while the start was in flight");
@@ -1235,6 +1242,8 @@ async fn real_app_start_cue_waits_for_a_slow_server_video() {
         "capture was not running when the start cue ended: {first_frame}"
     );
     assert_eq!(mock.created().len(), 1);
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Records in both modes, takes the capture source away with `lose`, and
