@@ -1787,6 +1787,37 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn the_rules_after_an_upload_get_the_edit_as_shown(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let (fixture, cx) = save_fixture(cx, false);
+        let shown = Rc::new(RefCell::new(None));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.annotations.push(redaction("rules", 40.));
+                    true
+                },
+                window,
+                cx,
+            );
+            let image = editor.shown_for_rules(window, cx);
+            let shown = shown.clone();
+            cx.spawn(async move |_, _| *shown.borrow_mut() = Some(image.await))
+                .detach();
+        });
+        cx.run_until_parked();
+
+        let edited = edited_path(&fixture.bundle);
+        assert_eq!(*shown.borrow(), Some(Some(edited.clone())));
+        let project = fixture.editor.read_with(cx, |editor, _| editor.project.clone());
+        let written = image::open(&edited).unwrap().to_rgba8();
+        assert_eq!(written.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     /// Two saves of `edited.png` close together: the first is still
     /// rendering when a second redaction is added and saved again. The second
     /// waits for the first instead of racing it, then writes the newest edit,

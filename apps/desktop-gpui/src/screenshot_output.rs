@@ -627,20 +627,27 @@ pub(crate) fn editor_open(bundle: &Path, cx: &App) -> bool {
     crate::app_windows::screenshot_editor_open(bundle, cx)
 }
 
-async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+/// The open editor writes what it shows; an error means it could not.
+pub(crate) async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
     #[cfg(test)]
     if let Some(answer) = TEST_EDITORS.with(|editors| editors.borrow().get(bundle).cloned()) {
-        return answer;
+        return cx.update(|cx| answer(cx));
     }
     crate::screenshot_card::take_open_edits(bundle, cx).await
 }
 
-/// Tests: captures with an editor open, and how that editor answers when
+/// Tests: captures with an editor open, and what that editor does when
 /// asked to write what it shows.
 #[cfg(test)]
+pub(crate) type TestEditor = std::rc::Rc<dyn Fn(&mut App) -> Result<(), String>>;
+
+#[cfg(test)]
 thread_local! {
-    pub(crate) static TEST_EDITORS: std::cell::RefCell<std::collections::HashMap<PathBuf, Result<(), String>>> =
+    pub(crate) static TEST_EDITORS: std::cell::RefCell<std::collections::HashMap<PathBuf, TestEditor>> =
         std::cell::RefCell::default();
+    /// Tests: when set, a save records its capture here instead of writing.
+    pub(crate) static TEST_SAVES: std::cell::RefCell<Option<Vec<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn save_bundle_to_now(
@@ -737,6 +744,17 @@ pub fn save_image(
 }
 
 fn save(source: Source, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
+    #[cfg(test)]
+    if let Some(bundle) = source.bundle()
+        && TEST_SAVES.with(|saves| saves.borrow().is_some())
+    {
+        TEST_SAVES.with(|saves| {
+            if let Some(all) = saves.borrow_mut().as_mut() {
+                all.push(bundle.to_path_buf());
+            }
+        });
+        return Task::ready(Ok(Some(bundle.join("saved.png"))));
+    }
     let settings = OutputSettings::load();
     let info = source.bundle().map(CaptureInfo::load).unwrap_or_default();
     let bundle = source.bundle().map(Path::to_path_buf);
@@ -1072,9 +1090,6 @@ mod tests {
         assert!(!a_lands);
     }
 
-    /// Every hand-out of a capture here (Save, which Save All, a full stack
-    /// and After Capture Save go through; Save As; Copy) asks an editor open
-    /// on it to write what it shows first, and is refused when it cannot.
     #[gpui::test]
     fn a_hand_out_an_open_editor_cannot_write_for_is_refused(cx: &mut gpui::TestAppContext) {
         use std::cell::RefCell;
@@ -1084,7 +1099,7 @@ mod tests {
         TEST_EDITORS.with(|editors| {
             editors
                 .borrow_mut()
-                .insert(bundle.clone(), Err("busy".to_string()))
+                .insert(bundle.clone(), std::rc::Rc::new(|_| Err("busy".to_string())))
         });
         let answers = Rc::new(RefCell::new(Vec::new()));
         cx.update(|cx| {
