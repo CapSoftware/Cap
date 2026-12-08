@@ -1,22 +1,19 @@
 use super::*;
-use crate::all_in_one::{self, HudKey, HudMode, ModeLook, RememberedArea, SizeEdit, SizeField};
+use crate::all_in_one::{
+    self, BUTTON_WIDTH, DIVIDER_WIDTH, HudKey, HudMode, MODE_PICKER_INSET, MODE_PICKER_WIDTH,
+    MODE_SEGMENT_WIDTH, ModeLook, PILL_PADDING, Pick, RememberedArea, SizeEdit, SizeField,
+};
 
-const BUTTON_WIDTH: f32 = 64.;
 const BUTTON_HEIGHT: f32 = 48.;
-const PILL_PADDING: f32 = 3.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
 const PILL_RADIUS: f32 = 16.;
 const PILL_FILL: u32 = 0x28292b;
 const CURRENT_FILL: f32 = 0.14;
 const PILL_GAP: f32 = 12.;
-const DIVIDER_WIDTH: f32 = 2.;
-const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
+const PICKER_RADIUS: f32 = PILL_RADIUS - PILL_PADDING;
+const SEGMENT_RADIUS: f32 = PICKER_RADIUS - MODE_PICKER_INSET;
 const FIELD_WIDTH: f32 = 42.;
 const FIELD_HEIGHT: f32 = 24.;
-const SIZE_SECTION_WIDTH: f32 = 212.;
-const CAPTURE_WIDTH: f32 = 108.;
-const EXTRA_WIDTH: f32 = DIVIDER_WIDTH + SIZE_SECTION_WIDTH + DIVIDER_WIDTH + CAPTURE_WIDTH;
-const FULL_BAR_WIDTH: f32 = MODE_BAR_WIDTH + EXTRA_WIDTH;
 const HELP_HEIGHT: f32 = 30.;
 const HELP_BOTTOM: f32 = 24.;
 
@@ -43,7 +40,6 @@ fn mode_id(mode: HudMode) -> &'static str {
         HudMode::Scrolling => "aio-scrolling",
         HudMode::Timer => "aio-timer",
         HudMode::Text => "aio-text",
-        HudMode::Record => "aio-record",
     }
 }
 
@@ -55,7 +51,6 @@ fn mode_icon(mode: HudMode) -> &'static str {
         HudMode::Scrolling => "icons/arrow-down.svg",
         HudMode::Timer => "icons/timer.svg",
         HudMode::Text => "icons/type.svg",
-        HudMode::Record => "icons/video.svg",
     }
 }
 
@@ -67,7 +62,6 @@ fn mode_label(mode: HudMode) -> &'static str {
         HudMode::Scrolling => tr::all_in_one::mode::scrolling(),
         HudMode::Timer => tr::all_in_one::mode::timer(),
         HudMode::Text => tr::all_in_one::mode::text_capture(),
-        HudMode::Record => tr::all_in_one::mode::record(),
     }
 }
 
@@ -83,7 +77,30 @@ fn mode_title(mode: HudMode) -> &'static str {
         HudMode::Scrolling => tr::all_in_one::hint::scrolling(),
         HudMode::Timer => tr::all_in_one::hint::timer(),
         HudMode::Text => tr::all_in_one::hint::text_capture(),
-        HudMode::Record => tr::all_in_one::hint::record(),
+    }
+}
+
+fn capture_mode_id(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Screenshot => "aio-mode-screenshot",
+        Mode::Studio => "aio-mode-studio",
+        Mode::Instant => "aio-mode-instant",
+    }
+}
+
+fn capture_mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Screenshot => tr::all_in_one::capture_mode::screenshot(),
+        Mode::Studio => tr::all_in_one::capture_mode::studio(),
+        Mode::Instant => tr::all_in_one::capture_mode::instant(),
+    }
+}
+
+fn capture_mode_hint(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Screenshot => tr::all_in_one::capture_mode::hint::screenshot(),
+        Mode::Studio => tr::all_in_one::capture_mode::hint::studio(),
+        Mode::Instant => tr::all_in_one::capture_mode::hint::instant(),
     }
 }
 
@@ -240,7 +257,7 @@ impl OverlayWindow {
     }
 
     /// Whether the press that just ended was a click. A click on a window
-    /// takes it; on the desktop it does nothing.
+    /// takes it in the bar's mode; on the desktop it does nothing.
     pub(super) fn hud_click(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(press) = self.hud.press.take() else {
             return false;
@@ -259,11 +276,81 @@ impl OverlayWindow {
             let target = ScreenCaptureTarget::Window {
                 id: window.id.clone(),
             };
-            self.select
-                .update(cx, |select, cx| select.set_pinned(window, cx));
-            self.capture_screenshot(target, self.pointer_modifiers, cx);
+            match all_in_one::window_click(self.hud_capture_mode(cx)) {
+                Pick::Record => self.hud_record(target, cx),
+                _ => {
+                    self.select
+                        .update(cx, |select, cx| select.set_pinned(window, cx));
+                    self.capture_screenshot(target, self.pointer_modifiers, cx);
+                }
+            }
         }
         true
+    }
+
+    fn hud_capture_mode(&self, cx: &App) -> Mode {
+        self.select.read(cx).recording_mode
+    }
+
+    /// Instant mode needs an account before it can record: the picker steps
+    /// aside for the main window's sign-in, as its Start button does.
+    fn hud_needs_sign_in(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.needs_sign_in(self.hud_capture_mode(cx), cx) {
+            return false;
+        }
+        self.signed_in = crate::store::auth_snapshot().signed_in();
+        if self.signed_in {
+            return false;
+        }
+        self.start_sign_in(cx);
+        true
+    }
+
+    fn hud_record(&mut self, target: ScreenCaptureTarget, cx: &mut Context<Self>) {
+        if self.hud_needs_sign_in(cx) {
+            return;
+        }
+        if !all_in_one::record_target_available(&target, |id| {
+            scap_targets::Window::from_id(id).is_some()
+        }) {
+            tracing::warn!(target = ?target.kind_str(), "refusing unavailable window target");
+            cx.defer(app_windows::reject_unavailable_window);
+            return;
+        }
+        if matches!(target, ScreenCaptureTarget::Area { .. }) {
+            self.hud_remember();
+        }
+        tracing::info!(target = ?target.kind_str(), "Quick Capture records");
+        self.hud.handed_off = true;
+        self.hud.edit = None;
+        self.hints.set_native(None);
+        crate::capture_overlay::cursors::release();
+        all_in_one::stop_display_watch(cx);
+        cx.defer(move |cx: &mut App| {
+            all_in_one::end(cx);
+            app_windows::start_recording_from_overlay(target, cx);
+        });
+        cx.notify();
+    }
+
+    fn hud_switch_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.hud_capture_mode(cx) == mode {
+            return;
+        }
+        self.hints.dismiss();
+        self.hud.ratio_menu = None;
+        self.hud_commit_edit(cx);
+        cx.defer(move |cx: &mut App| all_in_one::switch_mode(mode, cx));
+        cx.notify();
+    }
+
+    /// The picker switched to a recording mode in place: the camera follows
+    /// the selection on the next frame, as it does while one is drawn.
+    pub(crate) fn follow_area_with_camera(&mut self, cx: &mut Context<Self>) {
+        if self.crop.is_some() {
+            self.area_camera_pending = true;
+            cx.notify();
+        }
     }
 
     pub(super) fn hud_track(&mut self, point: (f32, f32), cx: &mut Context<Self>) {
@@ -307,13 +394,32 @@ impl OverlayWindow {
         )
     }
 
+    fn hud_too_small(&self, cx: &App) -> bool {
+        let capture = self.hud_capture_mode(cx);
+        let selection = self.crop.map(|crop| (crop.width, crop.height));
+        all_in_one::too_small_to_record(capture, selection, area_min_size(capture))
+    }
+
     pub(super) fn render_all_in_one_help(&self, cx: &App) -> Option<gpui::AnyElement> {
-        if !all_in_one::help_shown(cx) || self.hud.handed_off || self.hud_elsewhere(cx).is_some() {
+        if self.hud.handed_off || self.hud_elsewhere(cx).is_some() {
             return None;
         }
-        let line = match all_in_one::help_line(self.drag.is_some(), self.crop.is_some())? {
-            all_in_one::HelpLine::Start => tr::all_in_one::help(),
-            all_in_one::HelpLine::Selected => tr::all_in_one::help_selected(),
+        let capture = self.hud_capture_mode(cx);
+        let help = all_in_one::help_line(
+            self.drag.is_some(),
+            self.crop.is_some(),
+            self.hud_too_small(cx),
+        )?;
+        if !all_in_one::help_visible(help, all_in_one::help_shown(cx)) {
+            return None;
+        }
+        let too_small = help == all_in_one::HelpLine::TooSmall;
+        let line: SharedString = match all_in_one::help_text(help, capture) {
+            Some(text) => text.into(),
+            None => {
+                let min = area_min_size(capture) as u32;
+                tr::overlay::area::minimum_size(min, min).into()
+            }
         };
         let work = self.hud_work_area.clamped(self.display_size);
         let top = all_in_one::help_top(work, HELP_HEIGHT, HELP_BOTTOM, self.hud.area)?;
@@ -333,6 +439,10 @@ impl OverlayWindow {
                         .items_center()
                         .rounded_full()
                         .bg(gpui::rgba(0x141416d9))
+                        .when(too_small, |pill| {
+                            pill.border_1()
+                                .border_color(Theme::with_alpha(Theme::dark().red_9, 0.6))
+                        })
                         .text_size(px(13.))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(gpui::rgb(0xe4e4e7))
@@ -385,6 +495,11 @@ impl OverlayWindow {
         self.hud.ratio_menu = None;
         self.hud_commit_edit(cx);
         let area = self.target(cx);
+        let capture = self.hud_capture_mode(cx);
+        if capture != Mode::Screenshot {
+            self.hud_pick_recording(mode, area, capture, cx);
+            return;
+        }
         match mode {
             // The picker's own capture path: held keys, the frozen frame,
             // and Capture Previous Area for an area.
@@ -432,20 +547,41 @@ impl OverlayWindow {
                 all_in_one::stop_display_watch(cx);
                 cx.defer(move |cx: &mut App| hook(target, frozen, cx));
             }
-            HudMode::Record => {
-                if area.is_some() {
-                    self.hud_remember();
+        }
+        cx.notify();
+    }
+
+    /// The bar in Studio or Instant: Area and Display record at once, and
+    /// Window opens the window picker in the same mode.
+    fn hud_pick_recording(
+        &mut self,
+        mode: HudMode,
+        area: Option<ScreenCaptureTarget>,
+        capture: Mode,
+        cx: &mut Context<Self>,
+    ) {
+        match all_in_one::pick(mode, capture) {
+            Some(Pick::Record) if mode == HudMode::Area => {
+                if let Some(target) = area {
+                    self.hud_record(target, cx);
                 }
-                // The recording picker keeps this overlay and its selection;
-                // the camera follows the area once it is a recording one.
-                self.area_camera_pending = true;
+            }
+            Some(Pick::Record) => {
+                let target = ScreenCaptureTarget::Display {
+                    id: self.display_id.clone(),
+                };
+                self.hud_record(target, cx);
+            }
+            Some(Pick::WindowPicker) => {
+                self.hud_remember();
                 self.hints.set_native(None);
-                cx.defer(|cx: &mut App| {
+                crate::capture_overlay::cursors::release();
+                cx.defer(move |cx: &mut App| {
                     all_in_one::end(cx);
-                    let mode = Mode::from_store().for_recording();
-                    app_windows::arm_picker(TargetType::Area, mode, cx);
+                    app_windows::arm_picker(TargetType::Window, capture, cx);
                 });
             }
+            Some(Pick::Screenshot | Pick::HandOff) | None => {}
         }
         cx.notify();
     }
@@ -720,17 +856,14 @@ impl OverlayWindow {
         }
         let selected = shown.is_some();
         let work = self.hud_work_area.clamped(self.display_size);
-        // A work area too narrow for the whole bar puts size, ratio and
-        // Capture in a second pill under the modes.
-        let stacked = all_in_one::hud_stacks(work.width, FULL_BAR_WIDTH);
-        let size = match (stacked, selected) {
-            (true, true) => (MODE_BAR_WIDTH, PILL_HEIGHT * 2. + PILL_GAP),
-            (false, true) => (FULL_BAR_WIDTH, PILL_HEIGHT),
-            (_, false) => (MODE_BAR_WIDTH, PILL_HEIGHT),
-        };
+        let capture = self.hud_capture_mode(cx);
+        // A work area too narrow for the whole bar puts size, ratio and the
+        // primary button in a second pill under the modes.
+        let layout = all_in_one::hud_layout(capture, selected, work.width, PILL_HEIGHT, PILL_GAP);
+        let size = layout.size;
         let (x, y) = match shown {
-            Some(selection) => all_in_one::follow_origin(selection, size, work, scale).0,
-            None => all_in_one::bar_origin(work, MODE_BAR_WIDTH, MODE_BAR_WIDTH),
+            Some(selection) => all_in_one::follow_origin(selection, layout.frame, work, scale).0,
+            None => all_in_one::bar_origin(work, layout.frame.0, layout.frame.0),
         };
         let area = AreaRect {
             x,
@@ -740,27 +873,28 @@ impl OverlayWindow {
         };
         self.hud.area = Some(area);
         self.hud.hints_above = all_in_one::hints_above(area, work);
+        let modes_width = all_in_one::modes_width(capture);
         let modes = self.mode_buttons(self.hud_pill(), cx);
-        let bar = if stacked {
+        let bar = if layout.stacked {
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(PILL_GAP))
-                .child(modes.w(px(MODE_BAR_WIDTH)))
+                .child(modes.w(px(modes_width)))
                 .when(selected, |bar| {
                     bar.child(
                         self.selection_controls(self.hud_pill(), cx)
-                            .w(px(EXTRA_WIDTH - DIVIDER_WIDTH + PILL_PADDING * 2.)),
+                            .w(px(all_in_one::controls_pill_width(capture))),
                     )
                 })
         } else if selected {
             div().child(
                 self.selection_controls(modes.child(Self::hud_divider()), cx)
-                    .w(px(FULL_BAR_WIDTH)),
+                    .w(px(all_in_one::full_width(capture))),
             )
         } else {
-            div().child(modes.w(px(MODE_BAR_WIDTH)))
+            div().child(modes.w(px(modes_width)))
         };
         Some(
             div()
@@ -829,9 +963,75 @@ impl OverlayWindow {
             .child(div().w(px(1.)).h_full().bg(gpui::hsla(0., 0., 1., 0.14)))
     }
 
-    fn mode_buttons(&self, mut bar: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    /// Screenshot, Studio and Instant as one segmented control: the mode
+    /// the bar captures in sits raised in its track.
+    fn mode_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let capture = self.hud_capture_mode(cx);
+        let mut track = div()
+            .w(px(MODE_PICKER_WIDTH))
+            .h(px(BUTTON_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .p(px(MODE_PICKER_INSET))
+            .rounded(px(PICKER_RADIUS))
+            .bg(gpui::hsla(0., 0., 1., 0.06));
+        for mode in all_in_one::CAPTURE_MODES {
+            let id = capture_mode_id(mode);
+            let current = mode == capture;
+            let ink = gpui::hsla(0., 0., 1., if current { 0.95 } else { 0.55 });
+            let weight = if current {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            };
+            let segment = div()
+                .id(id)
+                .group(id)
+                .relative()
+                .w(px(MODE_SEGMENT_WIDTH))
+                .h_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .rounded(px(SEGMENT_RADIUS))
+                .when(current, |segment| {
+                    segment
+                        .bg(gpui::hsla(0., 0., 1., CURRENT_FILL + 0.02))
+                        .shadow(crate::theme::raised_pill_shadow())
+                })
+                .when(!current, |segment| {
+                    segment
+                        .hover(|style| style.bg(gpui::hsla(0., 0., 1., 0.05)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.hud_switch_mode(mode, cx);
+                        }))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(svg().path(mode.icon()).size(px(16.)).text_color(ink))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(weight)
+                        .text_color(ink)
+                        .whitespace_nowrap()
+                        .child(capture_mode_label(mode)),
+                );
+            let hint = self.hud_hint(Hint::new(capture_mode_hint(mode)));
+            track = track.child(self.hinted(segment, id, hint, cx));
+        }
+        track
+    }
+
+    fn mode_buttons(&self, bar: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let has_area = self.target(cx).is_some();
-        for mode in HudMode::BAR {
+        let capture = self.hud_capture_mode(cx);
+        let mut bar = bar.child(self.mode_picker(cx)).child(Self::hud_divider());
+        for mode in HudMode::bar(capture) {
             if mode.divider_before() {
                 bar = bar.child(Self::hud_divider());
             }
@@ -978,29 +1178,38 @@ impl OverlayWindow {
             })
     }
 
+    /// Capture in Screenshot; Record, with a record dot, in Studio and
+    /// Instant; Sign in when Instant has no account yet.
     fn render_capture_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.target(cx).is_some();
+        let capture = self.hud_capture_mode(cx);
+        let sign_in = self.needs_sign_in(capture, cx);
+        let label = match capture {
+            Mode::Screenshot => tr::all_in_one::capture(),
+            Mode::Instant if sign_in => tr::main::sign_in::sign_in(),
+            Mode::Studio | Mode::Instant => tr::all_in_one::record(),
+        };
+        let button = if capture == Mode::Screenshot || sign_in {
+            crate::ui::hud::primary_button("aio-capture", label, ready, true)
+        } else {
+            crate::ui::hud::record_button("aio-capture", label, ready)
+        };
         div()
-            .w(px(CAPTURE_WIDTH))
+            .w(px(all_in_one::primary_width(capture)))
             .h(px(BUTTON_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
             .child(
-                crate::ui::hud::primary_button(
-                    "aio-capture",
-                    tr::all_in_one::capture(),
-                    ready,
-                    true,
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(ready, |button| {
-                    button.on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.hud_pick(HudMode::Area, event.modifiers(), cx);
-                    }))
-                }),
+                button
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(ready, |button| {
+                        button.on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.hud_pick(HudMode::Area, event.modifiers(), cx);
+                        }))
+                    }),
             )
     }
 
@@ -1065,7 +1274,7 @@ impl OverlayWindow {
                 .ok();
         });
         let size = div()
-            .w(px(SIZE_SECTION_WIDTH))
+            .w(px(all_in_one::SIZE_SECTION_WIDTH))
             .flex_shrink_0()
             .flex()
             .items_center()
