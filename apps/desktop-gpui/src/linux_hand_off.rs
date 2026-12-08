@@ -16,20 +16,27 @@ use crate::platform::LinuxFileDialogParent;
 const PROBED: u8 = 1;
 const EMAIL: u8 = 2;
 const PRINT: u8 = 4;
+const OPEN_URI: u8 = 8;
 
 static PORTALS: AtomicU8 = AtomicU8::new(0);
 
 /// Until the portal answers, every hand-off is offered.
 pub async fn probe() {
-    let (email, print) = match ashpd::zbus::Connection::session().await {
+    let (open_uri, email, print) = match ashpd::zbus::Connection::session().await {
         Ok(connection) => (
+            exported(&connection, "org.freedesktop.portal.OpenURI").await,
             exported(&connection, "org.freedesktop.portal.Email").await,
             exported(&connection, "org.freedesktop.portal.Print").await,
         ),
-        Err(_) => (false, false),
+        Err(_) => (false, false, false),
     };
-    PORTALS.store(portals_bits(email, print), Ordering::Release);
-    tracing::info!(email, print, "desktop portals for handing off a capture");
+    PORTALS.store(portals_bits(open_uri, email, print), Ordering::Release);
+    tracing::info!(
+        open_uri,
+        email,
+        print,
+        "desktop portals for handing off a capture"
+    );
 }
 
 /// The portal answers for an interface's `version` only when a backend implements it.
@@ -46,12 +53,19 @@ async fn exported(connection: &ashpd::zbus::Connection, interface: &str) -> bool
         .is_ok()
 }
 
-fn portals_bits(email: bool, print: bool) -> u8 {
-    PROBED | if email { EMAIL } else { 0 } | if print { PRINT } else { 0 }
+fn portals_bits(open_uri: bool, email: bool, print: bool) -> u8 {
+    PROBED
+        | if open_uri { OPEN_URI } else { 0 }
+        | if email { EMAIL } else { 0 }
+        | if print { PRINT } else { 0 }
 }
 
 fn offered(bits: u8, portal: u8) -> bool {
     bits & PROBED == 0 || bits & portal != 0
+}
+
+pub fn open_with_available() -> bool {
+    offered(PORTALS.load(Ordering::Acquire), OPEN_URI)
 }
 
 pub fn email_available() -> bool {
@@ -134,48 +148,64 @@ pub fn print(
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Cap".to_string());
-        let image = {
-            let path = path.clone();
-            tokio::task::spawn_blocking(move || image::open(&path))
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())?
-        };
-        let identifier = identifier(parent).await;
-        let proxy = PrintProxy::new().await.map_err(|error| error.to_string())?;
-        let landscape = image.width() > image.height();
-        let prepared = proxy
-            .prepare_print(
-                identifier.as_ref(),
-                &title,
-                Settings::default(),
-                PageSetup::default().orientation(if landscape {
-                    Orientation::Landscape
-                } else {
-                    Orientation::Portrait
-                }),
-                None,
-                true,
-            )
-            .await;
-        let Some(prepared) = finished(prepared.and_then(|request| request.response()))? else {
-            return Ok(());
-        };
-        let page = Page::from_setup(&prepared.page_setup);
-        let file = tokio::task::spawn_blocking(move || pdf_file(&image_pdf(&image, page)?))
+        let image = tokio::task::spawn_blocking(move || image::open(&path))
             .await
-            .map_err(|error| error.to_string())??;
-        let printed = proxy
-            .print(
-                identifier.as_ref(),
-                &title,
-                &file,
-                Some(prepared.token),
-                true,
-            )
-            .await;
-        finished(printed.and_then(|request| request.response())).map(|_| ())
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        print_document(parent, title, image).await
     })
+}
+
+pub fn print_image(
+    cx: &mut App,
+    parent: Option<LinuxFileDialogParent>,
+    title: String,
+    image: image::DynamicImage,
+) -> Task<Result<(), String>> {
+    run(cx, print_document(parent, title, image))
+}
+
+async fn print_document(
+    parent: Option<LinuxFileDialogParent>,
+    title: String,
+    image: image::DynamicImage,
+) -> Result<(), String> {
+    let identifier = identifier(parent).await;
+    let proxy = PrintProxy::new().await.map_err(|error| error.to_string())?;
+    let landscape = image.width() > image.height();
+    let prepared = proxy
+        .prepare_print(
+            identifier.as_ref(),
+            &title,
+            Settings::default(),
+            PageSetup::default().orientation(if landscape {
+                Orientation::Landscape
+            } else {
+                Orientation::Portrait
+            }),
+            None,
+            true,
+        )
+        .await;
+    let Some(prepared) = finished(prepared.and_then(|request| request.response()))? else {
+        return Ok(());
+    };
+    let page = Page::from_setup(&prepared.page_setup);
+    let file = tokio::task::spawn_blocking(move || {
+        print_document_file(&image, page, &std::env::temp_dir())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let printed = proxy
+        .print(
+            identifier.as_ref(),
+            &title,
+            &file,
+            Some(prepared.token),
+            true,
+        )
+        .await;
+    finished(printed.and_then(|request| request.response())).map(|_| ())
 }
 
 /// A page in PDF points (1/72 inch): its size and the margins the printer
@@ -339,10 +369,15 @@ fn png_rows(image: &image::RgbImage) -> Result<Vec<u8>, String> {
 /// The print portal reads the document from a file descriptor, so the PDF
 /// goes into an unnamed temporary file: there is no path in the shared
 /// temporary folder for anyone else to claim, and nothing to clean up.
-fn pdf_file(pdf: &[u8]) -> Result<std::fs::File, String> {
+fn print_document_file(
+    image: &image::DynamicImage,
+    page: Page,
+    dir: &std::path::Path,
+) -> Result<std::fs::File, String> {
     use std::io::{Seek as _, Write as _};
-    let mut file = tempfile::tempfile().map_err(|error| error.to_string())?;
-    file.write_all(pdf).map_err(|error| error.to_string())?;
+    let pdf = image_pdf(image, page)?;
+    let mut file = tempfile::tempfile_in(dir).map_err(|error| error.to_string())?;
+    file.write_all(&pdf).map_err(|error| error.to_string())?;
     file.rewind().map_err(|error| error.to_string())?;
     Ok(file)
 }
@@ -357,25 +392,31 @@ mod tests {
 
     #[test]
     fn hand_offs_are_offered_until_the_portal_answers() {
+        assert!(offered(0, OPEN_URI));
         assert!(offered(0, EMAIL));
         assert!(offered(0, PRINT));
-        let bits = portals_bits(false, true);
+        let bits = portals_bits(true, false, true);
+        assert!(offered(bits, OPEN_URI));
         assert!(!offered(bits, EMAIL));
         assert!(offered(bits, PRINT));
-        let bits = portals_bits(true, false);
+        let bits = portals_bits(false, true, false);
+        assert!(!offered(bits, OPEN_URI));
         assert!(offered(bits, EMAIL));
         assert!(!offered(bits, PRINT));
     }
 
     #[test]
-    fn the_pdf_goes_into_an_unnamed_file_read_from_its_start() {
+    fn printing_leaves_no_file_in_the_temporary_folder() {
         use std::io::Read as _;
         use std::os::unix::fs::MetadataExt as _;
-        let mut file = pdf_file(b"%PDF-1.4 test").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 3));
+        let mut file = print_document_file(&image, a4(), dir.path()).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         assert_eq!(file.metadata().unwrap().nlink(), 0);
         let mut read = Vec::new();
         file.read_to_end(&mut read).unwrap();
-        assert_eq!(read, b"%PDF-1.4 test");
+        assert!(read.starts_with(b"%PDF-1.4"));
     }
 
     #[test]

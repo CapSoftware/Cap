@@ -358,6 +358,7 @@ fn menu(state: &MenuState) -> Vec<MenuEntry> {
     let offered = super::actions::OFFERED;
     #[cfg(target_os = "linux")]
     let offered = super::actions::Offered {
+        open_with: offered.open_with && crate::linux_hand_off::open_with_available(),
         email: offered.email && crate::linux_hand_off::email_available(),
         print: offered.print && crate::linux_hand_off::print_available(),
         ..offered
