@@ -1,0 +1,221 @@
+name: Audit Wave 9 (Notes v5 3-OS + 200x Stress, Library v4 3-OS + R7 Light Still)
+on:
+  push:
+    branches: [shots064-probe/audit-wave9-verify]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: notes-v5-linux
+            ref: 9c700c77c937479b18343d3eb85965328415465e
+            runner: blacksmith-8vcpu-ubuntu-2404
+            target: x86_64-unknown-linux-gnu
+            filter: "generate_notes_returns_busy_when_already_running auto_notes_for_while_running_does_not_block_cancel_notes failed_auto_notes_prepare_does_not_block_later_cancel_notes stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes write_notes_does_not_overwrite_pending_generation settle_and_load_enhanced_do_not_cancel_notes_load notes_load_does_not_clobber_or_unlock_newer_enhanced_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+          - name: notes-v5-macos
+            ref: 9c700c77c937479b18343d3eb85965328415465e
+            runner: blacksmith-6vcpu-macos-15
+            target: aarch64-apple-darwin
+            filter: "generate_notes_returns_busy_when_already_running auto_notes_for_while_running_does_not_block_cancel_notes failed_auto_notes_prepare_does_not_block_later_cancel_notes stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes write_notes_does_not_overwrite_pending_generation settle_and_load_enhanced_do_not_cancel_notes_load notes_load_does_not_clobber_or_unlock_newer_enhanced_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+          - name: notes-v5-windows
+            ref: 9c700c77c937479b18343d3eb85965328415465e
+            runner: blacksmith-8vcpu-windows-2025
+            target: x86_64-pc-windows-msvc
+            filter: "generate_notes_returns_busy_when_already_running auto_notes_for_while_running_does_not_block_cancel_notes failed_auto_notes_prepare_does_not_block_later_cancel_notes stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes write_notes_does_not_overwrite_pending_generation settle_and_load_enhanced_do_not_cancel_notes_load notes_load_does_not_clobber_or_unlock_newer_enhanced_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+          - name: lib-v4-linux
+            ref: 6b98bcca93a028b15f191aed26121818db91937e
+            runner: blacksmith-8vcpu-ubuntu-2404
+            target: x86_64-unknown-linux-gnu
+            filter: "library_window"
+          - name: lib-v4-macos
+            ref: 6b98bcca93a028b15f191aed26121818db91937e
+            runner: blacksmith-6vcpu-macos-15
+            target: aarch64-apple-darwin
+            filter: "library_window"
+          - name: lib-v4-windows
+            ref: 6b98bcca93a028b15f191aed26121818db91937e
+            runner: blacksmith-8vcpu-windows-2025
+            target: x86_64-pc-windows-msvc
+            filter: "library_window"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run tests
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 30 /tmp/t.txt
+          echo "FIX exit=$rc"
+          [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
+
+  notes-b-200x:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge #5125 v5 with Notes B (#5119)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Audit Bot"
+          git config user.email "audit@cap.so"
+          git fetch origin 9c700c77c937479b18343d3eb85965328415465e 07c7784155b3c4ec89a65b95b7a6ba14ff9c085f
+          git checkout --force 07c7784155b3c4ec89a65b95b7a6ba14ff9c085f
+          git merge --no-edit 9c700c77c937479b18343d3eb85965328415465e
+          git log -n 4 --oneline
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run 4 unwritten tests + Notes B test 200x in parallel in one process
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          BIN=$(cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui --no-run --message-format=json | jq -r 'select(.executable != null and .target.kind == ["bin"]) | .executable' | tail -n 1)
+          echo "TEST_BIN=$BIN"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" bash -c '
+            set -euo pipefail
+            BIN="$1"
+            for i in $(seq 1 200); do
+              out=$("$BIN"                 stop_generation_clears_running_and_forgets_unwritten                 switching_notes_mid_generation_clears_running_and_keeps_unwritten                 closing_pane_mid_generation_clears_running_and_preserves_auto_notes                 settle_and_load_enhanced_do_not_cancel_notes_load                 an_empty_summary_is_not_asked_for_again                 --test-threads=8 2>&1) || { echo "FAILED ON ITERATION $i"; echo "$out"; exit 1; }
+              if [ "$i" -eq 1 ]; then echo "=== ITER 1 ==="; echo "$out"; fi
+              echo "$out" | grep -q "5 passed; 0 failed" || { echo "UNEXPECTED COUNT ON ITER $i: $out"; exit 1; }
+              if (( i % 25 == 0 )); then echo "PASSED $i/200 iterations (5/5 each)"; fi
+            done
+            echo "ALL 200/200 PARALLEL ITERATIONS PASSED (0 FAILURES, 1000/1000 TEST EXECUTIONS)"
+          ' _ "$BIN"
+
+  r7-dropped-still:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6b98bcca93a028b15f191aed26121818db91937e
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Build #5127 v4 and shoot 1 light Library sidebar still
+        run: |
+          set -euo pipefail
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          mkdir -p "$RUNNER_TEMP/bin/MacOS" "$RUNNER_TEMP/bin/Frameworks" "$RUNNER_TEMP/out" "$RUNNER_TEMP/prof/data"
+          cp "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bin/MacOS/cap-gpui"
+          cp -R "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bin/Frameworks/"
+          echo '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"hideDockIcon":false,"theme":"light"}}' > "$RUNNER_TEMP/prof/data/store"
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '/usr/sbin/screencapture', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+            done
+          fi
+          CAP_GPUI_APP_DATA_DIR="$RUNNER_TEMP/prof/data" CAP_GPUI_TAURI_STORE="$RUNNER_TEMP/prof/data/store" CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en CAP_GPUI_AUTO_LIBRARY=1             "$RUNNER_TEMP/bin/MacOS/cap-gpui" > "$RUNNER_TEMP/out/app.log" 2>&1 &
+          PID=$!
+          sleep 4.5
+          WID=$(swift - "$PID" <<'SW'
+          import CoreGraphics
+          import Foundation
+          let pid = Int32(CommandLine.arguments[1])!
+          let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+          for w in list {
+              if (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                 (w[kCGWindowName as String] as? String) == "Cap Library",
+                 let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value {
+                  print(id); exit(0)
+              }
+          }
+          SW
+          )
+          echo "LIBRARY_WID=$WID"
+          [ -n "$WID" ] && screencapture -x -o -l "$WID" "$RUNNER_TEMP/out/r7-library-pr-c-v4-home-light.png"
+          kill "$PID" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r7-v4-light-still
+          path: ${{ runner.temp }}/out
+          retention-days: 3
