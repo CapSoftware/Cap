@@ -2796,75 +2796,70 @@ mod mac {
         }
     }
 
-    /// Close the window the way the red traffic light does: ask the
-    /// delegate's `windowShouldClose:` (gpui's `on_window_should_close`,
-    /// where every window's close bookkeeping lives), then `close`.
-    ///
-    /// NOT `performClose:`. That is the obvious spelling and it silently
-    /// refuses here -- observed on macOS 26 with the close button present,
-    /// enabled, and the delegate wired (the ⌘W action logged, `performClose:`
-    /// returned, the window stayed). Its close-button simulation is the only
-    /// part the contract loses, so the two real steps are spelled out
-    /// directly. Same retained-handle discipline as [`hide_native`].
-    /// The dock icon. An unbundled dev binary carries no Info.plist icon, so
-    /// one is set at runtime with `setApplicationIconImage:`.
-    ///
-    /// The shape matters more than the bytes on macOS 26: the system
-    /// re-renders every *bundle* icon onto its standard squircle plate (the
-    /// legacy-icon treatment), which is what the shipping Cap.app's dock tile
-    /// shows -- but a raw `setApplicationIconImage:` bypasses that pipeline,
-    /// so the classic `icon.png` renders with its own pre-26 rounded-rect
-    /// shape and looks visibly different next to the original. NSWorkspace's
-    /// `iconForFile:` hands back the icon *as the system presents it*,
-    /// treatment included, so the installed Cap.app's is used when it exists
-    /// and the raw asset only as a fallback. A future .app bundle with its
-    /// own (Icon Composer) icon supersedes all of this.
+    fn exe_in_app_bundle() -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let Some(macos_dir) = exe.parent() else {
+            return false;
+        };
+        let Some(contents_dir) = macos_dir.parent() else {
+            return false;
+        };
+        let Some(app_dir) = contents_dir.parent() else {
+            return false;
+        };
+        macos_dir.file_name().is_some_and(|name| name == "MacOS")
+            && contents_dir
+                .file_name()
+                .is_some_and(|name| name == "Contents")
+            && app_dir.extension().is_some_and(|ext| ext == "app")
+    }
+
+    pub fn has_bundle_dock_icon() -> bool {
+        use objc2::msg_send;
+        use objc2::rc::autoreleasepool;
+        use objc2_foundation::{NSBundle, NSString};
+        autoreleasepool(|_| {
+            let bundle = NSBundle::mainBundle();
+            if bundle.bundleIdentifier().is_none() && !exe_in_app_bundle() {
+                return false;
+            }
+            let icon_file_key = NSString::from_str("CFBundleIconFile");
+            let icon_name_key = NSString::from_str("CFBundleIconName");
+            unsafe {
+                let icon_file: *mut AnyObject =
+                    msg_send![&*bundle, objectForInfoDictionaryKey: &*icon_file_key];
+                let icon_name: *mut AnyObject =
+                    msg_send![&*bundle, objectForInfoDictionaryKey: &*icon_name_key];
+                !icon_file.is_null() || !icon_name.is_null()
+            }
+        })
+    }
+
+    /// Loads the embedded dock icon for unbundled binaries; a `.app` bundle
+    /// already declares `icon.icns` in `Info.plist`, and calling
+    /// `setApplicationIconImage:` at runtime overrides the bundle icon.
     pub fn load_dock_icon(fallback_png: &[u8]) -> Option<DockIcon> {
         use objc2::rc::autoreleasepool;
         use objc2::{class, msg_send};
-        use objc2_foundation::NSString;
-        autoreleasepool(|_| unsafe {
-            let mut image: Option<Retained<AnyObject>> = None;
-
-            let cap_app = NSString::from_str("/Applications/Cap.app");
-            let exists: bool = {
-                let manager: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
-                !manager.is_null() && msg_send![manager, fileExistsAtPath: &*cap_app]
-            };
-            if exists {
-                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-                if !workspace.is_null() {
-                    let raw: *mut AnyObject = msg_send![workspace, iconForFile: &*cap_app];
-                    // `iconForFile:` is autoreleased; retain for the setter.
-                    image = Retained::retain(raw);
-                    if let Some(image) = &image {
-                        // The workspace icon's nominal size is small (32pt);
-                        // the reps go up to 1024. Ask for dock resolution.
-                        let _: () = msg_send![
-                            &**image,
-                            setSize: objc2_foundation::NSSize::new(512., 512.)
-                        ];
-                    }
-                }
+        autoreleasepool(|_| {
+            if has_bundle_dock_icon() {
+                return None;
             }
-
-            if image.is_none() {
+            unsafe {
                 let data: *mut AnyObject = msg_send![
                     class!(NSData),
                     dataWithBytes: fallback_png.as_ptr().cast::<std::ffi::c_void>(),
                     length: fallback_png.len(),
                 ];
-                if !data.is_null() {
-                    let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
-                    let raw: *mut AnyObject = msg_send![alloc, initWithData: data];
-                    image = Retained::from_raw(raw);
+                if data.is_null() {
+                    return None;
                 }
+                let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+                let raw: *mut AnyObject = msg_send![alloc, initWithData: data];
+                Retained::from_raw(raw).map(|image| DockIcon { image })
             }
-
-            image.map(|image| DockIcon {
-                image,
-                from_installed_app: exists,
-            })
         })
     }
 
@@ -2876,19 +2871,25 @@ mod mac {
                 let _: () = msg_send![app, setApplicationIconImage: &*icon.image];
             }
         }
-        tracing::info!(
-            from_installed_app = icon.from_installed_app,
-            "dock icon set"
-        );
+        tracing::info!("dock icon set");
     }
 
     pub struct DockIcon {
         image: Retained<AnyObject>,
-        from_installed_app: bool,
     }
 
     unsafe impl Send for DockIcon {}
 
+    /// Close the window the way the red traffic light does: ask the
+    /// delegate's `windowShouldClose:` (gpui's `on_window_should_close`,
+    /// where every window's close bookkeeping lives), then `close`.
+    ///
+    /// NOT `performClose:`. That is the obvious spelling and it silently
+    /// refuses here -- observed on macOS 26 with the close button present,
+    /// enabled, and the delegate wired (the ⌘W action logged, `performClose:`
+    /// returned, the window stayed). Its close-button simulation is the only
+    /// part the contract loses, so the two real steps are spelled out
+    /// directly. Same retained-handle discipline as [`hide_native`].
     pub fn close_native(native: &NativeWindow) {
         use objc2::{msg_send, sel};
         unsafe {
