@@ -289,6 +289,10 @@ impl Sidebar {
         self.start_editing(Editing::NewFolder { move_ids }, "", window, cx);
     }
 
+    pub fn naming(&self) -> bool {
+        self.editing.is_some()
+    }
+
     fn start_editing(
         &mut self,
         editing: Editing,
