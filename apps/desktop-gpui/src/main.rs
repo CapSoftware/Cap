@@ -76,6 +76,8 @@ mod library_window;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod linux_dialog;
 #[cfg(target_os = "linux")]
+mod linux_close_key;
+#[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
 mod linux_input;
@@ -711,6 +713,8 @@ fn main() {
         if !std::env::var("CAP_GPUI_NO_MENUS").is_ok_and(|v| v == "1") {
             menus::init(cx);
         }
+        #[cfg(target_os = "linux")]
+        linux_close_key::init(cx);
         // Remember which grants this process started with: an Input Monitoring
         // grant that lands later only reaches the next launch.
         cx.background_executor()
