@@ -307,6 +307,14 @@ jobs:
         env:
           RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
 
+      # An installed app has DXC next to its executable, where cap-rendering
+      # looks for it; setup.js fills the workspace target only.
+      - name: DXC beside the app
+        shell: bash
+        run: |
+          cp target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll \
+            apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/
+
       - name: Picker probe
         shell: bash
         run: |
@@ -346,6 +354,7 @@ jobs:
         run: |
           export PATH="$(cygpath "$GITHUB_WORKSPACE/target/debug"):$PATH"
           CAP_PICKER_PROBE_AREA_RECORDING=1 PICKER_SMOKE_POLLS=480 \
+            RUST_LOG=cap_gpui=info,cap_rendering=info \
             scripts/picker-smoke/run.sh \
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
             "$RUNNER_TEMP/picker-smoke/area-recording"

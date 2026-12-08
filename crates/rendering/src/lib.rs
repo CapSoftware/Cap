@@ -340,10 +340,10 @@ pub fn create_wgpu_instance_sync() -> wgpu::Instance {
         Some((compiler, _)) => dx12_instance(compiler.clone()),
         None => {
             let bundled = bundled_dxc_compiler();
-            let uses_dxc = !matches!(bundled, wgpu::Dx12Compiler::Fxc);
+            let bundled_found = !matches!(bundled, wgpu::Dx12Compiler::Fxc);
             let (instance, compiler) = dx12_instance_with_fxc_fallback(bundled);
-            let fxc_fallback = uses_dxc && matches!(compiler, wgpu::Dx12Compiler::Fxc);
-            let _ = DX12_SHADER_COMPILER.set((compiler, fxc_fallback));
+            let shaders = Dx12Shaders::resolve(bundled_found, &compiler);
+            let _ = DX12_SHADER_COMPILER.set((compiler, shaders));
             instance
         }
     };
@@ -352,23 +352,64 @@ pub fn create_wgpu_instance_sync() -> wgpu::Instance {
 }
 
 /// The compiler the first instance ended up on, so later instances skip a
-/// DXC that already failed to load, and whether that is the FXC fallback.
+/// DXC that already failed to load, and what compiles the shaders with it.
 #[cfg(target_os = "windows")]
-static DX12_SHADER_COMPILER: std::sync::OnceLock<(wgpu::Dx12Compiler, bool)> =
+static DX12_SHADER_COMPILER: std::sync::OnceLock<(wgpu::Dx12Compiler, Dx12Shaders)> =
     std::sync::OnceLock::new();
 
-/// WARP crashes on the first frame rendered with FXC-compiled shaders, so the
-/// FXC fallback only renders on hardware adapters.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dx12Shaders {
+    BundledDxc,
+    FxcWithoutBundledDxc,
+    FxcAfterBundledDxcFailed,
+}
+
+#[cfg(target_os = "windows")]
+impl Dx12Shaders {
+    fn resolve(bundled_found: bool, compiler: &wgpu::Dx12Compiler) -> Self {
+        match (compiler, bundled_found) {
+            (wgpu::Dx12Compiler::Fxc, false) => Self::FxcWithoutBundledDxc,
+            (wgpu::Dx12Compiler::Fxc, true) => Self::FxcAfterBundledDxcFailed,
+            _ => Self::BundledDxc,
+        }
+    }
+
+    /// WARP crashes on the first frame rendered with FXC-compiled shaders, or
+    /// draws it wrong, so FXC only renders on hardware adapters.
+    fn renders_on(self, software_adapter: bool) -> bool {
+        self == Self::BundledDxc || !software_adapter
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn software_adapters_unusable() -> bool {
     #[cfg(target_os = "windows")]
     let unusable = DX12_SHADER_COMPILER
         .get()
-        .is_some_and(|(_, fxc_fallback)| *fxc_fallback);
+        .is_some_and(|(_, shaders)| !shaders.renders_on(true));
     #[cfg(not(target_os = "windows"))]
     let unusable = false;
 
     unusable
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn missing_bundled_dxc_error() -> Option<RenderingError> {
+    #[cfg(target_os = "windows")]
+    let error = matches!(
+        DX12_SHADER_COMPILER.get(),
+        Some((_, Dx12Shaders::FxcWithoutBundledDxc))
+    )
+    .then(|| RenderingError::BundledShaderCompilerMissing {
+        directory: executable_dir()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_else(|| "its folder".to_string()),
+    });
+    #[cfg(not(target_os = "windows"))]
+    let error = None;
+
+    error
 }
 
 #[cfg(target_os = "windows")]
@@ -461,9 +502,14 @@ fn bundled_dxc_compiler() -> wgpu::Dx12Compiler {
 }
 
 #[cfg(target_os = "windows")]
+fn executable_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+#[cfg(target_os = "windows")]
 fn bundled_dxc_paths() -> Option<(PathBuf, PathBuf)> {
-    let executable = std::env::current_exe().ok()?;
-    let executable_dir = executable.parent()?;
+    let executable_dir = executable_dir()?;
+    let executable_dir = executable_dir.as_path();
     let profile_dir = matches!(
         executable_dir.file_name()?.to_str(),
         Some("deps" | "examples")
@@ -1043,6 +1089,11 @@ impl RecordingSegmentDecoders {
 pub enum RenderingError {
     #[error("No GPU adapter found")]
     NoAdapter,
+    #[cfg(target_os = "windows")]
+    #[error(
+        "No GPU adapter found. dxcompiler.dll and dxil.dll are missing from {directory}, and Cap needs both next to its executable to render without a hardware GPU. Reinstall Cap to restore them."
+    )]
+    BundledShaderCompilerMissing { directory: String },
     #[error("Project overlays require ordinary editor loading")]
     PreparingOverlayContent,
     #[error("No segments available in recording")]
@@ -2990,8 +3041,14 @@ pub async fn create_shared_device() -> Result<SharedWgpuDevice, RenderingError> 
     if force_software_adapter {
         tracing::warn!("Forcing software WGPU adapter");
     }
+    let software_adapter_refused = AtomicBool::new(false);
     let usable = |adapter: &wgpu::Adapter| {
-        !software_adapters_unusable() || !is_software_wgpu_adapter(&adapter.get_info())
+        let usable =
+            !software_adapters_unusable() || !is_software_wgpu_adapter(&adapter.get_info());
+        if !usable {
+            software_adapter_refused.store(true, Ordering::Relaxed);
+        }
+        usable
     };
 
     let adapter_phase = readiness::Phase::start("wgpu.adapter");
@@ -3042,6 +3099,11 @@ pub async fn create_shared_device() -> Result<SharedWgpuDevice, RenderingError> 
     }
     let Some((adapter, device, queue)) = created else {
         device_phase.finish("failed");
+        if software_adapter_refused.load(Ordering::Relaxed)
+            && let Some(error) = missing_bundled_dxc_error()
+        {
+            return Err(error);
+        }
         return Err(last_error.map_or(RenderingError::NoAdapter, Into::into));
     };
     device_phase.finish("returned");
@@ -13509,6 +13571,50 @@ mod dx12_compiler_fallback_tests {
             "device created on FXC: adapter={} backend={:?} type={:?} pipelines={compile_time:?}",
             info.name, info.backend, info.device_type
         );
+    }
+
+    #[test]
+    fn fxc_shaders_render_on_hardware_adapters_only() {
+        let dxc = wgpu::Dx12Compiler::DynamicDxc {
+            dxc_path: "dxcompiler.dll".to_string(),
+            dxil_path: "dxil.dll".to_string(),
+            max_shader_model: wgpu::DxcShaderModel::V6_7,
+        };
+        let without_bundled = Dx12Shaders::resolve(false, &wgpu::Dx12Compiler::Fxc);
+        let after_failure = Dx12Shaders::resolve(true, &wgpu::Dx12Compiler::Fxc);
+        let bundled = Dx12Shaders::resolve(true, &dxc);
+        assert_eq!(without_bundled, Dx12Shaders::FxcWithoutBundledDxc);
+        assert_eq!(after_failure, Dx12Shaders::FxcAfterBundledDxcFailed);
+        assert_eq!(bundled, Dx12Shaders::BundledDxc);
+
+        for (shaders, software, hardware) in [
+            (without_bundled, false, true),
+            (after_failure, false, true),
+            (bundled, true, true),
+        ] {
+            assert_eq!(
+                shaders.renders_on(true),
+                software,
+                "{shaders:?} on software"
+            );
+            assert_eq!(
+                shaders.renders_on(false),
+                hardware,
+                "{shaders:?} on hardware"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_bundled_dxc_error_names_both_files_and_the_folder() {
+        let message = RenderingError::BundledShaderCompilerMissing {
+            directory: r"C:\Cap".to_string(),
+        }
+        .to_string();
+        assert!(message.starts_with("No GPU adapter found"), "{message}");
+        for part in ["dxcompiler.dll", "dxil.dll", r"C:\Cap"] {
+            assert!(message.contains(part), "{message}");
+        }
     }
 
     #[test]
