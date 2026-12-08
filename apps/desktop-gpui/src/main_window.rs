@@ -1528,6 +1528,7 @@ pub struct MainWindow {
     header_label_widths: std::collections::HashMap<&'static str, f32>,
     header_button_bounds: [Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>; 4],
     window_width: f32,
+    window_corner_radius: f32,
     pub(crate) mode_info_focused: Option<Mode>,
     /// Live filter text for the device and target panels -- a mirror of
     /// `search_input`'s value, kept as a plain `String` because every list in
@@ -1601,6 +1602,25 @@ impl PlanBadge {
             Self::Personal
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn window_corner_radius(_window: &Window) -> f32 {
+    16.
+}
+
+#[cfg(target_os = "linux")]
+fn window_corner_radius(window: &Window) -> f32 {
+    if crate::platform::linux_window_has_alpha(window) {
+        16.
+    } else {
+        0.
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn window_corner_radius(_window: &Window) -> f32 {
+    0.
 }
 
 impl MainWindow {
@@ -1864,6 +1884,7 @@ impl MainWindow {
 
         let keyboard_nav = ui::keyboard_nav::install(window, cx, Self::keyboard_nav_blocked);
         let meeting_row = crate::meetings_ui::main_row::MeetingRow::new(cx);
+        let window_corner_radius = window_corner_radius(window);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
 
@@ -1966,6 +1987,7 @@ impl MainWindow {
             header_label_widths: std::collections::HashMap::new(),
             header_button_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             window_width: 0.,
+            window_corner_radius,
         }
     }
 
@@ -3990,8 +4012,9 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // Windows keeps its native frame, so DWM supplies the outer corners.
-            .when(!cfg!(target_os = "windows"), |shell| shell.rounded(px(16.)))
+            .when(self.window_corner_radius > 0., |shell| {
+                shell.rounded(px(self.window_corner_radius))
+            })
             // Opaque `bg-gray-1` with no material; a translucent tint over the
             // live `NSGlassEffectView`/`NSVisualEffectView` backdrop with one.
             .bg(theme.shell_bg())
@@ -4084,7 +4107,9 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
             .occlude()
             .flex()
             .items_center()
@@ -4256,8 +4281,8 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .when(!cfg!(target_os = "windows"), |overlay| {
-                overlay.rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
             })
             .occlude()
             .flex()
@@ -4507,6 +4532,9 @@ impl MainWindow {
         div()
             .absolute()
             .inset_0()
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
             .bg(theme.gray_1)
             .flex()
             .flex_col()
@@ -4677,6 +4705,7 @@ impl MainWindow {
 
     fn render_header(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let radius = self.window_corner_radius;
 
         let header = div()
             .when(cfg!(target_os = "windows"), |header| {
@@ -4688,6 +4717,7 @@ impl MainWindow {
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
+            .when(radius > 0., |header| header.rounded_t(px(radius)))
             .bg(theme.header_bg())
             // `divide-y divide-gray-5` between header and body.
             .border_b_1()
@@ -5511,7 +5541,9 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
             .flex()
             .flex_col()
             .justify_end()
@@ -9585,8 +9617,8 @@ impl MainWindow {
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
-            .when(!cfg!(target_os = "windows"), |overlay| {
-                overlay.rounded(px(16.))
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
             })
             .occlude()
             .bg(gpui::hsla(
