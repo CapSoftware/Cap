@@ -31,6 +31,14 @@ pub const ONBOARDING_WIDTH: f32 = 860.;
 pub const ONBOARDING_HEIGHT: f32 = 690.;
 pub const ONBOARDING_HEADER_HEIGHT: f32 = 36.;
 
+const TOGGLE_HORIZONTAL_PADDING: f32 = 48.;
+const TOGGLE_CIRCLE_SIZE: f32 = 80.;
+const TOGGLE_CIRCLE_GAP: f32 = 112.;
+const TOGGLE_PILL_PADDING: f32 = 16.;
+const TOGGLE_LABEL_WIDTH: f32 = 184.;
+const TOGGLE_LABEL_GAP: f32 = 8.;
+const TOGGLE_LABEL_FONT_SIZE: f32 = 13.;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_GRACE: Duration = Duration::from_secs(2);
 const WELCOME_EXIT: Duration = Duration::from_millis(1100);
@@ -1724,7 +1732,7 @@ impl OnboardingWindow {
             .items_center()
             .justify_center()
             .min_h_full()
-            .px(px(48.))
+            .px(px(TOGGLE_HORIZONTAL_PADDING))
             .gap(px(32.))
             .child(self.heading(
                 tr::onboarding::toggle::title(),
@@ -1740,13 +1748,13 @@ impl OnboardingWindow {
                         self.paper_card()
                             .rounded_full()
                             .flex()
-                            .gap(px(24.))
-                            .p(px(16.))
+                            .gap(px(TOGGLE_CIRCLE_GAP))
+                            .p(px(TOGGLE_PILL_PADDING))
                             .children(MODES.iter().enumerate().map(|(index, mode)| {
                                 div()
                                     .id(("onboarding-mode", index))
                                     .tab_index(0)
-                                    .size(px(80.))
+                                    .size(px(TOGGLE_CIRCLE_SIZE))
                                     .rounded_full()
                                     .border_2()
                                     .border_color(if active == index {
@@ -1779,19 +1787,21 @@ impl OnboardingWindow {
                                     )
                             })),
                     )
-                    .child(div().flex().gap(px(24.)).px(px(16.)).children(
+                    .child(div().flex().gap(px(TOGGLE_LABEL_GAP)).children(
                         MODES.iter().enumerate().map(|(index, mode)| {
                             copy(
                                 (mode.title)(),
-                                14.,
+                                TOGGLE_LABEL_FONT_SIZE,
                                 if active == index {
                                     theme.gray_12
                                 } else {
                                     theme.gray_9
                                 },
                             )
-                            .w(px(80.))
+                            .w(px(TOGGLE_LABEL_WIDTH))
+                            .flex_shrink_0()
                             .text_center()
+                            .whitespace_nowrap()
                             .font_weight(FontWeight::MEDIUM)
                             .id(("onboarding-mode-label", index))
                             .cursor_pointer()
@@ -3511,5 +3521,51 @@ mod tests {
         assert!(studio_no_draw.contains(&("icons/flag.svg", 20.)));
         assert!(!instant_no_draw.contains(&("icons/pencil.svg", 18.)));
         assert!(!instant_no_draw.contains(&("icons/flag.svg", 20.)));
+    }
+
+    #[test]
+    fn toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line() {
+        let circle_pitch = TOGGLE_CIRCLE_SIZE + TOGGLE_CIRCLE_GAP;
+        let label_pitch = TOGGLE_LABEL_WIDTH + TOGGLE_LABEL_GAP;
+        assert_eq!(circle_pitch, label_pitch);
+
+        let content_width = ONBOARDING_WIDTH - 2. * TOGGLE_HORIZONTAL_PADDING;
+        let count = MODES.len() as f32;
+        let pill_width = count * TOGGLE_CIRCLE_SIZE
+            + (count - 1.) * TOGGLE_CIRCLE_GAP
+            + 2. * TOGGLE_PILL_PADDING;
+        let label_row_width = count * TOGGLE_LABEL_WIDTH + (count - 1.) * TOGGLE_LABEL_GAP;
+        assert!(pill_width <= content_width);
+        assert!(label_row_width <= content_width);
+
+        let estimate_width = |title: &str| -> f32 {
+            title
+                .chars()
+                .map(|ch| {
+                    if ch == ' ' {
+                        0.35 * TOGGLE_LABEL_FONT_SIZE
+                    } else if ('\u{3000}'..='\u{9FFF}').contains(&ch) {
+                        TOGGLE_LABEL_FONT_SIZE
+                    } else {
+                        0.60 * TOGGLE_LABEL_FONT_SIZE
+                    }
+                })
+                .sum()
+        };
+
+        for title in [
+            "Screenshot mode",
+            "Bildschirmfoto-Modus",
+            "Modo Captura de pantalla",
+            "Mode Capture d'écran",
+            "स्क्रीनशॉट मोड",
+            "スクリーンショットモード",
+            "Instant 模式",
+        ] {
+            assert!(
+                estimate_width(title) < TOGGLE_LABEL_WIDTH,
+                "{title} estimated width exceeds {TOGGLE_LABEL_WIDTH}px"
+            );
+        }
     }
 }
