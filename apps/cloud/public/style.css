@@ -257,3 +257,244 @@ iframe.page {
 	color: #1d232b;
 	font-weight: 600;
 }
+
+.film-stage {
+	position: relative;
+	margin-top: 24px;
+}
+.viewer .film-stage video {
+	display: block;
+	margin-top: 0;
+}
+.film-overlay {
+	position: absolute;
+	inset: 0;
+	cursor: crosshair;
+	border-radius: 16px;
+	outline: 3px dashed #f5b301;
+	outline-offset: -3px;
+}
+.film-overlay[hidden],
+.film-pin[hidden],
+.film-composer[hidden],
+.film-newer[hidden],
+.film-empty[hidden],
+.film-buttons [hidden],
+.film-actions [hidden] {
+	display: none;
+}
+.film-pin {
+	position: absolute;
+	width: 22px;
+	height: 22px;
+	margin: -11px 0 0 -11px;
+	border: 3px solid #fff;
+	border-radius: 50%;
+	background: #e5484d;
+	box-shadow: 0 0 0 2px #101726;
+	pointer-events: none;
+}
+.film-pin.film-pin-shown {
+	background: #f5b301;
+}
+.film-strip {
+	position: relative;
+	height: 20px;
+	margin-top: 10px;
+	border-radius: 10px;
+	background: #dde3ef;
+}
+.film-playhead {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 0;
+	width: 2px;
+	background: #526078;
+	pointer-events: none;
+}
+.film-marker {
+	position: absolute;
+	top: 50%;
+	width: 24px;
+	height: 24px;
+	margin: -12px 0 0 -12px;
+	padding: 0;
+	border: 3px solid #fff;
+	border-radius: 50%;
+	background: #245de8;
+	cursor: pointer;
+}
+.film-marker-old {
+	background: #8a94a6;
+}
+.film-marker:focus-visible,
+.film-chip:focus-visible,
+.film-actions button:focus-visible,
+.film-buttons button:focus-visible {
+	outline: 3px solid #245de8;
+	outline-offset: 2px;
+}
+.film-actions {
+	margin-top: 16px;
+}
+.film-primary,
+.film-secondary,
+.film-chip {
+	min-height: 44px;
+	padding: 0 18px;
+	border-radius: 10px;
+	font: inherit;
+	font-weight: 650;
+	cursor: pointer;
+}
+.film-primary {
+	border: 0;
+	background: #245de8;
+	color: #fff;
+}
+.film-primary:disabled {
+	opacity: 0.6;
+}
+.film-secondary {
+	border: 1px solid #c9ced6;
+	background: #fff;
+	color: #192337;
+}
+.film-composer {
+	margin-top: 16px;
+	padding: 16px;
+	border: 1px solid #dde3ef;
+	border-radius: 16px;
+	background: #fff;
+}
+.film-composer p {
+	margin: 0 0 8px;
+	font-size: 16px;
+}
+.film-where {
+	font-weight: 650;
+	color: #192337;
+}
+.film-whole,
+.film-label {
+	display: block;
+	margin: 8px 0;
+	font-size: 16px;
+}
+.film-composer textarea {
+	display: block;
+	width: 100%;
+	min-height: 88px;
+	padding: 10px 12px;
+	border: 1px solid #c9ced6;
+	border-radius: 10px;
+	font: inherit;
+	font-size: 16px;
+}
+.film-buttons {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 12px;
+}
+.film-problem:empty {
+	display: none;
+}
+.film-newer {
+	margin-top: 16px;
+	padding: 12px 16px;
+	border-radius: 12px;
+	background: #fff4d6;
+	color: #5c4400;
+	font-size: 16px;
+}
+.film-notes {
+	margin-top: 32px;
+	padding: 20px;
+}
+.film-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.film-note {
+	padding: 12px 0;
+	border-top: 1px solid #dde3ef;
+}
+.film-note:first-child {
+	border-top: 0;
+}
+.film-note-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.film-chip {
+	min-width: 72px;
+	padding: 0 12px;
+	border: 1px solid #c9ced6;
+	background: #f5f7fb;
+	color: #192337;
+	font-variant-numeric: tabular-nums;
+}
+.film-chip:disabled {
+	cursor: default;
+}
+.film-state,
+.film-spot {
+	font-size: 14px;
+	color: #526078;
+}
+.film-state-addressed {
+	color: #1f7a3d;
+}
+.film-note-text,
+.film-reply {
+	margin: 8px 0 0;
+	font-size: 16px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.film-reply {
+	padding-left: 12px;
+	border-left: 3px solid #245de8;
+}
+@media (prefers-color-scheme: dark) {
+	.film-strip {
+		background: #30415e;
+	}
+	.film-playhead {
+		background: #a6b3cd;
+	}
+	.film-secondary,
+	.film-composer,
+	.film-chip {
+		background: #182236;
+		border-color: #30415e;
+		color: #f4f6fc;
+	}
+	.film-composer textarea {
+		background: #101725;
+		border-color: #30415e;
+		color: #f4f6fc;
+	}
+	.film-where {
+		color: #f4f6fc;
+	}
+	.film-note {
+		border-color: #30415e;
+	}
+	.film-state,
+	.film-spot {
+		color: #a6b3cd;
+	}
+	.film-state-addressed {
+		color: #6fd08f;
+	}
+	.film-newer {
+		background: #3d3000;
+		color: #ffe29a;
+	}
+}

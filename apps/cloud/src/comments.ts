@@ -32,6 +32,7 @@ export interface CommentShare {
 	comments?: CommentBinding;
 	answerHash?: string;
 	space?: CommentSpace;
+	film?: true;
 	authorize?: (token: string) => Promise<CommentAuthor | undefined>;
 }
 
@@ -79,6 +80,11 @@ const WORK_ITEM =
 const PROJECT = /^[a-z0-9][a-z0-9_-]{0,31}(?:\/[a-z0-9][a-z0-9_-]{0,31})?$/;
 const CONTACT_LIMIT = 80;
 export const ANCHOR = /^[A-Za-z0-9][A-Za-z0-9 :#._/()-]{0,79}$/;
+// A note on a film: the version the viewer showed, seconds into it, and
+// optionally the spot on the picture as fractions of its width and height
+// from the top left (letterbox bars excluded).
+export const FILM_ANCHOR =
+	/^(?:general|v:([1-9]\d{0,5}) t:\d{1,5}\.\d{2}(?: x:(?:0\.\d{3}|1\.000) y:(?:0\.\d{3}|1\.000))?)$/;
 const SHARE_ID = /^[a-f0-9-]{36}$/;
 export const COMMENT_ID = /^\d{13}-[a-f0-9]{16}$/;
 const COMMENT_KEY = /^comments\/[a-f0-9-]{36}\/\d{13}-[a-f0-9]{16}\.json$/;
@@ -258,7 +264,19 @@ async function submit(
 ): Promise<Response> {
 	const form = await readForm(request);
 	const anchor = form.get("anchor");
-	if (typeof anchor !== "string" || !ANCHOR.test(anchor))
+	if (typeof anchor !== "string")
+		throw new HttpError(400, "Say which part of the page this is about.");
+	if (share.film) {
+		const film = FILM_ANCHOR.exec(anchor);
+		if (
+			!film ||
+			(film[1] !== undefined && Number(film[1]) > (share.space?.version ?? 0))
+		)
+			throw new HttpError(
+				400,
+				"Say where in the film this is: general, or v:N t:S.SS with optional x:0.000 y:0.000.",
+			);
+	} else if (!ANCHOR.test(anchor))
 		throw new HttpError(400, "Say which part of the page this is about.");
 	const text = cleanText(
 		form.get("text") ?? undefined,
@@ -390,13 +408,26 @@ async function authorize(
 		return {};
 }
 
+// The viewer reads a film's notes itself, and a browser sends no Origin on a
+// same-origin GET; Sec-Fetch-Site, which a page cannot set, says it is ours.
+function commentOrigin(request: Request): string | undefined {
+	const origin = allowedOrigin(request);
+	if (origin) return origin;
+	if (
+		request.method === "GET" &&
+		!request.headers.has("Origin") &&
+		request.headers.get("Sec-Fetch-Site") === "same-origin"
+	)
+		return new URL(request.url).origin;
+}
+
 export async function recipientComments(
 	request: Request,
 	env: CommentEnv,
 	shareId: string,
 	load: () => Promise<CommentShare>,
 ): Promise<Response> {
-	const origin = allowedOrigin(request);
+	const origin = commentOrigin(request);
 	if (!origin)
 		throw new HttpError(
 			403,

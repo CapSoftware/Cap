@@ -51,6 +51,7 @@ export interface SpaceShare {
 	id: string;
 	ready: boolean;
 	contentType: string;
+	size: number;
 	pageCsp?: string;
 	questions?: { askId: string; choices: string[]; allowText: boolean }[];
 	comments?: CommentBinding;
@@ -80,11 +81,13 @@ export interface SpaceRoutes {
 	origin: string;
 	loadShare: (id: string) => Promise<SpaceShare>;
 	servePage: (share: SpaceShare, method: string) => Promise<Response>;
+	serveVideo: (share: SpaceShare) => Promise<Response>;
 	downloadPage: (share: SpaceShare) => Promise<Response>;
 	putCard: (id: string, tombstone: string) => Promise<Response>;
 }
 
 const UNAVAILABLE = "Space unavailable.";
+const VIDEO = "video/mp4";
 export const SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SLUG_LENGTH = { min: 3, max: 40 };
 // Paths the Worker or its assets already answer at the top level.
@@ -507,6 +510,7 @@ async function revokeSpace(
 		await env.MEDIA.put(`revoked/${version.shareId}`, "revoked");
 		await env.MEDIA.delete([
 			`media/${version.shareId}`,
+			`captions/${version.shareId}`,
 			`cards/${version.shareId}`,
 			`generated-cards/${version.shareId}`,
 		]);
@@ -642,8 +646,44 @@ function recipientShare(
 			version: version.n,
 			publishedAt: version.publishedAt,
 		},
+		...(share.contentType === VIDEO ? { film: true as const } : {}),
 		authorize: async () => author,
 	};
+}
+
+// A film's bytes are fetched many times while it plays and seeks, so a good
+// key is never counted against the address's limit; only a failed one is,
+// which still slows guessing. Any version still in the space can be read, so
+// a tab left open on an older version keeps playing it after a new publish.
+async function filmFile(
+	request: Request,
+	env: SpaceDeps,
+	slug: string,
+	file: string,
+	number: string,
+	routes: SpaceRoutes,
+): Promise<Response> {
+	if (!["GET", "HEAD"].includes(request.method))
+		throw new HttpError(405, "Method not allowed.");
+	let space: Space;
+	try {
+		({ space } = await readerFor(env, request, slug));
+	} catch (error) {
+		await limited(env, request);
+		throw error;
+	}
+	const version = space.versions.find((each) => each.n === Number(number));
+	const share = version
+		? await routes.loadShare(version.shareId).catch(() => undefined)
+		: undefined;
+	if (!share?.ready || share.contentType !== VIDEO)
+		throw new HttpError(404, UNAVAILABLE);
+	if (file === "media") return routes.serveVideo(share);
+	const captions = await env.MEDIA.get(`captions/${share.id}`);
+	if (!captions) throw new HttpError(404, UNAVAILABLE);
+	return new Response(request.method === "HEAD" ? null : captions.body, {
+		headers: { "Content-Type": "text/vtt; charset=utf-8" },
+	});
 }
 
 export async function spaces(
@@ -664,11 +704,12 @@ export async function spaces(
 		);
 	}
 	const found =
-		/^\/api\/v1\/spaces\/([a-z0-9-]{1,40})(?:\/(access|metadata|page|card|comments|answers|readers(?:\/([a-f0-9]{8}))?|versions\/(\d{1,6})))?$/.exec(
+		/^\/api\/v1\/spaces\/([a-z0-9-]{1,40})(?:\/(access|metadata|page|card|comments|answers|readers(?:\/([a-f0-9]{8}))?|versions\/(\d{1,6})|(media|captions)\/(\d{1,6})))?$/.exec(
 			url.pathname,
 		);
 	if (!found) throw new HttpError(404, "Not found.");
-	const [, slug, action, reader, versionNumber] = found;
+	const [, slug, action, reader, versionNumber, film, filmVersion] = found;
+	if (film) return filmFile(request, env, slug, film, filmVersion, routes);
 	if (
 		!action ||
 		action === "card" ||
@@ -765,6 +806,9 @@ export async function spaces(
 			expiresAt: space.expiresAt,
 			questions: !!share.questions?.length && !author.by,
 			comments: !!space.comments,
+			captions:
+				share.contentType === VIDEO &&
+				!!(await env.MEDIA.head(`captions/${share.id}`)),
 			reader: author.contact ?? null,
 		});
 	if (action === "page" && ["GET", "HEAD"].includes(request.method))

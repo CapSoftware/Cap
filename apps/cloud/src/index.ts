@@ -93,7 +93,8 @@ const SPACE_DESCRIPTION = "Open the full link to view this review.";
 const CARD_PATH = /^\/s\/([a-f0-9-]{36})\/card$/;
 const SPACE_CARD_PATH = /^\/([a-z0-9-]{3,40})\/card$/;
 const PAGE_TYPE = "text/html";
-const TYPES = new Set(["video/mp4", "image/png", "image/jpeg", PAGE_TYPE]);
+const VIDEO_TYPE = "video/mp4";
+const TYPES = new Set([VIDEO_TYPE, "image/png", "image/jpeg", PAGE_TYPE]);
 const MEDIA_PAGE_CSP = "sandbox; default-src 'none'";
 // Pages share this origin, so each one runs in an opaque origin: it cannot
 // reach this server's cookies or storage, nor other shares the browser holds.
@@ -293,8 +294,15 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 		throw new HttpError(400, "Only an HTML page share can carry questions.");
 	const questions =
 		body.questions === undefined ? undefined : parseQuestions(body.questions);
-	if (body.comments !== undefined && contentType !== PAGE_TYPE)
-		throw new HttpError(400, "Only an HTML page share can take comments.");
+	if (
+		body.comments !== undefined &&
+		contentType !== PAGE_TYPE &&
+		!(contentType === VIDEO_TYPE && body.space !== undefined)
+	)
+		throw new HttpError(
+			400,
+			"Only an HTML page share or a video in a space can take comments.",
+		);
 	const comments =
 		body.comments === undefined
 			? undefined
@@ -306,8 +314,24 @@ async function create(request: Request, env: RuntimeEnv): Promise<Response> {
 		(body.space === undefined
 			? undefined
 			: await checkPublishable(env, body.space, ownerId));
-	if (space && contentType !== PAGE_TYPE)
-		throw new HttpError(400, "A space publishes HTML pages only.");
+	if (space && who.publish && contentType !== PAGE_TYPE)
+		throw new HttpError(
+			400,
+			"With this key a space publishes HTML pages only.",
+		);
+	if (space && contentType !== PAGE_TYPE && contentType !== VIDEO_TYPE)
+		throw new HttpError(400, "A space publishes HTML pages or MP4 videos.");
+	const latest = space?.versions.at(-1);
+	const before = latest
+		? await load(env, latest.shareId).catch(() => undefined)
+		: undefined;
+	if (before && before.contentType !== contentType)
+		throw new HttpError(
+			409,
+			before.contentType === VIDEO_TYPE
+				? "This space holds videos; publish an MP4 video to it."
+				: "This space holds HTML pages; publish an HTML page to it.",
+		);
 	const id = crypto.randomUUID();
 	const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
 		byte.toString(16).padStart(2, "0"),
@@ -396,6 +420,21 @@ async function media(
 			? ""
 			: (new URL(request.url).searchParams.get("token") ?? ""),
 	);
+	const response = await mediaResponse(request, env, share);
+	response.headers.set("Access-Control-Allow-Origin", "*");
+	response.headers.set(
+		"Access-Control-Expose-Headers",
+		"Accept-Ranges, Content-Length, Content-Range, Content-Type",
+	);
+	return response;
+}
+
+// The caller has already checked the reader's credential.
+async function mediaResponse(
+	request: Request,
+	env: RuntimeEnv,
+	share: Pick<Share, "id" | "contentType" | "size">,
+): Promise<Response> {
 	const range =
 		request.method === "HEAD"
 			? undefined
@@ -410,9 +449,6 @@ async function media(
 		"Content-Length": `${range?.length ?? object.size}`,
 		"Accept-Ranges": "bytes",
 		ETag: object.httpEtag,
-		"Access-Control-Allow-Origin": "*",
-		"Access-Control-Expose-Headers":
-			"Accept-Ranges, Content-Length, Content-Range, Content-Type",
 	});
 	if (share.contentType === PAGE_TYPE) {
 		headers.set("Content-Disposition", "attachment");
@@ -911,6 +947,7 @@ async function route(request: Request, env: RuntimeEnv): Promise<Response> {
 			origin: shareOrigin(request, env),
 			loadShare: (id) => load(env, id),
 			servePage: (share, method) => pageResponse(env, share, method),
+			serveVideo: (share) => mediaResponse(request, env, share),
 			downloadPage: (share) => downloadPage(env, share),
 			putCard: (id, tombstone) => putCard(request, env, id, true, tombstone),
 		});

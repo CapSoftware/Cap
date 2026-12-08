@@ -608,18 +608,18 @@ test("spaces: a share cannot publish into a space that does not exist", async ()
 		}),
 	});
 	assert.equal(response.status, 404);
-	const video = await request("/api/v1/shares", {
+	const image = await request("/api/v1/shares", {
 		method: "POST",
 		headers: ownerHeaders,
 		body: JSON.stringify({
 			title: "x",
-			contentType: "video/mp4",
+			contentType: "image/png",
 			size: 10,
 			expiresInDays: 1,
 			space: (await newSpace()).slug,
 		}),
 	});
-	assert.equal(video.status, 400);
+	assert.equal(image.status, 400);
 });
 
 test("spaces: key guesses are rate limited per address", async () => {

@@ -534,3 +534,61 @@ test("publish key: neither token is stored", async () => {
 		);
 	}
 });
+
+test("publish key: it cannot publish a video into any space, nor caption or read one", async () => {
+	const { slug, key } = await publishSpaceOf({
+		comments: { contact: "Block Studio reviewer" },
+	});
+	await publishedBy(publisher, slug, page("v1"));
+	const video = (space) =>
+		JSON.stringify({
+			title: "Film",
+			contentType: "video/mp4",
+			size: 10,
+			expiresInDays: 1,
+			space,
+		});
+	const own = await call("/api/v1/shares", publisher, {
+		method: "POST",
+		body: video(slug),
+	});
+	assert.equal(own.status, 400);
+	assert.match((await own.json()).error, /HTML pages only/);
+	assert.equal((await ownerApi(`/api/v1/spaces/${slug}`)).current, 1);
+
+	const master = await ownerSpaceOf();
+	const bytes = new Uint8Array(10);
+	const created = await ownerApi("/api/v1/shares", {
+		method: "POST",
+		body: video(master.slug),
+	});
+	const part = await ownerApi(`/api/v1/shares/${created.id}/parts/1`, {
+		method: "PUT",
+		body: bytes,
+	});
+	await ownerApi(`/api/v1/shares/${created.id}/complete`, {
+		method: "POST",
+		body: JSON.stringify({ parts: [{ partNumber: 1, etag: part.etag }] }),
+	});
+	await sameAsUnknown("/api/v1/shares", {
+		method: "POST",
+		body: video(master.slug),
+	});
+	await sameAsUnknown(`/api/v1/shares/${created.id}/captions`, {
+		method: "PUT",
+		body: "WEBVTT\n",
+		headers: { "Content-Type": "text/vtt" },
+	});
+	await sameAsUnknown(`/api/v1/spaces/${master.slug}/media/1`);
+	await sameAsUnknown(`/api/v1/spaces/${master.slug}/captions/1`);
+	const reader = await call(
+		`/api/v1/spaces/${master.slug}/media/1`,
+		master.key,
+	);
+	assert.equal(reader.status, 200);
+	assert.equal(
+		(await call(`/api/v1/spaces/${slug}/media/1`, key)).status,
+		404,
+		"a page version has no film to play",
+	);
+});
