@@ -1,0 +1,184 @@
+name: gate070 Linux settling run (old zoom on two fixtures, two runners)
+
+# Is the old-zoom export difference of the pointer row the pointer and the click, or the runner? Two runners at
+# once; on each: old zoom on tonight's fixture (pointer, one held click) and on this morning's fixture (jump-back
+# sweep, no recorded click), 8 exports per build, both fixtures interleaved in one loop; the two blur-off fixtures,
+# 4 per build. Load average before every export. Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-linset"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  settle:
+    name: settle ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [a, b]
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read gate070/lin.env
+        id: in
+        run: |
+          set -euo pipefail
+          for k in V063_RUN V063_ARTIFACT HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT NEWCFG_RUN FROZEN_SHA REPS DEPS_REF; do
+            v="$(grep -E "^$k=[A-Za-z0-9._-]*$" gate070/lin.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing in gate070/lin.env"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+            echo "$k=$v"
+          done
+          date -u +"start %Y-%m-%dT%H:%M:%SZ" | tee start.txt
+      # DEPS_REF is the commit whose package install script is used: the frozen sha, or, for a sha from before the
+      # mirror fix (#5134), the commit that carries the fixed script. Only .github/actions is taken from it.
+      - name: Checkout the dependency install action (DEPS_REF)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.in.outputs.DEPS_REF }}
+          persist-credentials: false
+          path: src
+          sparse-checkout: .github/actions
+      - name: Install Linux desktop dependencies
+        uses: ./src/.github/actions/install-desktop-deps
+      - name: Rig packages
+        run: |
+          if [ -f src/.github/actions/install-desktop-deps/apt-install.sh ]; then
+            bash src/.github/actions/install-desktop-deps/apt-install.sh xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy binutils
+          else
+            sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy binutils
+          fi
+          echo "package install script from ${{ steps.in.outputs.DEPS_REF }}" | tee deps-ref.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.in.outputs.V063_ARTIFACT }}
+          run-id: ${{ steps.in.outputs.V063_RUN }}
+          github-token: ${{ github.token }}
+          path: dl/v063
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.in.outputs.HEAD_ARTIFACT }}
+          run-id: ${{ steps.in.outputs.HEAD_RUN }}
+          github-token: ${{ github.token }}
+          path: dl/head
+      - uses: actions/download-artifact@v4
+        with:
+          name: newcfg-head
+          run-id: ${{ steps.in.outputs.NEWCFG_RUN }}
+          github-token: ${{ github.token }}
+          path: dl/newcfg
+      - name: Unpack the CLIs, check the head commit, print versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAYOUT: ${{ steps.in.outputs.HEAD_LAYOUT }}
+          FROZEN: ${{ steps.in.outputs.FROZEN_SHA }}
+          HEAD_RUN: ${{ steps.in.outputs.HEAD_RUN }}
+        run: |
+          set -euo pipefail
+          mkdir -p bins/v063 bins/head out
+          tar -xzf dl/v063/*.tgz -C bins/v063
+          ls -la dl/head
+          if [ "$LAYOUT" = kit ]; then
+            tar -xzf dl/head/cap-bin.tar.gz -C bins/head
+            python3 gate070/manifestcheck.py dl/head/manifest.json bins/head | tee out/manifest-check.txt
+            built="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("sha") or "")' dl/head/manifest.json)"
+          else
+            tar -xzf dl/head/*.tgz -C bins/head
+            (cd bins/head && sha256sum -c SHA256SUMS) | tee out/manifest-check.txt
+            built="$(cat bins/head/commit.txt)"
+          fi
+          run_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$HEAD_RUN" --jq .head_sha)"
+          {
+            echo "frozen sha        $FROZEN"
+            echo "head built from   ${built:-unknown} (layout $LAYOUT, run $HEAD_RUN, run commit $run_sha)"
+          } | tee out/versions.txt
+          ok=no
+          for c in "$built" "$run_sha"; do
+            [ -n "$c" ] || continue
+            if [ "$c" = "$FROZEN" ]; then ok="same commit"; break; fi
+            parent="$(gh api "repos/$GITHUB_REPOSITORY/commits/$c" --jq '.parents[0].sha // ""' || true)"
+            if [ "$parent" = "$FROZEN" ]; then ok="wrapper commit $c, parent is the frozen sha"; break; fi
+          done
+          echo "head commit check $ok" | tee -a out/versions.txt
+          [ "$ok" != no ] || { echo "::error::the head CLI was not built from $FROZEN"; exit 1; }
+          for s in v063 head; do
+            d="$PWD/bins/$s"
+            printf '#!/bin/sh\nexport LD_LIBRARY_PATH=%s/lib:%s/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec %s/bin/cap "$@"\n' "$d" "$d" "$d" > "$d/cap.sh"
+            chmod +x "$d/cap.sh"
+            echo "$s version: $("$d/cap.sh" --version 2>&1 | head -1)" | tee -a out/versions.txt
+            echo "$s sha256: $(sha256sum "$d/bin/cap" | cut -c1-16)" | tee -a out/versions.txt
+          done
+          ls bins/head bins/head/bin | head -60
+          cp dl/newcfg/newcfg-head.json gate070/newcfg-head.json
+          {
+            echo '```'
+            cat out/versions.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Record three fixtures with the 0.6.3 CLI (tonight's one click and no click; this morning's sweep)
+        run: |
+          set +e
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2; openbox >/tmp/openbox.log 2>&1 &
+          sleep 1
+          ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
+          sleep 3
+          mkdir -p proj
+          python3 gate070/ptrin.py wake | tee out/wake.txt
+          python3 gate070/mkptr.py record "$PWD/bins/v063/cap.sh" proj/motion.cap one 2>&1 | tee out/fixtures.txt
+          echo "motion exit ${PIPESTATUS[0]}" | tee -a out/fixtures.txt
+          python3 gate070/mkptr.py record "$PWD/bins/v063/cap.sh" proj/noclick.cap none 2>&1 | tee -a out/fixtures.txt
+          echo "noclick exit ${PIPESTATUS[0]}" | tee -a out/fixtures.txt
+          # this morning's fixture, as the first gate recorded it: a sweep that jumps back every 40 steps, with an
+          # instant xdotool click every 45 steps (which the recorder does not catch)
+          ( for i in $(seq 1 700); do x=$(( 960 + 700 * (i % 40 - 20) / 20 )); y=$(( 540 + 380 * ((i / 3) % 20 - 10) / 10 )); xdotool mousemove $x $y; [ $((i % 45)) -eq 0 ] && xdotool click 1; sleep 0.033; done ) &
+          mover=$!
+          sid=$(bins/v063/cap.sh targets screens --format json | python3 -c 'import json,sys; t=sys.stdin.read(); a=json.loads(t[t.index("["):]); print(([s for s in a if s.get("primary")] or a)[0]["id"])')
+          bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path proj/jump.cap --format json | tail -2
+          kill $mover 2>/dev/null; wait $mover 2>/dev/null
+          cp proj/*.fixture.json out/ 2>/dev/null
+          true
+      - name: Projects (old zoom on tonight's fixture and on this morning's; the two blur-off fixtures)
+        run: |
+          set +e
+          python3 gate070/mkptr.py derive proj/motion.cap proj/old.cap | tee -a out/fixtures.txt
+          python3 gate070/mkptr.py derive proj/jump.cap proj/oldam.cap | tee -a out/fixtures.txt
+          python3 gate070/mkptr.py derive proj/motion.cap proj/oldnb.cap --blur-off | tee -a out/fixtures.txt
+          python3 gate070/mkptr.py derive proj/noclick.cap proj/oldnbn.cap --blur-off | tee -a out/fixtures.txt
+          python3 gate070/fxcheck.py subjects --ff /usr/bin old=proj/old.cap=pointer+click+zoom oldam=proj/oldam.cap=pointer+zoom oldnb=proj/oldnb.cap=pointer+oneclick+zoom oldnbn=proj/oldnbn.cap=pointer+noclick+zoom | tee out/subjects.txt
+          nproc | tee out/nproc.txt; cat /proc/loadavg | tee -a out/nproc.txt; grep -m1 "model name" /proc/cpuinfo | tee -a out/nproc.txt
+      - name: Export rows (both old-zoom fixtures interleaved in one loop, 8 per build; blur off, 4 per build)
+        run: |
+          set +e
+          B=$PWD/bins
+          A="--arm v063=$B/v063/cap.sh --arm head=$B/head/cap.sh"
+          F="--ff /usr/bin --sw-encoder --limit 900"
+          python3 gate070/exptime7.py out/oldzoom $A --proj old=proj/old.cap --proj oldam=proj/oldam.cap --kinds p1080 --reps 8 $F --claim old=pointer+click+zoom --claim oldam=pointer+zoom
+          python3 gate070/exptime7.py out/oldnbx $A --proj oldnb=proj/oldnb.cap --proj oldnbn=proj/oldnbn.cap --kinds p1080 --reps 4 $F --claim oldnb=pointer+oneclick+zoom --claim oldnbn=pointer+noclick+zoom
+          true
+      - name: Table
+        if: always()
+        run: |
+          set +e
+          date -u +"end %Y-%m-%dT%H:%M:%SZ" | tee end.txt
+          cat start.txt end.txt > out/times.txt
+          python3 gate070/linset_sum.py "runner ${{ matrix.runner }}" out | tee out/settle.md
+          python3 gate070/g070sum.py --title "Linux settling run, runner ${{ matrix.runner }}" out > out/summary.md
+          cat out/settle.md >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p res
+          find out -type f \( -name '*.json' -o -name '*.txt' -o -name '*.md' -o -name '*.log' -o -name '*.png' \) -size -20M -exec sh -c 'mkdir -p res/$(dirname "$1") && cp "$1" res/"$1"' _ {} \;
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linset-results-${{ matrix.runner }}
+          path: res
+          retention-days: 14
