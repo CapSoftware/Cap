@@ -1980,7 +1980,9 @@ mod tests {
         let writable = std::fs::metadata(&fixture.bundle).unwrap().permissions();
         std::fs::set_permissions(&fixture.bundle, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(fixture.bundle.join("probe"), b"").is_ok() {
-            // Running as root: nothing is read-only here.
+            // Nothing is read-only here (root, or a file system that ignores
+            // the mode): the failure this test needs cannot be made.
+            eprintln!("skipped: a read-only folder still takes writes here");
             std::fs::set_permissions(&fixture.bundle, writable).unwrap();
             crate::store::set_test_tauri_store_path(None);
             return;
@@ -1992,6 +1994,10 @@ mod tests {
             editor.close_saving_edits(window, cx);
         });
         cx.run_until_parked();
+        // Before the clock moves: the toast leaves after the same time.
+        let errors = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.error_toasts());
         cx.executor()
             .advance_clock(crate::screenshot_editor::TOAST_DURATION);
         cx.run_until_parked();
@@ -2005,9 +2011,9 @@ mod tests {
             !super::super::stale_edit::can_redraw(&fixture.bundle),
             "nor drawn again from the older project"
         );
+        assert!(errors > 0, "the error shows");
         assert_eq!(cx.windows().len(), 1, "the window stays open");
         fixture.editor.read_with(cx, |editor, _| {
-            assert!(editor.error_toasts() > 0, "the error shows");
             assert!(editor.closing_saves_edits(), "a close tries the save again");
         });
         crate::store::set_test_tauri_store_path(None);
@@ -2035,15 +2041,19 @@ mod tests {
             editor.close_saving_edits(window, cx);
         });
         cx.run_until_parked();
+        // Before the clock moves: the toast leaves after the same time.
+        let errors = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.error_toasts());
         cx.executor()
             .advance_clock(crate::screenshot_editor::TOAST_DURATION);
         cx.run_until_parked();
 
         assert!(super::super::stale_edit::is_stale(&fixture.bundle));
         assert!(!super::super::stale_edit::can_redraw(&fixture.bundle));
+        assert!(errors > 0, "the error shows");
         assert_eq!(cx.windows().len(), 1, "the window stays open");
         fixture.editor.read_with(cx, |editor, _| {
-            assert!(editor.error_toasts() > 0, "the error shows");
             assert!(editor.closing_saves_edits(), "a close tries the save again");
         });
         crate::store::set_test_tauri_store_path(None);
