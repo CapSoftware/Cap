@@ -5,6 +5,7 @@ import {
 	PaymentRecovery,
 	paymentRecoverySubject,
 } from "@cap/database/emails/payment-recovery";
+import { greetingFirstName } from "@cap/database/helpers";
 import {
 	type PaymentRecoveryStep,
 	paymentRecoveries,
@@ -552,7 +553,7 @@ export const liveRecoveryDeps = (): RecoveryDeps => ({
 		if (!user?.email) return null;
 		return {
 			email: user.email,
-			firstName: user.name?.trim().split(/\s+/)[0] ?? "",
+			firstName: greetingFirstName(user.name),
 		};
 	},
 	send: async ({ invoiceId, step, recipient }) => {
