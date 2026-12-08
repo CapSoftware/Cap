@@ -57,6 +57,7 @@ const CHECKOUT_SOURCES = [
 	"recovery_email",
 	"length_limit",
 	"link_limit",
+	"card_update",
 ] as const;
 
 export type CheckoutSource = (typeof CHECKOUT_SOURCES)[number];
