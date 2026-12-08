@@ -886,6 +886,9 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
 
 /// Checks an Instant fixture's output and returns the missing screen slot a
 /// stalled test emitter explains, if any, when lost content is all it found.
+/// Longest the Instant start gate may arm after its planned time, in seconds.
+const START_GATE_LATE_LIMIT: f64 = 0.5;
+
 fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, f64)> {
     use cap_verify::{
         audio_code::{self, AudioSource},
@@ -999,6 +1002,26 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<(u32, 
     }
     let video_spread = spread(&video_offsets);
     case.note(format!("video timing spread {:.2} ms", video_spread * 1e3));
+    // What was stamped before the gate opened is neither in the file nor
+    // expected, so a slow pipeline start-up shows here and only here.
+    if let Some((planned, armed)) = emitted.gate {
+        let late = armed - planned;
+        case.note(format!(
+            "start gate armed {:.2} ms after its planned time",
+            late * 1e3
+        ));
+        if late > START_GATE_LATE_LIMIT {
+            case.count("start-gate", "late-ms", late * 1e3);
+            case.problem(
+                "start-gate",
+                format!(
+                    "start gate armed {:.2} ms late (limit {:.0} ms): the Instant pipelines took that long to start",
+                    late * 1e3,
+                    START_GATE_LATE_LIMIT * 1e3
+                ),
+            );
+        }
+    }
     let late = emitted
         .screen_sent
         .iter()
