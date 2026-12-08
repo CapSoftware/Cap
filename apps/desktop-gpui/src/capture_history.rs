@@ -3246,8 +3246,9 @@ fn decode_capture(path: &Path) -> Option<image::DynamicImage> {
 /// over the caption). Only this stays decoded per card: the larger image
 /// the Space preview shows is decoded for the preview alone.
 fn decode_thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
-    let tile = card_tile(&decode_capture(path)?);
-    Some(library::rgba_to_render_image(tile.to_rgba8()))
+    Some(library::rgba_to_render_image(card_tile(&decode_capture(
+        path,
+    )?)))
 }
 
 fn decode_preview(path: &Path) -> Option<Arc<RenderImage>> {
@@ -3256,21 +3257,30 @@ fn decode_preview(path: &Path) -> Option<Arc<RenderImage>> {
     ))
 }
 
-/// The part of `image` a card shows, at twice the card's size: the centre,
-/// as a cover fit would show it, except that a capture more than twice as
-/// tall as the card's shape (a scrolling capture) shows its top.
-fn card_tile(image: &image::DynamicImage) -> image::DynamicImage {
-    let (width, height) = (image.width().max(1), image.height().max(1));
+/// Where in a `width` x `height` capture its card tile is cut from.
+fn tile_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let (width, height) = (width.max(1), height.max(1));
     let card = CARD_W / CARD_H;
-    let (x, y, w, h) = if width as f32 / height as f32 >= card {
+    if width as f32 / height as f32 >= card {
         let w = ((height as f32 * card).round() as u32).clamp(1, width);
         ((width - w) / 2, 0, w, height)
     } else {
         let h = ((width as f32 / card).round() as u32).clamp(1, height);
         let y = if height > h * 2 { 0 } else { (height - h) / 2 };
         (0, y, width, h)
-    };
-    image.crop_imm(x, y, w, h).resize_exact(
+    }
+}
+
+/// The part of `image` a card shows, at twice the card's size: the centre,
+/// as a cover fit would show it, except that a capture more than twice as
+/// tall as the card's shape (a scrolling capture) shows its top.
+fn card_tile(image: &image::DynamicImage) -> image::RgbaImage {
+    use image::GenericImageView as _;
+    let (x, y, w, h) = tile_rect(image.width(), image.height());
+    // Sampled through a view: cropping first copied most of the capture
+    // once more for every card.
+    image::imageops::resize(
+        &*image.view(x, y, w, h),
         (CARD_W * 2.) as u32,
         (CARD_H * 2.) as u32,
         image::imageops::FilterType::Triangle,
@@ -4125,7 +4135,7 @@ mod tests {
                 image::Rgba([0, 0, 255, 255])
             }
         }));
-        let tile = card_tile(&tall).to_rgba8();
+        let tile = card_tile(&tall);
         assert_eq!(
             tile.dimensions(),
             ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)
@@ -4140,6 +4150,30 @@ mod tests {
                 ((CARD_W * 2.) as u32, (CARD_H * 2.) as u32),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn card_tiles_match_a_crop_then_resize() {
+        let pattern = |x: u32, y: u32| [(x * 7 + y * 3) as u8, (x * y) as u8, (x ^ y) as u8];
+        let rgb = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1600, 900, |x, y| {
+            image::Rgb(pattern(x, y))
+        }));
+        let rgba = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(900, 1600, |x, y| {
+            let [r, g, b] = pattern(x, y);
+            image::Rgba([r, g, b, (x % 256) as u8])
+        }));
+        for image in [&rgb, &rgba] {
+            let (x, y, w, h) = tile_rect(image.width(), image.height());
+            let cropped = image
+                .crop_imm(x, y, w, h)
+                .resize_exact(
+                    (CARD_W * 2.) as u32,
+                    (CARD_H * 2.) as u32,
+                    image::imageops::FilterType::Triangle,
+                )
+                .to_rgba8();
+            assert!(card_tile(image) == cropped);
         }
     }
 }
