@@ -320,7 +320,10 @@ async function main() {
 			console.log(
 				`Staged ${bundledLibraries.length} shared libraries for Linux bundling`,
 			);
-			await writeLinuxBundleConfig(bundledLibraries);
+			const nativeDepsLicenses = await fs.readdir(
+				path.join(nativeDepsDir, "licenses"),
+			);
+			await writeLinuxBundleConfig(bundledLibraries, nativeDepsLicenses);
 
 			cargoConfigContents += `ORT_DYLIB_PATH = { relative = true, force = true, value = "${cargoConfigPath(
 				path.relative(__root, onnxRuntimePath),
@@ -795,7 +798,7 @@ async function fileExists(path) {
 		.catch(() => false);
 }
 
-async function writeLinuxBundleConfig(sonameLibs) {
+async function writeLinuxBundleConfig(sonameLibs, nativeDepsLicenses) {
 	const pluginName = "libasound_module_pcm_pulse.so";
 	const pluginDirectories = [
 		`/usr/lib/${arch}-linux-gnu/alsa-lib`,
@@ -829,7 +832,11 @@ async function writeLinuxBundleConfig(sonameLibs) {
 	await writeFileIfChanged(
 		path.join(gpuiDirectory, "tauri.linux.conf.json"),
 		`${JSON.stringify(
-			createLinuxBundleConfig(sonameLibs, gpuiConfig.bundle.linux.deb.depends),
+			createLinuxBundleConfig(
+				sonameLibs,
+				gpuiConfig.bundle.linux.deb.depends,
+				nativeDepsLicenses,
+			),
 			null,
 			"\t",
 		)}\n`,
