@@ -5581,3 +5581,9 @@ description = "Bildschirmfotos des Displays lassen bei Apps im Vollbildmodus den
 settings = "Aufnahmeeinstellungen"
 system_audio = "Systemaudio"
 more = "Weitere Einstellungen"
+
+[screenshot_name]
+name = "{target} ({kind}) {date} {time}"
+area = "Bereich"
+display = "Bildschirm"
+window = "Fenster"

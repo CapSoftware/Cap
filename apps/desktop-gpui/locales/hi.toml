@@ -5581,3 +5581,9 @@ description = "फ़ुल स्क्रीन में चल रहे ऐ
 settings = "रिकॉर्डिंग सेटिंग्स"
 system_audio = "सिस्टम ऑडियो"
 more = "और सेटिंग्स"
+
+[screenshot_name]
+name = "{target} ({kind}) {date} {time}"
+area = "क्षेत्र"
+display = "डिस्प्ले"
+window = "विंडो"

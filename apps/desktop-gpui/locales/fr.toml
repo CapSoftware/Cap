@@ -5581,3 +5581,9 @@ description = "Les captures de l'écran laissent de côté la bande noire autour
 settings = "Réglages d'enregistrement"
 system_audio = "Audio système"
 more = "Plus de réglages"
+
+[screenshot_name]
+name = "{target} ({kind}) {date} {time}"
+area = "Zone"
+display = "Écran"
+window = "Fenêtre"

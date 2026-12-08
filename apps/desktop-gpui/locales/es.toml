@@ -5581,3 +5581,9 @@ description = "Las capturas de la pantalla omiten la franja negra junto al notch
 settings = "Ajustes de grabación"
 system_audio = "Audio del sistema"
 more = "Más ajustes"
+
+[screenshot_name]
+name = "{target} ({kind}) {date} {time}"
+area = "Área"
+display = "Pantalla"
+window = "Ventana"
