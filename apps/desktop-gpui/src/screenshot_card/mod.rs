@@ -2067,6 +2067,8 @@ fn popup_opened_on_stack(stack: gpui::AnyWindowHandle, popup: gpui::AnyWindowHan
 
 fn close_window(handle: WindowHandle<CardView>, cx: &mut App) {
     #[cfg(target_os = "linux")]
+    crate::linux_menu::close_on(handle.into(), cx);
+    #[cfg(target_os = "linux")]
     if cx.has_global::<PopupsOnStack>() {
         let stack: gpui::AnyWindowHandle = handle.into();
         let popups = &mut cx.global_mut::<PopupsOnStack>().0;

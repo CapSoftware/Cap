@@ -144,9 +144,16 @@ pub async fn choose(entries: Vec<Entry>, place: Place, cx: &mut AsyncApp) -> Opt
     receiver.recv_async().await.ok().flatten()
 }
 
+/// The Wayland menu that is up and the window it is a popup of.
+#[derive(Clone, Copy)]
+struct OpenPopup {
+    menu: WindowHandle<PopupMenu>,
+    parent: AnyWindowHandle,
+}
+
 thread_local! {
     /// The Wayland menu that is up. Only one popup may hold the grab.
-    static OPEN_POPUP: RefCell<Option<WindowHandle<PopupMenu>>> = const { RefCell::new(None) };
+    static OPEN_POPUP: RefCell<Option<OpenPopup>> = const { RefCell::new(None) };
     /// When a press in Cap last closed a Wayland menu.
     static CLOSED_BY_PRESS: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -159,15 +166,41 @@ const PRESS_CLOSES_FOR: Duration = Duration::from_millis(500);
 /// Closes the Wayland menu that is up, if any, for a press in one of Cap's
 /// own windows: the desktop sends those to Cap rather than closing the menu.
 pub fn close_open(cx: &mut App) {
-    let Some(open) = OPEN_POPUP.with(|open| open.borrow_mut().take()) else {
-        return;
-    };
-    if open
-        .update(cx, |menu, window, cx| menu.finish(None, window, cx))
-        .is_ok()
-    {
+    if close_menu(|_| true, cx) {
         CLOSED_BY_PRESS.with(|closed| closed.set(Some(Instant::now())));
     }
+}
+
+/// Closes the Wayland menu that is up on `parent`, before `parent` goes: a
+/// desktop drops the app that destroys a window with a popup still open on
+/// it.
+pub fn close_on(parent: AnyWindowHandle, cx: &mut App) {
+    close_menu(|open| open.parent == parent, cx);
+}
+
+/// Closes the menu that is up if `which` picks it. Whether one closed.
+fn close_menu(which: impl FnOnce(&OpenPopup) -> bool, cx: &mut App) -> bool {
+    let Some(open) = OPEN_POPUP.with(|open| {
+        let mut open = open.borrow_mut();
+        if open.as_ref().is_some_and(which) {
+            open.take()
+        } else {
+            None
+        }
+    }) else {
+        return false;
+    };
+    open.menu
+        .update(cx, |menu, window, cx| menu.finish(None, window, cx))
+        .is_ok()
+}
+
+/// Whether a menu request opens a menu: not when it closed the one that was
+/// up, nor right after a press closed one. Either way it uses up that press,
+/// so the next request is not held back by it.
+fn request_opens(was_open: bool, now: Instant) -> bool {
+    let closed_by_press = CLOSED_BY_PRESS.with(Cell::take);
+    !was_open && !just_closed(closed_by_press, now)
 }
 
 /// Whether a press closed a menu `since` ago or less, which a new menu
@@ -207,9 +240,8 @@ fn open_popup(
     // A press in Cap while a menu is up closes that menu, as a press outside
     // a menu does on macOS, and opens none: a second grabbing popup may not
     // open beside the first.
-    let was_open = OPEN_POPUP.with(|open| open.borrow().is_some());
-    close_open(cx);
-    if was_open || just_closed(CLOSED_BY_PRESS.with(Cell::take), Instant::now()) {
+    let was_open = close_menu(|_| true, cx);
+    if !request_opens(was_open, Instant::now()) {
         let _ = sender.try_send(None);
         return;
     }
@@ -247,7 +279,12 @@ fn open_popup(
     );
     match opened {
         Ok(handle) => {
-            OPEN_POPUP.with(|open| *open.borrow_mut() = Some(handle));
+            OPEN_POPUP.with(|open| {
+                *open.borrow_mut() = Some(OpenPopup {
+                    menu: handle,
+                    parent,
+                })
+            });
             tracing::info!(x = f32::from(at.x), y = f32::from(at.y), "context menu opened");
         }
         Err(error) => {
@@ -403,7 +440,7 @@ impl PopupMenu {
             let mut open = open.borrow_mut();
             if open
                 .as_ref()
-                .is_some_and(|open| AnyWindowHandle::from(*open) == self.handle)
+                .is_some_and(|open| AnyWindowHandle::from(open.menu) == self.handle)
             {
                 *open = None;
             }
@@ -589,6 +626,21 @@ mod tests {
         assert!(!just_closed(None, now));
         assert!(just_closed(Some(now), now + Duration::from_millis(200)));
         assert!(!just_closed(Some(now), now + PRESS_CLOSES_FOR));
+    }
+
+    #[test]
+    fn a_request_that_closes_a_menu_does_not_hold_back_the_next() {
+        let now = Instant::now();
+        // A right-click on the pin closes its menu (`close_open` marks the
+        // press) and opens none...
+        CLOSED_BY_PRESS.with(|closed| closed.set(Some(now)));
+        assert!(!request_opens(true, now));
+        // ...and the next right-click, even right after, opens one.
+        assert!(request_opens(false, now + Duration::from_millis(100)));
+        // A press that closed a menu still holds back the request it made.
+        CLOSED_BY_PRESS.with(|closed| closed.set(Some(now)));
+        assert!(!request_opens(false, now + Duration::from_millis(100)));
+        assert!(request_opens(false, now + Duration::from_millis(200)));
     }
 
     #[test]

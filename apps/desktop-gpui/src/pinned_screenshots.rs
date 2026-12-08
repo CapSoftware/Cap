@@ -692,6 +692,10 @@ pub fn toggle_visibility(cx: &mut App) {
     let handles: Vec<_> = pins.entries.iter().map(|entry| entry.handle).collect();
     tracing::info!(hidden, pins = handles.len(), "pins visibility toggled");
     for handle in handles {
+        #[cfg(target_os = "linux")]
+        if hidden {
+            crate::linux_menu::close_on(handle.into(), cx);
+        }
         handle
             .update(cx, |view, window, cx| view.pins_hidden_changed(hidden, window, cx))
             .ok();
@@ -760,6 +764,8 @@ pub fn close_all(cx: &mut App) {
         if let Some(bar) = bar {
             bar.update(cx, |_, window, _| window.remove_window()).ok();
         }
+        #[cfg(target_os = "linux")]
+        crate::linux_menu::close_on(handle.into(), cx);
         handle.update(cx, |_, window, _| window.remove_window()).ok();
     }
     crate::tray::refresh_menu(cx);
@@ -2199,6 +2205,9 @@ impl PinView {
         self.lock_poll = None;
         let id = self.id;
         let bar = self.take_bar_popup();
+        // Its menu goes before the pin does.
+        #[cfg(target_os = "linux")]
+        crate::linux_menu::close_on(window.window_handle(), cx);
         if cx.reduce_motion() {
             if let Some(bar) = bar {
                 bar.update(cx, |_, window, _| window.remove_window()).ok();
