@@ -110,5 +110,5 @@ source_seconds=$(mp4_seconds "$(find "$out/profile/recordings" -path "*segment-0
 echo "recording seconds: ${source_seconds:-none}" >>"$out/actions.log"
 export_once mp4
 export_once gif
-result panics "$(cap_panics "$out"/*.log "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
 cat "$out/result.txt"

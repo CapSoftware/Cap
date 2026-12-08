@@ -105,7 +105,7 @@ result camera_size "$([[ $width == 1280 && $height == 720 ]] && echo yes || echo
 result camera_matches_display "$(awk -v c="${seconds:-0}" -v d="${display_seconds:-0}" \
   'BEGIN { x = c - d; if (x < 0) x = -x; print (c >= 4 && c <= 8 && x <= 0.5 ? "yes" : "no") }')"
 result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-result panics "$(cap_panics "$log" "$profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$log" "$profile/logs")"
 kill "$pid" 2>/dev/null
 
 cat "$out/result.txt" "$out/actions.log"

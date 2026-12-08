@@ -380,4 +380,4 @@ launch s7-tray CAP_GPUI_TRAY_DUMP="$sweep/tray-menu.txt"
 sleep 6
 stop
 fi
-result sweep_panics "$(cap_panics "$out"/s[0-9]*.log)"
+result sweep_panics "$(cap_panics "$out"/s[0-9]*.log "$out"/profile-*/logs)"

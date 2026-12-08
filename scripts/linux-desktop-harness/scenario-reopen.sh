@@ -42,4 +42,4 @@ else
   grep -h "reopen\|activation" "$out/second.log" | tail -2 >>"$out/actions.log"
 fi
 if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then result cap_alive yes; else result cap_alive no; fi
-result panics "$(cap_panics "$out"/*.log "$out/profile/logs/cap-gpui.log.crashes")"
+result panics "$(cap_panics "$out"/*.log "$out/profile/logs")"
