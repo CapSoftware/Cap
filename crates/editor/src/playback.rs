@@ -85,10 +85,7 @@ fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfigurati
 
 /// Whether the project asks for sound the preparing screen's audio does not
 /// carry, so playback adopted from it has to move to the editor's own mix.
-fn outgrows_preparing_audio(
-    cached: &ProjectConfiguration,
-    project: &ProjectConfiguration,
-) -> bool {
+fn outgrows_preparing_audio(cached: &ProjectConfiguration, project: &ProjectConfiguration) -> bool {
     project.audio.improve
         || project.audio != cached.audio
         || clip_audio_changed(cached, project)

@@ -2764,9 +2764,8 @@ mod gpu_tests {
         };
         // One frame after the later keys start, while the earlier ones are
         // still leaving.
-        let first_frame_of = |segment: &KeyboardTrackSegment| {
-            (segment.start * f64::from(FPS)).round() as u32 + 1
-        };
+        let first_frame_of =
+            |segment: &KeyboardTrackSegment| (segment.start * f64::from(FPS)).round() as u32 + 1;
         for show_typing in [false, true] {
             let leaving = by_hand(0.2, "⇧A");
             let next = shortcut_segment("kb-2", leaving.end, "⌘P");
