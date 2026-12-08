@@ -1207,6 +1207,9 @@ impl Pace {
     }
 
     /// Advances the springs by one step. Returns whether the step was a cut.
+    // Out of line: a project without speeds never gets here, and inlined
+    // this only widens the step such a project runs.
+    #[inline(never)]
     fn advance(
         &mut self,
         center_sim: &mut SpringMassDamperSimulation,
