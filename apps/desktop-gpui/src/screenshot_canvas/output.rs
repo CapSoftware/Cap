@@ -116,6 +116,15 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
+    /// A Save As Project asked for while a render or canvas reload held the
+    /// output; it starts once that ends.
+    queued_project: Option<ProjectDest>,
+    /// Save As Project copies started and not yet written, failed or
+    /// cancelled.
+    projects_running: usize,
+    /// A close asked for while a project copy was queued or running: the
+    /// window closes once the copy ends.
+    close_after_project: bool,
     /// What waits for the running export or upload to end: a Get Link's
     /// upload, a save's close. In order; one that starts another export
     /// leaves the rest for when that one ends.
@@ -381,9 +390,23 @@ impl From<String> for CopyFailed {
     }
 }
 
-/// Built beside `dest` and moved into place whole, so a copy that fails
-/// leaves what was at `dest` as it was.
-pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), CopyFailed> {
+/// Where a project copy goes: a path already chosen, one the person picks
+/// in a save panel, or a new name in the default save folder.
+enum ProjectDest {
+    At(PathBuf),
+    Ask(String),
+    Beside(String),
+}
+
+/// Copies the capture to `dest` with `project` and its rendered `edit` as the
+/// copy's settings and finished image. Built beside `dest` and moved into
+/// place whole, so a copy that fails leaves what was at `dest` as it was.
+pub fn copy_bundle(
+    bundle: &Path,
+    dest: &Path,
+    project: &cap_project::ProjectConfiguration,
+    edit: &RgbaImage,
+) -> Result<(), CopyFailed> {
     if dest.starts_with(bundle) {
         return Err(String::from("Cannot save a project inside itself").into());
     }
@@ -393,7 +416,12 @@ pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), CopyFailed> {
     let built = std::fs::create_dir(&staging)
         .and_then(|()| copy_dir(bundle, &staging))
         .map_err(|error| error.to_string())
-        .and_then(|()| relink_background(bundle, &staging, dest))
+        .and_then(|()| {
+            relinked(project, bundle, dest)
+                .write(&staging)
+                .map_err(|error| error.to_string())
+        })
+        .and_then(|()| write_edit(edit, &staging).map(|_| ()))
         .map_err(CopyFailed::from)
         .and_then(|()| replace_with(&staging, dest, rename));
     if built.is_err() {
@@ -466,22 +494,21 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// A background image inside the bundle (the Blurred tool's own screenshot)
-/// must point at the copy, or deleting the original breaks it. `staging` is
-/// where the copy is until it moves to `dest`.
-fn relink_background(bundle: &Path, staging: &Path, dest: &Path) -> Result<(), String> {
-    let Ok(mut config) = cap_project::ProjectConfiguration::load(staging) else {
-        return Ok(());
-    };
-    let cap_project::BackgroundSource::Image { path: Some(path) } = &config.background.source else {
-        return Ok(());
-    };
-    let Ok(inner) = Path::new(path).strip_prefix(bundle) else {
-        return Ok(());
-    };
-    config.background.source = cap_project::BackgroundSource::Image {
-        path: Some(dest.join(inner).to_string_lossy().into_owned()),
-    };
-    config.write(staging).map_err(|error| error.to_string())
+/// must point at the copy, or deleting the original breaks it.
+fn relinked(
+    project: &cap_project::ProjectConfiguration,
+    bundle: &Path,
+    dest: &Path,
+) -> cap_project::ProjectConfiguration {
+    let mut config = project.clone();
+    if let cap_project::BackgroundSource::Image { path: Some(path) } = &config.background.source
+        && let Ok(inner) = Path::new(path).strip_prefix(bundle)
+    {
+        config.background.source = cap_project::BackgroundSource::Image {
+            path: Some(dest.join(inner).to_string_lossy().into_owned()),
+        };
+    }
+    config
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -634,9 +661,16 @@ impl ScreenshotEditorWindow {
 
     /// The writes asked for while the output was taken, as one write of the
     /// edit as it is now; each asker's follow-up runs once it is on disk.
+    /// A Save As Project that waited starts first.
     pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.output.busy || self.canvas.reloading {
+            return;
+        }
+        if let Some(dest) = self.canvas.output.queued_project.take() {
+            self.save_project(dest, window, cx);
+        }
         let output = &self.canvas.output;
-        if output.queued_writes.is_empty() || output.writing || output.busy || self.canvas.reloading {
+        if output.queued_writes.is_empty() || output.writing || output.busy {
             return;
         }
         let queued = std::mem::take(&mut self.canvas.output.queued_writes);
@@ -854,28 +888,10 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
-    /// Write the edit as `format` to `dest`; the window stays open.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn save_to(&mut self, format: SaveFormat, dest: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if format == SaveFormat::Project {
-            let bundle = self.bundle.clone();
-            self.pending_save().borrow_mut().flush();
-            let redactions = self.has_redactions();
-            cx.spawn_in(window, async move |this, cx| {
-                if redactions && !confirm_editable_redactions() {
-                    return;
-                }
-                let copied = cx
-                    .background_executor()
-                    .spawn(async move { copy_bundle(&bundle, &dest) })
-                    .await;
-                this.update_in(cx, |this, window, cx| match copied {
-                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(failed) => this.toast_copy_failed(failed, window, cx),
-                })
-                .ok();
-            })
-            .detach();
+            self.save_project(ProjectDest::At(dest), window, cx);
             return;
         }
         let bundle = self.bundle.clone();
@@ -895,35 +911,101 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.output_name();
-        if format == SaveFormat::Project {
-            let bundle = self.bundle.clone();
-            self.pending_save().borrow_mut().flush();
-            let redactions = self.has_redactions();
+    /// A copy of the project carries the edit on screen as its finished
+    /// image, so what the copy hands out matches its settings.
+    fn save_project(&mut self, dest: ProjectDest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_tx.is_none() {
+            self.toast_error(tr::screenshot_editor::error::renderer_not_running(), window, cx);
+            return;
+        }
+        if self.canvas.output.busy || self.canvas.reloading {
+            self.canvas.output.queued_project = Some(dest);
+            return;
+        }
+        self.pending_save().borrow_mut().flush();
+        let bundle = self.bundle.clone();
+        let project = self.project.clone();
+        let redactions = self.has_redactions();
+        let then = move |_: &mut Self,
+                         image: RgbaImage,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
             cx.spawn_in(window, async move |this, cx| {
-                if redactions && !confirm_editable_redactions() {
-                    return;
-                }
-                let Some(dest) = crate::platform::save_file_panel_async(&format!("{name}.cap"), &["cap"], cx).await else {
-                    return;
+                let copied = {
+                    let cx = &mut *cx;
+                    async move {
+                        if redactions && !confirm_editable_redactions() {
+                            return None;
+                        }
+                        let dest = match dest {
+                            ProjectDest::At(dest) => dest,
+                            ProjectDest::Ask(name) => {
+                                let dest = crate::platform::save_file_panel_async(
+                                    &format!("{name}.cap"),
+                                    &["cap"],
+                                    cx,
+                                )
+                                .await?;
+                                if dest.extension().is_some_and(|ext| ext == "cap") {
+                                    dest
+                                } else {
+                                    dest.with_extension("cap")
+                                }
+                            }
+                            ProjectDest::Beside(name) => unique_path(
+                                &default_save_dir(),
+                                &name,
+                                SaveFormat::Project.extension(),
+                            ),
+                        };
+                        let copied = cx
+                            .background_executor()
+                            .spawn(async move { copy_bundle(&bundle, &dest, &project, &image) })
+                            .await;
+                        Some(copied)
+                    }
+                    .await
                 };
-                let dest = if dest.extension().is_some_and(|ext| ext == "cap") {
-                    dest
-                } else {
-                    dest.with_extension("cap")
-                };
-                let copied = cx
-                    .background_executor()
-                    .spawn(async move { copy_bundle(&bundle, &dest) })
-                    .await;
-                this.update_in(cx, |this, window, cx| match copied {
-                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(failed) => this.toast_copy_failed(failed, window, cx),
+                this.update_in(cx, |this, window, cx| {
+                    match copied {
+                        Some(Ok(())) => {
+                            this.toast_success(tr::screenshot_editor::toast::saved(), window, cx)
+                        }
+                        Some(Err(failed)) => this.toast_copy_failed(failed, window, cx),
+                        None => {}
+                    }
+                    this.project_copy_ended(window, cx);
                 })
                 .ok();
             })
             .detach();
+        };
+        self.canvas.output.projects_running += 1;
+        // Like a write of `edited.png`, the copy does not wait for a running
+        // export or upload.
+        self.render_output_image(true, window, cx, then, |this, window, cx| {
+            this.project_copy_ended(window, cx)
+        });
+    }
+
+    /// A Save As Project asked for and not yet ended.
+    fn project_copy_pending(&self) -> bool {
+        self.canvas.output.queued_project.is_some() || self.canvas.output.projects_running > 0
+    }
+
+    fn project_copy_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let output = &mut self.canvas.output;
+        output.projects_running = output.projects_running.saturating_sub(1);
+        if output.close_after_project && !self.project_copy_pending() {
+            self.canvas.output.close_after_project = false;
+            self.close_saving_edits(window, cx);
+        }
+    }
+
+    pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.output_name();
+        if format == SaveFormat::Project {
+            self.save_project(ProjectDest::Ask(name), window, cx);
             return;
         }
         let bundle = self.bundle.clone();
@@ -945,26 +1027,7 @@ impl ScreenshotEditorWindow {
         let name = self.output_name();
         let bundle = self.bundle.clone();
         if format == SaveFormat::Project {
-            self.pending_save().borrow_mut().flush();
-            let redactions = self.has_redactions();
-            cx.spawn_in(window, async move |this, cx| {
-                if redactions && !confirm_editable_redactions() {
-                    return;
-                }
-                let copied = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let dest = unique_path(&default_save_dir(), &name, SaveFormat::Project.extension());
-                        copy_bundle(&bundle, &dest)
-                    })
-                    .await;
-                this.update_in(cx, |this, window, cx| match copied {
-                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(failed) => this.toast_copy_failed(failed, window, cx),
-                })
-                .ok();
-            })
-            .detach();
+            self.save_project(ProjectDest::Beside(name), window, cx);
             return;
         }
         let hook = save_hook(cx).filter(|_| format == SaveFormat::Png);
@@ -1271,6 +1334,12 @@ impl ScreenshotEditorWindow {
     /// nothing changed, or while a render or export holds the output, it
     /// just closes; the project config is written on close either way.
     pub(crate) fn close_saving_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A Save As Project asked for is never dropped: the window closes
+        // once it ends (`project_copy_ended`).
+        if self.project_copy_pending() {
+            self.canvas.output.close_after_project = true;
+            return;
+        }
         if self.canvas.reloading && self.canvas_has_changes() {
             // The renderer is switching to the latest crop or inset; the save
             // waits for it (`renderer_restarted`), with the window hidden.
@@ -1305,7 +1374,9 @@ impl ScreenshotEditorWindow {
     /// Whether closing goes through [`Self::close_saving_edits`] rather than
     /// closing at once.
     pub(crate) fn closing_saves_edits(&self) -> bool {
-        self.can_save_edits_now() || (self.canvas.reloading && self.canvas_has_changes())
+        self.can_save_edits_now()
+            || (self.canvas.reloading && self.canvas_has_changes())
+            || self.project_copy_pending()
     }
 }
 
@@ -1846,10 +1917,11 @@ mod tests {
         std::fs::write(bundle.join("project-config.json"), b"{}").unwrap();
         std::fs::write(bundle.join("sub").join("x"), b"x").unwrap();
         let dest = dir.path().join("Copy.cap");
-        copy_bundle(&bundle, &dest).unwrap();
+        let (project, edit) = (cap_project::ProjectConfiguration::default(), plain_edit());
+        copy_bundle(&bundle, &dest, &project, &edit).unwrap();
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"png");
         assert!(dest.join("sub").join("x").exists());
-        assert!(copy_bundle(&bundle, &bundle.join("inner.cap")).is_err());
+        assert!(copy_bundle(&bundle, &bundle.join("inner.cap"), &project, &edit).is_err());
     }
 
     #[test]
@@ -1863,7 +1935,7 @@ mod tests {
         };
         config.write(&bundle).unwrap();
         let dest = dir.path().join("Copy.cap");
-        copy_bundle(&bundle, &dest).unwrap();
+        copy_bundle(&bundle, &dest, &config, &plain_edit()).unwrap();
         let copied = cap_project::ProjectConfiguration::load(&dest).unwrap();
         match copied.background.source {
             cap_project::BackgroundSource::Image { path: Some(path) } => {
@@ -1871,6 +1943,180 @@ mod tests {
             }
             _ => panic!("background changed kind"),
         }
+    }
+
+    fn plain_edit() -> RgbaImage {
+        RgbaImage::from_pixel(4, 2, image::Rgba([10, 20, 30, 255]))
+    }
+
+    /// Saved with Done, then edited again: a project copy carries the edit
+    /// on screen as its finished image, not the one Done wrote before.
+    #[gpui::test]
+    fn a_project_copy_carries_the_edit_on_screen(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let done_before = RgbaImage::from_pixel(200, 100, image::Rgba([255, 0, 0, 255]));
+        write_edit(&done_before, &fixture.bundle).unwrap();
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let mut shape = redaction("box", 30.);
+            shape.annotation_type = cap_project::AnnotationType::Rectangle;
+            shape.mask_type = None;
+            shape.mask_level = None;
+            editor.project.annotations.push(shape);
+            editor.save_to(SaveFormat::Project, target, window, cx);
+        });
+        cx.run_until_parked();
+
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let copied = cap_project::ProjectConfiguration::load(&dest).unwrap();
+        assert_eq!(copied.annotations.len(), 1, "the copy has the new settings");
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(
+            finished.as_raw(),
+            &fixture.expected(&project),
+            "and the edit they draw"
+        );
+        let bytes = std::fs::read(edited_path(&dest)).unwrap();
+        assert_eq!(
+            image_meta::read_text(&bytes, "Cap render").as_deref(),
+            Some("2"),
+            "the copy's image carries the current marker"
+        );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Save As Project while another render holds the output waits for it,
+    /// then copies the edit on screen.
+    #[gpui::test]
+    fn a_project_copy_during_a_render_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, target, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "the copy waits for the render on its way");
+        assert!(!dest.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2);
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(finished.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Save As Project during Flatten Annotations waits for the flatten and
+    /// the canvas reload it starts, then copies once.
+    #[gpui::test]
+    fn a_project_copy_during_a_flatten_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let mut shape = redaction("box", 30.);
+            shape.annotation_type = cap_project::AnnotationType::Rectangle;
+            shape.mask_type = None;
+            shape.mask_level = None;
+            editor.project.annotations.push(shape);
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: super::super::model::CanvasEdit::default(),
+                inset: 0,
+                original: (200, 100),
+                layer_sizes: Vec::new(),
+                transform: super::super::model::Affine::IDENTITY,
+            });
+            editor.flatten_annotations(window, cx);
+            assert!(editor.canvas.output.busy, "the flatten holds the output");
+            editor.save_to(SaveFormat::Project, target, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "the copy waits for the flatten");
+        assert!(!dest.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "one render for the copy");
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(finished.as_raw(), &fixture.expected(&project));
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.drain_queued_writes(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "and only one copy");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Save As Project during a canvas reload is drawn by the new renderer:
+    /// it starts once the reload ends (`renderer_restarted` drains).
+    #[gpui::test]
+    fn a_project_copy_during_a_canvas_reload_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.reloading = true;
+            editor.save_to(SaveFormat::Project, target, window, cx);
+            editor.drain_queued_writes(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 0, "the copy waits for the reload");
+        assert!(!dest.exists());
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.reloading = false;
+            editor.drain_queued_writes(window, cx);
+            editor.drain_queued_writes(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "it copies once");
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(finished.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Closing while a Save As Project waits behind a render keeps the
+    /// window until the copy is written, then closes it.
+    #[gpui::test]
+    fn a_close_during_a_queued_project_copy_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, target, window, cx);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "the window waits for the copy");
+        assert!(!dest.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "one render for the copy");
+        assert!(edited_path(&dest).is_file(), "the copy is written");
+        assert!(cx.windows().is_empty(), "then the window closes");
+        crate::store::set_test_tauri_store_path(None);
     }
 
     /// A copy over a saved project that fails part way leaves that project
@@ -1895,7 +2141,8 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("original.png"), b"old").unwrap();
 
-        assert!(copy_bundle(&bundle, &dest).is_err());
+        let project = cap_project::ProjectConfiguration::default();
+        assert!(copy_bundle(&bundle, &dest, &project, &plain_edit()).is_err());
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"old");
         let left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -1905,7 +2152,7 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
 
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
-        copy_bundle(&bundle, &dest).unwrap();
+        copy_bundle(&bundle, &dest, &project, &plain_edit()).unwrap();
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"new");
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 2, "only the capture and its copy");
@@ -1933,8 +2180,9 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::write(bundle.join("original.png"), b"png").unwrap();
         let dest = dir.path().join(format!("{}.cap", "a".repeat(251)));
-        copy_bundle(&bundle, &dest).unwrap();
-        copy_bundle(&bundle, &dest).unwrap();
+        let (project, edit) = (cap_project::ProjectConfiguration::default(), plain_edit());
+        copy_bundle(&bundle, &dest, &project, &edit).unwrap();
+        copy_bundle(&bundle, &dest, &project, &edit).unwrap();
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"png");
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 2, "only the capture and its copy");
