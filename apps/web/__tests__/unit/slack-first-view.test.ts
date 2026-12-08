@@ -70,7 +70,7 @@ describe("first view Slack message", () => {
 		const body = JSON.parse(String(post?.init.body));
 		expect(body).toMatchObject({
 			channel: "U123",
-			text: 'Your Cap "Q4 <plan> & notes" just got its first view from Anonymous Otter',
+			text: 'Your Cap "Q4 &lt;plan&gt; &amp; notes" just got its first view from Anonymous Otter',
 			unfurl_links: false,
 		});
 		expect(body.blocks[0].text.text).toBe(

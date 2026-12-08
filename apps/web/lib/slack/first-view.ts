@@ -20,7 +20,7 @@ export const buildFirstViewSlackMessage = ({
 	const title = escapeSlackText(videoName);
 	const viewer = escapeSlackText(viewerName);
 	return {
-		text: `Your Cap "${videoName}" just got its first view from ${viewerName}`,
+		text: `Your Cap "${title}" just got its first view from ${viewer}`,
 		blocks: [
 			{
 				type: "section",
