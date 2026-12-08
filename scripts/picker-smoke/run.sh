@@ -3,6 +3,10 @@ set -euo pipefail
 
 APP=$1
 OUT=$2
+harness="$(dirname "$0")/../linux-desktop-harness"
+# shellcheck source=../linux-desktop-harness/panics.sh
+source "$harness/panics.sh"
+bash "$harness/panics-test.sh" >/dev/null
 mkdir -p "$OUT/profile/recordings" "$OUT/profile/logs"
 cat > "$OUT/profile/store" <<'JSON'
 {"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}
@@ -30,15 +34,7 @@ for _ in $(seq 1 20); do
     sleep 0.5
 done
 
-# shellcheck source=../linux-desktop-harness/panics.sh
-source "$(dirname "$0")/../linux-desktop-harness/panics.sh"
-crashes="$OUT/profile/logs/cap-gpui.log.crashes"
-panics=$(cap_panics "$OUT/app.log" "$crashes")
-if [ "$panics" != 0 ]; then
-    echo "Cap panicked or crashed ($panics lines)" >&2
-    grep -aE 'panicked at|panic thread=|native crash:' "$OUT/app.log" "$crashes" 2>/dev/null | head -n 20 >&2 || true
-    exit 1
-fi
+cap_panic_check "$OUT/app.log" "$OUT/profile/logs/cap-gpui.log.crashes"
 
 if [ ! -s "$report" ]; then
     echo "picker probe wrote no report" >&2
