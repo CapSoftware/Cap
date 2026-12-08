@@ -2463,9 +2463,10 @@ impl ScreenshotEditorWindow {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
-            let shared = crate::screenshot_card::share_link(bundle.clone(), shown, cx).await;
+            let shared =
+                crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
             if let Ok(Some(_)) = &shared {
-                crate::automation::upload_completed(&bundle, bundle_image_path(&bundle), None);
+                crate::automation::upload_completed(&bundle, Some(shown), None);
             }
             this.update_in(cx, |this, window, cx| match shared {
                 Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
