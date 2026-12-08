@@ -775,11 +775,15 @@ async fn run_wayland_stop(
     let mut fallback_safe = true;
     // Two Cap sessions binding the same shortcuts must not overlap: without a
     // confirmed close of the screenshot session, use the tray instead.
+    // Nothing is opened before that close, so a cancel while waiting has
+    // nothing to clean up.
     let idle_closed = match hold.idle_session {
-        Some(idle_session) => matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(8), idle_session).await,
-            Ok(Ok(true))
-        ),
+        Some(idle_session) => tokio::select! {
+            _ = cancel.recv_async() => return Ok(()),
+            closed = tokio::time::timeout(std::time::Duration::from_secs(8), idle_session) => {
+                matches!(closed, Ok(Ok(true)))
+            }
+        },
         None => true,
     };
     let result = if idle_closed {
@@ -797,6 +801,9 @@ async fn run_wayland_stop(
         ))
     };
     if cancel.is_disconnected() || !cancel.is_empty() {
+        if !idle_closed {
+            return Ok(());
+        }
         return result.map_err(|error| error.to_string());
     }
     if result.is_ok() {
@@ -1786,6 +1793,28 @@ mod tests {
     #[test]
     fn actual_stop_asset_is_resized_for_shared_tray_contract() {
         assert!(super::wayland_stop_icon().is_ok());
+    }
+
+    /// A recording start cancelled while the screenshot session is still
+    /// closing opened nothing, so its Stop worker must end cleanly; an error
+    /// here is kept by the cleanup and blocks every later recording.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_start_cancelled_during_the_handoff_ends_cleanly() {
+        let idle_session = tokio::spawn(std::future::pending::<bool>());
+        let (cancel, cancelled) = flume::bounded(1);
+        let (events, _received) = flume::unbounded();
+        cancel.send(()).unwrap();
+        let hold = crate::wayland_shortcuts::RecordingHold {
+            screenshots: Vec::new(),
+            idle_session: Some(idle_session),
+        };
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            super::run_wayland_stop(1, hold, cancelled, events),
+        )
+        .await;
+        assert_eq!(ended, Ok(Ok(())));
     }
 
     #[cfg(target_os = "linux")]
