@@ -168,6 +168,8 @@ jobs:
               # Waiting is only safe on a build that is already under way for
               # this target and key; otherwise building twice is the safe side.
               running=""
+              # A main build never waits on another run: only its own counts.
+              [[ -n "$FIND_FLAGS" ]] && : > "$RUNNER_TEMP/earlier-runs"
               for id in $(cat "$RUNNER_TEMP/earlier-runs"); do
                 if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
                     --jq '.jobs[] | select(.conclusion != "failure" and .conclusion != "cancelled") | .name' \

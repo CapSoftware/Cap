@@ -346,7 +346,7 @@ def await_keys(keys, target, wait_min, main_keys=()):
             log("builds ready for {}".format(", ".join(keys)))
             return 0
         if step == "idle":
-            log("no build exists or is running for {}: label the pull request proof-kit, or run "
+            log("no build exists or is running for {}: label the pull request proof-kit (its head), or run "
                 "fetch_binaries.py --build-if-missing <sha> for each commit".format(", ".join(missing)))
             return 3
         if step == "late":
