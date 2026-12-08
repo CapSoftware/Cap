@@ -5031,10 +5031,17 @@ impl MainWindow {
         }
     }
 
+    /// The row runs once a frame without the menu is on screen: Check for
+    /// updates can open a dialog that holds the main thread until it closes,
+    /// and the menu must not stay painted behind it.
     #[cfg(target_os = "linux")]
     fn choose_app_menu_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_app_menu(window, cx);
-        cx.defer(move |cx| crate::linux_app_menu::choose(index, cx));
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, cx| {
+                cx.defer(move |cx| crate::linux_app_menu::choose(index, cx));
+            });
+        });
     }
 
     /// While the app menu is open it owns the keys: arrows move, Enter
