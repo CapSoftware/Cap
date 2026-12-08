@@ -288,13 +288,14 @@ def record_project(bin_dir):
     return projects[-1] if projects else None
 
 
-def one(case, label, bin_dir, index, project, library=False):
+def one(case, label, bin_dir, index, project, library=False, plain=False):
     name = f"case{case}-{index:02d}"
     root = profile(name)
     dest = root / "recordings" / project.name
     shutil.copytree(project, dest)
     env = base_env(root)
-    env.update({"CAP_GPUI_AUTO_EDITOR": str(dest), "CAP_GPUI_AUTO_PLAYBACK": str(A.play_secs)})
+    if not plain:
+        env.update({"CAP_GPUI_AUTO_EDITOR": str(dest), "CAP_GPUI_AUTO_PLAYBACK": str(A.play_secs)})
     if library:
         env["CAP_GPUI_AUTO_LIBRARY"] = "recordings"
     path = root / "app.log"
@@ -307,7 +308,8 @@ def one(case, label, bin_dir, index, project, library=False):
     t0 = time.monotonic()
     t_window = t_play = t_report = t_error = None
     hung_seen = 0
-    until = None
+    until = t0 + 20 if plain else None
+    e["plain_start"] = plain
     while time.monotonic() < t0 + A.timeout and proc.poll() is None:
         now = time.monotonic()
         wins = windows_of(proc.pid)
@@ -337,6 +339,10 @@ def one(case, label, bin_dir, index, project, library=False):
     e["alive_at_end"] = proc.poll() is None
     if e["exit_code"] is not None:
         e["outcome"] = f"CRASH or exit: the app ended by itself after {e['seconds']} s, exit code {e['exit_code']} (0x{e['exit_code'] & 0xFFFFFFFF:08X})"
+    elif plain:
+        wins = windows_of(proc.pid)
+        e["outcome"] = (f"plain start: app running after {e['seconds']:.0f} s, {len(wins)} window(s) up, "
+                        + ("a window HUNG" if any(w["hung"] for w in wins) else "none hung"))
     elif t_report is not None:
         e["outcome"] = "editor up, playback ran to its report"
     elif t_error is not None:
@@ -468,6 +474,8 @@ def main():
     plan += [("2", "frozen, without the two files", nodxc["frozen"], A.tries, False), ("stop-rule", "", None, 0, False)]
     plan += [("3", "PR, intact folder", pr, 1, False), ("3L", "PR, intact folder, Library open", pr, 1, True)]
     plan += [("4", "PR, without the two files", nodxc["pr"], A.tries, False), ("4L", "PR, without the two files, Library open", nodxc["pr"], 1, True)]
+    plan += [("4M", "PR, without the two files, plain start (main window)", nodxc["pr"], 1, "plain"),
+             ("2M", "frozen, without the two files, plain start (main window)", nodxc["frozen"], 1, "plain")]
     plan += [("restore", "", None, 0, False), ("5", "PR, recovery: the two files copied back", nodxc["pr"], 1, False)]
     rc = 0
     try:
@@ -495,7 +503,7 @@ def main():
                     RESULTS["notes"].append("stopped by the STOP file")
                     return 4
                 try:
-                    one(case, label, d, i + 1, project, library)
+                    one(case, label, d, i + 1, project, library is True, library == "plain")
                 except Exception:  # noqa: BLE001
                     import traceback
                     RESULTS["notes"].append(f"open {case} {i + 1} crashed in the driver: {traceback.format_exc()[-900:]}")

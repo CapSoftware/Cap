@@ -42,6 +42,10 @@ def picture(e):
 
 
 def verdict(e):
+    if e.get("plain_start"):
+        return "no recording opened"
+    if e.get("editor_failed_s") is not None:
+        return "the editor shows its message, no picture"
     ed = editor(e)
     if not ed or not ed.get("preview_area"):
         return "-"
