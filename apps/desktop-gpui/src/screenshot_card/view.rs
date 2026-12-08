@@ -1388,8 +1388,8 @@ impl CardView {
             .child(self.strip(id, pro, card.link_earlier, words, checked, cx));
 
         animating |= !reduce && card.state == CardState::Busy(Job::Upload);
-        // Copy and Save answer in their pill; only Upload and failures take
-        // over the card.
+        // Copy and Save answer in their strip cell; only Upload and failures
+        // take over the card.
         let quiet = matches!(
             card.state,
             CardState::Busy(Job::Copy | Job::Save | Job::Change | Job::Trash)

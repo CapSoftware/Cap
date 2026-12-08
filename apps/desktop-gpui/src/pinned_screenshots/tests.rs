@@ -578,3 +578,15 @@ fn the_bar_slider_spans_the_pin_opacity_range() {
     }
     assert!(close(bar::opacity_at(2.), 1.));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pins_sit_over_the_menu_bar_under_menus_and_the_picker() {
+    const MAIN_MENU_LEVEL: isize = 24;
+    const POP_UP_MENU_LEVEL: isize = 101;
+    let pin = pin_level();
+    assert!(pin > MAIN_MENU_LEVEL);
+    assert!(pin < POP_UP_MENU_LEVEL);
+    assert!(pin < platform::target_overlay_level());
+    assert!(pin < platform::screenshot_picker_level());
+}

@@ -457,4 +457,18 @@ mod tests {
         assert_eq!(requested[0].trigger.as_deref(), Some("CTRL+SHIFT+4"));
         assert!(!requested[0].description.is_empty());
     }
+
+    /// The shortcuts a new install gets on its own (the marker and drawing
+    /// defaults) are not screenshot ones, so with no screenshot shortcut set
+    /// nothing is asked of the desktop and no approval dialog opens.
+    #[test]
+    fn no_screenshot_shortcut_set_asks_the_desktop_for_nothing() {
+        assert!(requests(&serde_json::Map::new()).is_empty());
+        let stored = serde_json::json!({
+            "addRecordingMarker": {"code": "KeyM", "meta": false, "ctrl": true, "alt": true, "shift": false},
+            "toggleDrawing": {"code": "KeyD", "meta": false, "ctrl": true, "alt": true, "shift": false},
+            "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true}
+        });
+        assert!(requests(stored.as_object().unwrap()).is_empty());
+    }
 }
