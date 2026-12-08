@@ -314,7 +314,7 @@ impl OverlayWindow {
             all_in_one::HelpLine::Start => tr::all_in_one::help(),
             all_in_one::HelpLine::Selected => tr::all_in_one::help_selected(),
         };
-        let work = self.controls_work_area.clamped(self.display_size);
+        let work = self.hud_work_area.clamped(self.display_size);
         let top = all_in_one::help_top(work, HELP_HEIGHT, HELP_BOTTOM, self.hud.area)?;
         Some(
             div()
@@ -699,7 +699,7 @@ impl OverlayWindow {
             return None;
         }
         let selected = shown.is_some();
-        let work = self.controls_work_area.clamped(self.display_size);
+        let work = self.hud_work_area.clamped(self.display_size);
         // A work area too narrow for the whole bar puts size, ratio and
         // Capture in a second pill under the modes.
         let stacked = all_in_one::hud_stacks(work.width, FULL_BAR_WIDTH);

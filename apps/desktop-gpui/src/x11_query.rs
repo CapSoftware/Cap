@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask, Keycode, Window};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, KeyButMask, Keycode, Window};
 use x11rb::rust_connection::RustConnection;
 
 struct Server {
@@ -109,6 +109,47 @@ pub fn root_size() -> Option<(u32, u32)> {
             .ok()?;
         Some((u32::from(reply.width), u32::from(reply.height)))
     })
+}
+
+/// The window manager's work area on the current desktop, in root window
+/// pixels as `(x, y, width, height)`: the X screen less its panels and
+/// docks. `None` when no window manager says.
+pub fn work_area() -> Option<(i32, i32, u32, u32)> {
+    with_server(|server| {
+        let connection = &server.connection;
+        let atom = |name: &[u8]| {
+            connection
+                .intern_atom(true, name)
+                .ok()?
+                .reply()
+                .ok()
+                .map(|reply| reply.atom)
+                .filter(|atom| *atom != x11rb::NONE)
+        };
+        let cardinals = |name: &[u8]| {
+            let reply = connection
+                .get_property(false, server.root, atom(name)?, AtomEnum::CARDINAL, 0, 1024)
+                .ok()?
+                .reply()
+                .ok()?;
+            Some(reply.value32()?.collect::<Vec<u32>>())
+        };
+        let desktop = cardinals(b"_NET_CURRENT_DESKTOP")
+            .and_then(|values| values.first().copied())
+            .unwrap_or(0);
+        work_area_of(&cardinals(b"_NET_WORKAREA")?, desktop)
+    })
+}
+
+/// `desktop`'s rectangle in a `_NET_WORKAREA` value, four cardinals a
+/// desktop; the first desktop's when `desktop` has none.
+fn work_area_of(values: &[u32], desktop: u32) -> Option<(i32, i32, u32, u32)> {
+    let mut areas = values.chunks_exact(4);
+    let area = areas
+        .clone()
+        .nth(desktop as usize)
+        .or_else(|| areas.next())?;
+    Some((area[0] as i32, area[1] as i32, area[2], area[3])).filter(|area| area.2 > 0 && area.3 > 0)
 }
 
 /// In root window pixels.
@@ -216,6 +257,17 @@ mod tests {
                 ..Held::default()
             }
         );
+    }
+
+    #[test]
+    fn the_work_area_is_the_current_desktops() {
+        let values = [0, 0, 1920, 1050, 0, 32, 1920, 1048];
+        assert_eq!(work_area_of(&values, 0), Some((0, 0, 1920, 1050)));
+        assert_eq!(work_area_of(&values, 1), Some((0, 32, 1920, 1048)));
+        // A desktop past the list falls back to the first.
+        assert_eq!(work_area_of(&values, 5), Some((0, 0, 1920, 1050)));
+        assert_eq!(work_area_of(&[0, 0, 1920], 0), None);
+        assert_eq!(work_area_of(&[0, 0, 0, 1050], 0), None);
     }
 
     #[test]
