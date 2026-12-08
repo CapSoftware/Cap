@@ -1,0 +1,158 @@
+name: gate070 Linux pointer check (old zoom, motion blur off, three fixtures)
+
+# Three fixtures, each recorded once with the 0.6.3 rebuild, each made into the old-zoom project with screen and
+# cursor motion blur 0 (mkmotion.py's oldnb) and exported by the 0.6.3 rebuild and by the frozen head (kit build):
+#   jump    the ordinary fixture: a sawtooth sweep (the pointer jumps back about 1400 px every 40 steps)
+#   steady  a triangle sweep at constant speed that outlives the recording, no jump
+#   rest    the same sweep, then the pointer stands still for the last 1.5 s of the recording and after
+# Compared on luma, all frames and keyframes; the exports and each recording's small files are kept.
+# Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-linptr"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ptr:
+    name: Linux pointer check
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read gate070/why.env
+        id: in
+        run: |
+          set -euo pipefail
+          for k in V063_RUN KIT_RUN KIT_ARTIFACT FROZEN_SHA; do
+            v="$(grep -E "^$k=[A-Za-z0-9._-]*$" gate070/why.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"; echo "$k=$v"
+          done
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.in.outputs.FROZEN_SHA }}
+          persist-credentials: false
+          path: src
+          sparse-checkout: .github/actions
+      - name: Install Linux desktop dependencies
+        uses: ./src/.github/actions/install-desktop-deps
+      - name: Rig packages
+        run: sudo apt-get install -y xvfb openbox xdotool ffmpeg mesa-vulkan-drivers python3-numpy
+      - uses: actions/download-artifact@v4
+        with: { name: cli-linux-v063, run-id: "${{ steps.in.outputs.V063_RUN }}", github-token: "${{ github.token }}", path: dl/v063 }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ steps.in.outputs.KIT_ARTIFACT }}", run-id: "${{ steps.in.outputs.KIT_RUN }}", github-token: "${{ github.token }}", path: dl/head }
+      - name: Unpack the two CLIs
+        run: |
+          set -euo pipefail
+          mkdir -p bins/v063 bins/head out keep small
+          tar -xzf dl/v063/*.tgz -C bins/v063
+          tar -xzf dl/head/cap-bin.tar.gz -C bins/head
+          for s in v063 head; do
+            d="$PWD/bins/$s"
+            printf '#!/bin/sh\nexport LD_LIBRARY_PATH=%s/lib:%s/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec %s/bin/cap "$@"\n' "$d" "$d" "$d" > "$d/cap.sh"
+            chmod +x "$d/cap.sh"
+            echo "$s: $("$d/cap.sh" --version 2>&1 | head -1)" | tee -a out/arms.txt
+          done
+      - name: Record the three fixtures with the 0.6.3 rebuild
+        run: |
+          set -euo pipefail
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2; openbox >/tmp/openbox.log 2>&1 &
+          sleep 1
+          ffplay -loglevel error -fs -f lavfi "testsrc2=s=1920x1080:r=60" >/tmp/ffplay.log 2>&1 &
+          sleep 3
+          sid=$(bins/v063/cap.sh targets screens --format json | python3 -c 'import json,sys; t=sys.stdin.read(); a=json.loads(t[t.index("["):]); print(([s for s in a if s.get("primary")] or a)[0]["id"])')
+          mkdir -p proj
+          rec() { bins/v063/cap.sh record start --screen "$sid" --mode studio --fps 30 --duration 12 --path "proj/$1.cap" --format json | tail -2; }
+          # jump: the ordinary fixture, unchanged
+          ( for i in $(seq 1 700); do x=$(( 960 + 700 * (i % 40 - 20) / 20 )); y=$(( 540 + 380 * ((i / 3) % 20 - 10) / 10 )); xdotool mousemove $x $y; [ $((i % 45)) -eq 0 ] && xdotool click 1; sleep 0.033; done ) &
+          mover=$!
+          date +"jump: recorder launched %s.%N" | tee -a out/fixtures.txt
+          rec jump
+          date +"jump: recorder returned %s.%N" | tee -a out/fixtures.txt
+          kill $mover 2>/dev/null || true; wait $mover 2>/dev/null || true
+          sleep 2
+          # steady: constant-speed sweep that outlives the recording
+          python3 gate070/ptrmover.py steady > out/mover-steady.txt 2>&1 &
+          mover=$!
+          sleep 1
+          date +"steady: recorder launched %s.%N" | tee -a out/fixtures.txt
+          rec steady
+          date +"steady: recorder returned %s.%N" | tee -a out/fixtures.txt
+          sleep 2
+          kill $mover 2>/dev/null || true; wait $mover 2>/dev/null || true
+          sleep 2
+          # rest: the same sweep, still from 10.5 s after the recorder is launched (the last 1.5 s or more of the 12 s take)
+          rm -f /tmp/rest_at
+          python3 gate070/ptrmover.py rest /tmp/rest_at > out/mover-rest.txt 2>&1 &
+          mover=$!
+          sleep 1
+          python3 -c 'import time; open("/tmp/rest_at","w").write(str(time.time()+10.5))'
+          date +"rest: recorder launched %s.%N (pointer rests from 10.5 s later)" | tee -a out/fixtures.txt
+          rec rest
+          date +"rest: recorder returned %s.%N" | tee -a out/fixtures.txt
+          sleep 2
+          kill $mover 2>/dev/null || true; wait $mover 2>/dev/null || true
+          tail -3 out/mover-rest.txt
+      - name: Blur-off projects and the recordings' own small files
+        run: |
+          set -euo pipefail
+          for f in jump steady rest; do
+            mkdir -p proj/$f
+            python3 gate070/mkmotion.py proj/$f.cap /none gate070 proj/$f | tee -a out/mkmotion.txt
+            mkdir -p small/$f/recording small/$f/oldnb
+            (cd proj/$f.cap && find . -type f -size -8M ! -name '*.mp4' ! -name '*.m4s' ! -name '*.ogg' ! -name '*.m4a' -exec cp --parents {} "$GITHUB_WORKSPACE/small/$f/recording/" \;)
+            cp proj/$f/oldnb.cap/project-config.json small/$f/oldnb/
+            find small/$f -type f | head -20
+          done
+      - name: Exports (one each, kept)
+        run: |
+          set +e
+          B=$PWD/bins
+          for f in jump steady rest; do
+            python3 gate070/exptime7.py out/$f --arm v063=$B/v063/cap.sh --arm head=$B/head/cap.sh --proj oldnb=proj/$f/oldnb.cap --kinds p1080 --reps 1 --ff /usr/bin | tail -4
+            cp out/$f/keep/oldnb-p1080-v063-0.mp4 keep/$f-oldnb-v063.mp4
+            cp out/$f/keep/oldnb-p1080-head-0.mp4 keep/$f-oldnb-head.mp4
+          done
+          ls -l keep
+      - name: Luma compare, all frames and keyframes
+        run: |
+          set +e
+          for f in jump steady rest; do
+            python3 gate070/kfcmp.py --json out/kf.json keep/$f-oldnb-v063.mp4 keep/$f-oldnb-head.mp4 "$f, blur off: 0.6.3 rebuild against the head (kit build)" | tee -a out/kf.txt
+          done
+          true
+      - name: Summary
+        if: always()
+        run: |
+          set +e
+          {
+            echo '```'
+            for f in arms.txt fixtures.txt kf.txt; do echo "==== $f"; cat out/$f 2>/dev/null | cut -c1-400; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p res && cp out/*.txt out/*.json res/ 2>/dev/null
+          for f in jump steady rest; do mkdir -p res/$f; cp out/$f/*.json res/$f/ 2>/dev/null; done
+          cp -r small res/small
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linptr-text
+          path: res
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linptr-exports
+          path: keep
+          compression-level: 0
+          retention-days: 5
