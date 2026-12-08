@@ -101,11 +101,14 @@ pub struct X11InputConfig {
 }
 
 struct WaylandInputConfig {
-    fd: OwnedFd,
-    node_id: u32,
-    fps: u32,
-    crop_bounds: Option<CropBounds>,
+    frames: WaylandFrames,
     portal_session: WaylandPortalSession,
+}
+
+enum WaylandFrames {
+    Own(PipewireNodeInput),
+    /// The Studio recording's one stream, kept connected through pauses.
+    Kept(KeptCapture),
 }
 
 /// Closes when the last clone drops.
@@ -163,9 +166,14 @@ tokio::task_local! {
 /// The screen-cast session a Studio recording keeps from its first segment, so
 /// resuming reads the same shared screen or window instead of asking again.
 #[derive(Clone, Default)]
-pub struct WaylandPortalReuse(
-    Arc<parking_lot::Mutex<Option<(WaylandPortalSession, PortalStream)>>>,
-);
+pub struct WaylandPortalReuse(Arc<parking_lot::Mutex<Option<KeptWayland>>>);
+
+#[derive(Clone)]
+struct KeptWayland {
+    session: WaylandPortalSession,
+    stream: PortalStream,
+    capture: Option<KeptCapture>,
+}
 
 pub(crate) const WAYLAND_SHARING_ENDED: &str =
     "Screen sharing ended while the recording was paused, so it cannot resume";
@@ -182,6 +190,158 @@ impl WaylandPortalReuse {
     pub fn release(&self) {
         drop(self.0.lock().take());
     }
+
+    /// The kept stream's capture, started by the first segment. A resumed
+    /// segment attaches to it instead of connecting a new stream, so the
+    /// compositor never re-enables the stream (GNOME paces a re-enabled
+    /// stream slower).
+    fn capture(
+        &self,
+        video_info: VideoInfo,
+        node: PipewireNodeInput,
+        session: &WaylandPortalSession,
+    ) -> anyhow::Result<KeptCapture> {
+        let mut slot = self.0.lock();
+        let kept = slot
+            .as_mut()
+            .ok_or_else(|| anyhow!(WAYLAND_SHARING_ENDED))?;
+        if let Some(capture) = &kept.capture {
+            if capture.ended() {
+                bail!(WAYLAND_SHARING_ENDED);
+            }
+            return Ok(capture.clone());
+        }
+        let capture = KeptCapture::start(video_info, node, session.clone())?;
+        kept.capture = Some(capture.clone());
+        Ok(capture)
+    }
+}
+
+/// One PipeWire stream a Studio recording keeps from its first segment to
+/// Stop. A recording segment attaches to it; while paused nothing is attached
+/// and frames are handed straight back to the compositor. The capture stops
+/// when the last clone drops.
+#[derive(Clone)]
+struct KeptCapture(Arc<KeptCaptureInner>);
+
+struct KeptCaptureInner {
+    frames: Arc<KeptFrames>,
+    stop: CancellationToken,
+}
+
+impl Drop for KeptCaptureInner {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+#[derive(Default)]
+struct KeptFrames {
+    sink: parking_lot::Mutex<Option<FrameSink>>,
+    /// The newest frame while nothing is attached, sent first on attach: a
+    /// kept stream sends nothing more until the screen changes.
+    latest: parking_lot::Mutex<Option<ffmpeg::frame::Video>>,
+    ended: parking_lot::Mutex<Option<String>>,
+}
+
+struct FrameSink {
+    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    health_tx: output_pipeline::HealthSender,
+}
+
+/// While paused, at most this often a frame is read and kept as the newest.
+const KEPT_PARKED_INTERVAL: Duration = Duration::from_millis(500);
+
+impl KeptCapture {
+    /// `keep_alive` (the portal session) lives as long as the stream.
+    fn start(
+        video_info: VideoInfo,
+        node: PipewireNodeInput,
+        keep_alive: impl Send + 'static,
+    ) -> anyhow::Result<Self> {
+        let frames = Arc::new(KeptFrames::default());
+        let stop = CancellationToken::new();
+        // The recording's lifetime join waits for this thread.
+        let completion = crate::output_pipeline::PipelineBuildScope::current()
+            .map(|scope| scope.task_completion());
+        std::thread::Builder::new()
+            .name("wayland-kept-capture".into())
+            .spawn({
+                let frames = frames.clone();
+                let stop = stop.clone();
+                move || {
+                    let _completion = completion;
+                    let result = capture_pipewire_node(
+                        video_info,
+                        node,
+                        FrameTarget::Kept(frames.clone()),
+                        stop,
+                    );
+                    drop(keep_alive);
+                    let ended = match result {
+                        Ok(()) => "The screen capture stopped".to_string(),
+                        Err(error) => format!("{error:#}"),
+                    };
+                    frames.ended.lock().get_or_insert(ended);
+                }
+            })
+            .context("start the Wayland screen capture thread")?;
+        Ok(Self(Arc::new(KeptCaptureInner { frames, stop })))
+    }
+
+    fn ended(&self) -> bool {
+        self.0.frames.ended.lock().is_some()
+    }
+}
+
+/// A recording segment's share of the kept stream: attached until the segment
+/// stops, so frames reach it only while it records.
+fn follow_kept_capture(
+    capture: KeptCapture,
+    mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    health_tx: output_pipeline::HealthSender,
+    stop_token: CancellationToken,
+) -> anyhow::Result<()> {
+    let frames = &capture.0.frames;
+    if frames.ended.lock().is_some() {
+        bail!(WAYLAND_SHARING_ENDED);
+    }
+    if let Some(frame) = frames.latest.lock().take() {
+        let _ = video_tx.try_send(FFmpegVideoFrame {
+            inner: frame,
+            timestamp: Timestamp::Instant(Instant::now()),
+        });
+    }
+    *frames.sink.lock() = Some(FrameSink {
+        video_tx,
+        health_tx,
+    });
+    let result = loop {
+        if stop_token.is_cancelled() {
+            break Ok(());
+        }
+        if let Some(error) = frames.ended.lock().clone() {
+            break Err(anyhow!(error));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    *frames.sink.lock() = None;
+    result
+}
+
+/// Where a capture's frames go.
+enum FrameTarget {
+    Fixed {
+        video_tx: mpsc::Sender<FFmpegVideoFrame>,
+        health_tx: output_pipeline::HealthSender,
+    },
+    Kept(Arc<KeptFrames>),
+}
+
+impl FrameTarget {
+    fn parked(&self) -> bool {
+        matches!(self, Self::Kept(frames) if frames.sink.lock().is_none())
+    }
 }
 
 /// Also returns whether the capture reads a kept session. A segment after the
@@ -191,9 +351,13 @@ async fn wayland_portal_for_segment(
     show_cursor: bool,
 ) -> anyhow::Result<(WaylandPortalCapture, bool)> {
     let segment = SEGMENT_PORTAL.try_with(Clone::clone).ok();
-    let kept = segment
-        .as_ref()
-        .and_then(|(reuse, _)| reuse.0.lock().clone());
+    let kept = segment.as_ref().and_then(|(reuse, _)| {
+        reuse
+            .0
+            .lock()
+            .as_ref()
+            .map(|kept| (kept.session.clone(), kept.stream.clone()))
+    });
     if let Some((portal_session, stream)) = kept {
         let proxy: Screencast<'static> = Screencast::new()
             .await
@@ -222,10 +386,11 @@ async fn wayland_portal_for_segment(
     }
     let portal = open_wayland_portal(source, show_cursor).await?;
     if let Some((reuse, true)) = &segment {
-        reuse
-            .0
-            .lock()
-            .get_or_insert_with(|| (portal.portal_session.clone(), portal.stream.clone()));
+        reuse.0.lock().get_or_insert_with(|| KeptWayland {
+            session: portal.portal_session.clone(),
+            stream: portal.stream.clone(),
+            capture: None,
+        });
     }
     Ok((portal, false))
 }
@@ -459,8 +624,10 @@ struct PipewireCaptureState {
     video_info: VideoInfo,
     crop_bounds: Option<CropBounds>,
     video_crop_meta: bool,
-    video_tx: mpsc::Sender<FFmpegVideoFrame>,
-    health_tx: output_pipeline::HealthSender,
+    target: FrameTarget,
+    last_parked: Option<Instant>,
+    /// Frames handed straight back while a kept stream had nothing attached.
+    parked: Arc<AtomicU64>,
     stop_requested: Arc<AtomicBool>,
     fatal_error: Arc<parking_lot::Mutex<Option<String>>>,
     sent: Arc<AtomicU64>,
@@ -516,13 +683,24 @@ async fn create_wayland_source_config(
         &config.config.linux_source,
     );
 
+    let node = PipewireNodeInput {
+        fd: portal.fd,
+        node_id: portal.stream.pipe_wire_node_id(),
+        fps: config.config.fps,
+        crop_bounds,
+        video_crop_meta: false,
+    };
+    let frames = match SEGMENT_PORTAL.try_with(|(reuse, _)| reuse.clone()) {
+        Ok(reuse) => {
+            WaylandFrames::Kept(reuse.capture(video_info, node, &portal.portal_session)?)
+        }
+        Err(_) => WaylandFrames::Own(node),
+    };
+
     Ok((
         video_info,
         WaylandInputConfig {
-            fd: portal.fd,
-            node_id: portal.stream.pipe_wire_node_id(),
-            fps: config.config.fps,
-            crop_bounds,
+            frames,
             portal_session: portal.portal_session,
         },
     ))
@@ -647,25 +825,23 @@ fn capture_wayland(
     health_tx: output_pipeline::HealthSender,
 ) -> anyhow::Result<()> {
     let WaylandInputConfig {
-        fd,
-        node_id,
-        fps,
-        crop_bounds,
+        frames,
         portal_session: _portal_session,
     } = input;
-    capture_pipewire_node(
-        video_info,
-        PipewireNodeInput {
-            fd,
-            node_id,
-            fps,
-            crop_bounds,
-            video_crop_meta: false,
-        },
-        video_tx,
-        stop_token,
-        health_tx,
-    )
+    match frames {
+        WaylandFrames::Own(node) => capture_pipewire_node(
+            video_info,
+            node,
+            FrameTarget::Fixed {
+                video_tx,
+                health_tx,
+            },
+            stop_token,
+        ),
+        WaylandFrames::Kept(capture) => {
+            follow_kept_capture(capture, video_tx, health_tx, stop_token)
+        }
+    }
 }
 
 /// How long a window screenshot waits for the window's first frame once the
@@ -704,9 +880,11 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
                     crop_bounds: None,
                     video_crop_meta: true,
                 },
-                video_tx,
+                FrameTarget::Fixed {
+                    video_tx,
+                    health_tx,
+                },
                 stop,
-                health_tx,
             )
         }
     });
@@ -787,15 +965,15 @@ struct PipewireNodeInput {
 fn capture_pipewire_node(
     video_info: VideoInfo,
     input: PipewireNodeInput,
-    video_tx: mpsc::Sender<FFmpegVideoFrame>,
+    target: FrameTarget,
     stop_token: CancellationToken,
-    health_tx: output_pipeline::HealthSender,
 ) -> anyhow::Result<()> {
     let stop_requested = Arc::new(AtomicBool::new(false));
     let fatal_error = Arc::new(parking_lot::Mutex::new(None));
     let sent = Arc::new(AtomicU64::new(0));
     let dropped = Arc::new(AtomicU64::new(0));
     let rate_limited = Arc::new(AtomicU64::new(0));
+    let parked = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
 
     let thread_loop = unsafe { pw::thread_loop::ThreadLoopBox::new(Some("cap-wayland"), None) }
@@ -824,8 +1002,9 @@ fn capture_pipewire_node(
         video_info,
         crop_bounds: input.crop_bounds,
         video_crop_meta: input.video_crop_meta,
-        video_tx,
-        health_tx,
+        target,
+        last_parked: None,
+        parked: parked.clone(),
         stop_requested: stop_requested.clone(),
         fatal_error: fatal_error.clone(),
         sent: sent.clone(),
@@ -850,10 +1029,18 @@ fn capture_pipewire_node(
 
     let _listener = stream
         .add_local_listener_with_user_data(state)
-        .state_changed(|_, state, _, new| {
-            if let pw::stream::StreamState::Error(error) = new {
+        .state_changed(|_, state, _, new| match new {
+            pw::stream::StreamState::Error(error) => {
                 state.set_fatal_error(format!("PipeWire screen capture stream failed: {error}"));
             }
+            // A kept stream only disconnects when the compositor ends it.
+            pw::stream::StreamState::Unconnected
+                if matches!(state.target, FrameTarget::Kept(_))
+                    && !state.stop_requested.load(Ordering::Relaxed) =>
+            {
+                state.set_fatal_error("The shared screen stopped streaming");
+            }
+            _ => {}
         })
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
@@ -889,9 +1076,12 @@ fn capture_pipewire_node(
                 Ok(Some(StallSendOutcome::StalledAndDropped { .. })) => {
                     state.dropped.fetch_add(1, Ordering::Relaxed);
                 }
-                Ok(Some(StallSendOutcome::Disconnected)) => {
-                    state.stop_requested.store(true, Ordering::Relaxed);
-                }
+                Ok(Some(StallSendOutcome::Disconnected)) => match &state.target {
+                    FrameTarget::Kept(frames) => drop(frames.sink.lock().take()),
+                    FrameTarget::Fixed { .. } => {
+                        state.stop_requested.store(true, Ordering::Relaxed)
+                    }
+                },
                 Ok(None) => {}
                 Err(error) => state.set_fatal_error(error.to_string()),
             }
@@ -943,6 +1133,7 @@ fn capture_pipewire_node(
         sent = sent.load(Ordering::Relaxed),
         dropped = dropped.load(Ordering::Relaxed),
         rate_limited = rate_limited.load(Ordering::Relaxed),
+        parked = parked.load(Ordering::Relaxed),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "Linux Wayland PipeWire capture stopped"
     );
@@ -1172,6 +1363,17 @@ fn process_pipewire_frame(
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
+    if state.target.parked() {
+        let now = Instant::now();
+        if state
+            .last_parked
+            .is_some_and(|at| now.saturating_duration_since(at) < KEPT_PARKED_INTERVAL)
+        {
+            state.parked.fetch_add(1, Ordering::Relaxed);
+            return Ok(None);
+        }
+        state.last_parked = Some(now);
+    }
     let crop_bounds = if state.video_crop_meta {
         buffer
             .find_meta::<spa::buffer::meta::MetaVideoCrop>()
@@ -1232,17 +1434,38 @@ fn process_pipewire_frame(
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
     };
     let frame = prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?;
-    let timestamp = Timestamp::Instant(captured_at);
+    let frame = FFmpegVideoFrame {
+        inner: frame,
+        timestamp: Timestamp::Instant(captured_at),
+    };
 
-    Ok(Some(send_with_stall_budget_futures(
-        &mut state.video_tx,
-        FFmpegVideoFrame {
-            inner: frame,
-            timestamp,
-        },
-        "linux-wayland-video",
-        &state.health_tx,
-    )))
+    match &mut state.target {
+        FrameTarget::Fixed {
+            video_tx,
+            health_tx,
+        } => Ok(Some(send_with_stall_budget_futures(
+            video_tx,
+            frame,
+            "linux-wayland-video",
+            health_tx,
+        ))),
+        FrameTarget::Kept(frames) => {
+            let mut sink = frames.sink.lock();
+            match sink.as_mut() {
+                Some(sink) => Ok(Some(send_with_stall_budget_futures(
+                    &mut sink.video_tx,
+                    frame,
+                    "linux-wayland-video",
+                    &sink.health_tx,
+                ))),
+                None => {
+                    state.parked.fetch_add(1, Ordering::Relaxed);
+                    *frames.latest.lock() = Some(frame.inner);
+                    Ok(None)
+                }
+            }
+        }
+    }
 }
 
 fn prepare_pipewire_frame(
@@ -5160,10 +5383,10 @@ mod system_audio_tests {
 #[cfg(test)]
 mod pipewire_frame_tests {
     use super::{
-        FrameScaler, LinuxCaptureSource, PipewireNodeInput, VideoInfo, capture_pipewire_node,
-        frame_from_pipewire_data, pipewire_dmabuf_format_param, pipewire_format_param,
-        prefers_wayland_environment, prepare_pipewire_frame, spa, wayland_area_matches_display,
-        wayland_video_info,
+        FrameScaler, FrameTarget, KeptCapture, LinuxCaptureSource, PipewireNodeInput, VideoInfo,
+        capture_pipewire_node, follow_kept_capture, frame_from_pipewire_data,
+        pipewire_dmabuf_format_param, pipewire_format_param, prefers_wayland_environment,
+        prepare_pipewire_frame, spa, wayland_area_matches_display, wayland_video_info,
     };
     use std::os::fd::AsRawFd;
 
@@ -5227,9 +5450,11 @@ mod pipewire_frame_tests {
                         crop_bounds: None,
                         video_crop_meta: false,
                     },
-                    video_tx,
+                    FrameTarget::Fixed {
+                        video_tx,
+                        health_tx,
+                    },
                     stop,
-                    health_tx,
                 )
             }
         });
@@ -5267,6 +5492,141 @@ mod pipewire_frame_tests {
             levels.len() > 1,
             "every captured frame was the same picture"
         );
+    }
+
+    /// A Studio recording keeps one stream through pause and resume: frames
+    /// reach a segment only while it is attached, the newest frame seen while
+    /// paused comes first on attach, and the stream ends with its last holder.
+    /// The name extends the test above, so the job that runs it runs this too.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured_through_a_kept_stream() {
+        use std::io::BufRead;
+        use std::time::{Duration, Instant};
+
+        let producer = std::env::var("CAP_FAKE_NIRI_PRODUCER")
+            .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
+        let mut child = std::process::Command::new(producer)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let stdout = child.stdout.take().unwrap();
+        let child = Kill(child);
+        let (node_tx, node_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if let Some(node) = line.strip_prefix("node ") {
+                    let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
+                }
+            }
+        });
+        let node_id = node_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the producer announced no node");
+        let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
+            .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
+            .unwrap();
+        let socket =
+            std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
+        let capture = KeptCapture::start(
+            VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+            PipewireNodeInput {
+                fd: socket.into(),
+                node_id,
+                fps: 30,
+                crop_bounds: None,
+                video_crop_meta: false,
+            },
+            (),
+        )
+        .unwrap();
+        let kept = capture.0.frames.clone();
+
+        // A segment records until its stop token is cancelled.
+        let segment = |wanted: usize| {
+            let (video_tx, mut video_rx) = futures::channel::mpsc::channel(64);
+            let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+            let stop = tokio_util::sync::CancellationToken::new();
+            let attached = Instant::now();
+            let follower = std::thread::spawn({
+                let capture = capture.clone();
+                let stop = stop.clone();
+                move || follow_kept_capture(capture, video_tx, health_tx, stop)
+            });
+            let deadline = attached + Duration::from_secs(15);
+            let mut arrivals = Vec::new();
+            while arrivals.len() < wanted && Instant::now() < deadline {
+                match video_rx.try_next() {
+                    Ok(Some(frame)) => arrivals.push((attached.elapsed(), frame.inner)),
+                    Ok(None) => break,
+                    Err(_) => std::thread::park_timeout(Duration::from_millis(5)),
+                }
+            }
+            stop.cancel();
+            follower.join().unwrap().unwrap();
+            // Detached: the sender is gone, so nothing more can arrive.
+            while let Ok(Some(_)) = video_rx.try_next() {}
+            assert!(
+                matches!(video_rx.try_next(), Ok(None)),
+                "the segment's sender outlived its detach"
+            );
+            arrivals
+        };
+
+        // Paused from the start: frames are only parked.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(
+            kept.latest.lock().is_some(),
+            "no frame was kept while paused"
+        );
+        let first = segment(10);
+        assert!(
+            first.len() >= 10,
+            "first segment got {} frames",
+            first.len()
+        );
+        assert!(
+            first[0].0 < Duration::from_millis(100),
+            "the newest paused frame came {:?} after attach",
+            first[0].0
+        );
+        assert!(kept.sink.lock().is_none());
+
+        // Paused again, then resumed on the same stream.
+        std::thread::sleep(Duration::from_millis(1500));
+        let resumed = segment(10);
+        assert!(
+            resumed.len() >= 10,
+            "resumed segment got {} frames",
+            resumed.len()
+        );
+        for (_, frame) in first.iter().chain(&resumed) {
+            assert_eq!((frame.width(), frame.height()), (640, 360));
+        }
+        assert!(kept.ended.lock().is_none(), "the kept stream ended early");
+
+        // The last holder gone, the stream stops.
+        drop(capture);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while kept.ended.lock().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            kept.ended.lock().as_deref(),
+            Some("The screen capture stopped"),
+            "the kept stream did not stop with its last holder"
+        );
+        drop(child);
     }
 
     /// niri 26.04 shares only DMA-BUFs: the buffer is not mapped for the
