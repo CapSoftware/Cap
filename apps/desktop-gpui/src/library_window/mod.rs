@@ -60,6 +60,56 @@ pub const TITLE: &str = "Cap Library";
 struct LibraryWindowSlot(Option<AnyWindowHandle>);
 impl Global for LibraryWindowSlot {}
 
+#[derive(Default)]
+struct LibraryMainRestore {
+    hid_main: bool,
+    hide_settled: bool,
+}
+impl Global for LibraryMainRestore {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MainRestoreState {
+    library_hid_main: bool,
+    main_hidden_by_app: bool,
+    idle: bool,
+    editors_open: bool,
+    settings_open: bool,
+    onboarding_open: bool,
+    mode_select_open: bool,
+    notes_open: bool,
+    overlays_open: bool,
+    picker_active: bool,
+}
+
+fn main_was_visible_before_library(
+    has_app_windows: bool,
+    main_hidden_by_app: bool,
+    native_visible: bool,
+) -> bool {
+    has_app_windows && !main_hidden_by_app && native_visible
+}
+
+fn should_clear_library_hid_main(
+    window_active: bool,
+    main_hidden_by_app: bool,
+    hide_settled: bool,
+) -> bool {
+    !window_active && !main_hidden_by_app && hide_settled
+}
+
+fn should_restore_main_after_library(state: MainRestoreState) -> bool {
+    state.library_hid_main
+        && state.main_hidden_by_app
+        && state.idle
+        && !state.editors_open
+        && !state.settings_open
+        && !state.onboarding_open
+        && !state.mode_select_open
+        && !state.notes_open
+        && !state.overlays_open
+        && !state.picker_active
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// Edge-to-edge glass sidebar, a gallery home.
@@ -313,16 +363,102 @@ pub fn refresh(cx: &mut App) {
         .ok();
 }
 
-pub fn open(cx: &mut App) {
-    crate::app_windows::hide_main_for_meeting_window(cx);
-    if let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0)
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
+fn main_visible_before_open(cx: &mut App) -> bool {
+    let Some((main_hidden_by_app, main)) = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| (windows.main_hidden_by_app, windows.main))
+    else {
+        return false;
+    };
+    let native_visible = cfg!(target_os = "linux")
+        || main
+            .update(cx, |_, window, _| platform::window_is_visible(window))
+            .unwrap_or(false);
+    main_was_visible_before_library(true, main_hidden_by_app, native_visible)
+}
+
+fn clear_hid_main_if_main_shown(cx: &mut App) {
+    let main_hidden_by_app = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| windows.main_hidden_by_app);
+    if let Some(false) = main_hidden_by_app
+        && cx
+            .try_global::<LibraryMainRestore>()
+            .is_some_and(|restore| restore.hid_main && restore.hide_settled)
     {
-        return;
+        cx.global_mut::<LibraryMainRestore>().hid_main = false;
     }
-    open_new(cx);
+}
+
+fn record_library_hid_main(cx: &mut App) {
+    cx.set_global(LibraryMainRestore {
+        hid_main: true,
+        hide_settled: false,
+    });
+    cx.defer(|cx| {
+        if cx.has_global::<LibraryMainRestore>() {
+            cx.global_mut::<LibraryMainRestore>().hide_settled = true;
+        }
+    });
+}
+
+fn restore_main_after_library_close(library_hid_main: bool, cx: &mut App) {
+    let Some(windows) = cx.try_global::<crate::app_windows::AppWindows>() else {
+        return;
+    };
+    let idle = crate::session::RecordingSession::try_global(cx)
+        .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+    let notes_open = cx
+        .try_global::<crate::meetings_ui::MeetingWindows>()
+        .is_some_and(|meetings| meetings.documents.is_some() || meetings.setup.is_some());
+    let state = MainRestoreState {
+        library_hid_main,
+        main_hidden_by_app: windows.main_hidden_by_app,
+        idle,
+        editors_open: !windows.editors.is_empty() || !windows.screenshot_editors.is_empty(),
+        settings_open: windows.settings.is_some(),
+        onboarding_open: windows.onboarding.is_some(),
+        mode_select_open: windows.mode_select.is_some(),
+        notes_open,
+        overlays_open: !windows.overlays.is_empty(),
+        picker_active: windows.main_hidden_for_picker || windows.controls.is_some(),
+    };
+    if should_restore_main_after_library(state) {
+        crate::app_windows::show_main_window(cx);
+    } else {
+        crate::menus::schedule_dock_sync(cx);
+    }
+}
+
+pub fn open(cx: &mut App) {
+    let will_hide_main = main_visible_before_open(cx);
+    crate::app_windows::hide_main_for_meeting_window(cx);
+    if let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) {
+        let revealed = handle.update(cx, |_, window, _| {
+            window.activate_window();
+            platform::native_window(window)
+        });
+        if let Ok(native) = revealed {
+            if will_hide_main {
+                record_library_hid_main(cx);
+            }
+            if let Some(native) = native {
+                cx.spawn(async move |_| platform::show_native(&native))
+                    .detach();
+            }
+            cx.activate(true);
+            return;
+        }
+        cx.set_global(LibraryWindowSlot(None));
+    }
+    if open_new(cx) {
+        if will_hide_main {
+            record_library_hid_main(cx);
+        } else {
+            cx.set_global(LibraryMainRestore::default());
+        }
+        cx.activate(true);
+    }
 }
 
 /// `CAP_GPUI_AUTO_LIBRARY=home|recordings|screenshots|notes|smart|editor|new-menu|screenshots-menu`:
@@ -360,7 +496,7 @@ pub fn auto_open_from_env(cx: &mut App) {
         .ok();
 }
 
-fn open_new(cx: &mut App) {
+fn open_new(cx: &mut App) -> bool {
     let opened_at = Instant::now();
     let preferred = size(px(style::DEFAULT_WIDTH), px(style::DEFAULT_HEIGHT));
     let bounds = gpui::Bounds::centered(None, preferred, cx);
@@ -389,10 +525,24 @@ fn open_new(cx: &mut App) {
         Ok(handle) => handle,
         Err(error) => {
             tracing::error!("library window failed to open: {error:#}");
-            return;
+            return false;
         }
     };
     cx.set_global(LibraryWindowSlot(Some(handle.into())));
+    let main_handle = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| windows.main);
+    if let Some(main_entity) =
+        main_handle.and_then(|main| main.update(cx, |_, _, cx| cx.entity()).ok())
+    {
+        handle
+            .update(cx, |root, _, cx| {
+                root._subscriptions.push(cx.observe(&main_entity, |_, _, cx| {
+                    clear_hid_main_if_main_shown(cx);
+                }));
+            })
+            .ok();
+    }
     let native = handle
         .update(cx, |_, window, _| {
             platform::kick_display_link(window);
@@ -408,6 +558,7 @@ fn open_new(cx: &mut App) {
                     cx.set_global(platform::WindowMaterial(kind));
                 }
             });
+            platform::show_native(native);
         }
         handle
             .update(cx, |root, window, cx| {
@@ -419,6 +570,7 @@ fn open_new(cx: &mut App) {
             .ok();
     })
     .detach();
+    true
 }
 
 fn today() -> NaiveDate {
@@ -472,9 +624,29 @@ impl LibraryWindow {
                 }
             }),
             cx.on_release(|_, cx| {
+                let hid_main = cx
+                    .try_global::<LibraryMainRestore>()
+                    .is_some_and(|restore| restore.hid_main);
                 cx.set_global(LibraryWindowSlot(None));
+                cx.set_global(LibraryMainRestore::default());
+                cx.defer(move |cx| restore_main_after_library_close(hid_main, cx));
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                let main_hidden_by_app = cx
+                    .try_global::<crate::app_windows::AppWindows>()
+                    .map(|windows| windows.main_hidden_by_app);
+                if let Some(main_hidden_by_app) = main_hidden_by_app
+                    && cx.try_global::<LibraryMainRestore>().is_some_and(|restore| {
+                        restore.hid_main
+                            && should_clear_library_hid_main(
+                                window.is_window_active(),
+                                main_hidden_by_app,
+                                restore.hide_settled,
+                            )
+                    })
+                {
+                    cx.global_mut::<LibraryMainRestore>().hid_main = false;
+                }
                 // Recordings and screenshots have no change events: look again
                 // when the person comes back, unless we just did.
                 if window.is_window_active()
@@ -3993,5 +4165,86 @@ mod save_tests {
             SaveError::Failed
         );
         assert_ne!(SaveError::ReadOnly.message(), SaveError::Failed.message());
+    }
+
+    fn restorable_state() -> MainRestoreState {
+        MainRestoreState {
+            library_hid_main: true,
+            main_hidden_by_app: true,
+            idle: true,
+            editors_open: false,
+            settings_open: false,
+            onboarding_open: false,
+            mode_select_open: false,
+            notes_open: false,
+            overlays_open: false,
+            picker_active: false,
+        }
+    }
+
+    #[test]
+    fn restores_main_when_library_hid_it_and_app_is_idle() {
+        assert!(should_restore_main_after_library(restorable_state()));
+    }
+
+    #[test]
+    fn skips_restore_when_library_did_not_hide_main() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            library_hid_main: false,
+            ..restorable_state()
+        }));
+        assert!(!main_was_visible_before_library(true, true, false));
+        assert!(!main_was_visible_before_library(true, true, true));
+        assert!(!main_was_visible_before_library(true, false, false));
+        assert!(!main_was_visible_before_library(false, false, true));
+        assert!(main_was_visible_before_library(true, false, true));
+    }
+
+    #[test]
+    fn skips_restore_when_recording_or_editor_or_overlay_is_active() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            idle: false,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            editors_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            settings_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            onboarding_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            mode_select_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            notes_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            overlays_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            picker_active: true,
+            ..restorable_state()
+        }));
+    }
+
+    #[test]
+    fn skips_restore_after_user_reopens_and_closes_main() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            main_hidden_by_app: false,
+            ..restorable_state()
+        }));
+        assert!(!should_clear_library_hid_main(false, false, false));
+        assert!(!should_clear_library_hid_main(true, false, true));
+        assert!(!should_clear_library_hid_main(false, true, true));
+        assert!(should_clear_library_hid_main(false, false, true));
     }
 }
