@@ -3212,6 +3212,9 @@ impl EditorWindow {
         self.history = ProjectHistory::new(self.project.clone());
         self.tracks = TrackLanes::from_project(&self.project, self.has_camera);
         self.refresh_blank_start(true);
+        if !self.blank_start_shown() {
+            crate::library::release_fresh_blank(&self.project_path, cx);
+        }
         self.rebuild_timeline();
         // The sidebar's own signals are seeded from the config the instance
         // actually loaded, not the pre-flight's: `backgroundSourceTab`'s
@@ -3651,6 +3654,7 @@ impl EditorWindow {
         if !self.project_ready() {
             return;
         }
+        crate::library::release_fresh_blank(&self.project_path, cx);
         self.keep_edit_under_look_preview();
         self.synchronize_caption_track(false);
         self.history.record(&self.project);
@@ -3794,8 +3798,20 @@ impl EditorWindow {
     /// executor. A later edit drops this task, which is `clearTimeout` plus a
     /// fresh `setTimeout`.
     pub(crate) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.schedule_save_inner(true, window, cx);
+    }
+
+    fn schedule_save_inner(
+        &mut self,
+        release_fresh_blank: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.project_ready() {
             return;
+        }
+        if release_fresh_blank {
+            crate::library::release_fresh_blank(&self.project_path, cx);
         }
         // A hovered look is never saved.
         if self.keep_edit_under_look_preview() {
@@ -7315,6 +7331,7 @@ impl EditorWindow {
         if !change(timeline) {
             return false;
         }
+        crate::library::release_fresh_blank(&self.project_path, cx);
         self.history.record(&self.project);
         self.rebuild_timeline();
         self.publish_project();
@@ -7385,6 +7402,7 @@ impl EditorWindow {
         let Some(request) = self.begin_audio_import(window, cx) else {
             return;
         };
+        crate::library::release_fresh_blank(&self.project_path, cx);
         let project_path = self.project_path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let imported = cx
@@ -7495,13 +7513,17 @@ impl EditorWindow {
             let imported = match source {
                 Some(source)
                     if this
-                        .update_in(cx, |this, _, _| {
-                            this.audio_import_pending == Some(request.generation)
+                        .update_in(cx, |this, _, cx| {
+                            let accepted = this.audio_import_pending == Some(request.generation)
                                 && request.accepts(
                                     this.audio_picker,
                                     this.audio_picker_generation,
                                     &this.project,
-                                )
+                                );
+                            if accepted {
+                                crate::library::release_fresh_blank(&this.project_path, cx);
+                            }
+                            accepted
                         })
                         .unwrap_or(false) =>
                 {
@@ -7593,7 +7615,10 @@ impl EditorWindow {
             self.publish_project();
             self.note_edit("auto-zoom-on-open", Some(TrackKind::Zoom));
         }
-        self.schedule_save(window, cx);
+        // Blank projects start with `auto_zoom_pending` from `for_new_project`
+        // and settle it on open with no user edit, so only a save that actually
+        // generated zoom segments releases a fresh blank mark.
+        self.schedule_save_inner(generated, window, cx);
         cx.notify();
         window.refresh();
     }
@@ -8846,7 +8871,9 @@ impl EditorWindow {
         tracing::info!(name = %draft, "renamed project");
         // The main window, Settings and the tray list recordings by name, and
         // closing the editor refreshes them only when the thumbnail changed.
-        cx.defer(crate::app_windows::refresh_library_after_delete);
+        if !crate::library::release_fresh_blank(&path, cx) {
+            cx.defer(crate::app_windows::refresh_library_after_delete);
+        }
         cx.notify();
         Ok(())
     }
@@ -9477,6 +9504,7 @@ impl EditorWindow {
 
     fn open_recording_bundle(&mut self, cx: &mut Context<Self>) {
         self.set_selection(None, cx);
+        crate::library::release_fresh_blank(&self.project_path, cx);
         crate::library::reveal_path(&self.project_path, cx);
     }
 
@@ -10407,17 +10435,22 @@ impl EditorWindow {
             if this.update_in(cx, |_, _, _| ()).is_err() {
                 return;
             }
-            let imported =
-                match source {
-                    Some(source) => Some(
+            let imported = match source {
+                Some(source) => {
+                    this.update_in(cx, |this, _, cx| {
+                        crate::library::release_fresh_blank(&this.project_path, cx);
+                    })
+                    .ok();
+                    Some(
                         cx.background_executor()
                             .spawn(async move {
                                 crate::import::import_editor_image(&project_path, &source)
                             })
                             .await,
-                    ),
-                    None => None,
-                };
+                    )
+                }
+                None => None,
+            };
             this.update_in(cx, |this, window, cx| {
                 this.sidebar.picking_image = false;
                 match imported {
