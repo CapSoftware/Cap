@@ -1486,6 +1486,13 @@ impl ScreenshotEditorWindow {
             cx.notify();
             return true;
         }
+        if self.selected_annotation.take().is_some()
+            || self.tool != crate::screenshot_annotations::Tool::Select
+        {
+            self.select_tool(crate::screenshot_annotations::Tool::Select, cx);
+            cx.notify();
+            return true;
+        }
         if self.canvas.background_open {
             self.toggle_background_panel(window, cx);
             return true;
@@ -2951,5 +2958,65 @@ mod tests {
         assert_eq!(parse_apple_color("65535, 0, 32896\n"), Some([255, 0, 128]));
         assert_eq!(parse_apple_color(""), None);
         assert_eq!(parse_apple_color("1, 2"), None);
+    }
+
+    #[gpui::test]
+    fn escape_dismisses_menu_selection_and_tool_before_closing_and_flushing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let escape = || gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.background_open = false;
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.history.record(&editor.project);
+            editor.select_tool(crate::screenshot_annotations::Tool::Arrow, cx);
+            editor.selected_annotation = Some("only".into());
+            editor.toggle_canvas_menu(
+                super::super::CanvasMenu::Zoom,
+                super::super::CanvasAnchor::Zoom,
+                window,
+                cx,
+            );
+            assert!(editor.canvas.menu.is_some());
+            assert!(editor.canvas_key_down(&escape(), window, cx));
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.canvas.menu.is_none());
+            assert_eq!(editor.selected_annotation.as_deref(), Some("only"));
+            assert_eq!(editor.tool, crate::screenshot_annotations::Tool::Arrow);
+        });
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!edited_path(&fixture.bundle).is_file());
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.canvas_key_down(&escape(), window, cx));
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.selected_annotation.is_none());
+            assert_eq!(editor.tool, crate::screenshot_annotations::Tool::Select);
+        });
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!edited_path(&fixture.bundle).is_file());
+
+        let expected = fixture
+            .editor
+            .read_with(cx, |editor, _| fixture.expected(&editor.project));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.canvas_key_down(&escape(), window, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert!(edited_path(&fixture.bundle).is_file());
+        let saved = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
+        assert_eq!(saved.as_raw(), &expected);
+        crate::store::set_test_tauri_store_path(None);
     }
 }
