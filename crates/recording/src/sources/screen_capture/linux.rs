@@ -173,6 +173,10 @@ struct KeptWayland {
     session: WaylandPortalSession,
     stream: PortalStream,
     capture: Option<KeptCapture>,
+    /// The recording's lifetime scope, where the first segment opened the
+    /// session. Every kept capture's thread joins with it, never with a resume's
+    /// scope, so a discarded resume never waits on the stream it started.
+    root: Option<crate::output_pipeline::PipelineBuildScope>,
 }
 
 pub(crate) const WAYLAND_SHARING_ENDED: &str =
@@ -223,7 +227,7 @@ impl WaylandPortalReuse {
                 "the recorded screen changed size while paused; a new stream reads the kept session"
             );
         }
-        let capture = KeptCapture::start(video_info, node, session.clone())?;
+        let capture = KeptCapture::start(video_info, node, session.clone(), kept.root.as_ref())?;
         kept.capture = Some(capture.clone());
         Ok(capture)
     }
@@ -268,12 +272,12 @@ impl KeptCapture {
         video_info: VideoInfo,
         node: PipewireNodeInput,
         keep_alive: impl Send + 'static,
+        root: Option<&crate::output_pipeline::PipelineBuildScope>,
     ) -> anyhow::Result<Self> {
         let frames = Arc::new(KeptFrames::default());
         let stop = CancellationToken::new();
         // The recording's lifetime join waits for this thread.
-        let completion = crate::output_pipeline::PipelineBuildScope::current()
-            .map(|scope| scope.task_completion());
+        let completion = root.map(|scope| scope.task_completion());
         std::thread::Builder::new()
             .name("wayland-kept-capture".into())
             .spawn({
@@ -383,8 +387,9 @@ async fn wayland_portal_for_segment(
         let proxy: Screencast<'static> = Screencast::new()
             .await
             .context("connect to XDG Desktop Portal ScreenCast")?;
-        // A liveness check: the portal ends a session the person stops
-        // sharing, then refuses it. A kept stream does not use this remote.
+        // Also a liveness check: the portal ends a session the person stops
+        // sharing, then refuses it. The remote is used only when the screen's
+        // size changed and a new stream replaces the kept one.
         let fd = proxy
             .open_pipe_wire_remote(&portal_session.session)
             .await
@@ -412,6 +417,7 @@ async fn wayland_portal_for_segment(
             session: portal.portal_session.clone(),
             stream: portal.stream.clone(),
             capture: None,
+            root: crate::output_pipeline::PipelineBuildScope::current(),
         });
     }
     Ok((portal, false))
@@ -5827,6 +5833,7 @@ mod pipewire_frame_tests {
                 keep_shape: false,
             },
             (),
+            None,
         )
         .unwrap();
         let kept = capture.0.frames.clone();
@@ -5965,6 +5972,7 @@ mod pipewire_frame_tests {
                 keep_shape: false,
             },
             (),
+            None,
         )
         .unwrap();
 
