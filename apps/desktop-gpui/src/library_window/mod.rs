@@ -221,6 +221,14 @@ impl RecordingModeFilter {
         }
     }
 
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Studio => 1,
+            Self::Instant => 2,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::All => tr::library::filter_all(),
@@ -360,6 +368,7 @@ pub(crate) fn section_after(section: &Section, file: &store::LibraryFile) -> Sec
 
 pub struct LibraryWindow {
     focus: FocusHandle,
+    recording_filter_focus: [FocusHandle; 3],
     theme: Theme,
     palette: Palette,
     direction: Direction,
@@ -1007,10 +1016,12 @@ impl LibraryWindow {
             ));
         }
         let focus = cx.focus_handle();
+        let recording_filter_focus = [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()];
         // Escape closes menus and the smart folder sheet from the start.
         window.focus(&focus, cx);
         let mut this = Self {
             focus,
+            recording_filter_focus,
             theme,
             palette,
             direction: Direction::from_env(),
@@ -2639,9 +2650,12 @@ impl LibraryWindow {
                 let selected = self.recording_filter == filter;
                 let label = filter.label();
                 let ink = if selected { p.text } else { p.muted };
+                let focus_handle = &self.recording_filter_focus[filter.index()];
                 div()
                     .id(filter.id())
-                    .when(p.keyboard, crate::ui::keyboard_nav::stop)
+                    .when(p.keyboard, |el| {
+                        crate::ui::keyboard_nav::stop(el.track_focus(focus_handle))
+                    })
                     .h(px(24.))
                     .px(px(10.))
                     .flex()
@@ -4449,12 +4463,19 @@ impl Render for LibraryWindow {
                         cx.stop_propagation();
                     }
                     LibraryKeyAction::StepRecordingFilter(delta) => {
+                        let filter_focused = this
+                            .recording_filter_focus
+                            .iter()
+                            .any(|handle| handle.is_focused(window));
                         let next = if delta < 0 {
                             this.recording_filter.prev()
                         } else {
                             this.recording_filter.next()
                         };
                         this.set_recording_filter(next, cx);
+                        if filter_focused {
+                            window.focus(&this.recording_filter_focus[next.index()], cx);
+                        }
                         cx.stop_propagation();
                     }
                 }
