@@ -1621,6 +1621,10 @@ images_filter = "画像"
 unavailable_title = "ファイルダイアログを使用できません"
 unconfirmed = "Capはファイルダイアログが閉じたことを確認できませんでした。残っているファイルダイアログを閉じ、Capを再起動してからもう一度お試しください。"
 
+[dialog.linux]
+picker_window = "録画時にウィンドウを選択"
+picker_window_source = "Waylandポータル"
+
 [dialog.mode_select]
 instant = "リンクですぐに共有。録画しながらアップロードします。"
 screenshot = "スクリーンショットを撮ってすぐに注釈を付けられます。"
@@ -3734,6 +3738,26 @@ verification_failed = "録画の確認に失敗しました：{status}"
 
 [message.cli]
 binary_missing = "{path}に同梱のCLIが見つかりません"
+
+[message.linux]
+area_display_mismatch = "画面共有のダイアログで、録画範囲と同じディスプレイを選択してください"
+camera_preview_waiting = "録画の前に、選択したカメラのプレビューが表示されるまでお待ちください"
+controls_still_open = "クリーンキャプチャを開始する前に、前の録画のコントロールを閉じてください。"
+no_system_audio_source = "システム音声を録音するためのサウンド出力が見つかりませんでした。システム音声をオフにするか、サウンド設定を確認してから、もう一度お試しください。"
+pactl_missing = "Linuxでシステム音声を録音するには、モニターソースを見つけるために`pactl`が必要ですが、PATHに見つかりませんでした。`apt install pulseaudio-utils`、`dnf install pulseaudio-utils`、または`pacman -S libpulse`でインストールしてから、もう一度お試しください。使用できる入力デバイス：{devices}。"
+shortcut_removed = "録画用のショートカットが削除されました。録画を停止しました。"
+shortcut_reserved = "録画用のショートカットはすでに予約されています。"
+shortcuts_unavailable = "グローバルショートカットを使用できません。録画は始まっていません。"
+stop_key_taken = "別のアプリがCtrl+Shift+F9を使用しているため、録画は始まっていません。そのアプリを閉じるか、ショートカットを変更してから、もう一度お試しください。"
+stop_key_unavailable = "Ctrl+Shift+F9を使用できません：{error}。録画は始まっていません。"
+stop_tray_gone = "録画の停止トレイアイコンを使用できなくなりました"
+system_audio_unreachable = "Linuxのシステム音声が出力モニターに接続できませんでした"
+update_appimage_only = "このCapはAppImageから実行されていません"
+update_arch = "ArchのパッケージマネージャーでCapをアップデートするか、cap.so/downloadから最新のArchパッケージをインストールしてください。"
+update_extracted_appimage = "自動アップデートを使うには、元のCap AppImageを起動してください。展開したAppImageは自身をアップデートできません。"
+update_package_kind = "このパッケージはLinuxにインストールできません"
+update_rpm = "RPMのパッケージマネージャーでCapをアップデートするか、cap.so/downloadから最新のRPMをインストールしてください。"
+update_unknown_install = "このCapのインストールでは自動アップデートを使用できません。パッケージマネージャーまたはcap.so/downloadからアップデートしてください。"
 
 [meeting.time]
 starts_in_minutes = "{minutes}分後に開始"

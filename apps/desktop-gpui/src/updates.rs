@@ -571,7 +571,7 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                         crate::platform::activate_app();
                         crate::platform::alert_dialog(
                             tr::dialog::update::title(),
-                            &tr::dialog::update::check_failed(error),
+                            &tr::dialog::update::check_failed(shown_reason(error)),
                         );
                         cx.update(|cx| finish_manual_check(cx, true));
                     }
@@ -654,13 +654,23 @@ pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &
     let _ = cx.global::<UpdateScheduler>().wake.try_send(());
 }
 
+/// Linux explains why a package cannot update itself in English where the
+/// reason is made (it is logged); the dialog shows it in the app's language.
+fn shown_reason(reason: String) -> String {
+    if cfg!(target_os = "linux") {
+        crate::i18n::messages::localize(&reason)
+    } else {
+        reason
+    }
+}
+
 fn start_download(release: Release, cx: &mut App) {
     let kind = match installer::update_platform()
         .and_then(|platform| ArtifactKind::for_platform(&platform))
     {
         Ok(kind) => kind,
         Err(error) => {
-            update_failed(&error, cx);
+            update_failed(&shown_reason(error), cx);
             return;
         }
     };
@@ -870,7 +880,10 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
             Err(error) => {
                 tracing::error!(%version, "update install failed: {error}");
                 cx.global_mut::<UpdateScheduler>().staged = None;
-                update_failed(&tr::dialog::update::install_failed(&version, error), cx);
+                update_failed(
+                    &tr::dialog::update::install_failed(&version, shown_reason(error)),
+                    cx,
+                );
             }
         });
     })
