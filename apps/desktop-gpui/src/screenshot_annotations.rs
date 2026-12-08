@@ -1733,7 +1733,11 @@ impl ScreenshotEditorWindow {
     }
 
     fn clamp_masks_with(&mut self, remove: bool) -> bool {
-        let rect = self.annotation_image_rect();
+        // A layout edit whose frame has not arrived: the masks still sit in
+        // the old content rect, which the frame maps onto the new one.
+        let rect = self
+            .content_rect_before_frame()
+            .unwrap_or_else(|| self.annotation_image_rect());
         if rect.width <= 0. || rect.height <= 0. {
             return false;
         }

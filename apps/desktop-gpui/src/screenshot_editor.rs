@@ -1324,6 +1324,22 @@ impl ScreenshotEditorWindow {
         project
     }
 
+    /// While a layout edit's frame is on its way, the content rect the
+    /// annotations still sit in (the one [`Self::output_project`] and the
+    /// frame move them out of); `None` once the frame matches the project.
+    pub(crate) fn content_rect_before_frame(&self) -> Option<annotations::Rect> {
+        let image_size = self.image_size?;
+        let (size, previous) = self.previous_transform.as_ref()?;
+        let (frame, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &self.project);
+        let pending = (frame.0 - size.0).abs() > 1. || (frame.1 - size.1).abs() > 1.;
+        pending.then(|| annotations::Rect {
+            x: previous.offset.0,
+            y: previous.offset.1,
+            width: previous.size.0,
+            height: previous.size.1,
+        })
+    }
+
     /// Every project edit funnels through here: mutate, record one history
     /// entry, publish to the renderer, schedule the debounced write --
     /// `updateScreenshotConfig`'s throttled-render + debounced-save pair.
