@@ -22,7 +22,10 @@ Each run (`run-desktop.sh <desktop> <package> <out-dir> [KEY=VALUE...]`):
    start a Display recording from the overlay, approve the shortcut
    (`atspi-press.py`, the dialog's Add button) or click the tray item from a
    long-lived host connection (`sni-click.py`), approve the screen share, record
-   for a few seconds, stop with the same control. On GNOME, `LAUNCH=terminal
+   for a few seconds, stop with the same control. The tray helpers pick the
+   Stop control by its Id (`cap-recording-stop`, else Cap's own item `cap`)
+   and skip items that have left the bus, so another tray item is never
+   clicked in its place. On GNOME, `LAUNCH=terminal
    TRAY_CLICK=pointer GNOME_UNSAFE=1` takes the tray fallback by clicking the
    icon in the top bar and the entry of the menu it opens (`panel-locate.py`,
    `mutter-pointer.py`);
