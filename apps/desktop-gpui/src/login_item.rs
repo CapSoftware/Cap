@@ -21,7 +21,7 @@ pub fn supported() -> bool {
 pub fn setting_description() -> &'static str {
     // With a tray showing Cap's icon, a login launch starts in the background.
     #[cfg(target_os = "linux")]
-    if crate::tray::host_shows_icon() {
+    if crate::tray::login_starts_in_background() {
         return tr::settings::general::app::open_at_login::description_linux_tray();
     }
     if cfg!(target_os = "linux") {

@@ -164,7 +164,11 @@ const LOGIN_DEADLINE: Duration = Duration::from_secs(8);
 /// then nothing would bring Cap back. The tray shows the window again when
 /// no host shows its icon, or when it has not said so by the deadline.
 pub fn start_hidden_at_login(cx: &mut App) -> bool {
-    if crate::store::GeneralSettings::load().hide_menu_bar_icon {
+    // X11: gpui maps every window as it opens, so hiding it now would flash
+    // it at login. A Wayland window hidden before its first frame never shows.
+    if !crate::app_windows::uses_wayland()
+        || crate::store::GeneralSettings::load().hide_menu_bar_icon
+    {
         return false;
     }
     LOGIN_HIDDEN.store(true, Ordering::Release);
@@ -177,8 +181,14 @@ pub fn start_hidden_at_login(cx: &mut App) -> bool {
     true
 }
 
-pub fn host_shows_icon() -> bool {
+fn host_shows_icon() -> bool {
     HOST_SHOWS_ICON.load(Ordering::Acquire)
+}
+
+/// Whether a login launch starts in the background here: Wayland, with a
+/// tray showing Cap's icon. Settings words "Open at login" by it.
+pub fn login_starts_in_background() -> bool {
+    crate::app_windows::uses_wayland() && host_shows_icon()
 }
 
 fn reveal_after_login(reason: &str, cx: &mut App) {
