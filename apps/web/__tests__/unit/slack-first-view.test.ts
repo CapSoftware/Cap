@@ -28,7 +28,7 @@ const json = (body: unknown, status = 200) =>
 	});
 
 const slackApi = (lookup: unknown) =>
-	vi.fn(async (url: string | URL | Request) => {
+	vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
 		const path = new URL(String(url)).pathname;
 		if (path === "/api/users.lookupByEmail") return json(lookup);
 		if (path === "/api/chat.postMessage") return json({ ok: true });
@@ -48,7 +48,7 @@ const send = (fetchImpl: typeof fetch) =>
 const calls = (fetchImpl: ReturnType<typeof slackApi>) =>
 	fetchImpl.mock.calls.map(([url, init]) => ({
 		path: new URL(String(url)).pathname,
-		init: init as RequestInit,
+		init: init ?? {},
 	}));
 
 beforeEach(() => {
