@@ -648,7 +648,6 @@ impl Render for TeleprompterWindow {
             .children(self.render_settings_popover(cx))
             .children(self.render_slider_drag_layer(cx));
 
-        // The opacity slider on Wayland: the window fades itself.
         #[cfg(target_os = "linux")]
         let root = root.when(self.draws_own_opacity, |root| {
             root.opacity(self.window_alpha() as f32)
@@ -1359,7 +1358,6 @@ fn linux_shows_in_recordings(
     }
 }
 
-/// The target of the recording that is starting, running or stopping.
 #[cfg(target_os = "linux")]
 fn live_capture_target(
     session: &RecordingSession,
