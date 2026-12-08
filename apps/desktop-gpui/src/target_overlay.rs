@@ -4686,6 +4686,16 @@ impl OverlayWindow {
                     self.display_size,
                     cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                 ));
+            } else if let Some(text) =
+                crate::scrolling_capture::picker_hint_text(crop.is_some(), interacting)
+                && self.is_active_display(window, cx)
+            {
+                let usable = self.controls_work_area;
+                root = root.child(crate::scrolling_capture::picker_hint(
+                    self.display_size,
+                    usable.y + usable.height,
+                    text,
+                ));
             }
             // No area toolbar while scrolling, dragging or not.
             return root;
@@ -5495,7 +5505,10 @@ impl OverlayWindow {
             return false;
         }
         let key = keystroke.key.as_str();
-        if self.screenshot_aids(cx) && crate::capture_overlay::countdown(cx).is_none() {
+        if self.screenshot_aids(cx)
+            && !crate::scrolling_capture::picker_armed()
+            && crate::capture_overlay::countdown(cx).is_none()
+        {
             let drawing = matches!(self.drag, Some(AreaDrag::Draw { .. }));
             // The reference keeps growing the selection with Space held.
             if key == "space" && drawing {
@@ -6624,43 +6637,71 @@ impl OverlayWindow {
             cx.notify();
             return;
         }
-        // In the screenshot picker a click takes the window under it.
         let released = (f32::from(position.x), f32::from(position.y));
         if let AreaDrag::Draw { anchor, .. } = drag
             && self.screenshot_aids(cx)
             && !self.all_in_one_shown(cx)
-            && self.area_ratio.is_none()
-            && crate::capture_overlay::is_click(anchor, released)
-            && let Some(picked) = self.window_under(released, cx)
         {
-            self.crop = None;
-            self.area_snapped = None;
-            self.axis_lock = None;
-            let id = picked.id.clone();
-            self.select
-                .update(cx, |select, cx| select.set_pinned(picked, cx));
-            let modifiers = self.pointer_modifiers;
-            self.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
-            cx.notify();
-            return;
-        }
-        // In the screenshot picker a click on no window, or a selection too
-        // small to take, closes the picker with nothing taken. A click draws
-        // nothing, so the size alone tells them apart, ⌥'s doubling included.
-        if let AreaDrag::Draw { anchor, .. } = drag
-            && self.screenshot_aids(cx)
-            && !self.all_in_one_shown(cx)
-            && (!self.pointer_drew_enough(anchor, position)
-                || self.crop.is_none_or(|crop| {
-                    !crate::capture_overlay::big_enough_to_capture(crop.width, crop.height)
-                }))
-        {
-            self.crop = None;
-            self.area_snapped = None;
-            self.axis_lock = None;
-            self.dismiss(cx);
-            cx.notify();
-            return;
+            let scrolling = crate::scrolling_capture::picker_armed();
+            let is_click = crate::capture_overlay::is_click(anchor, released);
+            let picked = if is_click && (scrolling || self.area_ratio.is_none()) {
+                self.window_under(released, cx)
+            } else {
+                None
+            };
+            match screenshot_draw_release(ScreenshotDrawContext {
+                scrolling,
+                is_click,
+                has_area_ratio: self.area_ratio.is_some(),
+                picked: picked.as_ref(),
+                display_id: &self.display_id,
+                display_size: self.display_size,
+                capture_scale: self.capture_scale,
+                drew_enough: self.pointer_drew_enough(anchor, position),
+                crop: self.crop,
+            }) {
+                ScreenshotDrawRelease::CaptureWindow(id) => {
+                    self.crop = None;
+                    self.area_snapped = None;
+                    self.axis_lock = None;
+                    if let Some(picked) = picked {
+                        self.select
+                            .update(cx, |select, cx| select.set_pinned(picked, cx));
+                    }
+                    let modifiers = self.pointer_modifiers;
+                    self.capture_screenshot(ScreenCaptureTarget::Window { id }, modifiers, cx);
+                    cx.notify();
+                    return;
+                }
+                ScreenshotDrawRelease::SelectArea(bounds) => {
+                    self.area_snapped = None;
+                    self.axis_lock = None;
+                    self.crop = Some(AreaRect {
+                        x: released.0,
+                        y: released.1,
+                        width: 0.,
+                        height: 0.,
+                    });
+                    self.reshape_area(bounds, cx);
+                    return;
+                }
+                ScreenshotDrawRelease::StayArmed => {
+                    self.crop = None;
+                    self.area_snapped = None;
+                    self.axis_lock = None;
+                    cx.notify();
+                    return;
+                }
+                ScreenshotDrawRelease::Dismiss => {
+                    self.crop = None;
+                    self.area_snapped = None;
+                    self.axis_lock = None;
+                    self.dismiss(cx);
+                    cx.notify();
+                    return;
+                }
+                ScreenshotDrawRelease::KeepSelection => {}
+            }
         }
         self.axis_lock = None;
         if let Some(crop) = self.crop {
@@ -6991,6 +7032,90 @@ impl OverlayWindow {
             rect,
         })
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum ScreenshotDrawRelease {
+    CaptureWindow(WindowId),
+    SelectArea(AreaRect),
+    StayArmed,
+    Dismiss,
+    KeepSelection,
+}
+
+struct ScreenshotDrawContext<'a> {
+    scrolling: bool,
+    is_click: bool,
+    has_area_ratio: bool,
+    picked: Option<&'a HoveredWindow>,
+    display_id: &'a DisplayId,
+    display_size: (f32, f32),
+    capture_scale: f32,
+    drew_enough: bool,
+    crop: Option<AreaRect>,
+}
+
+fn scrolling_window_crop(
+    picked: &HoveredWindow,
+    display_id: &DisplayId,
+    display_size: (f32, f32),
+    capture_scale: f32,
+) -> Option<AreaRect> {
+    if &picked.display_id != display_id {
+        return None;
+    }
+    let scale = if capture_scale > 0. {
+        capture_scale
+    } else {
+        1.
+    };
+    let bounds = picked
+        .bounds
+        .scaled(1. / scale)
+        .intersected(display_size)?;
+    bounds
+        .is_valid_for(crate::scrolling_capture::MIN_SIDE as f32)
+        .then_some(bounds)
+}
+
+fn screenshot_draw_release(ctx: ScreenshotDrawContext<'_>) -> ScreenshotDrawRelease {
+    if ctx.scrolling {
+        if ctx.is_click {
+            return match ctx.picked.and_then(|picked| {
+                scrolling_window_crop(
+                    picked,
+                    ctx.display_id,
+                    ctx.display_size,
+                    ctx.capture_scale,
+                )
+            }) {
+                Some(bounds) => ScreenshotDrawRelease::SelectArea(bounds),
+                None => ScreenshotDrawRelease::StayArmed,
+            };
+        }
+        let usable = ctx
+            .crop
+            .is_some_and(|crop| crop.is_valid_for(crate::scrolling_capture::MIN_SIDE as f32));
+        return if usable {
+            ScreenshotDrawRelease::KeepSelection
+        } else {
+            ScreenshotDrawRelease::StayArmed
+        };
+    }
+    if !ctx.has_area_ratio
+        && ctx.is_click
+        && let Some(picked) = ctx.picked
+    {
+        return ScreenshotDrawRelease::CaptureWindow(picked.id.clone());
+    }
+    if !ctx.drew_enough
+        || ctx.crop.is_none_or(|crop| {
+            !crate::capture_overlay::big_enough_to_capture(crop.width, crop.height)
+        })
+    {
+        return ScreenshotDrawRelease::Dismiss;
+    }
+    ScreenshotDrawRelease::KeepSelection
 }
 
 /// Ask for camera/mic access from the overlay. The macOS prompt floats above
@@ -8017,5 +8142,199 @@ mod snap_to_ratio_tests {
         assert!(status.success());
         assert_eq!(legacy_area_selection_in(&root), Ok(Some(legacy_060())));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scrolling_bare_click_selects_window_area_or_stays_armed() {
+        let display = "1".parse::<DisplayId>().unwrap();
+        let other_display = "2".parse::<DisplayId>().unwrap();
+        let window_id = "42".parse::<WindowId>().unwrap();
+        let picked = HoveredWindow {
+            id: window_id.clone(),
+            app_name: "Browser".into(),
+            display_id: display.clone(),
+            bounds: AreaRect {
+                x: -40.,
+                y: 80.,
+                width: 900.,
+                height: 700.,
+            },
+        };
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: true,
+                has_area_ratio: false,
+                picked: Some(&picked),
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::SelectArea(AreaRect {
+                x: 0.,
+                y: 80.,
+                width: 860.,
+                height: 700.,
+            })
+        );
+
+        let scaled_picked = HoveredWindow {
+            bounds: AreaRect {
+                x: 200.,
+                y: 100.,
+                width: 800.,
+                height: 600.,
+            },
+            ..picked.clone()
+        };
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: true,
+                has_area_ratio: false,
+                picked: Some(&scaled_picked),
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 2.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::SelectArea(AreaRect {
+                x: 100.,
+                y: 50.,
+                width: 400.,
+                height: 300.,
+            })
+        );
+
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: true,
+                has_area_ratio: false,
+                picked: None,
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::StayArmed
+        );
+
+        let off_display = HoveredWindow {
+            display_id: other_display,
+            ..picked.clone()
+        };
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: true,
+                has_area_ratio: false,
+                picked: Some(&off_display),
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::StayArmed
+        );
+
+        let tiny_window = HoveredWindow {
+            bounds: AreaRect {
+                x: 20.,
+                y: 20.,
+                width: 10.,
+                height: 10.,
+            },
+            ..picked.clone()
+        };
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: true,
+                has_area_ratio: false,
+                picked: Some(&tiny_window),
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::StayArmed
+        );
+
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: false,
+                has_area_ratio: false,
+                picked: None,
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: Some(AreaRect {
+                    x: 10.,
+                    y: 10.,
+                    width: 8.,
+                    height: 8.,
+                }),
+            }),
+            ScreenshotDrawRelease::StayArmed
+        );
+
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: true,
+                is_click: false,
+                has_area_ratio: false,
+                picked: None,
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: true,
+                crop: Some(AreaRect {
+                    x: 10.,
+                    y: 10.,
+                    width: 240.,
+                    height: 180.,
+                }),
+            }),
+            ScreenshotDrawRelease::KeepSelection
+        );
+
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: false,
+                is_click: true,
+                has_area_ratio: false,
+                picked: Some(&picked),
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::CaptureWindow(window_id)
+        );
+
+        assert_eq!(
+            screenshot_draw_release(ScreenshotDrawContext {
+                scrolling: false,
+                is_click: true,
+                has_area_ratio: false,
+                picked: None,
+                display_id: &display,
+                display_size: (1440., 900.),
+                capture_scale: 1.,
+                drew_enough: false,
+                crop: None,
+            }),
+            ScreenshotDrawRelease::Dismiss
+        );
     }
 }

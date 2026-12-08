@@ -73,7 +73,7 @@ const STATUS_GAP: f32 = 12.;
 /// largest texture side is 8192, so a longer capture opens in the system
 /// viewer instead of failing in the editor.
 const EDITOR_MAX_SIDE: u32 = 8192;
-const MIN_SIDE: f64 = 16.;
+pub(crate) const MIN_SIDE: f64 = 16.;
 
 pub(crate) fn too_large_for_editor(bundle: &std::path::Path) -> Option<std::path::PathBuf> {
     let image = bundle.join("original.png");
@@ -518,6 +518,32 @@ pub(crate) fn handle_knob(
                 .child(div().w(px(thick)).h(px(arm)).bg(white)),
         )
     }
+}
+
+pub(crate) fn picker_hint_text(has_crop: bool, interacting: bool) -> Option<&'static str> {
+    if has_crop || interacting {
+        return None;
+    }
+    Some(tr::scrolling_capture::picker_hint())
+}
+
+pub(crate) fn picker_hint(
+    display: (f32, f32),
+    usable_bottom: f32,
+    text: &'static str,
+) -> gpui::AnyElement {
+    div()
+        .absolute()
+        .left_0()
+        .w(px(display.0))
+        .bottom(px(crate::capture_overlay::key_hint_bottom(
+            display.1,
+            usable_bottom,
+        )))
+        .flex()
+        .justify_center()
+        .child(pill(text, false).whitespace_nowrap())
+        .into_any_element()
 }
 
 pub(crate) fn picker_controls(
@@ -3723,6 +3749,21 @@ mod tests {
             tr::scrolling_capture::bar_hint(),
             "Scroll slowly. Keep only the moving part inside."
         );
+        assert_eq!(
+            tr::scrolling_capture::picker_hint(),
+            "Drag over the area to scroll"
+        );
+    }
+
+    #[test]
+    fn picker_hint_shows_only_at_the_dim_step() {
+        assert_eq!(
+            picker_hint_text(false, false),
+            Some("Drag over the area to scroll")
+        );
+        assert_eq!(picker_hint_text(true, false), None);
+        assert_eq!(picker_hint_text(false, true), None);
+        assert_eq!(picker_hint_text(true, true), None);
     }
 
     /// A fling past the region: lost until the content is back within reach,
