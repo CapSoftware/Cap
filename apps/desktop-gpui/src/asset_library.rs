@@ -629,7 +629,8 @@ impl Library {
     }
 
     /// Every wallpaper a render of `project` can draw that is not on disk:
-    /// its background's and its style sections'.
+    /// its background's, unless style sections hide it throughout, and its
+    /// style sections'.
     pub fn missing_project_wallpapers(
         &self,
         project: &ProjectConfiguration,
@@ -922,15 +923,7 @@ pub fn error_message(error: &FetchError) -> String {
 /// The background and every enabled style section's, the sources a render
 /// of `project` can draw.
 fn background_sources(project: &ProjectConfiguration) -> impl Iterator<Item = &BackgroundSource> {
-    std::iter::once(&project.background.source).chain(
-        project
-            .timeline
-            .iter()
-            .flat_map(|timeline| &timeline.style_segments)
-            .filter(|segment| segment.enabled)
-            .filter_map(|segment| segment.overrides.background.as_ref())
-            .map(|background| &background.source),
-    )
+    asset_paths::drawn_background_sources(project).into_iter()
 }
 
 fn background_sources_mut(

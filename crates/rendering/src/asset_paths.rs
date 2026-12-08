@@ -49,11 +49,26 @@ pub fn bump_asset_generation() {
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-/// `theme/name.jpg` from a stored wallpaper path, when it names one.
+/// `theme/name.jpg` from a stored wallpaper path, when it names one: an
+/// old bundle path, or one in the download folder, which `CAP_ASSETS_DIR`
+/// can move somewhere without `assets/backgrounds/` in it.
 pub fn catalogue_wallpaper_tail(path: &str) -> Option<String> {
+    catalogue_wallpaper_tail_in(path, &downloaded_assets_dir().join("backgrounds"))
+}
+
+fn catalogue_wallpaper_tail_in(path: &str, downloads: &Path) -> Option<String> {
     let normalized = path.replace('\\', "/");
-    let start = normalized.rfind(MARKER)? + MARKER.len();
-    let tail = &normalized[start..];
+    let downloads = format!(
+        "{}/",
+        downloads
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+    );
+    let tail = match normalized.rfind(MARKER) {
+        Some(index) => &normalized[index + MARKER.len()..],
+        None => normalized.strip_prefix(&downloads)?,
+    };
     let mut parts = tail.split('/');
     let (theme, file) = (parts.next()?, parts.next()?);
     if parts.next().is_some() || !file.ends_with(".jpg") || file.ends_with("-thumbnail.jpg") {
@@ -87,17 +102,8 @@ pub fn locate_catalogue_wallpaper(path: &str) -> Option<PathBuf> {
 /// their stored path nor a known copy, as `theme/name.jpg`. A render without
 /// them would draw white where the wallpaper goes, so an export stops on them.
 pub fn missing_catalogue_wallpapers(project: &cap_project::ProjectConfiguration) -> Vec<String> {
-    let sources = std::iter::once(&project.background.source).chain(
-        project
-            .timeline
-            .iter()
-            .flat_map(|timeline| &timeline.style_segments)
-            .filter(|segment| segment.enabled)
-            .filter_map(|segment| segment.overrides.background.as_ref())
-            .map(|background| &background.source),
-    );
     let mut missing = Vec::new();
-    for source in sources {
+    for source in drawn_background_sources(project) {
         let (cap_project::BackgroundSource::Wallpaper { path: Some(path) }
         | cap_project::BackgroundSource::Image { path: Some(path) }) = source
         else {
@@ -111,6 +117,48 @@ pub fn missing_catalogue_wallpapers(project: &cap_project::ProjectConfiguration)
         }
     }
     missing
+}
+
+/// The backgrounds an output of `project` draws: each enabled style
+/// section's, and the project's own unless those sections cover the whole
+/// timeline. Each frame draws only the background active at its time.
+pub fn drawn_background_sources(
+    project: &cap_project::ProjectConfiguration,
+) -> Vec<&cap_project::BackgroundSource> {
+    let mut sections: Vec<&cap_project::StyleSegment> = project
+        .timeline
+        .iter()
+        .flat_map(|timeline| &timeline.style_segments)
+        .filter(|segment| segment.enabled && segment.overrides.background.is_some())
+        .collect();
+    let covered = project.timeline.as_ref().is_some_and(|timeline| {
+        let duration = timeline.duration();
+        let mut spans: Vec<(f64, f64)> = sections
+            .iter()
+            .filter(|segment| segment.start.is_finite() && segment.end > segment.start)
+            .map(|segment| (segment.start.max(0.0), segment.end))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut reached = 0.0_f64;
+        for (start, end) in spans {
+            if start > reached {
+                break;
+            }
+            reached = reached.max(end);
+        }
+        duration.is_finite() && duration > 0.0 && reached >= duration
+    });
+    let mut sources: Vec<&cap_project::BackgroundSource> = Vec::new();
+    if !covered {
+        sources.push(&project.background.source);
+    }
+    sources.extend(
+        sections
+            .into_iter()
+            .filter_map(|segment| segment.overrides.background.as_ref())
+            .map(|background| &background.source),
+    );
+    sources
 }
 
 #[cfg(test)]
@@ -198,5 +246,75 @@ mod tests {
 
         project.background.source = cap_project::BackgroundSource::default();
         assert!(missing_catalogue_wallpapers(&project).is_empty());
+    }
+
+    #[test]
+    fn tail_comes_from_a_moved_download_folder() {
+        let downloads = Path::new("/tmp/cap-downloads/backgrounds");
+        assert_eq!(
+            catalogue_wallpaper_tail_in("/tmp/cap-downloads/backgrounds/macOS/one.jpg", downloads)
+                .as_deref(),
+            Some("macOS/one.jpg")
+        );
+        assert_eq!(
+            catalogue_wallpaper_tail_in("/tmp/elsewhere/backgrounds/macOS/one.jpg", downloads),
+            None
+        );
+        assert_eq!(
+            catalogue_wallpaper_tail_in("/tmp/cap-downloads/backgrounds/../one.jpg", downloads),
+            None
+        );
+    }
+
+    fn section(start: f64, end: f64, color: [u16; 3]) -> cap_project::StyleSegment {
+        let mut segment = cap_project::StyleSegment {
+            start,
+            end,
+            ..Default::default()
+        };
+        segment.overrides.background = Some(cap_project::BackgroundConfiguration {
+            source: cap_project::BackgroundSource::Color {
+                value: color,
+                alpha: 255,
+            },
+            ..Default::default()
+        });
+        segment
+    }
+
+    #[test]
+    fn a_background_hidden_for_the_whole_timeline_is_not_drawn() {
+        let mut project = cap_project::ProjectConfiguration::default();
+        project.background.source = cap_project::BackgroundSource::Wallpaper {
+            path: Some("/gone/assets/backgrounds/hidden-test/base.jpg".to_string()),
+        };
+        let mut timeline: cap_project::TimelineConfiguration = serde_json::from_value(
+            serde_json::json!({
+                "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                "zoomSegments": []
+            }),
+        )
+        .unwrap();
+        assert_eq!(timeline.duration(), 10.0);
+        timeline.style_segments = vec![section(0.0, 4.0, [1, 2, 3]), section(4.0, 10.0, [4, 5, 6])];
+        project.timeline = Some(timeline.clone());
+        assert_eq!(drawn_background_sources(&project).len(), 2);
+        assert!(missing_catalogue_wallpapers(&project).is_empty());
+
+        timeline.style_segments = vec![section(0.0, 4.0, [1, 2, 3]), section(5.0, 10.0, [4, 5, 6])];
+        project.timeline = Some(timeline.clone());
+        assert_eq!(drawn_background_sources(&project).len(), 3);
+        assert_eq!(
+            missing_catalogue_wallpapers(&project),
+            vec!["hidden-test/base.jpg".to_string()]
+        );
+
+        timeline.style_segments = vec![section(0.0, 10.0, [1, 2, 3])];
+        timeline.style_segments[0].enabled = false;
+        project.timeline = Some(timeline);
+        assert_eq!(
+            missing_catalogue_wallpapers(&project),
+            vec!["hidden-test/base.jpg".to_string()]
+        );
     }
 }

@@ -371,7 +371,6 @@ fn remote_track(entry: &RawEntry, origin: Option<&str>) -> Option<Item> {
     })
 }
 
-/// The app's catalogue.
 pub fn current() -> Arc<Catalog> {
     super::library().catalog()
 }

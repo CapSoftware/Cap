@@ -4256,7 +4256,12 @@ impl EditorWindow {
         // of one it did not list, so its download can start.
         let stood_in = self.preview_placeholder.get();
         if stood_in.should_republish(crate::asset_library::preview_placeholder_now(&self.project)) {
-            self.publish_project();
+            // An open crop dialog previews its unsaved rect; keep it.
+            if self.crop.is_some() {
+                self.publish_crop_preview();
+            } else {
+                self.publish_project();
+            }
         }
         let wallpapers_shown = self.sidebar.tab == crate::editor_sidebar::SidebarTab::Background
             && self.sidebar.source_tab == crate::editor_sidebar::SourceTab::Wallpaper;

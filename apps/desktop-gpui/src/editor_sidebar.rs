@@ -518,7 +518,6 @@ pub fn wallpapers_for_theme(theme: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The theme tabs: the built-in six, then any the remote catalogue added.
 pub fn background_themes() -> Vec<&'static str> {
     BACKGROUND_THEMES
         .iter()
