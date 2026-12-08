@@ -428,7 +428,12 @@ fn finished(
 
     // Put the main window back only if it was on screen before the picker
     // hid it, so a shortcut pressed from another app leaves that app in front.
+    // A picker opened during the read keeps it away: bringing it back would
+    // close that picker, which puts it back itself when it ends.
     let windows = cx.global_mut::<AppWindows>();
+    if !windows.overlays.is_empty() {
+        return;
+    }
     let hidden = std::mem::take(&mut windows.main_hidden_for_picker);
     let was_visible = std::mem::take(&mut windows.main_visible_before_picker);
     if hidden && was_visible && RecordingSession::global(cx).read(cx).phase == Phase::Idle {
