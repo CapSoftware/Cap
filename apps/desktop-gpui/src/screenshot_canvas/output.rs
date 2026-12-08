@@ -1914,7 +1914,6 @@ mod tests {
         assert!(drawn.len() >= 3, "{} renders", drawn.len());
         let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
 
-        // The renderer's frame for the new padding arrives.
         fixture.editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
             editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
@@ -2050,7 +2049,6 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
-    /// The renderer's frame for the editor's layout arrives.
     fn frame_in(fixture: &SaveFixture, cx: &mut gpui::VisualTestContext) {
         fixture.editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);

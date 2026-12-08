@@ -1322,7 +1322,6 @@ impl ScreenshotEditorWindow {
         moved
     }
 
-    /// Moves every annotation from the content rect it sits in to `current`.
     fn move_annotations(&mut self, current: annotations::ImageTransform) -> bool {
         let Some((_, previous)) = self.previous_transform else {
             return false;
