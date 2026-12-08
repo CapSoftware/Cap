@@ -132,7 +132,11 @@ attempt() {
     # With two or more monitors GNOME picks none, and Share stays disabled
     # until one is: PICK_MONITOR=<index> picks it first. Headless GNOME
     # names every virtual monitor MetaVendor.
-    [[ -n ${PICK_MONITOR:-} ]] && use_control approve "Share Screen|xdg-desktop-portal-gnome" "^MetaVendor$" "$PICK_MONITOR"
+    if [[ -n ${PICK_MONITOR:-} ]]; then
+      use_control approve "Share Screen|xdg-desktop-portal-gnome" "^MetaVendor$" "$PICK_MONITOR"
+      # Share turns sensitive a moment after the pick.
+      sleep 1
+    fi
     use_control approve "Share Screen|xdg-desktop-portal-gnome" "^Share$"
   elif [[ $DESKTOP == kde ]] && ! wait_log "recording started" 4 "$started_before"; then
     # KDE's dialog lists each screen as a button that shares it.

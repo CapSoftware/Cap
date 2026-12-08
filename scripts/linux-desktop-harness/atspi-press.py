@@ -70,7 +70,7 @@ def main() -> int:
             action = button.get_action_iface()
             if action is not None and action.get_n_actions() > 0:
                 action.do_action(0)
-                print(f"pressed '{button.get_name()}' in {sys.argv[1]}")
+                print(f"pressed '{button.get_name()}' #{nth} in {sys.argv[1]}")
                 return 0
         time.sleep(0.5)
     print(f"no button {sys.argv[2]} in {sys.argv[1]}")
