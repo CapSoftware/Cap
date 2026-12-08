@@ -314,9 +314,7 @@ pub struct CanvasUi {
     pub(crate) panel_slide: Option<std::time::Instant>,
     /// The panel opens once the window has grown for it.
     pub(crate) panel_growing: bool,
-    /// The next canvas reload is a flatten: it clears the annotations.
-    pub(crate) pending_flatten: bool,
-    /// Flatten once the renderer has the committed crop.
+    /// Flatten once the renderer has the latest canvas edit.
     pub(crate) flatten_after_restart: bool,
     /// Close (saving the edits) once the renderer has the latest crop or
     /// inset, so the saved image includes it.
@@ -366,7 +364,6 @@ impl CanvasUi {
             revealed: true,
             panel_slide: None,
             panel_growing: false,
-            pending_flatten: false,
             flatten_after_restart: false,
             close_after_reload: false,
             more_actions: Vec::new(),
