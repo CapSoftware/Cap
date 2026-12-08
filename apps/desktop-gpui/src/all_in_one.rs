@@ -31,7 +31,6 @@ pub enum HudMode {
     Text,
 }
 
-/// The capture modes the bar switches between, in the order it shows them.
 pub const CAPTURE_MODES: [Mode; 3] = [Mode::Screenshot, Mode::Studio, Mode::Instant];
 
 impl HudMode {
@@ -44,8 +43,6 @@ impl HudMode {
         Self::Text,
     ];
 
-    /// The buttons the bar shows in `capture`: the screenshot-only tools
-    /// leave a recording bar.
     pub fn bar(capture: Mode) -> impl Iterator<Item = Self> {
         Self::BAR
             .into_iter()
@@ -98,7 +95,6 @@ impl HudMode {
     }
 }
 
-/// What picking a button (or clicking a window on the dim) does in a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Screenshot,
@@ -118,7 +114,6 @@ pub fn pick(mode: HudMode, capture: Mode) -> Option<Pick> {
     })
 }
 
-/// A click on a window under the dim takes it in the bar's mode.
 pub fn window_click(capture: Mode) -> Pick {
     if capture == Mode::Screenshot {
         Pick::Screenshot
@@ -127,8 +122,16 @@ pub fn window_click(capture: Mode) -> Pick {
     }
 }
 
-/// A recording needs a bigger area than a screenshot: a selection under
-/// `min` says so rather than leaving the bar's Record dead.
+pub fn record_target_available(
+    target: &ScreenCaptureTarget,
+    window_exists: impl FnOnce(&scap_targets::WindowId) -> bool,
+) -> bool {
+    match target {
+        ScreenCaptureTarget::Window { id } => window_exists(id),
+        _ => true,
+    }
+}
+
 pub fn too_small_to_record(capture: Mode, selection: Option<(f32, f32)>, min: f32) -> bool {
     capture != Mode::Screenshot
         && selection.is_some_and(|(width, height)| width < min || height < min)
@@ -145,7 +148,6 @@ pub const SIZE_SECTION_WIDTH: f32 = 212.;
 const CAPTURE_WIDTH: f32 = 108.;
 const RECORD_WIDTH: f32 = 140.;
 
-/// The top pill: the mode picker, then the buttons `capture` shows.
 pub fn modes_width(capture: Mode) -> f32 {
     let buttons = HudMode::bar(capture).count();
     let dividers = HudMode::bar(capture)
@@ -163,7 +165,6 @@ pub fn primary_width(capture: Mode) -> f32 {
     }
 }
 
-/// Size, ratio and the primary button, with the divider before them.
 pub fn controls_width(capture: Mode) -> f32 {
     DIVIDER_WIDTH + SIZE_SECTION_WIDTH + DIVIDER_WIDTH + primary_width(capture)
 }
@@ -172,7 +173,6 @@ pub fn full_width(capture: Mode) -> f32 {
     modes_width(capture) + controls_width(capture)
 }
 
-/// The stacked bar's second pill: the controls without their divider.
 pub fn controls_pill_width(capture: Mode) -> f32 {
     controls_width(capture) - DIVIDER_WIDTH + PILL_PADDING * 2.
 }
@@ -180,11 +180,9 @@ pub fn controls_pill_width(capture: Mode) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HudLayout {
     pub stacked: bool,
-    /// The bar as drawn in this mode.
     pub size: (f32, f32),
-    /// The widest the bar gets in any mode. The bar is placed as this box
-    /// and drawn from its left edge, so switching modes leaves the mode
-    /// picker under the pointer.
+    /// Placed as the widest mode's box and drawn from its left edge, so
+    /// switching modes leaves the mode picker under the pointer.
     pub frame: (f32, f32),
 }
 
@@ -889,14 +887,10 @@ pub fn help_line(dragging: bool, selected: bool, too_small: bool) -> Option<Help
     }
 }
 
-/// The first opens explain the bar; a selection too small to record says
-/// so on every open.
 pub fn help_visible(line: HelpLine, first_opens: bool) -> bool {
     first_opens || line == HelpLine::TooSmall
 }
 
-/// What the help line says in `capture`, for the lines that read the same
-/// whatever the selection's size.
 pub fn help_text(line: HelpLine, capture: Mode) -> Option<&'static str> {
     Some(match (line, capture) {
         (HelpLine::Start, Mode::Screenshot) => tr::all_in_one::help(),
@@ -1089,6 +1083,7 @@ fn reopen(cx: &mut App) {
     });
     end(cx);
     crate::app_windows::close_target_overlays(cx);
+    crate::capture_overlay::settle_next_freeze(cx);
     cx.global_mut::<Session>().carried = Some(carried);
     start(false, cx);
 }
@@ -1244,21 +1239,22 @@ fn start(fresh: bool, cx: &mut App) {
     watch_displays(cx);
 }
 
-/// The mode the main window shows, which Quick Capture opens in.
 fn saved_mode(cx: &App) -> Mode {
     cx.try_global::<crate::app_windows::AppWindows>()
         .and_then(|windows| windows.main.read(cx).ok())
         .map_or_else(Mode::from_store, |main| main.mode())
 }
 
-/// The bar's mode picker: the saved mode changes, as it does from the main
-/// window, and the picker already up takes it in place.
 pub fn switch_mode(mode: Mode, cx: &mut App) {
     let before = TargetSelect::global(cx).read(cx).recording_mode;
     if before == mode || !active(cx) {
         return;
     }
     crate::app_windows::set_recording_mode(mode, cx);
+    if mode == Mode::Screenshot && crate::capture_overlay::needs_screenshot_reopen(cx) {
+        reopen(cx);
+        return;
+    }
     crate::app_windows::area_picker_mode_changed(before, cx);
 }
 
@@ -2172,5 +2168,18 @@ mod tests {
         assert!(!shows_window_outline(true, false, false, false));
         assert!(!shows_window_outline(false, false, true, false));
         assert!(!shows_window_outline(false, false, false, true));
+    }
+
+    #[test]
+    fn record_target_available_checks_windows_only() {
+        let id = scap_targets::WindowId::from_str("42").unwrap();
+        let window = ScreenCaptureTarget::Window { id: id.clone() };
+        assert!(!record_target_available(&window, |_| false));
+        assert!(record_target_available(&window, |candidate| *candidate == id));
+
+        let display = ScreenCaptureTarget::Display {
+            id: DisplayId::from_str("1").unwrap(),
+        };
+        assert!(record_target_available(&display, |_| false));
     }
 }

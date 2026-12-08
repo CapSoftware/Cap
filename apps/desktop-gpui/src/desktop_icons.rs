@@ -79,6 +79,17 @@ pub fn picker_opened(cx: &mut App) {
     watch_for_release(cx);
 }
 
+pub fn picker_left_screenshot(cx: &mut App) {
+    if !cx.has_global::<DesktopIcons>() {
+        return;
+    }
+    let state = state(cx);
+    if state.for_capture && state.captures_in_flight == 0 {
+        state.for_capture = false;
+        apply(cx);
+    }
+}
+
 pub fn begin_capture(cx: &mut App) -> Option<flume::Receiver<()>> {
     if !hide_while_capturing() {
         return None;

@@ -306,10 +306,15 @@ impl OverlayWindow {
         true
     }
 
-    /// The bar's recordings start at once, in the bar's mode. The session
-    /// ends first so the overlay kept for an area recording draws no bar.
     fn hud_record(&mut self, target: ScreenCaptureTarget, cx: &mut Context<Self>) {
         if self.hud_needs_sign_in(cx) {
+            return;
+        }
+        if !all_in_one::record_target_available(&target, |id| {
+            scap_targets::Window::from_id(id).is_some()
+        }) {
+            tracing::warn!(target = ?target.kind_str(), "refusing unavailable window target");
+            cx.defer(app_windows::reject_unavailable_window);
             return;
         }
         if matches!(target, ScreenCaptureTarget::Area { .. }) {
@@ -328,7 +333,6 @@ impl OverlayWindow {
         cx.notify();
     }
 
-    /// The mode picker's segment for `mode`.
     fn hud_switch_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.hud_capture_mode(cx) == mode {
             return;
@@ -390,7 +394,6 @@ impl OverlayWindow {
         )
     }
 
-    /// A selection a recording would refuse, in the bar's mode.
     fn hud_too_small(&self, cx: &App) -> bool {
         let capture = self.hud_capture_mode(cx);
         let selection = self.crop.map(|crop| (crop.width, crop.height));

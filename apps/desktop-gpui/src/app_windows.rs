@@ -2159,7 +2159,17 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
     }
     if after == Mode::Screenshot {
         revert_camera_park(cx);
+        let _ = prepare_screen_for_picker(cx);
+        crate::desktop_icons::picker_opened(cx);
+        #[cfg(target_os = "macos")]
+        clear_captures_for_picker(cx);
+        picker_screen_ready(cx);
+        crate::screenshot_output::prime_shutter();
     } else {
+        if before == Mode::Screenshot {
+            crate::capture_overlay::clear_frozen(cx);
+            crate::desktop_icons::picker_left_screenshot(cx);
+        }
         arm_camera_park(TargetType::Area, cx);
         let overlays: Vec<_> = cx
             .global::<AppWindows>()
@@ -2172,9 +2182,9 @@ pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
                 .update(cx, |view, _, cx| view.follow_area_with_camera(cx))
                 .ok();
         }
+        cx.spawn(async move |cx| raise_camera_above_overlays(cx))
+            .detach();
     }
-    cx.spawn(async move |cx| raise_camera_above_overlays(cx))
-        .detach();
 }
 
 // -- Teleprompter -----------------------------------------------------------
@@ -2464,8 +2474,7 @@ fn reopens_overlays(armed: Option<TargetType>, mode: TargetType, recording_mode:
 }
 
 /// Overlays kept across a re-arm keep the level they opened at; switching
-/// between a screenshot picker and a recording picker (All-In-One's Record)
-/// changes that level.
+/// between a screenshot picker and a recording picker changes that level.
 fn rearm_changes_level(armed: Mode, requested: Mode) -> bool {
     (armed == Mode::Screenshot) != (requested == Mode::Screenshot)
 }
