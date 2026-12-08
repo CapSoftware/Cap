@@ -3016,10 +3016,10 @@ impl EditorWindow {
         self.set_keyboard_setting(reason, window, cx, change);
         // The setting's undo step, which its regenerated keys join when they
         // land straight after it (see `finish_keyboard_refresh`).
-        self.keyboard_refresh_step = Some(self.history.entry_count());
+        self.keyboard_refresh_step = Some(self.history.step());
         self.generate_keyboard_segments(Some(previous), window, cx);
         // Generation that could not start leaves nothing to wait for.
-        self.finish_keyboard_refresh(None);
+        self.finish_keyboard_refresh(false);
     }
 
     fn wait_out_gesture_then_generate(
@@ -3060,7 +3060,7 @@ impl EditorWindow {
                     }
                     this.keyboard_generation_message =
                         Some(tr::editor::tabs::keyboard::changed_during_generation().into());
-                    this.finish_keyboard_refresh(None);
+                    this.finish_keyboard_refresh(false);
                     cx.notify();
                     window.refresh();
                     return;
@@ -3076,15 +3076,12 @@ impl EditorWindow {
     /// one undo step, when they were recorded right after it. Any other edit
     /// in between keeps them as separate steps, so it is never undone with
     /// them.
-    fn finish_keyboard_refresh(&mut self, recorded_at: Option<usize>) {
+    fn finish_keyboard_refresh(&mut self, recorded: bool) {
         if self.generating_keyboard {
             return;
         }
-        if let (Some(step), Some(recorded)) = (self.keyboard_refresh_step, recorded_at)
-            && recorded == step + 1
-            && self.history.entry_count() == recorded
-        {
-            self.history.fold_into_previous();
+        if recorded && let Some(step) = self.keyboard_refresh_step {
+            self.history.fold_step_after(step);
         }
         self.keyboard_refresh_step = None;
     }
@@ -3298,10 +3295,10 @@ impl EditorWindow {
                         window.refresh();
                     }
                 };
-                let before = this.history.entry_count();
+                let before = this.history.step();
                 apply(this, window, cx);
-                let after = this.history.entry_count();
-                this.finish_keyboard_refresh((after > before).then_some(after));
+                let after = this.history.step();
+                this.finish_keyboard_refresh(after > before);
             })
             .ok();
         })
@@ -6632,7 +6629,7 @@ mod tests {
                 let requested = project_timeline_fingerprint(&editor.project).unwrap();
                 editor.history.pause();
                 editor.wait_out_gesture_then_generate(None, requested, window, cx);
-                editor.keyboard_refresh_step = Some(editor.history.entry_count());
+                editor.keyboard_refresh_step = Some(editor.history.step());
                 editor.keyboard_refresh_pending = true;
                 editor.project.timeline.as_mut().unwrap().segments[0].end = 8.0;
                 let config = editor.project.clone();
