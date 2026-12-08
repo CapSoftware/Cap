@@ -3024,6 +3024,77 @@ mod timing_tests {
         assert_eq!(modifier_cut.keys.len(), 1);
     }
 
+    /// A named key struck again with no modifier, and a Shift shortcut struck
+    /// again, are combinations too: both halves of a split keep the label.
+    #[test]
+    fn a_repeated_named_key_and_a_repeated_shift_shortcut_stay_whole() {
+        let cases: [(&[&str], &str, &str); 2] = [(&[], "F5", "F5"), (&["LShift"], "Tab", "⇧⇥")];
+        for (modifiers, key, label) in cases {
+            let segment = repeated_shortcut(modifiers, key, &[1000.0, 2200.0]);
+            assert_eq!(segment.display_text, label);
+            let (left, right) = segment.split_at(1.6).unwrap();
+            assert_eq!(left.display_text, label);
+            assert_eq!(right.display_text, label);
+            assert_eq!((left.keys.len(), right.keys.len()), (1, 1));
+
+            let mut cut = segment.clone();
+            assert!(cut.ripple_delete(0.95, 1.05, 0.1));
+            assert_eq!(cut.display_text, label);
+            assert_eq!(cut.keys.len(), 1);
+        }
+    }
+
+    /// A shortcut made by hand is not split between its modifier and its key.
+    #[test]
+    fn a_hand_made_shortcut_is_not_split_from_its_modifier() {
+        let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+            "id": format!("{MANUAL_KEYBOARD_PREFIX}1"),
+            "start": 2.0,
+            "end": 3.0,
+            "displayText": "⌘K",
+            "keys": []
+        }))
+        .unwrap();
+        segment.keys = manual_key_presses(&segment.display_text);
+        assert_eq!(segment.keys.len(), 2);
+        assert!(segment.split_at(2.03).is_none());
+        assert!(segment.split_at(2.5).is_none());
+    }
+
+    /// A letter typed twice is typing: each half of a split gets its letter.
+    #[test]
+    fn a_doubled_typed_letter_divides_with_its_keys() {
+        let segment = group_key_events(
+            &events(&[("a", 10.0), ("a", 10.4)]),
+            1500.0,
+            1000.0,
+            true,
+            true,
+        )
+        .remove(0);
+        assert_eq!(segment.display_text, "aa");
+        let (left, right) = segment.split_at(10.2).unwrap();
+        assert_eq!(left.display_text, "a");
+        assert_eq!(right.display_text, "a");
+    }
+
+    /// The presses a cut leaves keep their places in time.
+    #[test]
+    fn a_cut_through_a_repeated_shortcut_rebases_the_presses_left() {
+        let mut segment = repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0, 3400.0]);
+        let start = segment.start;
+        assert!(segment.ripple_delete(2.15, 2.25, 0.1));
+        assert_eq!(segment.start, start);
+        let times: Vec<f64> = segment
+            .keys
+            .iter()
+            .map(|key| start + key.time_offset / 1000.0)
+            .collect();
+        assert_eq!(times.len(), 2);
+        assert!((times[0] - 1.0).abs() < 1e-9, "{times:?}");
+        assert!((times[1] - 3.3).abs() < 1e-9, "{times:?}");
+    }
+
     /// One shortcut struck at each of `times_ms`, as the recording groups it.
     fn repeated_shortcut(modifiers: &[&str], key: &str, times_ms: &[f64]) -> KeyboardTrackSegment {
         let event = |key: &str, time_ms: f64, down: bool| KeyPressEvent {
