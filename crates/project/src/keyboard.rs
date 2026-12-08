@@ -499,20 +499,18 @@ impl KeyboardTrackSegment {
         let removes_keys = retained.iter().any(|keep| !keep);
         let chars: Vec<char> = self.display_text.chars().collect();
         // A shortcut is one combination, not typed text: a cut through some
-        // of its presses keeps its label, and it goes only when no key
-        // besides its modifiers is left.
+        // of its presses keeps its label. Shortcut or typed text, it goes
+        // when no key besides its modifiers is left.
         let combination = is_one_combination(self);
-        if removes_keys && combination {
+        if removes_keys {
             let key_left = self
                 .keys
                 .iter()
                 .zip(&retained)
                 .any(|(key, keep)| *keep && !is_modifier_key(&key.key));
-            if !key_left {
+            if !key_left || (!combination && chars.len() != self.keys.len()) {
                 return false;
             }
-        } else if removes_keys && chars.len() != self.keys.len() {
-            return false;
         }
         if removes_keys && !combination {
             self.display_text = chars
@@ -589,7 +587,9 @@ impl KeyboardTrackSegment {
         if left.keys.is_empty() || right.keys.is_empty() {
             return None;
         }
-        if combination && !(struck(&left) && struck(&right)) {
+        // A modifier held over typed keys shows with them, so typed text is
+        // held to this as a shortcut is.
+        if !(struck(&left) && struck(&right)) {
             return None;
         }
         Some((left, right))
@@ -3022,6 +3022,65 @@ mod timing_tests {
         assert!(modifier_cut.ripple_delete(9.95, 10.05, 0.1));
         assert_eq!(modifier_cut.display_text, "⌥K");
         assert_eq!(modifier_cut.keys.len(), 1);
+    }
+
+    /// A modifier held over typed keys shows with them: a split before the
+    /// first of them is refused, as for a shortcut, and one between them
+    /// leaves the modifier with the keys before it.
+    #[test]
+    fn a_split_never_leaves_a_held_modifier_on_its_own() {
+        let typed = |keys: &[(&str, f64)]| {
+            group_key_events(&events(keys), 1500.0, 1000.0, true, true).remove(0)
+        };
+        let shift_tab = typed(&[("LShift", 10.0), ("Tab", 10.4)]);
+        assert_eq!(shift_tab.display_text, "⇧⇥");
+        assert!(shift_tab.split_at(10.2).is_none());
+
+        let option_letters = typed(&[("LAlt", 10.0), ("a", 10.4), ("b", 10.8)]);
+        assert_eq!(option_letters.display_text, "⌥ab");
+        assert!(option_letters.split_at(10.2).is_none());
+        let (left, right) = option_letters.split_at(10.6).unwrap();
+        assert_eq!(left.display_text, "⌥a");
+        assert_eq!(right.display_text, "b");
+    }
+
+    /// A cut that takes every typed key from under a held modifier takes the
+    /// key press with it; a cut over the modifier alone leaves the keys.
+    #[test]
+    fn a_cut_never_leaves_a_held_modifier_on_its_own() {
+        let typed = |keys: &[(&str, f64)]| {
+            group_key_events(&events(keys), 1500.0, 1000.0, true, true).remove(0)
+        };
+        assert!(!typed(&[("LShift", 10.0), ("Tab", 10.4)]).ripple_delete(10.3, 10.5, 0.2));
+        let option_letters = || typed(&[("LOption", 10.0), ("a", 10.4), ("b", 10.8)]);
+        assert_eq!(option_letters().display_text, "⌥ab");
+        assert!(!option_letters().ripple_delete(10.3, 11.0, 0.7));
+
+        let mut one_letter_left = option_letters();
+        assert!(one_letter_left.ripple_delete(10.3, 10.5, 0.2));
+        assert_eq!(one_letter_left.display_text, "⌥b");
+
+        let mut modifier_cut = option_letters();
+        assert!(modifier_cut.ripple_delete(9.9, 10.1, 0.2));
+        assert_eq!(modifier_cut.display_text, "ab");
+        assert_eq!(modifier_cut.keys.len(), 2);
+    }
+
+    /// A modifier recorded on its own is a key press of its own: a cut that
+    /// takes none of its keys leaves it.
+    #[test]
+    fn a_modifier_recorded_alone_survives_a_cut_beside_its_press() {
+        let alone = || {
+            group_key_events(&events(&[("LOption", 10.0)]), 1500.0, 1000.0, true, true).remove(0)
+        };
+        assert_eq!(alone().display_text, "⌥");
+        for (cut_start, cut_end) in [(10.5, 10.8), (9.0, 9.5)] {
+            let mut segment = alone();
+            assert!(segment.ripple_delete(cut_start, cut_end, cut_end - cut_start));
+            assert_eq!(segment.display_text, "⌥");
+            assert_eq!(segment.keys.len(), 1);
+            assert_eq!(segment.keys[0].time_offset, 0.0);
+        }
     }
 
     /// A named key struck again with no modifier, and a Shift shortcut struck
