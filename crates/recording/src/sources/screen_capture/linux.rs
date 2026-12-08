@@ -717,6 +717,8 @@ fn capture_pipewire_node(
     let sent = Arc::new(AtomicU64::new(0));
     let dropped = Arc::new(AtomicU64::new(0));
     let rate_limited = Arc::new(AtomicU64::new(0));
+    let self_mapped_before = PIPEWIRE_SELF_MAPPED_FRAMES.load(Ordering::Relaxed);
+    PIPEWIRE_MAPPING_CHECK_REFUSED.store(false, Ordering::Relaxed);
     let started = Instant::now();
 
     let thread_loop = unsafe { pw::thread_loop::ThreadLoopBox::new(Some("cap-wayland"), None) }
@@ -864,6 +866,9 @@ fn capture_pipewire_node(
         sent = sent.load(Ordering::Relaxed),
         dropped = dropped.load(Ordering::Relaxed),
         rate_limited = rate_limited.load(Ordering::Relaxed),
+        self_mapped = PIPEWIRE_SELF_MAPPED_FRAMES
+            .load(Ordering::Relaxed)
+            .saturating_sub(self_mapped_before),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "Linux Wayland PipeWire capture stopped"
     );
@@ -994,7 +999,7 @@ fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
     serialize_pod(object, "PipeWire buffers parameter")
 }
 
-/// A DMA-BUF the producer did not map, mapped for reading one frame. LINEAR
+/// A DMA-BUF or memfd PipeWire did not map readable, mapped for reading one frame. LINEAR
 /// buffers are plain rows a CPU can read once the kernel syncs the buffer.
 struct DmaBufMapping {
     fd: std::os::fd::RawFd,
@@ -1203,6 +1208,49 @@ fn prepare_pipewire_frame(
         .scale(&frame, output)
 }
 
+/// Frames Cap mapped itself because PipeWire's mapping could not be read.
+static PIPEWIRE_SELF_MAPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Whether this capture has logged that the mapping check was refused.
+static PIPEWIRE_MAPPING_CHECK_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether both ends of a block PipeWire mapped can be read. PipeWire maps a
+/// block with one call, so its ends answer for all of it. The kernel does the
+/// read, so an unreadable page is an error here instead of a fault; any
+/// failure, a refused call included, counts as unreadable.
+fn mapping_is_readable(pointer: *const u8, len: usize) -> bool {
+    if pointer.is_null() || len == 0 {
+        return false;
+    }
+    let mut probe = [0u8; 2];
+    let local = libc::iovec {
+        iov_base: probe.as_mut_ptr().cast(),
+        iov_len: probe.len(),
+    };
+    let remote = [
+        libc::iovec {
+            iov_base: pointer as *mut libc::c_void,
+            iov_len: 1,
+        },
+        libc::iovec {
+            iov_base: pointer.wrapping_add(len - 1) as *mut libc::c_void,
+            iov_len: 1,
+        },
+    ];
+    let read = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, remote.as_ptr(), 2, 0) };
+    if read < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EFAULT)
+            && !PIPEWIRE_MAPPING_CHECK_REFUSED.swap(true, Ordering::Relaxed)
+        {
+            tracing::debug!(
+                %error,
+                "PipeWire screen capture mapping could not be checked; reading buffers through their file descriptor"
+            );
+        }
+    }
+    read == 2
+}
+
 fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
@@ -1241,15 +1289,37 @@ fn frame_from_pipewire_data(
     };
     let (crop_x, crop_y, crop_width, crop_height) =
         pipewire_crop(source_width, source_height, crop_bounds)?;
-    let offset = chunk_offset as usize;
+    let mut offset = chunk_offset as usize;
     let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd() as i32);
+    let fd = matches!(
+        data.type_(),
+        spa::buffer::DataType::DmaBuf | spa::buffer::DataType::MemFd
+    )
+    .then(|| data.fd() as i32);
+    let (mapped, mapped_len, map_offset) = {
+        let raw = data.as_raw();
+        (
+            raw.data as *const u8,
+            raw.maxsize as usize,
+            raw.mapoffset as usize,
+        )
+    };
+    // xdg-desktop-portal-wlr shares memfds without SPA_DATA_FLAG_READABLE.
+    // PipeWire from 1.5.81 maps a buffer by its flags, so those arrive
+    // PROT_NONE and reading them segfaults (#4560); older PipeWire maps them
+    // readable whatever the flags say, so the mapping itself is asked.
+    let readable = fd.is_none()
+        || data.flags().contains(spa::buffer::DataFlags::READABLE)
+        || mapping_is_readable(mapped, mapped_len);
     let mapping;
-    let source: &[u8] = match data.data() {
+    let source: &[u8] = match readable.then(|| data.data()).flatten() {
         Some(source) => source,
         None => {
-            let Some(fd) = dmabuf_fd else {
+            let Some(fd) = fd else {
                 bail!("PipeWire screen capture buffer was not memory-mapped");
             };
+            PIPEWIRE_SELF_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            offset += map_offset;
             mapping = DmaBufMapping::map(fd, offset + source_stride * source_height)?;
             mapping.bytes()
         }
@@ -5237,6 +5307,181 @@ mod pipewire_frame_tests {
             let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
             assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
         }
+    }
+
+    /// xdg-desktop-portal-wlr shares memfds with no data flags, so PipeWire
+    /// maps them PROT_NONE for the consumer (#4560).
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_file_descriptor() {
+        let (width, height, stride) = (4usize, 3usize, 16usize);
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, 0x80, 0xff]);
+            }
+        }
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: bytes.len() as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = 0;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.maxsize = bytes.len() as u32;
+        raw.data = unreadable;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
+        for y in 0..height {
+            let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
+            assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
+        }
+    }
+
+    const MEMFD_FRAME: (usize, usize, usize) = (4, 3, 16);
+
+    fn memfd_frame_bytes(tag: u8) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, tag, 0xff]);
+            }
+        }
+        bytes
+    }
+
+    fn visible_rows(bytes: &[u8]) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        (0..height)
+            .flat_map(|y| bytes[y * stride..][..width * 4].to_vec())
+            .collect()
+    }
+
+    fn read_memfd_frame(
+        file: &std::fs::File,
+        mapped: *mut libc::c_void,
+        flags: u32,
+        map_offset: u32,
+    ) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: (stride * height) as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = flags;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.mapoffset = map_offset;
+        raw.maxsize = (stride * height) as u32;
+        raw.data = mapped;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        (0..height)
+            .flat_map(|y| frame.data(0)[y * frame.stride(0)..][..width * 4].to_vec())
+            .collect()
+    }
+
+    /// GNOME and KDE share memfds PipeWire maps readable. Cap reads that
+    /// mapping; the file holds other bytes here, so a read through the file
+    /// descriptor would show.
+    #[test]
+    fn a_readable_memfd_frame_is_read_from_the_mapping_pipewire_made() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &memfd_frame_bytes(0x22)).unwrap();
+        let mut mapped = memfd_frame_bytes(0x11);
+
+        let rows = read_memfd_frame(
+            &file,
+            mapped.as_mut_ptr().cast(),
+            spa::sys::SPA_DATA_FLAG_READABLE,
+            0,
+        );
+        assert_eq!(rows, visible_rows(&memfd_frame_bytes(0x11)));
+    }
+
+    /// PipeWire before 1.5.81 maps a buffer readable whatever its flags say,
+    /// so xdg-desktop-portal-wlr's memfds are read from that mapping there.
+    #[test]
+    fn a_memfd_frame_without_the_readable_flag_is_read_from_a_mapping_that_can_be_read() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &memfd_frame_bytes(0x22)).unwrap();
+        let mut mapped = memfd_frame_bytes(0x11);
+
+        let rows = read_memfd_frame(&file, mapped.as_mut_ptr().cast(), 0, 0);
+        assert_eq!(rows, visible_rows(&memfd_frame_bytes(0x11)));
+    }
+
+    /// A buffer PipeWire mapped from an offset into its file is read from the
+    /// same offset when Cap maps the file itself.
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_map_offset() {
+        let map_offset = 4096usize;
+        let bytes = memfd_frame_bytes(0x33);
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &vec![0xeeu8; map_offset]).unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                map_offset as libc::off_t,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let rows = read_memfd_frame(&file, unreadable, 0, map_offset as u32);
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
+        assert_eq!(rows, visible_rows(&bytes));
     }
 
     #[test]
