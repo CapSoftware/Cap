@@ -70,7 +70,7 @@ const HEADER_TOOLTIP_SLIDE: f32 = 4.;
 const HEADER_TOOLTIP_MARGIN: f32 = 6.;
 /// Left group (Editor, Help), then the right-hand actions (Notes, Library,
 /// Settings) in visual left-to-right order. Slots index the label tooltip's
-/// state and keyboard focus order.
+/// state.
 const HEADER_SLOTS: [(&str, &str); 5] = [
     ("editor", "icons/header-editor.svg"),
     ("help", "icons/circle-help.svg"),
@@ -659,12 +659,16 @@ enum NoteStart {
 }
 
 impl NoteStart {
-    fn pick(recording: bool) -> Self {
-        if recording {
+    fn for_click(has_active: bool) -> Self {
+        if has_active {
             Self::OpenLive
         } else {
             Self::Record
         }
+    }
+
+    fn for_key() -> Self {
+        Self::OpenLive
     }
 }
 
@@ -9255,22 +9259,22 @@ impl MainWindow {
         cx.defer(|cx| crate::meetings_ui::documents::open(None, cx));
     }
 
-    /// Notes opens already listening, or on the note being taken so a click
-    /// never replaces it.
+    /// Notes opens already listening, or opens the active/offered note without
+    /// replacing it. Does not overwrite the saved Notes start preference.
     fn start_note(cx: &mut Context<Self>) {
-        cx.defer(|cx| match NoteStart::pick(crate::meetings_ui::live::recording(cx)) {
+        cx.defer(Self::start_note_in_app);
+    }
+
+    fn start_note_in_app(cx: &mut gpui::App) {
+        match NoteStart::for_click(crate::meetings_ui::live::active(cx).is_some()) {
             NoteStart::OpenLive => crate::meetings_ui::documents::open(None, cx),
             NoteStart::Record => {
-                crate::meetings_ui::documents::remember_start(
-                    cap_meetings::settings::StartChoice::Record,
-                    cx,
-                );
                 crate::meetings_ui::documents::start_listening(
                     crate::meetings::StartSource::Manual,
                     cx,
                 );
             }
-        });
+        }
     }
 
     fn activate_tile(&mut self, tile: SourceTile, cx: &mut Context<Self>) {
@@ -9284,7 +9288,10 @@ impl MainWindow {
                     self.toggle_target(target, cx);
                 }
             }
-            None => Self::start_note(cx),
+            None => match NoteStart::for_key() {
+                NoteStart::OpenLive => Self::open_notes(cx),
+                NoteStart::Record => Self::start_note(cx),
+            },
         }
     }
 
@@ -10704,10 +10711,34 @@ mod after_screenshot_tests {
     }
 
     #[test]
-    fn notes_tile_starts_a_note_unless_one_is_live() {
+    fn notes_tile_click_starts_a_note_and_key_six_opens_notes() {
         assert_eq!(SourceTile::for_key("6"), Some(SourceTile::Notes));
         assert_eq!(SourceTile::Notes.target(), None);
-        assert_eq!(NoteStart::pick(false), NoteStart::Record);
-        assert_eq!(NoteStart::pick(true), NoteStart::OpenLive);
+        assert_eq!(NoteStart::for_click(false), NoteStart::Record);
+        assert_eq!(NoteStart::for_click(true), NoteStart::OpenLive);
+        assert_eq!(NoteStart::for_key(), NoteStart::OpenLive);
+    }
+
+    #[gpui::test]
+    fn start_note_tile_leaves_saved_notes_start_preference_unchanged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use cap_meetings::settings::StartChoice;
+        let dir = tempfile::tempdir().unwrap();
+        let meetings = cx.update(|cx| {
+            let meetings = crate::meetings::Meetings::install_for_tests(
+                Default::default(),
+                dir.path().join("calendar"),
+                cx,
+            );
+            crate::meetings_ui::documents::remember_start(StartChoice::Blank, cx);
+            meetings
+        });
+        cx.update(MainWindow::start_note_in_app);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| meetings.read(cx).settings().notes.start),
+            StartChoice::Blank
+        );
     }
 }
