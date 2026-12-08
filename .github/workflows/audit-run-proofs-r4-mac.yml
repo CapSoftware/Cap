@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   proof-r4-blank-mac:
-    runs-on: blacksmith-6vcpu-macos-arm64
+    runs-on: blacksmith-6vcpu-macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Download prebuilt Mac binaries (base + pr-d)
