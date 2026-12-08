@@ -1,0 +1,90 @@
+name: Probe first frame tests round 3
+
+on:
+  push:
+    branches:
+      - shots064-probe/firstframe3-run
+
+concurrency:
+  group: probe-firstframe3
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            refs: "shots064-probe/firstframe3-all:new shots064-probe/firstframe3-l12-tests:full shots064-probe/firstframe3-l12:full shots064-probe/firstframe3-l13:full shots064-probe/firstframe3-l14:full"
+          - target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            refs: "shots064-probe/firstframe3-all:new shots064-probe/firstframe3-l12-tests:full shots064-probe/firstframe3-l12:full shots064-probe/firstframe3-l13:full shots064-probe/firstframe3-l14:full"
+          - target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            refs: "shots064-probe/firstframe3-all:new shots064-probe/firstframe3-l12-tests:full shots064-probe/firstframe3-l12:full shots064-probe/firstframe3-l13:full shots064-probe/firstframe3-l14:full"
+    runs-on: ${{ matrix.settings.runner }}
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Keep the probe outside the tree
+        shell: bash
+        run: cp -R probe-firstframe "$RUNNER_TEMP/probe"
+
+      - name: Install Linux desktop dependencies
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.settings.target }}
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.settings.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Tests base vs head
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.settings.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+          elif [[ "$RUNNER_OS" == "Linux" ]]; then
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.settings.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          bash "$RUNNER_TEMP/probe/tests.sh" "${{ matrix.settings.target }}" "$RUNNER_TEMP/out" ${{ matrix.settings.refs }}
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firstframe3-tests-${{ runner.os }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
