@@ -4336,11 +4336,16 @@ impl Stack {
     pub fn hand_off(&self, id: u64) -> Option<PathBuf> {
         let card = self.card(id)?;
         let content = card.ready_content()?;
-        Some(
-            self.saved_file(id)
-                .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
-                .unwrap_or(content),
-        )
+        // A file made before the edit was drawn again (outside the editor)
+        // shows the older edit: the edit itself goes instead.
+        let saved = self
+            .saved_file(id)
+            .filter(|file| written_since(file, &content));
+        let drag = card
+            .drag_file
+            .clone()
+            .filter(|file| copied_from(file, &content));
+        Some(saved.or(drag).unwrap_or(content))
     }
 
     /// Whether the card's capture waits for its older edit to be drawn
@@ -4507,7 +4512,7 @@ impl Stack {
         let file = card
             .drag_file
             .clone()
-            .filter(|file| file.exists())
+            .filter(|file| copied_from(file, &content))
             .unwrap_or(content);
         let image = card.sharp.clone().unwrap_or_else(|| card.content().to_path_buf());
         let aspect = f64::from(card.aspect.unwrap_or(1. / settings::CARD_ASPECT).max(0.1));
@@ -4515,6 +4520,17 @@ impl Stack {
     }
 
     pub fn drag_started(&mut self, id: u64, cx: &mut Context<Self>) {
+        // The edit was drawn again since the drag copy was made: the next
+        // drag gets a fresh copy.
+        if let Some(card) = self.card(id)
+            && let Some(content) = card.ready_content()
+            && !card
+                .drag_file
+                .as_deref()
+                .is_some_and(|file| copied_from(file, &content))
+        {
+            self.prepare_thumbnails(id, cx);
+        }
         self.dragging = Some(id);
         self.ease_opacity(id, anim::DRAGGED, anim::DRAG_DIM, true);
         cx.notify();
@@ -4726,30 +4742,31 @@ fn write_thumbnails(
     let small = image.thumbnail(width, height.max(1));
     // The width is in the name: gpui caches a decoded image by its path.
     let sharp = dir.join(format!("sharp-{width}.png"));
-    small.save(&sharp).map_err(|error| error.to_string())?;
-    let blurred_image = small.blur(BLUR_SIGMA);
+    save_whole(&small, &sharp)?;
     let blurred = dir.join(format!("blurred-{width}.png"));
-    blurred_image
-        .save(&blurred)
-        .map_err(|error| error.to_string())?;
+    save_whole(&small.blur(BLUR_SIGMA), &blurred)?;
     let drag_dir = dir.join("file");
     std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
     let drag_file = drag_dir.join(drag_name);
     // A copy, not a link: an app that edits the dropped file in place must
-    // not change the capture Cap keeps. On APFS the copy is a clone. Made
-    // again when the image is newer (an edit drawn again in place).
-    let modified = |path: &Path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    if modified(&drag_file)
-        .zip(modified(png))
-        .is_none_or(|(copied, source)| source > copied)
-    {
-        let part = drag_dir.join(format!(".{drag_name}.part"));
-        std::fs::copy(png, &part)
-            .and_then(|_| std::fs::rename(&part, &drag_file))
-            .map_err(|error| {
-                let _ = std::fs::remove_file(&part);
-                error.to_string()
-            })?;
+    // not change the capture Cap keeps. On APFS the copy is a clone. It
+    // carries the image's modification time, so a copy of an image changed
+    // since (an edit drawn again in place) is told apart and made again.
+    if !copied_from(&drag_file, png) {
+        let part = part_file(&drag_file);
+        let copied = std::fs::copy(png, &part)
+            .and_then(|_| std::fs::metadata(png)?.modified())
+            .and_then(|modified| {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&part)?
+                    .set_modified(modified)
+            })
+            .and_then(|()| std::fs::rename(&part, &drag_file));
+        if let Err(error) = copied {
+            let _ = std::fs::remove_file(&part);
+            return Err(error.to_string());
+        }
     }
     Ok(Thumbnails {
         sharp,
@@ -4757,6 +4774,49 @@ fn write_thumbnails(
         drag_file,
         aspect,
     })
+}
+
+/// A part file beside `path` no other job writes, so thumbnail jobs that
+/// overlap (the card grew while its first ones were made) never share one.
+fn part_file(path: &Path) -> PathBuf {
+    static JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let job = JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{}-{job}.part", std::process::id()))
+}
+
+fn save_whole(image: &image::DynamicImage, path: &Path) -> Result<(), String> {
+    let part = part_file(path);
+    image
+        .save_with_format(&part, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())
+        .and_then(|()| std::fs::rename(&part, path).map_err(|error| error.to_string()))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+}
+
+/// Whether `copy` was made from `source` as it is now: a copy carries its
+/// source's modification time, and the two are the same length.
+fn copied_from(copy: &Path, source: &Path) -> bool {
+    let stamp = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
+    };
+    stamp(copy).is_some_and(|copy| Some(copy) == stamp(source))
+}
+
+/// Whether `file` was written after `source` last changed.
+fn written_since(file: &Path, source: &Path) -> bool {
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    modified(file)
+        .zip(modified(source))
+        .is_some_and(|(file, source)| file >= source)
 }
 
 /// Lets go of decoded images gpui keeps for the paths it was asked to draw
@@ -5230,6 +5290,95 @@ mod editor_done_tests {
         assert_eq!(dragged, edit, "the drag copy is the edit");
         assert_eq!(edited, Some(edited_png));
         crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// An edit drawn again in place outside the editor (nothing tells the
+    /// card): Open In, Share, Print and drags hand out the edit as it is now,
+    /// not the copy made from the older one.
+    #[gpui::test]
+    fn a_card_hands_out_an_edit_drawn_again_in_place(cx: &mut gpui::TestAppContext) {
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let first = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        crate::screenshot_canvas::output::write_redrawn_edit(&first, dir.path()).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack {
+                next_id: 4_068_100,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let id = stack.read_with(cx, |stack, _| stack.cards[0].id);
+        let made = stack.read_with(cx, |stack, _| stack.card(id).unwrap().drag_file.clone());
+        assert_eq!(image::open(made.unwrap()).unwrap().to_rgba8(), first);
+
+        let second = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255]));
+        let edited =
+            crate::screenshot_canvas::output::write_redrawn_edit(&second, dir.path()).unwrap();
+        let later = std::fs::metadata(&edited).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&edited)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+
+        let handed = stack.read_with(cx, |stack, _| stack.hand_off(id)).unwrap();
+        assert_eq!(image::open(&handed).unwrap().to_rgba8(), second);
+        let (dragged, _, _) = stack.update(cx, |stack, _| stack.drag_file(id)).unwrap();
+        assert_eq!(image::open(&dragged).unwrap().to_rgba8(), second);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Thumbnail jobs for one card that overlap leave whole files behind.
+    #[test]
+    fn overlapping_thumbnail_jobs_leave_whole_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources: Vec<PathBuf> = [[255, 0, 0, 255], [0, 0, 255, 255]]
+            .iter()
+            .enumerate()
+            .map(|(index, color)| {
+                let path = dir.path().join(format!("source-{index}.png"));
+                image::RgbaImage::from_pixel(256, 256, image::Rgba(*color))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect();
+        let out = dir.path().join("thumbs");
+        let jobs: Vec<_> = (0..6)
+            .map(|job| {
+                let (source, out) = (sources[job % 2].clone(), out.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        write_thumbnails(&source, &out, "Shot.png", 64).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for job in jobs {
+            job.join().unwrap();
+        }
+        let copy = image::open(out.join("file").join("Shot.png")).unwrap().to_rgba8();
+        assert!(sources
+            .iter()
+            .any(|source| image::open(source).unwrap().to_rgba8() == copy));
+        assert!(image::open(out.join("sharp-64.png")).is_ok());
+        assert!(image::open(out.join("blurred-64.png")).is_ok());
     }
 
     /// A capture brought back after its edit was Done (Restore, Recent) is a
