@@ -2463,6 +2463,92 @@ mod tests {
         );
     }
 
+    /// A frame whose revision has left the published layouts (33 later
+    /// publishes) and whose size matches the project's frame, drawn for the
+    /// alignment before the last one: it moves no annotation, and neither
+    /// does the frame for the latest revision after it.
+    #[gpui::test]
+    fn a_same_size_frame_of_a_forgotten_revision_moves_no_annotation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_before_the_first_frame(&fixture, cx, |project| {
+            project.background.source = cap_project::BackgroundSource::Color {
+                value: [30, 120, 220],
+                alpha: 255,
+            };
+            project.background.padding_mode = cap_project::PaddingMode::Proportional;
+            project.background.padding = 40.;
+        });
+        frame_in(&fixture, cx);
+        let (old_revision, old_frame, aligned) =
+            fixture.editor.update_in(cx, |editor, window, cx| {
+                let (old_revision, old_frame) = (editor.revision, editor.frame_size);
+                editor.canvas.panel.alignment =
+                    super::super::background::Alignment { col: 0, row: 1 };
+                editor.realign_background(window, cx);
+                assert_eq!(
+                    editor.frame_size, old_frame,
+                    "the alignment keeps the frame's size"
+                );
+                for step in 0..33u8 {
+                    editor.edit_project(
+                        move |project| {
+                            project.background.source = cap_project::BackgroundSource::Color {
+                                value: [30, 120, step],
+                                alpha: 255,
+                            };
+                            true
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                assert!(
+                    !editor
+                        .published_layouts
+                        .iter()
+                        .any(|(revision, _)| *revision <= old_revision + 1),
+                    "the older revisions have left the published layouts"
+                );
+                (old_revision, old_frame, mask_rect(editor))
+            });
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.frame_arrived(
+                blank_frame(old_frame),
+                (old_frame.0 as u32, old_frame.1 as u32),
+                old_revision,
+                window,
+                cx,
+            );
+            assert_eq!(
+                mask_rect(editor),
+                aligned,
+                "the forgotten revision's frame moves nothing"
+            );
+            editor.pending_save().borrow_mut().flush();
+        });
+        cx.run_until_parked();
+        let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
+        let mask = &on_disk.annotations[0];
+        assert_eq!(
+            (mask.x, mask.y, mask.width, mask.height),
+            aligned,
+            "the project file"
+        );
+
+        frame_in(&fixture, cx);
+        fixture.editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                mask_rect(editor),
+                aligned,
+                "the latest revision's frame moves nothing"
+            );
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     mod before_the_first_frame {
         use super::*;
         use cap_project::{Annotation, AnnotationType};
