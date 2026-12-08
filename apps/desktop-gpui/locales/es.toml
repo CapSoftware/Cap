@@ -5236,6 +5236,7 @@ needs_permission = "El desplazamiento automático necesita acceso de Accesibilid
 cancel = "Cancelar"
 done = "Listo"
 bar_hint = "Desplázate despacio. Deja dentro solo la parte que se mueve."
+picker_hint = "Arrastra sobre el área para desplazarte"
 auto_scroll = "Desplazamiento automático"
 auto_scroll_stop = "Detener desplazamiento"
 start_capture = "Empezar"
