@@ -235,6 +235,9 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
+          # Before the tests: installing these after a crash can upgrade libc,
+          # and a core no longer matches the library on disk.
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdb libc6-dbg >/dev/null || true
           mkdir -p "$RUNNER_TEMP/cores"
           chmod 1777 "$RUNNER_TEMP/cores"
           sudo sysctl -q -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p" || true
