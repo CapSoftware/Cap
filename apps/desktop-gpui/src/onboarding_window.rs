@@ -312,6 +312,8 @@ pub struct OnboardingWindow {
     stage: stage::StageState,
     step_at: std::time::Instant,
     open_at_login: bool,
+    screenshot_tool_status: ScreenshotToolCache,
+    macos_keys_refresh: Option<gpui::Task<()>>,
 }
 
 impl OnboardingWindow {
@@ -320,9 +322,6 @@ impl OnboardingWindow {
             cx.defer(crate::app_windows::onboarding_closed);
             true
         });
-        if crate::screenshot_shortcuts::SUPPORTED {
-            crate::screenshot_shortcuts::refresh_macos_owned(cx).detach();
-        }
         let forced = crate::permissions_ui::surface_forced();
         let state = PermissionsState::initial();
         let revisit = store::has_completed_onboarding() && !state.necessary_granted();
@@ -371,12 +370,18 @@ impl OnboardingWindow {
             stage: stage::StageState::new(granted),
             step_at: std::time::Instant::now(),
             open_at_login: false,
+            screenshot_tool_status: ScreenshotToolCache::default(),
+            macos_keys_refresh: None,
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
+            this.screenshot_tool_status.on_window_activation(this.animated);
             if this.animated {
                 if this.permissions_visible() {
                     this.refresh_permissions(window, cx);
+                }
+                if !this.welcome && this.step == Step::Screenshot {
+                    this.refresh_macos_screenshot_keys(cx);
                 }
                 this.arm_demo(window, cx);
             } else {
@@ -399,6 +404,7 @@ impl OnboardingWindow {
         {
             this.step = step;
         }
+        this.refresh_macos_screenshot_keys(cx);
         this.arm_poll(window, cx);
         this.arm_demo(window, cx);
         this
@@ -522,6 +528,7 @@ impl OnboardingWindow {
         self.refresh = None;
         self.demo_task = None;
         self.audio = None;
+        self.macos_keys_refresh = None;
         // A Screen Recording grant made in this session only takes effect in a
         // new process, however onboarding was left (Skip the tour included).
         if self.needs_relaunch() {
@@ -588,9 +595,13 @@ impl OnboardingWindow {
         self.demo_phase = 0;
         self.demo_cycle = 0;
         self.chosen_mode = None;
+        self.screenshot_tool_status.on_step_entered(step);
         self.focus_root(window, cx);
         if self.permissions_visible() {
             self.refresh_permissions(window, cx);
+        }
+        if step == Step::Screenshot {
+            self.refresh_macos_screenshot_keys(cx);
         }
         self.arm_poll(window, cx);
         self.arm_demo(window, cx);
@@ -822,6 +833,51 @@ impl OnboardingWindow {
             )
         }
     }
+
+    fn refresh_macos_screenshot_keys(&mut self, cx: &mut Context<Self>) {
+        if crate::screenshot_shortcuts::SUPPORTED && self.macos_keys_refresh.is_none() {
+            let task = crate::screenshot_shortcuts::refresh_macos_owned(cx);
+            self.macos_keys_refresh = Some(cx.spawn(async move |this, cx| {
+                task.await;
+                this.update(cx, |this, cx| {
+                    this.macos_keys_refresh = None;
+                    this.screenshot_tool_status.invalidate();
+                    if this.step == Step::Screenshot {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
+    }
+
+    fn ensure_screenshot_tool_status(&mut self, cx: &gpui::App) -> ScreenshotToolStatus {
+        let Some(keys) = ScreenshotKeys::here() else {
+            return ScreenshotToolStatus::default();
+        };
+        self.screenshot_tool_status.resolve(
+            || keys.taken(&store::hotkeys_raw(), cx),
+            crate::login_item::offer_box,
+        )
+    }
+
+    fn run_screenshot_keys(&mut self, keys: ScreenshotKeys, cx: &mut Context<Self>) {
+        self.screenshot_tool_status.invalidate();
+        let status = self.ensure_screenshot_tool_status(cx);
+        let flow = keys.start(status.offer_login_item, self.open_at_login, cx);
+        cx.spawn(async move |this, cx| {
+            flow.await;
+            crate::login_item::take_choice();
+            this.update(cx, |this, cx| {
+                this.screenshot_tool_status.invalidate();
+                if this.step == Step::Screenshot {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
 }
 
 pub(crate) fn mode_doodle(mode: Mode) -> &'static crate::doodle::Doodle {
@@ -840,6 +896,54 @@ fn surface_visible(window: &Window) -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         window.is_window_active()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScreenshotToolStatus {
+    taken: bool,
+    offer_login_item: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScreenshotToolCache {
+    status: Option<ScreenshotToolStatus>,
+}
+
+impl ScreenshotToolCache {
+    fn resolve(
+        &mut self,
+        probe_taken: impl FnOnce() -> bool,
+        probe_offer_login_item: impl FnOnce() -> bool,
+    ) -> ScreenshotToolStatus {
+        *self.status.get_or_insert_with(|| {
+            let taken = probe_taken();
+            let offer_login_item = !taken && probe_offer_login_item();
+            ScreenshotToolStatus {
+                taken,
+                offer_login_item,
+            }
+        })
+    }
+
+    fn invalidate(&mut self) {
+        self.status = None;
+    }
+
+    fn on_window_activation(&mut self, active: bool) {
+        if active {
+            self.invalidate();
+        }
+    }
+
+    fn on_step_entered(&mut self, step: Step) {
+        if step == Step::Screenshot {
+            self.invalidate();
+        }
+    }
+
+    fn cached(&self) -> Option<ScreenshotToolStatus> {
+        self.status
     }
 }
 
@@ -900,19 +1004,19 @@ impl ScreenshotKeys {
         }
     }
 
-    fn run(self, open_at_login: bool, cx: &mut gpui::App) {
-        if crate::login_item::offer_box() {
+    fn start(
+        self,
+        offer_login_item: bool,
+        open_at_login: bool,
+        cx: &mut gpui::App,
+    ) -> gpui::Task<()> {
+        if offer_login_item {
             crate::login_item::set_choice(open_at_login);
         }
-        let flow = match self {
+        match self {
             Self::Mac => crate::screenshot_shortcuts::run(false, cx),
             Self::PrintScreen => crate::print_screen::run(cx),
-        };
-        cx.spawn(async move |_| {
-            flow.await;
-            crate::login_item::take_choice();
-        })
-        .detach();
+        }
     }
 }
 
@@ -1768,7 +1872,8 @@ impl OnboardingWindow {
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let (ink, track) = (paper.ink, paper.track);
-        let taken = keys.taken(&store::hotkeys_raw(), cx);
+        let status = self.screenshot_tool_status.cached().unwrap_or_default();
+        let taken = status.taken;
         let description = if taken {
             keys.done()
         } else {
@@ -1792,7 +1897,7 @@ impl OnboardingWindow {
                     .gap(px(4.))
                     .child(copy(keys.title(), 13., theme.gray_12).font_weight(FontWeight::MEDIUM))
                     .child(copy(description, 11., theme.gray_10).line_height(px(15.)))
-                    .when(!taken && crate::login_item::offer_box(), |el| {
+                    .when(status.offer_login_item, |el| {
                         el.child(self.render_open_at_login_box(ink, cx))
                     }),
             )
@@ -1820,7 +1925,7 @@ impl OnboardingWindow {
                     .cursor_pointer()
                     .hover(move |el| el.bg(track))
                     .child(copy(tr::shot_entry::onboarding::set_up(), 12., ink))
-                    .on_click(cx.listener(move |this, _, _, cx| keys.run(this.open_at_login, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.run_screenshot_keys(keys, cx)))
                     .into_any_element()
             })
             .into_any_element()
@@ -1853,6 +1958,7 @@ impl OnboardingWindow {
             .child(copy(tr::login_item::with_keys(), 11., self.theme.gray_11))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_at_login = !this.open_at_login;
+                this.screenshot_tool_status.invalidate();
                 cx.notify();
             }))
             .into_any_element()
@@ -2975,6 +3081,9 @@ impl Render for OnboardingWindow {
         if self.welcome {
             self.tick_welcome(window, cx);
         }
+        if self.step == Step::Screenshot {
+            self.ensure_screenshot_tool_status(cx);
+        }
         let theme = self.theme;
         let paper = stage::Paper::new(&theme);
         let viewport = window.viewport_size();
@@ -3208,5 +3317,111 @@ mod tests {
             Step::Permissions.next(false, state.necessary_granted()),
             None
         );
+    }
+
+    #[test]
+    fn screenshot_tool_cache_probes_once_across_animation_frames() {
+        let mut cache = ScreenshotToolCache::default();
+        let mut hotkeys_probes = 0usize;
+        let mut login_item_probes = 0usize;
+
+        for _ in 0..60 {
+            let status = cache.resolve(
+                || {
+                    hotkeys_probes += 1;
+                    false
+                },
+                || {
+                    login_item_probes += 1;
+                    true
+                },
+            );
+            assert_eq!(
+                status,
+                ScreenshotToolStatus {
+                    taken: false,
+                    offer_login_item: true,
+                }
+            );
+        }
+
+        assert_eq!(hotkeys_probes, 1);
+        assert_eq!(login_item_probes, 1);
+    }
+
+    #[test]
+    fn screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation() {
+        fn sample(
+            cache: &mut ScreenshotToolCache,
+            hotkeys_probes: &mut usize,
+            login_item_probes: &mut usize,
+            taken: bool,
+            offer: bool,
+        ) -> ScreenshotToolStatus {
+            cache.resolve(
+                || {
+                    *hotkeys_probes += 1;
+                    taken
+                },
+                || {
+                    *login_item_probes += 1;
+                    offer
+                },
+            )
+        }
+
+        let mut cache = ScreenshotToolCache::default();
+        let mut hotkeys = 0usize;
+        let mut login = 0usize;
+
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, true),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: true,
+            }
+        );
+        assert_eq!((hotkeys, login), (1, 1));
+
+        cache.on_window_activation(false);
+        cache.on_step_entered(Step::Toggle);
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, false),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: true,
+            }
+        );
+        assert_eq!((hotkeys, login), (1, 1));
+
+        cache.on_window_activation(true);
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, false),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: false,
+            }
+        );
+        assert_eq!((hotkeys, login), (2, 2));
+
+        cache.on_step_entered(Step::Screenshot);
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, true, true),
+            ScreenshotToolStatus {
+                taken: true,
+                offer_login_item: false,
+            }
+        );
+        assert_eq!((hotkeys, login), (3, 2));
+
+        cache.invalidate();
+        assert_eq!(
+            sample(&mut cache, &mut hotkeys, &mut login, false, true),
+            ScreenshotToolStatus {
+                taken: false,
+                offer_login_item: true,
+            }
+        );
+        assert_eq!((hotkeys, login), (4, 3));
     }
 }
