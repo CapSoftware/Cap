@@ -4836,8 +4836,8 @@ impl SettingsWindow {
                                     ui::Button::settings(
                                         &theme,
                                         "license-pricing",
-                                        ui::ButtonVariant::Dark,
-                                        ui::ButtonSize::Sm,
+                                        ui::ButtonVariant::Primary,
+                                        ui::ButtonSize::Lg,
                                     )
                                     .label(tr::settings::license::view_pricing())
                                     .on_click(|_, _, cx| cx.open_url(crate::auth::PRICING_URL)),
