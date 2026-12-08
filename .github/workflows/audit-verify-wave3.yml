@@ -1,0 +1,130 @@
+name: Audit Wave 3 3-OS Verification (PR A, B, D, F)
+on:
+  push:
+    branches: [shots064-probe/audit-verify-wave3]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: onb-linux
+            ref: 7a968edf187f5e5ee02a45426da95c15b4aee6a1
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation demo_recording_bar_matches_controls_width_and_mode_buttons toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line"
+          - name: onb-macos
+            ref: 7a968edf187f5e5ee02a45426da95c15b4aee6a1
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation demo_recording_bar_matches_controls_width_and_mode_buttons toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line"
+          - name: onb-windows
+            ref: 7a968edf187f5e5ee02a45426da95c15b4aee6a1
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "screenshot_tool_cache_probes_once_across_animation_frames screenshot_tool_cache_refreshes_on_focus_step_entry_and_invalidation demo_recording_bar_matches_controls_width_and_mode_buttons toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line"
+          - name: main-linux
+            ref: d079db31d7b0998d97ee4c97da0e1095a60c878e
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "header_slots_place_library_beside_settings_without_teleprompter i18n::tests i18n::surface_tests"
+          - name: main-macos
+            ref: d079db31d7b0998d97ee4c97da0e1095a60c878e
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "header_slots_place_library_beside_settings_without_teleprompter i18n::tests i18n::surface_tests"
+          - name: main-windows
+            ref: d079db31d7b0998d97ee4c97da0e1095a60c878e
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "header_slots_place_library_beside_settings_without_teleprompter i18n::tests i18n::surface_tests"
+          - name: blank-linux
+            ref: d12a093605ee0f30d6b1d16c32b644b85e7d8a9f
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: blank-macos
+            ref: d12a093605ee0f30d6b1d16c32b644b85e7d8a9f
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: blank-windows
+            ref: d12a093605ee0f30d6b1d16c32b644b85e7d8a9f
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: settings-linux
+            ref: a4cac1e09372d6e7a3acd45394ee7f608683ae1c
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "recording_settings_link_opens_general_at_recording_section open_notes_button_renders_before_and_after_setup screenshot_settings_tests every_page_round_trips_through_its_slug the_page_is_registered_after_the_recording_pages every_command_parses_and_prints_back i18n::tests"
+          - name: settings-macos
+            ref: a4cac1e09372d6e7a3acd45394ee7f608683ae1c
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "recording_settings_link_opens_general_at_recording_section open_notes_button_renders_before_and_after_setup screenshot_settings_tests every_page_round_trips_through_its_slug the_page_is_registered_after_the_recording_pages every_command_parses_and_prints_back i18n::tests"
+          - name: settings-windows
+            ref: a4cac1e09372d6e7a3acd45394ee7f608683ae1c
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "recording_settings_link_opens_general_at_recording_section open_notes_button_renders_before_and_after_setup screenshot_settings_tests every_page_round_trips_through_its_slug the_page_is_registered_after_the_recording_pages every_command_parses_and_prints_back i18n::tests"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 30 /tmp/t.txt
+          echo "FIX exit=$rc"
+          [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
