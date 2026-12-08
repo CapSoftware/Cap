@@ -408,6 +408,16 @@ const DISPLAY_ORDER: [char; 4] = ['⌘', '⌥', '⇧', '⌃'];
 /// key. `uppercase` only touches typed text: a letter key is always printed
 /// in capitals, as on the keyboard.
 pub fn keycaps_for(text: &str, style: KeycapStyle) -> Vec<Keycap> {
+    keys_for(text, style, false)
+}
+
+/// The keys of a shortcut made by hand. Shift held on its own is a key of
+/// the shortcut like any other modifier, never a capital typed.
+pub fn shortcut_keycaps(text: &str, style: KeycapStyle) -> Vec<Keycap> {
+    keys_for(text, style, true)
+}
+
+fn keys_for(text: &str, style: KeycapStyle, shift_is_a_key: bool) -> Vec<Keycap> {
     let mut caps = Vec::new();
     let mut rest = text;
     let mut modifiers = Vec::new();
@@ -423,10 +433,12 @@ pub fn keycaps_for(text: &str, style: KeycapStyle) -> Vec<Keycap> {
             .into_iter()
             .map(|symbol| modifier_cap(symbol, style)),
     );
-    // Shift alone before text is typing in capitals, not a shortcut.
-    let shortcut = caps
-        .iter()
-        .any(|cap| cap.label != "⇧" && cap.label != "Shift");
+    // Shift alone before text is typing in capitals, unless the caller made
+    // it a key of the shortcut.
+    let shortcut = (shift_is_a_key && !caps.is_empty())
+        || caps
+            .iter()
+            .any(|cap| cap.label != "⇧" && cap.label != "Shift");
     let mut chars = rest.chars();
     match (chars.next(), chars.next()) {
         (None, _) => {}
@@ -729,6 +741,39 @@ mod tests {
         );
         assert_eq!(labels("⌘c", KeycapStyle::Linux)[0].0, "Super");
         assert_eq!(labels("⌘c", KeycapStyle::Linux)[1].0, "C");
+    }
+
+    #[test]
+    fn a_shortcut_made_by_hand_keeps_shift_as_a_key() {
+        let made = |text: &str| -> Vec<String> {
+            shortcut_keycaps(text, KeycapStyle::MacOs)
+                .into_iter()
+                .map(|cap| cap.label)
+                .collect()
+        };
+        assert_eq!(made("⇧F5"), ["⇧", "F5"]);
+        assert_eq!(made("⇧⇥"), ["⇧", "⇥"]);
+        assert_eq!(made("⇧A"), ["⇧", "A"]);
+        assert_eq!(
+            shortcut_keycaps("⇧F5", KeycapStyle::Windows)[1],
+            keycaps_for("⌃F5", KeycapStyle::Windows)[1]
+        );
+        // With another modifier, or none in front, it reads as recorded
+        // keys do.
+        for text in ["⌘B", "⌘⇧P", "⌃F5", "⌃⌥⇧⌘⏎", "F5", "⏎", "a⇧b", ""] {
+            for style in [KeycapStyle::MacOs, KeycapStyle::Windows] {
+                assert_eq!(
+                    shortcut_keycaps(text, style),
+                    keycaps_for(text, style),
+                    "{text}"
+                );
+            }
+        }
+        // Recorded, Shift before a letter is the capital's key alone.
+        for style in [KeycapStyle::MacOs, KeycapStyle::Windows] {
+            assert_eq!(keycaps_for("⇧A", style), keycaps_for("A", style));
+            assert_eq!(keycaps_for("⇧F5", style), typed_keycaps("F5", style));
+        }
     }
 
     #[test]

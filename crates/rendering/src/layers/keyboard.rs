@@ -571,26 +571,40 @@ impl KeyboardLayer {
             let typing = cap_project::is_manual_keyboard_segment(active.segment)
                 && typed(active.segment)
                 && before_strike.is_some();
-            let change = match before_strike {
-                Some(before) if since_press >= (KEYCAP_MOVE + KEYCAP_ENTER) * pace => KeyChange {
-                    from: Some((before, typed(active.segment))),
-                    by_identity: false,
-                    since: current_time - struck,
-                },
+            let manual_shortcut = cap_project::is_manual_shortcut_segment(active.segment);
+            let (change, from_manual_shortcut) = match before_strike {
+                Some(before) if since_press >= (KEYCAP_MOVE + KEYCAP_ENTER) * pace => (
+                    KeyChange {
+                        from: Some((before, typed(active.segment))),
+                        by_identity: false,
+                        since: current_time - struck,
+                    },
+                    manual_shortcut,
+                ),
                 // Keys appearing, or taking over from the keys before them as
                 // those last stood.
-                _ => KeyChange {
-                    from: handed_from(active.segment, &timeline.keyboard_segments, settings)
-                        .map(|previous| {
-                            (
-                                case(build_visible_text(previous, active.segment.start - 1e-4)),
-                                typed(previous),
-                            )
-                        })
-                        .filter(|(text, _)| !text.is_empty()),
-                    by_identity: true,
-                    since: since_press,
-                },
+                _ => {
+                    let previous =
+                        handed_from(active.segment, &timeline.keyboard_segments, settings);
+                    (
+                        KeyChange {
+                            from: previous
+                                .map(|previous| {
+                                    (
+                                        case(build_visible_text(
+                                            previous,
+                                            active.segment.start - 1e-4,
+                                        )),
+                                        typed(previous),
+                                    )
+                                })
+                                .filter(|(text, _)| !text.is_empty()),
+                            by_identity: true,
+                            since: since_press,
+                        },
+                        previous.is_some_and(cap_project::is_manual_shortcut_segment),
+                    )
+                }
             };
             // Keys that hand straight over to the next keys stay up through
             // the gap; the rest leave once their segment ends.
@@ -601,6 +615,8 @@ impl KeyboardLayer {
                 KeycapFrame {
                     text: &visible_text,
                     typed: typed(active.segment),
+                    manual_shortcut,
+                    from_manual_shortcut,
                     style,
                     theme: KeycapTheme::from_setting(&settings.theme),
                     font_size,
@@ -857,6 +873,10 @@ struct KeycapFrame<'a> {
     text: &'a str,
     /// Whether `text` was typed rather than a shortcut struck.
     typed: bool,
+    /// Whether `text` is a shortcut made by hand, whose Shift is a key of
+    /// its own, and whether the text the keys changed from is one.
+    manual_shortcut: bool,
+    from_manual_shortcut: bool,
     style: KeycapStyle,
     theme: KeycapTheme,
     font_size: f32,
@@ -1186,14 +1206,16 @@ impl KeyboardLayer {
             }
             caps
         };
-        let keys_for = |text: &str, typed: bool| {
+        let keys_for = |text: &str, typed: bool, manual_shortcut: bool| {
             newest(if typed {
                 keycaps::typed_keycaps(text, frame.style)
+            } else if manual_shortcut {
+                keycaps::shortcut_keycaps(text, frame.style)
             } else {
                 keycaps::keycaps_for(text, frame.style)
             })
         };
-        let caps = keys_for(frame.text, frame.typed);
+        let caps = keys_for(frame.text, frame.typed, frame.manual_shortcut);
         if caps.is_empty() {
             return;
         }
@@ -1201,7 +1223,7 @@ impl KeyboardLayer {
             .change
             .from
             .as_ref()
-            .map(|(text, typed)| keys_for(text, *typed))
+            .map(|(text, typed)| keys_for(text, *typed, frame.from_manual_shortcut))
             .unwrap_or_default();
         let available = (width as f32 - frame.margin * 2.0).max(1.0);
         let geometry = frame.style.geometry();
@@ -1802,8 +1824,11 @@ fn build_visible_text(segment: &cap_project::KeyboardTrackSegment, current_time:
 
 /// A shortcut shows whole from the start, however many times it was struck:
 /// its keys are presses of one combination, not letters typed one by one.
+/// Made by hand, Shift alone makes one too.
 fn is_shortcut(segment: &cap_project::KeyboardTrackSegment) -> bool {
-    if segment.display_text.contains(['⌃', '⌥', '⌘']) {
+    if segment.display_text.contains(['⌃', '⌥', '⌘'])
+        || cap_project::is_manual_shortcut_segment(segment)
+    {
         return true;
     }
     // One key struck again and again: a repeated shortcut shows its combo
@@ -2061,6 +2086,30 @@ mod tests {
         };
 
         assert_eq!(build_visible_text(&segment, 1.0), "⌘T");
+    }
+
+    #[test]
+    fn a_shift_shortcut_made_by_hand_shows_whole_from_its_start() {
+        let segment = |id: String, text: &str| -> cap_project::KeyboardTrackSegment {
+            serde_json::from_value(
+                serde_json::json!({"id": id, "start": 1.0, "end": 3.0, "displayText": text}),
+            )
+            .unwrap()
+        };
+        for text in ["⌘B", "⇧⇥", "⇧F5", "⇧A"] {
+            let mut manual = segment(format!("{}1", cap_project::MANUAL_KEYBOARD_PREFIX), text);
+            manual.keys = cap_project::manual_key_presses(text);
+            assert_eq!(build_visible_text(&manual, 1.0), text);
+        }
+        // Recorded, Shift and a letter is a capital typed, shown as it is
+        // struck.
+        let mut recorded = segment("kb-1".into(), "⇧A");
+        recorded.keys = vec![cap_project::KeyPressDisplay {
+            key: "a".to_string(),
+            time_offset: 400.0,
+        }];
+        assert_eq!(build_visible_text(&recorded, 1.2), "");
+        assert_eq!(build_visible_text(&recorded, 1.5), "⇧A");
     }
 
     #[test]
@@ -2569,6 +2618,186 @@ mod gpu_tests {
             assert_eq!(
                 rising, whole,
                 "{word}: the letter moved when its rise ended"
+            );
+        }
+    }
+
+    /// Every label a fresh layer places for `segment` at `frame`, on keys as
+    /// macOS prints them: its text and where it sits.
+    fn placed_labels(
+        constants: &RenderVideoConstants,
+        segment: &KeyboardTrackSegment,
+        frame: u32,
+        show_typing: bool,
+    ) -> Vec<(String, f32, f32)> {
+        placed_labels_among(constants, std::slice::from_ref(segment), frame, show_typing)
+    }
+
+    fn placed_labels_among(
+        constants: &RenderVideoConstants,
+        segments: &[KeyboardTrackSegment],
+        frame: u32,
+        show_typing: bool,
+    ) -> Vec<(String, f32, f32)> {
+        let size = XY::new(1920, 1080);
+        let mut uniforms = uniforms(constants, segments, size);
+        with_keycaps(&mut uniforms, "macos", "dark");
+        std::sync::Arc::make_mut(&mut uniforms.project)
+            .keyboard
+            .as_mut()
+            .unwrap()
+            .settings
+            .show_typing = show_typing;
+        uniforms.frame_number = frame;
+        let mut layer = KeyboardLayer::new(&constants.device, &constants.queue);
+        layer.prepare(&uniforms, &frames(size), size, constants, None);
+        layer
+            .keycap_labels
+            .iter()
+            .map(|label| {
+                let (shaped, _) = layer.keycap_buffers[label.slot].as_ref().unwrap();
+                (shaped.text.clone(), label.left, label.top)
+            })
+            .collect()
+    }
+
+    fn label_texts(labels: Vec<(String, f32, f32)>) -> Vec<String> {
+        labels.into_iter().map(|label| label.0).collect()
+    }
+
+    /// A shortcut made by hand with Shift alone held is Shift and its key
+    /// from its first frame, as one with Command is, typing shown or not.
+    #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn a_shift_shortcut_made_by_hand_draws_shift_and_its_key() {
+        let constants = constants(XY::new(1920, 1080));
+        // One frame in, before the key a beat behind its modifier goes down,
+        // and once it has.
+        let first = FPS / 5 + 1;
+        for (text, labels) in [
+            ("⌘B", vec!["⌘", "command", "B"]),
+            ("⇧F5", vec!["⇧", "shift", "F5"]),
+            ("⇧⇥", vec!["⇧", "shift", "⇥", "tab"]),
+            ("⇧A", vec!["⇧", "shift", "A"]),
+        ] {
+            let keys = cap_project::manual_key_presses(text);
+            let segment = KeyboardTrackSegment {
+                id: format!("{}1", cap_project::MANUAL_KEYBOARD_PREFIX),
+                end: 0.2 + cap_project::manual_key_length(&keys),
+                keys,
+                ..typed_segment("", 0.2, text, 0.0)
+            };
+            for show_typing in [false, true] {
+                for frame in [first, first + FPS / 2] {
+                    assert_eq!(
+                        label_texts(placed_labels(&constants, &segment, frame, show_typing)),
+                        labels,
+                        "{text} at frame {frame}, typing shown: {show_typing}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Recorded keys draw as they did: there Shift before a letter is a
+    /// capital typed, the letter's key and nothing else.
+    #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn recorded_shift_keys_draw_as_before() {
+        let constants = constants(XY::new(1920, 1080));
+        let recorded = |text: &str, key: &str| KeyboardTrackSegment {
+            keys: vec![KeyPressDisplay {
+                key: key.to_string(),
+                time_offset: 80.0,
+            }],
+            end: 2.0,
+            ..typed_segment("kb-1", 0.2, text, 0.0)
+        };
+        for show_typing in [false, true] {
+            for (text, key, labels) in [
+                ("⇧A", "a", vec!["A"]),
+                ("⇧F5", "F5", vec!["F5"]),
+                ("⇧⇥", "Tab", vec!["⇧", "shift", "⇥", "tab"]),
+            ] {
+                assert_eq!(
+                    label_texts(placed_labels(
+                        &constants,
+                        &recorded(text, key),
+                        FPS,
+                        show_typing
+                    )),
+                    labels,
+                    "{text}, typing shown: {show_typing}"
+                );
+            }
+        }
+        assert_eq!(
+            placed_labels(&constants, &recorded("⇧A", "a"), FPS, false),
+            placed_labels(&constants, &recorded("A", "a"), FPS, false)
+        );
+    }
+
+    /// Keys taking over from the keys before them draw those as they stood.
+    /// A shortcut made by hand leaves as Shift and its key, and Shift typing
+    /// that was recorded leaves as the capital it typed when a shortcut made
+    /// by hand takes over from it.
+    #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn a_shortcut_made_by_hand_hands_over_as_its_own_keys() {
+        let constants = constants(XY::new(1920, 1080));
+        let by_hand = |start: f64, text: &str| {
+            let keys = cap_project::manual_key_presses(text);
+            KeyboardTrackSegment {
+                id: format!("{}1", cap_project::MANUAL_KEYBOARD_PREFIX),
+                end: start + cap_project::manual_key_length(&keys),
+                keys,
+                ..typed_segment("", start, text, 0.0)
+            }
+        };
+        let recorded = |text: &str| KeyboardTrackSegment {
+            keys: vec![KeyPressDisplay {
+                key: "a".to_string(),
+                time_offset: 80.0,
+            }],
+            end: 2.0,
+            ..typed_segment("kb-1", 0.2, text, 0.0)
+        };
+        // One frame after the later keys start, while the earlier ones are
+        // still leaving.
+        let first_frame_of =
+            |segment: &KeyboardTrackSegment| (segment.start * f64::from(FPS)).round() as u32 + 1;
+        for show_typing in [false, true] {
+            let leaving = by_hand(0.2, "⇧A");
+            let next = shortcut_segment("kb-2", leaving.end, "⌘P");
+            let frame = first_frame_of(&next);
+            assert_eq!(
+                label_texts(placed_labels_among(
+                    &constants,
+                    &[leaving, next],
+                    frame,
+                    show_typing
+                )),
+                ["⇧", "shift", "A", "⌘", "command", "P"],
+                "typing shown: {show_typing}"
+            );
+
+            let arriving = by_hand(2.0, "⇧F5");
+            let frame = first_frame_of(&arriving);
+            let over_shift_typing = placed_labels_among(
+                &constants,
+                &[recorded("⇧A"), arriving.clone()],
+                frame,
+                show_typing,
+            );
+            assert_eq!(
+                label_texts(over_shift_typing.clone()),
+                ["A", "⇧", "shift", "F5"],
+                "typing shown: {show_typing}"
+            );
+            assert_eq!(
+                over_shift_typing,
+                placed_labels_among(&constants, &[recorded("A"), arriving], frame, show_typing),
+                "typing shown: {show_typing}"
             );
         }
     }

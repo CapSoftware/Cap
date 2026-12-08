@@ -83,6 +83,15 @@ fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfigurati
     }
 }
 
+/// Whether the project asks for sound the preparing screen's audio does not
+/// carry, so playback adopted from it has to move to the editor's own mix.
+fn outgrows_preparing_audio(cached: &ProjectConfiguration, project: &ProjectConfiguration) -> bool {
+    project.audio.improve
+        || project.audio != cached.audio
+        || clip_audio_changed(cached, project)
+        || crate::input_sounds::input_sounds_changed(cached, project)
+}
+
 #[cfg(target_os = "windows")]
 struct WindowsTimerResolution;
 
@@ -1602,16 +1611,23 @@ impl Playback {
 
             let mut transitioned_audio = None;
             let mut last_adopted_frame = None;
+            // The preparing audio has no key or click sounds. An audio edit
+            // made while the video warmed up, or read below while that audio
+            // still plays, is in `cached_project` before the check that
+            // follows can see it.
+            let mut preparing_audio_outgrown = adopted.is_some()
+                && (input_sounds.is_some()
+                    || outgrows_preparing_audio(&sounds_project, &cached_project));
             'playback: loop {
                 if *stop_rx.borrow() {
                     break;
                 }
-                if adopted.as_ref().is_some_and(|adoption| adoption.is_owner()) && {
-                    let project = self.project.borrow();
-                    project.audio.improve
-                        || project.audio != cached_project.audio
-                        || clip_audio_changed(&cached_project, &project)
-                } {
+                if adopted.as_ref().is_some_and(|adoption| adoption.is_owner())
+                    && (preparing_audio_outgrown || {
+                        let project = self.project.borrow();
+                        outgrows_preparing_audio(&cached_project, &project)
+                    })
+                {
                     let adoption = adopted.as_ref().unwrap();
                     frame_number = adoption.frame_number(fps).unwrap_or(frame_number);
                     let cleaned = runtime.block_on(async {
@@ -1717,6 +1733,7 @@ impl Playback {
                         self.render_constants.options.camera_size,
                     );
                     cached_project = Arc::new(next_project);
+                    preparing_audio_outgrown |= adopted.is_some() && audio_changed;
                     if adopted.is_none() && audio_changed {
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
@@ -2721,6 +2738,37 @@ mod tests {
         assert!(clip_audio_changed(&project, &next));
         next.timeline.as_mut().unwrap().segments.clear();
         assert!(clip_audio_changed(&project, &next));
+    }
+
+    #[test]
+    fn turning_on_key_or_click_sounds_leaves_the_preparing_audio() {
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": { "zoomSegments": [], "segments": [
+                { "recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0 }
+            ] }
+        }))
+        .unwrap();
+        project.keyboard = Some(cap_project::KeyboardData {
+            settings: cap_project::KeyboardSettings {
+                enabled: true,
+                key_sounds: false,
+                ..Default::default()
+            },
+        });
+        project.cursor.click_sounds = false;
+        assert!(!outgrows_preparing_audio(&project, &project));
+
+        let mut keys = project.clone();
+        keys.keyboard.as_mut().unwrap().settings.key_sounds = true;
+        assert!(outgrows_preparing_audio(&project, &keys));
+
+        let mut clicks = project.clone();
+        clicks.cursor.click_sounds = true;
+        assert!(outgrows_preparing_audio(&project, &clicks));
+
+        let mut renamed = project.clone();
+        renamed.timeline.as_mut().unwrap().segments[0].name = Some("Renamed".into());
+        assert!(!outgrows_preparing_audio(&project, &renamed));
     }
 
     #[test]

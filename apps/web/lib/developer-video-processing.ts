@@ -14,6 +14,11 @@ import { lockInfraAccount } from "@/lib/infra-balance";
 import { INFRA_RESOLUTION_TIERS } from "@/lib/infra-pricing";
 import type { InfraDbExecutor } from "@/lib/infra-standing";
 import { settleFirstMonthAtReady } from "@/lib/infra-storage-minimum";
+import {
+	developerVideoLadderCeiling,
+	testVideoIsTooLong,
+	testVideoTooLongMessage,
+} from "@/lib/infra-test-mode";
 import { VIDEO_TOO_LONG_MESSAGE } from "@/lib/infra-upload";
 import { INFRA_SUPPORTED_VIDEO_FORMATS } from "@/lib/infra-video-formats";
 import { cancelDeveloperVideoJobs } from "./developer-video-cancel";
@@ -334,7 +339,11 @@ function slicedHlsTier(
 	source: { width: number; height: number },
 ): boolean {
 	return SLICED_LADDER_TIERS.includes(
-		planDeveloperVideoEncode(source, video.maxResolutionTier).ladderMaxTier,
+		planDeveloperVideoEncode(
+			source,
+			video.maxResolutionTier,
+			developerVideoLadderCeiling(video),
+		).ladderMaxTier,
 	);
 }
 
@@ -486,13 +495,27 @@ export class DeveloperVideoChargeRefused extends Error {
 export async function chargeForProbedDuration(
 	video: Pick<
 		DeveloperVideoRow,
-		"id" | "appId" | "duration" | "width" | "height" | "maxResolutionTier"
+		| "id"
+		| "appId"
+		| "duration"
+		| "width"
+		| "height"
+		| "maxResolutionTier"
+		| "test"
 	>,
 	probedDuration: number | null,
 	probedSize?: { width: number; height: number },
 	executor?: InfraDbExecutor,
 ): Promise<void> {
 	if (probedDuration === null) return;
+	if (video.test) {
+		if (testVideoIsTooLong(probedDuration)) {
+			throw new DeveloperVideoChargeRefused(
+				testVideoTooLongMessage(probedDuration),
+			);
+		}
+		return;
+	}
 	if (probedDuration > DEVELOPER_VIDEO_MAX_DURATION_SECONDS) {
 		throw new DeveloperVideoChargeRefused(VIDEO_TOO_LONG_MESSAGE);
 	}
@@ -810,6 +833,7 @@ async function buildJobRequest(
 	const plan = planDeveloperVideoEncode(
 		{ width: processing.probe.width, height: processing.probe.height },
 		video.maxResolutionTier,
+		developerVideoLadderCeiling(video),
 	);
 	const expiresIn = MEDIA_SERVER_URL_EXPIRES_SECONDS;
 	const [source, videoUrl, thumbnailPresignedUrl, outputPresignedUrl, uploads] =
@@ -1478,6 +1502,7 @@ async function buildSliceJobRequest(
 	const plan = planDeveloperVideoEncode(
 		{ width: processing.probe.width, height: processing.probe.height },
 		video.maxResolutionTier,
+		developerVideoLadderCeiling(video),
 	);
 	const keys = slicedHlsKeys(video, processing.encodeId, sliced.output);
 	const expiresIn = MEDIA_SERVER_URL_EXPIRES_SECONDS;
