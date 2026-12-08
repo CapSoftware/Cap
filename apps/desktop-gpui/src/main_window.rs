@@ -651,7 +651,6 @@ pub enum TargetType {
     AudioOnly,
 }
 
-/// What the Start note tile does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NoteStart {
     OpenLive,
