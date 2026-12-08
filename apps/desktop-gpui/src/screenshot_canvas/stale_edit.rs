@@ -15,7 +15,9 @@ use gpui::App;
 use crate::i18n::tr;
 
 const KEYWORD: &str = "Cap render";
-const VERSION: &str = "2";
+/// Raised when redactions draw differently, so edits made before are drawn
+/// again: 3 keeps a pixelate block's colour.
+const VERSION: &str = "3";
 const REDRAWN: &str = "Cap redrawn";
 const DRAWN_FROM: &str = "Cap project";
 /// Beside `edited.png` when a write of a newer edit failed: the image on disk
@@ -264,6 +266,32 @@ fn marked(edited: &Path) -> bool {
     head_text(edited, KEYWORD).as_deref() == Some(VERSION)
 }
 
+/// Written by a build that marks its edits, this one or an earlier one.
+fn marked_by_any_version(edited: &Path) -> bool {
+    head_text(edited, KEYWORD).is_some()
+}
+
+/// A marked edit drawn from another project than the one there now (changed
+/// with no edit written after it), while the project hides something.
+fn drawn_from_another_project(bundle: &Path, edited: &Path, project: Option<SystemTime>) -> bool {
+    project.is_some()
+        && head_text(edited, DRAWN_FROM) != super::output::project_digest(bundle)
+        && hides_anything(bundle, false) != Some(false)
+}
+
+/// The edit is stale only because an earlier version marked it: its project
+/// reads and covers a redaction, so it can be drawn again. These are drawn
+/// again when handed out or shown, not all at once by the launch pass.
+fn older_version_only(bundle: &Path) -> bool {
+    let edited = super::output::edited_path(bundle);
+    let project = std::fs::metadata(bundle.join("project-config.json"))
+        .and_then(|meta| meta.modified())
+        .ok();
+    marked_by_any_version(&edited)
+        && !marked(&edited)
+        && !drawn_from_another_project(bundle, &edited, project)
+}
+
 /// The edit was drawn again from its project at launch or on first use,
 /// not made by a person: a link saved before it is not updated by itself.
 pub fn drawn_again(edited: &Path) -> bool {
@@ -306,7 +334,7 @@ pub fn project_lost(bundle: &Path, loaded: &std::io::Result<ProjectConfiguration
     loaded
         .as_ref()
         .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-        || (lost_project(bundle) && !marked(&super::output::edited_path(bundle)))
+        || (lost_project(bundle) && !marked_by_any_version(&super::output::edited_path(bundle)))
 }
 
 /// The capture's edit, when it can be handed out and covers a redaction of
@@ -453,16 +481,19 @@ fn judge(bundle: &Path, edited: &Path, (edit, _, (project, _)): &Seen) -> bool {
     #[cfg(test)]
     JUDGED.with(|judged| judged.set(judged.get() + 1));
     match (edit, project) {
-        (Some(_), _) if !marked(edited) => {
+        (Some(_), _) if !marked_by_any_version(edited) => {
             lost_project(bundle) || has_redaction(bundle) != Some(false)
         }
-        // Drawn from another project than the one there now (changed with
-        // no edit written after it), while the project hides something.
+        // An earlier version's edit is drawn again only where that can be
+        // done: its project reads and covers a redaction. Otherwise it is
+        // judged like a current one, so a good edit saved after a project
+        // was recovered is still handed out.
         (Some(_), project) => {
-            project.is_some()
+            (project.is_some()
                 && head_text(edited, DRAWN_FROM).as_ref()
                     != project.as_ref().and_then(Option::as_ref)
-                && hides_anything(bundle, false) != Some(false)
+                && hides_anything(bundle, false) != Some(false))
+                || (!marked(edited) && has_redaction(bundle) == Some(true))
         }
         (None, project) => {
             lost_project(bundle)
@@ -722,7 +753,8 @@ pub fn refused(bundle: &Path, error: &str) {
     }
 }
 
-/// Starts the worker and queues every saved capture whose edit is stale.
+/// Starts the worker and queues every saved capture whose edit is stale,
+/// except those only marked by an earlier version.
 pub fn init(cx: &mut App) {
     let (queued, mut receive) = tokio::sync::mpsc::unbounded_channel::<Job>();
     if queue().set(queued).is_err() {
@@ -739,7 +771,7 @@ pub fn init(cx: &mut App) {
                     entries
                         .flatten()
                         .map(|entry| entry.path())
-                        .filter(|bundle| is_stale(bundle))
+                        .filter(|bundle| is_stale(bundle) && !older_version_only(bundle))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
@@ -883,6 +915,38 @@ mod tests {
         }
         let empty = tempfile::tempdir().unwrap();
         assert!(!is_stale(empty.path()));
+
+        let older = tempfile::tempdir().unwrap();
+        bundle_with(older.path(), Some(RedactStyle::Pixelate), false);
+        let edited = super::super::output::edited_path(older.path());
+        let png = std::fs::read(&edited).unwrap();
+        std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
+        assert!(
+            is_stale(older.path()),
+            "an edit marked by an older version is drawn again"
+        );
+        assert!(
+            !older_version_only(older.path()),
+            "an edit that does not say what it was drawn from is drawn at launch"
+        );
+
+        let current = tempfile::tempdir().unwrap();
+        bundle_with(current.path(), Some(RedactStyle::Pixelate), true);
+        let edited = super::super::output::edited_path(current.path());
+        let png = std::fs::read(&edited).unwrap();
+        std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
+        assert!(is_stale(current.path()));
+        assert!(
+            older_version_only(current.path()),
+            "drawn from the project there, so it waits for a hand-out"
+        );
+        let mut changed = ProjectConfiguration::load(current.path()).unwrap();
+        changed.annotations[0].x = 1.;
+        changed.write(current.path()).unwrap();
+        assert!(
+            !older_version_only(current.path()),
+            "the project changed after the edit"
+        );
 
         let unreadable = tempfile::tempdir().unwrap();
         bundle_with(unreadable.path(), Some(RedactStyle::Pixelate), false);
@@ -1427,6 +1491,15 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
         super::super::output::write_edit(&image, dir.path()).unwrap();
         assert!(!project_lost(dir.path(), &load(dir.path())));
+
+        // The good edit saved after the recovery, marked by an earlier
+        // version: still handed out, and still not reported as lost.
+        let edited = super::super::output::edited_path(dir.path());
+        let png = std::fs::read(&edited).unwrap();
+        std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
+        assert!(!project_lost(dir.path(), &load(dir.path())));
+        assert!(!is_stale(dir.path()));
+        assert_eq!(redacted_edit(dir.path()), Some(edited));
 
         let missing = tempfile::tempdir().unwrap();
         assert!(!project_lost(missing.path(), &load(missing.path())));
