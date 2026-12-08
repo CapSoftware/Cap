@@ -350,6 +350,12 @@ pub fn enabled() -> bool {
     std::env::var_os("CAP_GPUI_LIBRARY_PANEL").is_none()
 }
 
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<LibraryWindowSlot>()
+        .and_then(|slot| slot.0)
+        .is_some()
+}
+
 pub fn refresh(cx: &mut App) {
     let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) else {
         return;
@@ -447,6 +453,7 @@ pub fn open(cx: &mut App) {
                     .detach();
             }
             cx.activate(true);
+            crate::menus::schedule_dock_sync(cx);
             return;
         }
         cx.set_global(LibraryWindowSlot(None));
@@ -458,6 +465,7 @@ pub fn open(cx: &mut App) {
             cx.set_global(LibraryMainRestore::default());
         }
         cx.activate(true);
+        crate::menus::schedule_dock_sync(cx);
     }
 }
 
