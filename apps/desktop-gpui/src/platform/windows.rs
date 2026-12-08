@@ -165,6 +165,10 @@ pub fn recording_area_level() -> isize {
     1
 }
 
+pub fn under_picker_level() -> isize {
+    1
+}
+
 pub fn teleprompter_level() -> isize {
     1
 }
@@ -510,6 +514,8 @@ pub fn apply_panel_behavior(window: &Window, behavior: PanelBehavior) {
 pub fn kick_display_link(_window: &Window) {}
 
 pub fn take_key_only_on_click(_window: &Window) {}
+
+pub fn take_key_only_when_active(_window: &Window) {}
 
 pub fn hide_native(native: &NativeWindow) {
     unsafe {

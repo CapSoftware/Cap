@@ -27,6 +27,7 @@ import {
 	PANEL,
 	PageHeader,
 	TD,
+	TestTag,
 	TH,
 	TR,
 } from "../../_components/ui";
@@ -193,16 +194,19 @@ export function VideosClient({
 										)}
 									>
 										<td className="w-full max-w-0 whitespace-nowrap pr-6 text-[13.5px]">
-											<Link
-												href={`${infraAppPath(appId, "videos")}/${encodeURIComponent(video.id)}`}
-												className={clsx(
-													"block truncate rounded-[4px] pt-3 text-[#E8ECF4] underline-offset-[4px] hover:underline",
-													unfinished ? "pb-0.5" : "pb-3",
-													FOCUS,
-												)}
-											>
-												{video.name}
-											</Link>
+											<div className="flex min-w-0 items-center gap-2">
+												<Link
+													href={`${infraAppPath(appId, "videos")}/${encodeURIComponent(video.id)}`}
+													className={clsx(
+														"block min-w-0 truncate rounded-[4px] pt-3 text-[#E8ECF4] underline-offset-[4px] hover:underline",
+														unfinished ? "pb-0.5" : "pb-3",
+														FOCUS,
+													)}
+												>
+													{video.name}
+												</Link>
+												{video.test && <TestTag className="shrink-0" />}
+											</div>
 											{unfinished && (
 												<p className="m-0 whitespace-normal text-pretty pb-3 text-[12.5px] leading-[1.4] text-[rgba(232,236,244,0.46)]">
 													The file did not arrive. Remove this and upload it

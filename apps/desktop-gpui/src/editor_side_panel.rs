@@ -301,7 +301,6 @@ impl gpui::Render for PanelFade {
 }
 
 impl EditorWindow {
-    /// Fades the panel's new content in from `top` down.
     pub(crate) fn start_panel_fade(&self, top: f32, cx: &mut Context<Self>) {
         let color = self.panel_bg();
         self.panel_fade.update(cx, |fade, cx| {

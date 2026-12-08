@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use cap_project::{Annotation, AnnotationType};
 use gpui::{Context, Window};
 
-use super::model::IRect;
+use super::model::{Affine, IRect};
 use crate::screenshot_annotations as annotations;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 
@@ -48,6 +48,13 @@ pub fn overflow(content: (f64, f64, f64, f64), bounds: (f64, f64, f64, f64)) -> 
         (bounds.2 - content.2).max(0.),
         (bounds.3 - content.3).max(0.),
     )
+}
+
+/// Canvas pixels per composed pixel: 1 unless the canvas was scaled down to
+/// fit the renderer's texture limit. Quarter turns and flips keep it at 1.
+pub fn canvas_scale(transform: &Affine) -> f64 {
+    let scale = transform.a.hypot(transform.b);
+    if scale > 0. { scale } else { 1. }
 }
 
 pub fn grown(rect: IRect, by: (u32, u32, u32, u32)) -> IRect {
@@ -99,7 +106,9 @@ impl ScreenshotEditorWindow {
             .crop
             .as_ref()
             .map_or(f64::from(image_size.0), |crop| f64::from(crop.size.x));
-        let scale = crop_width / rect.width.max(1.);
+        // Growth is measured in canvas pixels and applied to the composed
+        // image, which a canvas past the texture limit shows scaled down.
+        let scale = crop_width / rect.width.max(1.) / canvas_scale(&info.transform);
         let to_source = |value: f64| (value * scale).ceil() as u32;
         let by = (to_source(over.0), to_source(over.1), to_source(over.2), to_source(over.3));
 
@@ -181,6 +190,29 @@ mod tests {
         let list = vec![rect_annotation(50., 40., -20., -20.)];
         let bounds = annotations_bounds(&list).unwrap();
         assert_eq!(overflow((0., 0., 100., 100.), bounds), (0., 0., 0., 0.));
+    }
+
+    #[test]
+    fn growth_on_a_fitted_canvas_is_measured_in_composed_pixels() {
+        assert_eq!(canvas_scale(&Affine::IDENTITY), 1.);
+        let turned = Affine {
+            a: 0.,
+            b: 1.,
+            c: -1.,
+            d: 0.,
+            tx: 10.,
+            ty: 0.,
+        };
+        assert_eq!(canvas_scale(&turned), 1.);
+        let fitted = super::super::model::fit_within(
+            super::super::model::CanvasOutput {
+                image: image::RgbaImage::new(100, 11024),
+                transform: Affine::translate(-5., 0.),
+            },
+            8192,
+        );
+        let scale = canvas_scale(&fitted.transform);
+        assert!((scale - 74. / 100.).abs() < 1e-9, "{scale}");
     }
 
     #[test]

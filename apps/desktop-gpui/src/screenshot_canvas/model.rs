@@ -472,6 +472,37 @@ pub fn render(
     Ok(CanvasOutput { image, transform })
 }
 
+/// `size` scaled down, keeping its aspect ratio, so neither side is over
+/// `max_side`. Sizes that already fit come back unchanged.
+pub fn fitted_size(size: (u32, u32), max_side: u32) -> (u32, u32) {
+    let max_side = max_side.max(1);
+    if size.0 <= max_side && size.1 <= max_side {
+        return size;
+    }
+    let scale = f64::from(max_side) / f64::from(size.0.max(size.1));
+    let side = |value: u32| ((f64::from(value) * scale).round() as u32).clamp(1, max_side);
+    (side(size.0), side(size.1))
+}
+
+/// The canvas scaled down to fit `max_side` (the renderer's texture limit),
+/// with the scale folded into its transform so annotations still land on the
+/// same pixels. A canvas that fits is returned as it is.
+pub fn fit_within(out: CanvasOutput, max_side: u32) -> CanvasOutput {
+    let from = out.image.dimensions();
+    let to = fitted_size(from, max_side);
+    if to == from {
+        return out;
+    }
+    CanvasOutput {
+        image: imageops::resize(&out.image, to.0, to.1, imageops::FilterType::Triangle),
+        transform: Affine::scale(
+            f64::from(to.0) / f64::from(from.0.max(1)),
+            f64::from(to.1) / f64::from(from.1.max(1)),
+        )
+        .after(&out.transform),
+    }
+}
+
 pub fn crop_or_expand(image: &RgbaImage, rect: IRect, fill: Rgba<u8>) -> RgbaImage {
     let mut out = RgbaImage::from_pixel(rect.width.max(1), rect.height.max(1), fill);
     imageops::replace(&mut out, image, -rect.x, -rect.y);
@@ -1317,6 +1348,44 @@ mod tests {
             ..CanvasEdit::default()
         };
         assert!(render(solid(10, 10, [0; 4]), &[], &edit, 1).is_err());
+    }
+
+    #[test]
+    fn a_canvas_past_the_texture_limit_is_fitted_keeping_its_aspect() {
+        assert_eq!(fitted_size((4152, 11024), 8192), (3085, 8192));
+        assert_eq!(fitted_size((36104, 28880), 8192), (8192, 6553));
+        assert_eq!(fitted_size((3024, 1964), 8192), (3024, 1964));
+        assert_eq!(fitted_size((8192, 8192), 8192), (8192, 8192));
+
+        let image = RgbaImage::from_fn(30, 110, |_, y| Rgba([(y * 2) as u8, 0, 0, 255]));
+        let out = fit_within(
+            CanvasOutput {
+                image,
+                transform: Affine::translate(0., 10.),
+            },
+            64,
+        );
+        assert_eq!(out.image.dimensions(), (17, 64));
+        let (x, y) = out.transform.apply((30., 100.));
+        assert!(
+            close((x, y), (17., 64.)),
+            "the far corner maps onto the fitted one"
+        );
+
+        let small = solid(10, 10, [9; 4]);
+        let kept = fit_within(
+            CanvasOutput {
+                image: small.clone(),
+                transform: Affine::IDENTITY,
+            },
+            64,
+        );
+        assert_eq!(
+            kept.image.as_raw(),
+            small.as_raw(),
+            "a canvas that fits is untouched"
+        );
+        assert!(close(kept.transform.apply((3., 4.)), (3., 4.)));
     }
 
     #[test]
