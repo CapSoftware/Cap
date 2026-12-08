@@ -35,6 +35,7 @@ pub(crate) const SESSION_END_STOP_TIMEOUT: Duration = Duration::from_secs(45);
 static CAPTURE_STOPS: AtomicUsize = AtomicUsize::new(0);
 static FINISHING_FOR_EXIT: AtomicBool = AtomicBool::new(false);
 static SESSION_ENDING: OnceLock<Instant> = OnceLock::new();
+static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 enum Ending {
     Terminate(tokio::sync::oneshot::Sender<()>),
@@ -42,6 +43,10 @@ enum Ending {
 }
 
 pub fn install(cx: &mut App) {
+    gpui_tokio::Tokio::spawn(cx, async {
+        let _ = RUNTIME.set(tokio::runtime::Handle::current());
+    })
+    .detach();
     let (endings, received) = flume::unbounded();
     let terminate = endings.clone();
     gpui_tokio::Tokio::spawn(cx, async move {
@@ -96,8 +101,11 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-/// Counts a capture stop until its files are finished, so the app does not
-/// end under it.
+/// Runs a capture stop on a tokio task of its own and counts it until its
+/// files are finished, so the app does not end under it. gpui cancels a
+/// `Tokio::spawn` task when the gpui task awaiting it is dropped, and the
+/// display connection ending at logout drops those, which would cut the stop
+/// off before the files are finished.
 pub(crate) fn track_capture_stop(stop: CaptureStopFuture) -> CaptureStopFuture {
     struct Tracked;
     impl Drop for Tracked {
@@ -105,12 +113,26 @@ pub(crate) fn track_capture_stop(stop: CaptureStopFuture) -> CaptureStopFuture {
             CAPTURE_STOPS.fetch_sub(1, Ordering::AcqRel);
         }
     }
+    let Some(runtime) = RUNTIME.get() else {
+        return stop;
+    };
     CAPTURE_STOPS.fetch_add(1, Ordering::AcqRel);
     let tracked = Tracked;
-    Box::pin(async move {
-        let stopped = stop.await;
+    let (done, stopped) = tokio::sync::oneshot::channel();
+    drop(runtime.spawn(async move {
+        let result = stop.await;
         drop(tracked);
-        stopped
+        let _ = done.send(result);
+    }));
+    Box::pin(async move {
+        stopped.await.unwrap_or_else(|_| {
+            (
+                false,
+                Err(anyhow::anyhow!(
+                    "the capture stop task ended without a result"
+                )),
+            )
+        })
     })
 }
 
@@ -229,25 +251,44 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn a_capture_stop_counts_until_it_finishes_or_is_dropped() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_capture_stop_runs_to_the_end_even_when_its_waiter_is_dropped() {
+        let _ = RUNTIME.set(tokio::runtime::Handle::current());
         let before = CAPTURE_STOPS.load(Ordering::Acquire);
+
         let (finish, finished) = tokio::sync::oneshot::channel::<()>();
-        let stop = track_capture_stop(Box::pin(async move {
+        let waiter = track_capture_stop(Box::pin(async move {
             let _ = finished.await;
             (true, Ok(PathBuf::from("done")))
         }));
         assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before + 1);
-        let task = tokio::spawn(stop);
         finish.send(()).unwrap();
-        let (stopped, result) = task.await.unwrap();
+        let (stopped, result) = waiter.await;
         assert!(stopped);
         assert_eq!(result.unwrap(), PathBuf::from("done"));
         assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before);
 
-        let abandoned = track_capture_stop(Box::pin(std::future::pending()));
-        assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before + 1);
-        drop(abandoned);
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let (wrote, written) = tokio::sync::oneshot::channel::<()>();
+        let waiter = track_capture_stop(Box::pin(async move {
+            let _ = finished.await;
+            let _ = wrote.send(());
+            (true, Ok(PathBuf::from("done")))
+        }));
+        drop(waiter);
+        assert_eq!(
+            CAPTURE_STOPS.load(Ordering::Acquire),
+            before + 1,
+            "a dropped waiter leaves the stop running"
+        );
+        finish.send(()).unwrap();
+        written
+            .await
+            .expect("the stop finished after its waiter was dropped");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while CAPTURE_STOPS.load(Ordering::Acquire) != before && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before);
     }
 }
