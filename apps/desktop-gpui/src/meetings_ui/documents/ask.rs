@@ -3,7 +3,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -18,6 +18,7 @@ use gpui::{
 mod select;
 #[cfg(test)]
 mod tests;
+mod thinking;
 
 pub(super) use select::{AnswerDoc, Pos, answer_doc};
 
@@ -97,7 +98,7 @@ pub enum AskChip {
     WriteNotes,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Exchange {
     question: String,
     answer: String,
@@ -108,6 +109,42 @@ struct Exchange {
     done: bool,
     /// Which lines were left out of what the answer was given.
     left_out: String,
+    /// When it was sent, for a question that waits on an answer.
+    started_at: Option<Instant>,
+    /// How long the answer took to begin.
+    thought_for: Option<Duration>,
+}
+
+impl Exchange {
+    /// Waiting on an answer that has shown nothing yet.
+    fn thinking(&self) -> bool {
+        !self.done && self.answer.is_empty() && self.error.is_none() && self.locked.is_none()
+    }
+
+    /// Notes how long the answer took to begin, the first time any of it
+    /// shows.
+    fn first_words(&mut self, now: Instant) {
+        if self.thought_for.is_none()
+            && !self.answer.is_empty()
+            && let Some(started) = self.started_at
+        {
+            self.thought_for = Some(now.saturating_duration_since(started));
+        }
+    }
+
+    /// The whole seconds an answer thought for, once it took one or more.
+    fn thought_secs(&self) -> Option<u64> {
+        let shown = !self.answer.is_empty() && self.error.is_none() && self.locked.is_none();
+        self.thought_for
+            .map(|thought| thought.as_secs())
+            .filter(|secs| shown && *secs >= 1)
+    }
+}
+
+/// Whether another frame must follow: only while a question is thinking and
+/// motion is allowed.
+fn animates(thread: &[Exchange], still: bool) -> bool {
+    !still && thread.iter().any(Exchange::thinking)
 }
 
 const COPIED_FOR: Duration = Duration::from_millis(1600);
@@ -225,14 +262,8 @@ impl AskPanel {
                 cx.subscribe(&meetings, |this, _, event: &MeetingEvent, cx| {
                     if let MeetingEvent::AskProgress { doc_id, answer } = event
                         && Some(doc_id) == this.doc_id.as_ref()
-                        && let Some(last) = this.thread.last_mut()
-                        && !last.done
                     {
-                        last.answer.clone_from(answer);
-                        if this.drag.is_none() {
-                            this.scroll.scroll_to_bottom();
-                        }
-                        cx.notify();
+                        this.progress(answer, cx);
                     }
                 }),
             );
@@ -264,6 +295,20 @@ impl AskPanel {
             _copied_task: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// More of the latest answer arrived.
+    fn progress(&mut self, answer: &str, cx: &mut Context<Self>) {
+        let Some(last) = self.thread.last_mut().filter(|last| !last.done) else {
+            return;
+        };
+        last.answer.clear();
+        last.answer.push_str(answer);
+        last.first_words(Instant::now());
+        if self.drag.is_none() {
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
     }
 
     pub fn chips_room(&self) -> f32 {
@@ -510,6 +555,7 @@ impl AskPanel {
                 used_up: false,
                 done: true,
                 left_out: String::new(),
+                ..Default::default()
             });
             self.scroll.scroll_to_bottom();
             cx.emit(AskEvent::Asked);
@@ -524,6 +570,8 @@ impl AskPanel {
             used_up: false,
             done: false,
             left_out: String::new(),
+            started_at: Some(Instant::now()),
+            ..Default::default()
         });
         let task = meetings.update(cx, |m, cx| m.ask(&doc_id, &question, &history, cx));
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -539,6 +587,7 @@ impl AskPanel {
                         Ok(answer) => {
                             last.answer = answer.text;
                             last.left_out = answer.left_out;
+                            last.first_words(Instant::now());
                             cx.emit(AskEvent::Answered(index));
                         }
                         Err(NotesError::UpgradeRequired) => {
@@ -649,6 +698,11 @@ pub fn answer_sentences(text: &str) -> Vec<String> {
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// Motion is reduced, by Cap's setting or the system's.
+fn motion_reduced(cx: &App) -> bool {
+    super::style::reduce_motion() || cx.reduce_motion()
 }
 
 fn selection_tint(palette: &Palette) -> Hsla {
@@ -1149,6 +1203,7 @@ impl AskPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
+        let still = motion_reduced(cx);
         match (&exchange.error, exchange.answer.is_empty()) {
             _ if exchange.locked.is_some() => self.render_locked(i, exchange, cx),
             (Some(error), _) => div()
@@ -1181,18 +1236,36 @@ impl AskPanel {
                         ),
                 )
                 .into_any_element(),
-            (None, true) => div()
-                .text_color(palette.faint)
-                .child(tr::documents::ask::thinking())
-                .into_any_element(),
-            (None, false) if exchange.done => div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(self.render_selectable(i, cx))
-                .child(self.render_copy(i, cx))
-                .into_any_element(),
-            (None, false) => self.render_selectable(i, cx),
+            (None, true) => thinking::render(
+                &palette,
+                i,
+                exchange.started_at.map(|at| at.elapsed()).unwrap_or_default(),
+                still || !exchange.thinking(),
+            ),
+            (None, false) => {
+                let answer = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(exchange.thought_secs().map(|secs| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(tr::documents::ask::thought_for(secs))
+                    }))
+                    .child(self.render_selectable(i, cx))
+                    .when(exchange.done, |el| el.child(self.render_copy(i, cx)));
+                if still {
+                    return answer.into_any_element();
+                }
+                answer
+                    .with_animation(
+                        ("ask-answer-in", i),
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
@@ -1405,6 +1478,10 @@ impl Render for AskPanel {
         } else {
             Appearance::Light
         });
+        let still = motion_reduced(cx);
+        if animates(&self.thread, still) {
+            window.request_animation_frame();
+        }
         if self.sheet {
             return self.render_sheet(&theme, cx);
         }
@@ -1488,12 +1565,19 @@ impl Render for AskPanel {
                                 .children(exchanges),
                         ),
                 )
-                .with_animation(
-                    ("ask-thread-in", self.serial),
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                    |el, t| el.opacity(t).mt(px((1. - t) * 8.)),
-                )
-                .into_any_element()
+                .map(|thread| {
+                    if still {
+                        return thread.into_any_element();
+                    }
+                    thread
+                        .with_animation(
+                            ("ask-thread-in", self.serial),
+                            Animation::new(Duration::from_millis(160))
+                                .with_easing(ease_out_quint()),
+                            |el, t| el.opacity(t).mt(px((1. - t) * 8.)),
+                        )
+                        .into_any_element()
+                })
         });
         let locked = self.pro_tag();
         if !show_suggestions {
@@ -1648,10 +1732,21 @@ impl AskPanel {
             used_up: false,
             done: true,
             left_out: String::new(),
+            ..Default::default()
         });
         if let Some(links) = links {
             self.links.insert(self.thread.len() - 1, links);
         }
+        cx.notify();
+    }
+
+    /// A question just sent, its answer not started.
+    pub(super) fn waiting(&mut self, question: &str, cx: &mut Context<Self>) {
+        self.thread.push(Exchange {
+            question: question.to_string(),
+            started_at: Some(Instant::now()),
+            ..Default::default()
+        });
         cx.notify();
     }
 
@@ -1674,6 +1769,7 @@ impl AskPanel {
             used_up: questions_used(self.access, self.has_notes, self.in_call),
             done: true,
             left_out: String::new(),
+            ..Default::default()
         });
     }
 }
@@ -1703,6 +1799,7 @@ impl AskPanel {
             used_up: false,
             done: true,
             left_out: String::new(),
+            ..Default::default()
         }];
         cx.notify();
     }
@@ -1718,6 +1815,7 @@ impl AskPanel {
             used_up: false,
             done: true,
             left_out: String::new(),
+            ..Default::default()
         }];
         cx.notify();
     }
