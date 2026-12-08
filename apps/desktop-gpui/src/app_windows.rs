@@ -1467,9 +1467,13 @@ pub fn handle_dock_reopen(cx: &mut App) {
         windows
             .editors
             .retain(|(_, handle)| live.contains(&handle.window_id()));
-        windows
-            .screenshot_editors
-            .retain(|(_, handle)| live.contains(&handle.window_id()));
+        windows.screenshot_editors.retain(|(bundle, handle)| {
+            let open = live.contains(&handle.window_id());
+            if !open {
+                crate::screenshot_canvas::stale_edit::editor_open(bundle, false);
+            }
+            open
+        });
         windows.settings = windows
             .settings
             .filter(|handle| live.contains(&handle.window_id()));
@@ -9548,6 +9552,7 @@ fn open_screenshot_editor_window(
     cx.global_mut::<AppWindows>()
         .screenshot_editors
         .push((key.clone(), handle));
+    crate::screenshot_canvas::stale_edit::editor_open(&key, true);
     let (native, hidden) = handle
         .update(cx, |view, window, cx| {
             view.canvas.save_in_place = done;
@@ -9683,6 +9688,7 @@ pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
     {
         pending.borrow_mut().flush();
     }
+    crate::screenshot_canvas::stale_edit::editor_open(&key, false);
 
     let windows = cx.global::<AppWindows>();
     let editors_left = windows.editors.len() + windows.screenshot_editors.len();

@@ -211,13 +211,19 @@ impl Card {
     }
 
     /// [`Card::content`] for handing to another app or window, or `None`
-    /// while an edit drawn before redactions followed the text is drawn again.
-    fn ready_content(&self) -> Option<&Path> {
+    /// while its edit is drawn again or for the first time. An edit drawn
+    /// since the card last heard of one is on disk, so that is what goes out.
+    fn ready_content(&self) -> Option<PathBuf> {
         if crate::screenshot_canvas::stale_edit::is_stale(&self.bundle) {
             crate::screenshot_canvas::stale_edit::request(&self.bundle);
             return None;
         }
-        Some(self.content())
+        Some(
+            self.edited
+                .clone()
+                .or_else(|| crate::screenshot_canvas::output::edited_image(&self.bundle))
+                .unwrap_or_else(|| self.png.clone()),
+        )
     }
 }
 
@@ -764,7 +770,10 @@ const OPEN_EDIT_TRIES: usize = 10;
 /// save, a drag) is the image as it is on screen, redactions and all. An
 /// error when the editor cannot write them, rather than handing on what it
 /// would hide.
-async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+pub(crate) async fn take_open_edits(
+    bundle: &Path,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), String> {
     for _ in 0..OPEN_EDIT_TRIES {
         let Some(written) =
             cx.update(|cx| crate::app_windows::save_open_screenshot_edits(bundle, cx))
@@ -3104,9 +3113,11 @@ impl Stack {
         let asked = card.thumbs_asked;
         let card = &*card;
         let png = card.content().to_path_buf();
-        let dir = match card.edits {
-            0 => card.thumbnail_dir(),
-            edits => card.thumbnail_dir().join(format!("edit-{edits}")),
+        let edits = card.edits;
+        let root = card.thumbnail_dir();
+        let dir = match edits {
+            0 => root.clone(),
+            edits => root.join(format!("edit-{edits}")),
         };
         let bundle = card.bundle.clone();
         let link_epoch = card.link_epoch;
@@ -3121,14 +3132,27 @@ impl Stack {
             {
                 return;
             }
+            // The gate may have drawn the edit just now: what the card
+            // stands for is on disk, and it is a new edit for the card.
+            let check = bundle.clone();
+            let known = png.clone();
+            let png = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::screenshot_canvas::output::edited_image(&check).unwrap_or(png)
+                })
+                .await;
+            let found = (png != known).then(|| root.join(format!("edit-{}", edits + 1)));
+            let dir = found.clone().unwrap_or(dir);
             let refreshed = png.clone();
             let _ = cx.update(|cx| evict_images(vec![refreshed], cx));
+            let source = png.clone();
             let (made, link_earlier) = cx
                 .background_executor()
                 .spawn(async move {
                     let drag_name = crate::screenshot_output::drag_out_file_name(&bundle, "png");
                     (
-                        write_thumbnails(&png, &dir, &drag_name, width),
+                        write_thumbnails(&source, &dir, &drag_name, width),
                         link_shows_earlier(&bundle),
                     )
                 })
@@ -3137,6 +3161,11 @@ impl Stack {
                 let previewing = stack.preview.is_some_and(|(shown, _)| shown == id);
                 let updating = stack.updating_link.contains(&id);
                 if let Some(card) = stack.card_mut(id).filter(|card| card.thumbs_asked == asked) {
+                    if found.is_some() && card.edits == edits {
+                        card.edited = Some(png);
+                        card.edits += 1;
+                        card.saved_to = None;
+                    }
                     if !updating && card.link_epoch == link_epoch {
                         card.link_earlier = link_earlier;
                     }
@@ -4037,11 +4066,7 @@ impl Stack {
         let Some(card) = self.card_rect(id, placed.bounds) else {
             return;
         };
-        let Some(png) = self
-            .card(id)
-            .and_then(|card| card.ready_content())
-            .map(Path::to_path_buf)
-        else {
+        let Some(png) = self.card(id).and_then(|card| card.ready_content()) else {
             return;
         };
         let side = self.prefs.side;
@@ -4320,11 +4345,16 @@ impl Stack {
     pub fn hand_off(&self, id: u64) -> Option<PathBuf> {
         let card = self.card(id)?;
         let content = card.ready_content()?;
-        Some(
-            self.saved_file(id)
-                .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
-                .unwrap_or_else(|| content.to_path_buf()),
-        )
+        // A file made before the edit was drawn again (outside the editor)
+        // shows the older edit: the edit itself goes instead.
+        let saved = self
+            .saved_file(id)
+            .filter(|file| written_since(file, &content));
+        let drag = card
+            .drag_file
+            .clone()
+            .filter(|file| copied_from(file, &content));
+        Some(saved.or(drag).unwrap_or(content))
     }
 
     /// Whether the card's capture waits for its older edit to be drawn
@@ -4364,11 +4394,7 @@ impl Stack {
         if self.wait_on_stack(id, cx, move |stack, cx| stack.pin(id, cx)) {
             return;
         }
-        if let Some(png) = self
-            .card(id)
-            .and_then(|card| card.ready_content())
-            .map(Path::to_path_buf)
-        {
+        if let Some(png) = self.card(id).and_then(|card| card.ready_content()) {
             crate::pinned_screenshots::pin_screenshot(png, cx);
         }
     }
@@ -4488,14 +4514,14 @@ impl Stack {
             }
         }
         let card = &*card;
-        let Some(content) = card.ready_content().map(Path::to_path_buf) else {
+        let Some(content) = card.ready_content() else {
             crate::screenshot_canvas::stale_edit::asked(&card.bundle);
             return None;
         };
         let file = card
             .drag_file
             .clone()
-            .filter(|file| file.exists())
+            .filter(|file| copied_from(file, &content))
             .unwrap_or(content);
         let image = card.sharp.clone().unwrap_or_else(|| card.content().to_path_buf());
         let aspect = f64::from(card.aspect.unwrap_or(1. / settings::CARD_ASPECT).max(0.1));
@@ -4503,6 +4529,17 @@ impl Stack {
     }
 
     pub fn drag_started(&mut self, id: u64, cx: &mut Context<Self>) {
+        // The edit was drawn again since the drag copy was made: the next
+        // drag gets a fresh copy.
+        if let Some(card) = self.card(id)
+            && let Some(content) = card.ready_content()
+            && !card
+                .drag_file
+                .as_deref()
+                .is_some_and(|file| copied_from(file, &content))
+        {
+            self.prepare_thumbnails(id, cx);
+        }
         self.dragging = Some(id);
         self.ease_opacity(id, anim::DRAGGED, anim::DRAG_DIM, true);
         cx.notify();
@@ -4714,7 +4751,7 @@ fn write_thumbnails(
     let small = image.thumbnail(width, height.max(1));
     // The width is in the name: gpui caches a decoded image by its path.
     let sharp = dir.join(format!("sharp-{width}.png"));
-    small.save(&sharp).map_err(|error| error.to_string())?;
+    save_whole(&small, &sharp)?;
     let blurred_image = small
         .thumbnail(
             (small.width() / FROST_SHRINK).max(1),
@@ -4722,16 +4759,29 @@ fn write_thumbnails(
         )
         .blur(BLUR_SIGMA / FROST_SHRINK as f32);
     let blurred = dir.join(format!("blurred-{width}.png"));
-    blurred_image
-        .save(&blurred)
-        .map_err(|error| error.to_string())?;
+    save_whole(&blurred_image, &blurred)?;
     let drag_dir = dir.join("file");
     std::fs::create_dir_all(&drag_dir).map_err(|error| error.to_string())?;
     let drag_file = drag_dir.join(drag_name);
     // A copy, not a link: an app that edits the dropped file in place must
-    // not change the capture Cap keeps. On APFS the copy is a clone.
-    if !drag_file.exists() {
-        std::fs::copy(png, &drag_file).map_err(|error| error.to_string())?;
+    // not change the capture Cap keeps. On APFS the copy is a clone. It
+    // carries the image's modification time, so a copy of an image changed
+    // since (an edit drawn again in place) is told apart and made again.
+    if !copied_from(&drag_file, png) {
+        let part = part_file(&drag_file);
+        let copied = std::fs::copy(png, &part)
+            .and_then(|_| std::fs::metadata(png)?.modified())
+            .and_then(|modified| {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&part)?
+                    .set_modified(modified)
+            })
+            .and_then(|()| std::fs::rename(&part, &drag_file));
+        if let Err(error) = copied {
+            let _ = std::fs::remove_file(&part);
+            return Err(error.to_string());
+        }
     }
     Ok(Thumbnails {
         sharp,
@@ -4739,6 +4789,48 @@ fn write_thumbnails(
         drag_file,
         aspect,
     })
+}
+
+/// A part file beside `path` no other job writes, so thumbnail jobs that
+/// overlap (the card grew while its first ones were made) never share one.
+fn part_file(path: &Path) -> PathBuf {
+    static JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let job = JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{}-{job}.part", std::process::id()))
+}
+
+fn save_whole(image: &image::DynamicImage, path: &Path) -> Result<(), String> {
+    let part = part_file(path);
+    image
+        .save_with_format(&part, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())
+        .and_then(|()| std::fs::rename(&part, path).map_err(|error| error.to_string()))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+}
+
+/// Whether `copy` was made from `source` as it is now: a copy carries its
+/// source's modification time, and the two are the same length.
+fn copied_from(copy: &Path, source: &Path) -> bool {
+    let stamp = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
+    };
+    stamp(copy).is_some_and(|copy| Some(copy) == stamp(source))
+}
+
+fn written_since(file: &Path, source: &Path) -> bool {
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    modified(file)
+        .zip(modified(source))
+        .is_some_and(|(file, source)| file >= source)
 }
 
 /// Lets go of decoded images gpui keeps for the paths it was asked to draw
@@ -5127,6 +5219,186 @@ mod editor_done_tests {
         stack.read_with(cx, |stack, _| {
             assert_eq!(stack.cards[0].content(), original.as_path());
         });
+    }
+
+    /// A capture whose project hides something and has no edit drawn yet
+    /// hands out nothing until one is; then the card hands out that edit,
+    /// even though it never heard of it.
+    #[gpui::test]
+    fn a_card_hands_out_an_edit_drawn_behind_its_back(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = crate::screenshot_output::capture_config();
+        project.annotations.push(cap_project::Annotation {
+            id: "mask".into(),
+            annotation_type: cap_project::AnnotationType::Mask,
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            stroke_color: "#000000".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(16.),
+            points: None,
+            style: None,
+        });
+        project.write(dir.path()).unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].ready_content(), None, "nothing goes out yet");
+        });
+
+        let image = image::RgbaImage::new(4, 4);
+        let edited_png =
+            crate::screenshot_canvas::output::write_redrawn_edit(&image, dir.path()).unwrap();
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].ready_content(), Some(edited_png.clone()));
+        });
+    }
+
+    /// A card made before its edit existed makes its thumbnails and drag
+    /// copy from the edit on disk once there is one, and stands for it.
+    #[gpui::test]
+    fn a_card_drags_an_edit_drawn_behind_its_back(cx: &mut gpui::TestAppContext) {
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let stack = cx.update(|cx| {
+            // Card ids start again in every stack and name the card's
+            // thumbnail folder: other tests' cards must not share this one.
+            let stack = cx.new(|_| Stack {
+                next_id: 4_068_000,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let id = stack.read_with(cx, |stack, _| stack.cards[0].id);
+
+        let edit = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        let edited_png =
+            crate::screenshot_canvas::output::write_redrawn_edit(&edit, dir.path()).unwrap();
+        cx.update(|cx| stack.update(cx, |stack, cx| stack.prepare_thumbnails(id, cx)));
+        cx.run_until_parked();
+
+        let (drag_file, edited) = stack.read_with(cx, |stack, _| {
+            let card = stack.card(id).unwrap();
+            (card.drag_file.clone().unwrap(), card.edited.clone())
+        });
+        let dragged = image::open(&drag_file).unwrap().to_rgba8();
+        assert_eq!(dragged, edit, "the drag copy is the edit");
+        assert_eq!(edited, Some(edited_png));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// An edit drawn again in place outside the editor (nothing tells the
+    /// card): Open In, Share, Print and drags hand out the edit as it is now,
+    /// not the copy made from the older one.
+    #[gpui::test]
+    fn a_card_hands_out_an_edit_drawn_again_in_place(cx: &mut gpui::TestAppContext) {
+        let store = tempfile::tempdir().unwrap();
+        let store_path = store.path().join("store.json");
+        std::fs::write(&store_path, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store_path));
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&original)
+            .unwrap();
+        let first = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        crate::screenshot_canvas::output::write_redrawn_edit(&first, dir.path()).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack {
+                next_id: 4_068_100,
+                ..Stack::default()
+            });
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        cx.run_until_parked();
+        let id = stack.read_with(cx, |stack, _| stack.cards[0].id);
+        let made = stack.read_with(cx, |stack, _| stack.card(id).unwrap().drag_file.clone());
+        assert_eq!(image::open(made.unwrap()).unwrap().to_rgba8(), first);
+
+        let second = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255]));
+        let edited =
+            crate::screenshot_canvas::output::write_redrawn_edit(&second, dir.path()).unwrap();
+        let later = std::fs::metadata(&edited).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&edited)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+
+        let handed = stack.read_with(cx, |stack, _| stack.hand_off(id)).unwrap();
+        assert_eq!(image::open(&handed).unwrap().to_rgba8(), second);
+        let (dragged, _, _) = stack.update(cx, |stack, _| stack.drag_file(id)).unwrap();
+        assert_eq!(image::open(&dragged).unwrap().to_rgba8(), second);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[test]
+    fn overlapping_thumbnail_jobs_leave_whole_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources: Vec<PathBuf> = [[255, 0, 0, 255], [0, 0, 255, 255]]
+            .iter()
+            .enumerate()
+            .map(|(index, color)| {
+                let path = dir.path().join(format!("source-{index}.png"));
+                image::RgbaImage::from_pixel(256, 256, image::Rgba(*color))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect();
+        let out = dir.path().join("thumbs");
+        let jobs: Vec<_> = (0..6)
+            .map(|job| {
+                let (source, out) = (sources[job % 2].clone(), out.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        write_thumbnails(&source, &out, "Shot.png", 64).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for job in jobs {
+            job.join().unwrap();
+        }
+        let copy = image::open(out.join("file").join("Shot.png")).unwrap().to_rgba8();
+        assert!(sources
+            .iter()
+            .any(|source| image::open(source).unwrap().to_rgba8() == copy));
+        assert!(image::open(out.join("sharp-64.png")).is_ok());
+        assert!(image::open(out.join("blurred-64.png")).is_ok());
     }
 
     /// A capture brought back after its edit was Done (Restore, Recent) is a
