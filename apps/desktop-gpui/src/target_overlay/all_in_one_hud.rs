@@ -1,5 +1,5 @@
 use super::*;
-use crate::all_in_one::{self, HudKey, HudMode, RememberedArea, SizeEdit, SizeField};
+use crate::all_in_one::{self, HudKey, HudMode, ModeLook, RememberedArea, SizeEdit, SizeField};
 
 const BUTTON_WIDTH: f32 = 64.;
 const BUTTON_HEIGHT: f32 = 48.;
@@ -7,6 +7,7 @@ const PILL_PADDING: f32 = 3.;
 const PILL_HEIGHT: f32 = BUTTON_HEIGHT + PILL_PADDING * 2.;
 const PILL_RADIUS: f32 = 16.;
 const PILL_FILL: u32 = 0x28292b;
+const CURRENT_FILL: f32 = 0.14;
 const PILL_GAP: f32 = 12.;
 const DIVIDER_WIDTH: f32 = 2.;
 const MODE_BAR_WIDTH: f32 = BUTTON_WIDTH * 7. + DIVIDER_WIDTH * 2. + PILL_PADDING * 2.;
@@ -49,7 +50,7 @@ fn mode_id(mode: HudMode) -> &'static str {
 fn mode_icon(mode: HudMode) -> &'static str {
     match mode {
         HudMode::Area => "icons/area.svg",
-        HudMode::Fullscreen => "icons/monitor.svg",
+        HudMode::Fullscreen => "icons/monitor-outline.svg",
         HudMode::Window => "icons/app-window-mac.svg",
         HudMode::Scrolling => "icons/arrow-down.svg",
         HudMode::Timer => "icons/timer.svg",
@@ -816,7 +817,13 @@ impl OverlayWindow {
                 bar = bar.child(Self::hud_divider());
             }
             let enabled = self.hud_mode_enabled(mode, cx);
-            let ready = enabled && (!mode.needs_area() || has_area);
+            let look = mode.look(enabled, has_area);
+            let current = look == ModeLook::Current;
+            let clickable = match look {
+                ModeLook::Current => has_area,
+                ModeLook::Ready => true,
+                ModeLook::Unavailable => false,
+            };
             let id = mode_id(mode);
             let hint = if enabled {
                 self.hud_hint(Hint::new(mode_hint(mode)))
@@ -837,24 +844,39 @@ impl OverlayWindow {
                 .justify_center()
                 .pt(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(ready, |button| {
-                    button
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top(px(1.))
-                                .w(px(BUTTON_WIDTH - 3.))
-                                .h(px(BUTTON_HEIGHT - 2.))
-                                .rounded(px(12.))
-                                .group_hover(id, |style| style.bg(gpui::hsla(0., 0., 1., 0.05))),
-                        )
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.hud_pick(mode, event.modifiers(), cx);
-                        }))
+                .when(current || clickable, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(1.))
+                            .w(px(BUTTON_WIDTH - 3.))
+                            .h(px(BUTTON_HEIGHT - 2.))
+                            .rounded(px(12.))
+                            .when(current, |thumb| {
+                                thumb
+                                    .bg(gpui::hsla(0., 0., 1., CURRENT_FILL))
+                                    .shadow(crate::theme::raised_pill_shadow())
+                            })
+                            .when(clickable, |thumb| {
+                                thumb.group_hover(id, move |style| {
+                                    style.bg(gpui::hsla(
+                                        0.,
+                                        0.,
+                                        1.,
+                                        if current { CURRENT_FILL + 0.04 } else { 0.05 },
+                                    ))
+                                })
+                            }),
+                    )
                 })
-                .when(!ready, |button| button.opacity(0.4))
+                .when(clickable, |button| {
+                    button.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.hud_pick(mode, event.modifiers(), cx);
+                    }))
+                })
+                .when(look == ModeLook::Unavailable, |button| button.opacity(0.35))
                 .child(
                     svg()
                         .path(mode_icon(mode))
@@ -865,7 +887,7 @@ impl OverlayWindow {
                     div()
                         .text_size(px(11.5))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(gpui::hsla(0., 0., 1., 0.65))
+                        .text_color(gpui::hsla(0., 0., 1., if current { 0.92 } else { 0.65 }))
                         .whitespace_nowrap()
                         .child(mode_label(mode)),
                 );
