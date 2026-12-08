@@ -143,17 +143,63 @@ fn query_words(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// CLDR names and keywords (Unicode CLDR 48 `annotations` and
+/// `annotationsDerived`) for the UI language: `emoji<TAB>name|keyword|...`.
+/// Searched next to the English names, which always work.
+fn local_names(locale: crate::i18n::Locale) -> Option<&'static str> {
+    use crate::i18n::Locale;
+    Some(match locale {
+        Locale::De => include_str!("emoji_names/de.tsv"),
+        Locale::Es => include_str!("emoji_names/es.tsv"),
+        Locale::Fr => include_str!("emoji_names/fr.tsv"),
+        Locale::Hi => include_str!("emoji_names/hi.tsv"),
+        Locale::Ja => include_str!("emoji_names/ja.tsv"),
+        Locale::ZhCn => include_str!("emoji_names/zh-CN.tsv"),
+        Locale::En | Locale::Pseudo => return None,
+    })
+}
+
+/// Like [`matches`], and a query word in a script without spaces between
+/// words (Japanese, Chinese) may sit anywhere in the names.
+fn matches_local(names: &str, query: &[String]) -> bool {
+    let names = names.to_lowercase();
+    let words: Vec<&str> = names
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    query.iter().all(|part| {
+        words.iter().any(|word| word.starts_with(part.as_str()))
+            || (!part.is_ascii() && names.contains(part.as_str()))
+    })
+}
+
 fn search(query: &str) -> Vec<&'static str> {
+    search_in(query, local_names(crate::i18n::current()))
+}
+
+fn search_in(query: &str, local: Option<&'static str>) -> Vec<&'static str> {
     let words = query_words(query);
     if words.is_empty() {
         return Vec::new();
     }
     let phrase = words.join(" ");
+    let local: std::collections::HashMap<&str, &str> = local
+        .into_iter()
+        .flat_map(str::lines)
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, names)| matches_local(names, &words))
+        .collect();
     let mut found: Vec<(u8, &'static str)> = Category::ALL
         .iter()
         .flat_map(|category| category.table())
-        .filter(|(_, name)| matches(name, &words))
-        .map(|(emoji, name)| (rank(name, &phrase), *emoji))
+        .filter_map(|(emoji, name)| {
+            let english = matches(name, &words).then(|| rank(name, &phrase));
+            let translated = local.get(emoji).map(|names| {
+                let name = names.split('|').next().unwrap_or_default().to_lowercase();
+                rank(&name, &phrase)
+            });
+            Some((english.into_iter().chain(translated).min()?, *emoji))
+        })
         .collect();
     // Stable: within a rank, the palette's own order.
     found.sort_by_key(|(rank, _)| *rank);
@@ -172,8 +218,6 @@ fn rank(name: &str, phrase: &str) -> u8 {
     }
 }
 
-/// The grid: results alone while searching, otherwise every category under
-/// its name, the recent ones first.
 fn rows(query: &str, recent: &[&'static str]) -> Vec<Row> {
     if !query_words(query).is_empty() {
         return search(query)
@@ -201,7 +245,6 @@ fn rows(query: &str, recent: &[&'static str]) -> Vec<Row> {
     rows
 }
 
-/// The category whose rows are at the top of the grid.
 fn category_at(rows: &[Row], top: usize) -> Option<Category> {
     rows.iter().take(top + 1).rev().find_map(|row| match row {
         Row::Header(category) => Some(*category),
@@ -261,8 +304,6 @@ fn place(
 }
 
 impl ScreenshotEditorWindow {
-    /// The emoji button: opens the picker with its search focused, or closes
-    /// it and hands the keys back to the text.
     pub(super) fn toggle_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.annotation_state.emoji_picker.is_some() {
             self.close_emoji_picker(window, cx);
@@ -388,7 +429,6 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    /// A press on the open picker belongs to it, not to the canvas below.
     pub(super) fn emoji_picker_contains(&self, position: Point<Pixels>) -> bool {
         self.annotation_state
             .emoji_picker
@@ -564,6 +604,23 @@ mod tests {
         assert!(search("art").iter().all(|emoji| *emoji != "❤️"));
         assert!(search("zzzz").is_empty());
         assert!(search("  ").is_empty());
+    }
+
+    #[test]
+    fn search_also_finds_names_in_the_ui_language() {
+        let german = local_names(crate::i18n::Locale::De);
+        assert!(search_in("Deutschland", german).contains(&"🇩🇪"));
+        assert!(search_in("lachen", german).contains(&"😀"));
+        assert_eq!(search_in("thumbs", german).first(), Some(&"👍"));
+        let japanese = local_names(crate::i18n::Locale::Ja);
+        assert!(search_in("笑", japanese).contains(&"😀"));
+        assert!(search_in("Deutschland", None).is_empty());
+        for locale in crate::i18n::Locale::ALL {
+            let Some(names) = local_names(locale) else {
+                continue;
+            };
+            assert_eq!(names.lines().count(), 1870, "{locale:?}");
+        }
     }
 
     #[test]
