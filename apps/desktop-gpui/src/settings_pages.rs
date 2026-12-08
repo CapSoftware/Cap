@@ -4354,9 +4354,7 @@ async fn linux_screen_capture_supported() -> bool {
 fn portal_can_share_a_screen(
     sources: Option<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>>,
 ) -> bool {
-    sources.is_some_and(|sources| {
-        sources.contains(ashpd::desktop::screencast::SourceType::Monitor)
-    })
+    sources.is_some_and(|sources| sources.contains(ashpd::desktop::screencast::SourceType::Monitor))
 }
 
 /// Best-effort `SystemDiagnostics.{macos,linux}Version.displayName`.
