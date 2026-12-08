@@ -701,17 +701,19 @@ fn copy_when_ready(
 }
 
 fn copy(item: &HistoryItem, claimed: u64, cx: &mut App) {
-    copy_with(item, claimed, cx, |file, current, cx| {
+    let current = move || crate::screenshot_output::clipboard::is_latest(claimed);
+    copy_with(item, current, cx, |file, current, cx| {
         platform::copy_image_to_clipboard_while(file, cx, current)
     });
 }
 
-/// A copy whose turn has passed never starts a write (that would take the
-/// clipboard's turn from the newer one). A screenshot reads its file before
-/// it writes, so `write_image` asks `current` again right before the write.
+/// A copy whose turn has passed (`current` says) never starts a write: that
+/// would take the clipboard's turn from the newer one. A screenshot reads its
+/// file before it writes, so `write_image` asks `current` again right before
+/// the write.
 fn copy_with(
     item: &HistoryItem,
-    claimed: u64,
+    current: impl Fn() -> bool + 'static,
     cx: &mut App,
     write_image: impl FnOnce(
         PathBuf,
@@ -719,7 +721,6 @@ fn copy_with(
         &mut App,
     ) -> gpui::Task<Result<(), String>>,
 ) {
-    let current = move || crate::screenshot_output::clipboard::is_latest(claimed);
     if !current() {
         return;
     }
@@ -969,8 +970,6 @@ fn open_edits_written(bundle: &Path, cx: &mut App) -> bool {
     edits_on_disk(crate::app_windows::save_open_screenshot_edits(bundle, cx))
 }
 
-/// The open editor's answer, as it stands now: an answer still to come is
-/// not on disk yet.
 fn edits_on_disk(written: Option<tokio::sync::oneshot::Receiver<bool>>) -> bool {
     match written {
         None => true,
@@ -4036,7 +4035,8 @@ mod tests {
                 copy_when_ready(item, cx, move |item, claimed, cx| {
                     let name = item.name.clone();
                     ran.borrow_mut().push((name.clone(), claimed));
-                    copy_with(item, claimed, cx, move |_, _, _| {
+                    let current = move || crate::screenshot_output::clipboard::is_latest(claimed);
+                    copy_with(item, current, cx, move |_, _, _| {
                         writes.borrow_mut().push(name);
                         gpui::Task::ready(Ok(()))
                     });
@@ -4062,26 +4062,26 @@ mod tests {
     /// (a card's, say) is newer, so the Recent one's write does not go.
     #[gpui::test]
     fn a_recent_copy_yields_to_a_copy_made_while_it_reads(cx: &mut gpui::TestAppContext) {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
         let dir = tempfile::tempdir().unwrap();
         let shot = screenshot_item(dir.path(), "Shot");
-        let pending = std::rc::Rc::new(std::cell::RefCell::new(None::<Box<dyn FnOnce() -> bool>>));
-        // Other tests copy too: one that claims between this claim and the
-        // copy keeps it from starting, so it tries again.
-        for _ in 0..20 {
-            cx.update(|cx| {
-                let pending = pending.clone();
-                let claimed = crate::screenshot_output::clipboard::begin_copy();
-                copy_with(&shot, claimed, cx, move |_, current, _| {
-                    *pending.borrow_mut() = Some(current);
-                    gpui::Task::ready(Ok(()))
-                });
+        let latest = Rc::new(Cell::new(1));
+        let current = {
+            let latest = latest.clone();
+            move || latest.get() == 1
+        };
+        let pending = Rc::new(RefCell::new(None::<Box<dyn FnOnce() -> bool>>));
+        cx.update(|cx| {
+            let pending = pending.clone();
+            copy_with(&shot, current, cx, move |_, current, _| {
+                *pending.borrow_mut() = Some(current);
+                gpui::Task::ready(Ok(()))
             });
-            if pending.borrow().is_some() {
-                break;
-            }
-        }
+        });
         let current = pending.borrow_mut().take().expect("the screenshot is read");
-        crate::screenshot_output::clipboard::begin_copy();
+        latest.set(2);
         assert!(!current(), "a newer copy took over while the file was read");
     }
 
