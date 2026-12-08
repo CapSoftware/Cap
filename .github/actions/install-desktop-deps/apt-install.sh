@@ -13,23 +13,47 @@
 #   2. downloads the packages with a time limit, and when a mirror stalls,
 #      moves it to the end of the list and downloads the rest from the next;
 #   3. installs from the downloaded files.
-# Runners without that mirror list (Blacksmith) keep their own mirrors and only
-# get the time limits.
+# Blacksmith runners read /etc/apt/blacksmith-ubuntu-mirrors.txt instead, in
+# the same format, so that list is ranked there. Runners with neither list keep
+# their own mirrors and only get the time limits.
 #
 # Usage: apt-install.sh <package>...
 set -euo pipefail
 
 mirrors=/etc/apt/apt-mirrors.txt
+# Blacksmith's image points apt at its own mirror list (same format); rank and
+# demote in the list apt actually reads there.
+if [ -f /etc/apt/blacksmith-ubuntu-mirrors.txt ]; then
+	mirrors=/etc/apt/blacksmith-ubuntu-mirrors.txt
+fi
 # A file in the release pocket, which never changes or goes away.
 probe_path=pool/main/l/llvm-toolchain-18/libllvm18_18.1.3-1_amd64.deb
 attempt_seconds=${APT_ATTEMPT_SECONDS:-300}
 
+# Replaces the mirror list only with a non-empty list of http(s) mirror URLs,
+# written to a temporary file and renamed into place, so apt never sees an
+# empty, partial or malformed list. Anything else leaves the list untouched.
 write_mirrors() {
-	local priority=1 mirror
+	local priority=1 mirror tmp
+	[ "$#" -gt 0 ] || return 0
+	for mirror in "$@"; do
+		if [[ ! "$mirror" =~ ^https?://[^[:space:]]+$ ]]; then
+			echo "::warning::not rewriting $mirrors: unexpected mirror '$mirror'"
+			return 0
+		fi
+	done
+	tmp=$(mktemp) || return 0
 	for mirror in "$@"; do
 		printf '%s\tpriority:%d\n' "$mirror" "$priority"
 		priority=$((priority + 1))
-	done | sudo tee "$mirrors" >/dev/null
+	done >"$tmp"
+	if sudo install -m 644 "$tmp" "$mirrors.new" && sudo mv -f "$mirrors.new" "$mirrors"; then
+		rm -f "$tmp"
+	else
+		sudo rm -f "$mirrors.new" || true
+		rm -f "$tmp"
+		echo "::warning::could not rewrite $mirrors; keeping it as it was"
+	fi
 }
 
 rank_mirrors() {
@@ -102,7 +126,9 @@ fetch() {
 }
 
 if [ -f "$mirrors" ]; then
-	rank_mirrors
+	rank_mirrors || echo "::warning::could not rank the apt mirrors; keeping $mirrors as it was"
+	echo "apt mirror order:"
+	cat "$mirrors" || true
 fi
 
 fetch update
