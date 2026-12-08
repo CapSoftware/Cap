@@ -1,0 +1,195 @@
+name: Audit P1 Final Proofs (5121 Mac, 5125 Mac Full, 5122 Win QR)
+on:
+  push:
+    branches: [shots064-probe/audit-p1-final-proofs]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof-5121-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt base and pr-5121 Mac binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bins/base/MacOS" "$RUNNER_TEMP/bins/head/MacOS"
+          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-base-54e7 -D "$RUNNER_TEMP/bins/base"
+          mv "$RUNNER_TEMP/bins/base/cap-gpui" "$RUNNER_TEMP/bins/base/MacOS/cap-gpui"
+          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-pr-5121 -D "$RUNNER_TEMP/bins/head"
+          mv "$RUNNER_TEMP/bins/head/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          chmod +x "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins" 2>/dev/null || true
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run fixed probe-5121.sh (base vs head)
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/base" "$RUNNER_TEMP/out/head"
+          set +e
+          echo "================ BASE ================"
+          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
+          base_rc=$?
+          echo "BASE_RC=$base_rc"
+          echo "================ HEAD ================"
+          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" "$RUNNER_TEMP/out/head"
+          head_rc=$?
+          echo "HEAD_RC=$head_rc"
+          echo "base_rc=$base_rc head_rc=$head_rc" > "$RUNNER_TEMP/out/summary.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-proof-5121-final
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-5125-mac-full:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt base and pr-5125-v3 Mac binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bins/base/MacOS" "$RUNNER_TEMP/bins/head/MacOS"
+          gh run download 48071636470 -R CapSoftware/Cap -n cap-mac-base-54e7 -D "$RUNNER_TEMP/bins/base"
+          mv "$RUNNER_TEMP/bins/base/cap-gpui" "$RUNNER_TEMP/bins/base/MacOS/cap-gpui"
+          gh run download 48077209338 -R CapSoftware/Cap -n cap-mac-pr-5125-v3 -D "$RUNNER_TEMP/bins/head"
+          mv "$RUNNER_TEMP/bins/head/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          chmod +x "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins" 2>/dev/null || true
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run full probe-5125.sh (base vs head)
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/base" "$RUNNER_TEMP/out/head"
+          set +e
+          echo "================ BASE ================"
+          bash audit-proofs/probe-5125.sh "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
+          base_rc=$?
+          echo "BASE_RC=$base_rc"
+          echo "================ HEAD ================"
+          bash audit-proofs/probe-5125.sh "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" "$RUNNER_TEMP/out/head"
+          head_rc=$?
+          echo "HEAD_RC=$head_rc"
+          echo "base_rc=$base_rc head_rc=$head_rc" > "$RUNNER_TEMP/out/summary.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-proof-5125-full
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  proof-5122-win-qr:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Save probe script and generate 200 QR frames
+        shell: pwsh
+        run: |
+          Copy-Item audit-proofs/probe-5122-win.ps1 "$env:RUNNER_TEMP\probe-5122-win.ps1"
+          python -m pip install --quiet qrcode pillow
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\qr" | Out-Null
+          python -c '
+          import os, qrcode
+          out = os.environ["RUNNER_TEMP"] + "\\qr"
+          for i in range(200):
+              txt = f"T={i*100:05d}"
+              img = qrcode.make(txt, box_size=10, border=4)
+              img.save(os.path.join(out, f"qr_{i:03d}.png"))
+          print("GENERATED 200 QR FRAMES")
+          '
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (#5111)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin ddb3d20f0df16f4c014831f34895475b94ecc753
+          git checkout --force ddb3d20f0df16f4c014831f34895475b94ecc753
+          node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-base.exe"
+      - name: Run base probe
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $baseRc = 0
+          try {
+            & "$env:RUNNER_TEMP\probe-5122-win.ps1" "$env:RUNNER_TEMP\cap-base.exe" "$env:RUNNER_TEMP\out\base" "$env:RUNNER_TEMP\qr"
+            $baseRc = $LASTEXITCODE
+          } catch {
+            Write-Host "BASE EXCEPTION: $_"
+            $baseRc = 2
+          }
+          Set-Content -Path "$env:RUNNER_TEMP\base_rc.txt" -Value "$baseRc"
+          Write-Host "BASE_RC=$baseRc"
+          exit 0
+      - name: Build head (#5122)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin d907bce41fbed640b3bdab15f87dc221fb639839
+          git checkout --force d907bce41fbed640b3bdab15f87dc221fb639839
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
+      - name: Run head probe
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $headRc = 0
+          try {
+            & "$env:RUNNER_TEMP\probe-5122-win.ps1" "$env:RUNNER_TEMP\cap-head.exe" "$env:RUNNER_TEMP\out\head" "$env:RUNNER_TEMP\qr"
+            $headRc = $LASTEXITCODE
+          } catch {
+            Write-Host "HEAD EXCEPTION: $_"
+            $headRc = 2
+          }
+          $baseRc = (Get-Content "$env:RUNNER_TEMP\base_rc.txt" -Raw).Trim()
+          Set-Content -Path "$env:RUNNER_TEMP\out\summary.txt" -Value "base_rc=$baseRc head_rc=$headRc"
+          Write-Host "HEAD_RC=$headRc SUMMARY: base_rc=$baseRc head_rc=$headRc"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-proof-5122-win-qr
+          path: ${{ runner.temp }}\out
+          retention-days: 3
