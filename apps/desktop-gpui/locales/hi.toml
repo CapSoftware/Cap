@@ -171,6 +171,7 @@ label = "सिस्टम सूचनाएँ"
 
 [settings.general.app.open_at_login]
 description = "लॉग इन करते ही Cap को बैकग्राउंड में शुरू करें, ताकि आपके शॉर्टकट तुरंत काम करें।"
+description_linux = "लॉग इन करते ही Cap खोलें।"
 label = "लॉग इन पर खोलें"
 
 [settings.general.recording]
@@ -5505,6 +5506,7 @@ failed_title = "Cap लॉग इन पर नहीं खुल सकता"
 offer_accept = "लॉग इन पर खोलें"
 offer_cancel = "अभी नहीं"
 offer_message = "आपकी स्क्रीनशॉट कुंजियाँ तभी काम करती हैं जब Cap चल रहा हो। Cap हर बार लॉग इन करने पर बैकग्राउंड में शुरू हो सकता है। आप इसे Settings, General में बदल सकते हैं।"
+offer_message_linux = "आपकी स्क्रीनशॉट कुंजियाँ तभी काम करती हैं जब Cap चल रहा हो। Cap हर बार लॉग इन करने पर खुल सकता है। आप इसे Settings, General में बदल सकते हैं।"
 offer_title = "लॉग इन पर Cap खोलें?"
 with_keys = "लॉग इन पर Cap भी खोलें, ताकि रीस्टार्ट के बाद भी कुंजियाँ काम करें"
 

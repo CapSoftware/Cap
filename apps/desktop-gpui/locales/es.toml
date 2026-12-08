@@ -171,6 +171,7 @@ label = "Notificaciones del sistema"
 
 [settings.general.app.open_at_login]
 description = "Inicia Cap en segundo plano al iniciar sesión para que tus atajos funcionen al momento."
+description_linux = "Abre Cap al iniciar sesión."
 label = "Abrir al iniciar sesión"
 
 [settings.general.recording]
@@ -5505,6 +5506,7 @@ failed_title = "Cap no puede abrirse al iniciar sesión"
 offer_accept = "Abrir al iniciar sesión"
 offer_cancel = "Ahora no"
 offer_message = "Tus teclas de captura solo funcionan mientras Cap está abierto. Cap puede iniciarse en segundo plano cada vez que inicias sesión. Puedes cambiarlo en Ajustes, General."
+offer_message_linux = "Tus teclas de captura solo funcionan mientras Cap está abierto. Cap puede abrirse cada vez que inicias sesión. Puedes cambiarlo en Ajustes, General."
 offer_title = "¿Abrir Cap al iniciar sesión?"
 with_keys = "Abrir también Cap al iniciar sesión, para que las teclas funcionen tras reiniciar"
 

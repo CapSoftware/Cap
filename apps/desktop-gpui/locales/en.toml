@@ -173,6 +173,7 @@ label = "System notifications"
 
 [settings.general.app.open_at_login]
 description = "Start Cap in the background when you log in, so your shortcuts work right away."
+description_linux = "Open Cap when you log in."
 label = "Open at login"
 
 [settings.general.recording]
@@ -5507,6 +5508,7 @@ failed_title = "Cap can't open at login"
 offer_accept = "Open at login"
 offer_cancel = "Not now"
 offer_message = "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General."
+offer_message_linux = "Your screenshot keys only work while Cap is running. Cap can open each time you log in. You can change this in Settings, General."
 offer_title = "Open Cap at login?"
 with_keys = "Also open Cap at login, so the keys work after a restart"
 
