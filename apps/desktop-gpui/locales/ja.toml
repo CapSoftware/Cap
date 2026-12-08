@@ -1302,6 +1302,7 @@ add = "マーカーを追加"
 [controls.draw]
 arrow = "矢印、⇧で45°にスナップ"
 clear = "すべて消去"
+desktop_unavailable = "このデスクトップでは描画を使用できません"
 highlighter = "蛍光ペン、⇧で直線"
 pen = "ペン、⇧で直線"
 rectangle = "四角形、⇧で正方形"

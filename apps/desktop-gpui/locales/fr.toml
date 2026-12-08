@@ -1302,6 +1302,7 @@ add = "Ajouter un repère"
 [controls.draw]
 arrow = "Flèche, ⇧ aligne à 45°"
 clear = "Tout effacer"
+desktop_unavailable = "Le dessin n'est pas disponible sur ce bureau"
 highlighter = "Surligneur, ⇧ pour une ligne droite"
 pen = "Stylo, ⇧ pour une ligne droite"
 rectangle = "Rectangle, ⇧ pour un carré"

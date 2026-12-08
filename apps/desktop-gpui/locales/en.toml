@@ -1304,6 +1304,7 @@ add = "Add marker"
 [controls.draw]
 arrow = "Arrow, ⇧ snaps to 45°"
 clear = "Clear all"
+desktop_unavailable = "Drawing isn't available on this desktop"
 highlighter = "Highlighter, ⇧ for a straight line"
 pen = "Pen, ⇧ for a straight line"
 rectangle = "Rectangle, ⇧ for a square"
