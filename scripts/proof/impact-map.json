@@ -1,0 +1,765 @@
+{
+	"about": "Changed paths -> proof rows. Read by scripts/proof/impact.py. Rules are checked in order and every matching rule adds its rows; a desktop file no rule matches gets the fallback rows. 'evidence' names the pull requests whose proof showed a row was needed (or not) for those paths. Row ids: 'kit' rows run through scripts/proof/kit.py, 'ci' rows run by themselves in the named workflow, 'box' rows need a machine the kits cannot drive yet. 'timing': whether the rule's paths can change how fast things run; when no matching rule says so, the kit compares golden outputs only (one rep, bit for bit) and skips timing statistics.",
+	"rows": {
+		"ci.tests": {
+			"how": "ci",
+			"where": "ci.yml",
+			"summary": "Rust and app unit tests on 3 OS"
+		},
+		"ci.engine-verify": {
+			"how": "ci",
+			"where": "engine-verify.yml",
+			"summary": "Frame-exact export, codec, audio and decoder suites against a reference model"
+		},
+		"ci.recording-verify": {
+			"how": "ci",
+			"where": "verify-recording.yml",
+			"summary": "Real-capture recording cases with A/V sync limits on hosted macOS and Windows"
+		},
+		"ci.av-sync": {
+			"how": "ci",
+			"where": "sync-tests.yml",
+			"summary": "A/V sync tests, including the decoder worker tests"
+		},
+		"ci.perf-budget": {
+			"how": "ci",
+			"where": "perf-budget.yml",
+			"summary": "Same-runner base vs head CPU and wall time for export, seek and playback"
+		},
+		"ci.draw-bench": {
+			"how": "ci",
+			"where": "gpui-bench.yml / gpui-app-bench.yml",
+			"summary": "Editor draw benchmark, base vs head"
+		},
+		"ci.meetings": {
+			"how": "ci",
+			"where": "meetings-reliability.yml",
+			"summary": "Scripted meeting through the real app on Linux and Windows: words lost, voices, notes"
+		},
+		"ci.instant": {
+			"how": "ci",
+			"where": "instant-reliability.yml",
+			"summary": "Instant upload reliability in the real app"
+		},
+		"ci.linux-desktop": {
+			"how": "ci",
+			"where": "linux-desktop-reliability.yml",
+			"summary": "Record, edit and relaunch on GNOME, AppImage and other Linux desktops"
+		},
+		"ci.windows-encoder": {
+			"how": "ci",
+			"where": "windows-recording-encoder.yml",
+			"summary": "Segmented encoder on hosted Windows"
+		},
+		"ci.web": {
+			"how": "ci",
+			"where": "ci.yml (web jobs)",
+			"summary": "Web typecheck, lint and tests"
+		},
+		"export.reference": {
+			"how": "kit",
+			"area": "export",
+			"machine": "hosted-macos",
+			"summary": "Export of the old reference project: time, CPU, frame checksums against main"
+		},
+		"export.zoom": {
+			"how": "kit",
+			"area": "export",
+			"machine": "hosted-macos",
+			"summary": "Export with zoom segments: time, CPU, frame checksums"
+		},
+		"export.edited": {
+			"how": "kit",
+			"area": "export",
+			"machine": "hosted-macos",
+			"summary": "Export with cuts, speed, zoom and captions: time, CPU, frame checksums"
+		},
+		"playback.reference": {
+			"how": "kit",
+			"area": "playback",
+			"machine": "hosted-macos",
+			"summary": "Editor playback of the reference project: fps, drops, p99, CPU, memory (GPU busy on a mini)"
+		},
+		"playback.zoom": {
+			"how": "kit",
+			"area": "playback",
+			"machine": "hosted-macos",
+			"summary": "Editor playback inside zooms: fps, drops, p99, CPU, memory (GPU busy on a mini)"
+		},
+		"recording.studio": {
+			"how": "kit",
+			"area": "recording",
+			"machine": "hosted-macos",
+			"summary": "CLI Studio recording: start, stop, frames"
+		},
+		"recording.instant": {
+			"how": "kit",
+			"area": "recording",
+			"machine": "hosted-macos",
+			"summary": "CLI Instant recording: start, stop, frames"
+		},
+		"notes.scripted": {
+			"how": "kit",
+			"area": "notes",
+			"machine": "hosted-linux+windows",
+			"summary": "The pull request's scripted-meeting runs against main's stored Notes rows"
+		},
+		"playback.gpu-mini": {
+			"how": "kit",
+			"area": "playback",
+			"machine": "mini",
+			"summary": "Playback rows on a worker mini, where GPU busy reads a real Apple GPU"
+		},
+		"recording.mini": {
+			"how": "kit",
+			"area": "recording",
+			"machine": "mini",
+			"summary": "Recording rows on a worker mini (real display, VideoToolbox hardware encoder)"
+		},
+		"box.notes-devices": {
+			"how": "box",
+			"machine": "mini",
+			"summary": "Notes device rows: first mic sample, mic released after Stop, backup mic, Keep audio"
+		},
+		"box.notes-lid": {
+			"how": "box",
+			"machine": "a MacBook",
+			"summary": "Lid closed with Automatic microphone"
+		},
+		"box.windows-gpu": {
+			"how": "box",
+			"machine": "Windows NVIDIA box",
+			"summary": "Windows capture fps matrix, NVENC, stop under load, driver reset"
+		},
+		"box.no-gpu": {
+			"how": "box",
+			"machine": "Windows no-GPU box",
+			"summary": "Software renderer (WARP) playback fps and export time"
+		},
+		"box.device-unplug": {
+			"how": "box",
+			"machine": "per OS",
+			"summary": "Mic and camera unplug and replug during a recording"
+		},
+		"box.deeplink-cold": {
+			"how": "box",
+			"machine": "hosted 3 OS release build",
+			"summary": "Link-started recording at a cold launch"
+		},
+		"ui.screenshots": {
+			"how": "box",
+			"machine": "hosted 3 OS probe",
+			"summary": "Screenshots of each changed screen, base vs head"
+		},
+		"golden.frames": {
+			"how": "kit",
+			"area": "render",
+			"machine": "hosted-macos",
+			"summary": "Rendered export frames at fixed times on every fixture, bit for bit against main"
+		},
+		"golden.project": {
+			"how": "kit",
+			"area": "render",
+			"machine": "hosted-macos",
+			"summary": "Each fixture's project as the app reads it, exactly against main"
+		},
+		"recording.120fps": {
+			"how": "kit",
+			"area": "recording",
+			"machine": "hosted-macos",
+			"summary": "Recording at 120 fps of a screen changing every frame: real 120 Hz on the minis, a virtual 120 Hz display on hosted Macs"
+		}
+	},
+	"rules": [
+		{
+			"paths": [
+				"apps/desktop-gpui/src/meetings/**",
+				"apps/desktop-gpui/meetings/**",
+				"apps/desktop-gpui/meeting-platform/**",
+				"apps/desktop-gpui/diarize/**",
+				"apps/desktop-gpui/src/transcription.rs",
+				"apps/desktop-gpui/src/transcription/**"
+			],
+			"rows": ["ci.tests", "ci.meetings", "notes.scripted"],
+			"evidence": "#4664 #4679 #4680 #4692 #4699 #4705 #4717 #4720: Notes rows found every Notes defect; export, recording-verify and Windows encoder rows on these diffs only cost reruns (trains 6, 15, 17, 22)",
+			"timing": false
+		},
+		{
+			"paths": ["apps/desktop-gpui/calendar/**", "apps/desktop-gpui/notes/**"],
+			"rows": ["ci.tests", "notes.scripted"],
+			"timing": false,
+			"evidence": "Notes crates the meetings workflow does not watch: the kit starts the scripted meetings for them"
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/meetings/capture*",
+				"apps/desktop-gpui/src/meetings/capture/**",
+				"apps/desktop-gpui/src/meetings/input_kind.rs",
+				"apps/desktop-gpui/src/meetings/health.rs",
+				"apps/desktop-gpui/src/meetings/*backup*",
+				"apps/desktop-gpui/src/meetings/**/backup*",
+				"apps/desktop-gpui/src/meetings/persist.rs",
+				"apps/desktop-gpui/src/meetings/mod.rs",
+				"apps/desktop-gpui/src/meetings/mic_watch.rs"
+			],
+			"rows": ["box.notes-devices"],
+			"evidence": "#4664 #4680 #4692 #4699 #4717 (the Windows backup-mic row found 9 of 11 words lost) #4720",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/meetings/**lid*",
+				"apps/desktop-gpui/src/meetings/input_kind.rs"
+			],
+			"rows": ["box.notes-lid"],
+			"evidence": "#4679 #4680 #4720",
+			"timing": false
+		},
+		{
+			"paths": ["apps/desktop-gpui/src/meetings_ui/**"],
+			"rows": ["ci.tests", "ci.meetings", "notes.scripted", "ui.screenshots"],
+			"evidence": "#4596 #4600 #4640 #4714",
+			"timing": false
+		},
+		{
+			"paths": ["apps/desktop-gpui/notes-ui/**"],
+			"rows": ["ci.tests", "notes.scripted", "ui.screenshots"],
+			"timing": false,
+			"evidence": "Notes UI crate, not watched by the meetings workflow: the kit starts the scripted meetings for it"
+		},
+		{
+			"paths": [
+				"crates/rendering/**",
+				"crates/gpu-converters/**",
+				"crates/rendering-skia/**",
+				"crates/frame-converter/**",
+				"crates/render-farm/**",
+				"crates/enc-gif/**"
+			],
+			"rows": [
+				"ci.engine-verify",
+				"ci.av-sync",
+				"ci.perf-budget",
+				"export.reference",
+				"export.zoom",
+				"export.edited",
+				"playback.reference",
+				"playback.zoom",
+				"playback.gpu-mini",
+				"box.no-gpu",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "#4648 #4668 #4671 (export time and frames per adapter caught the WARP cost); #4387 old-project frames; playback GPU busy signal open since 0.6.3",
+			"timing": true
+		},
+		{
+			"paths": ["crates/rendering/src/decoder/**", "crates/video-decode/**"],
+			"rows": [
+				"ci.engine-verify",
+				"ci.av-sync",
+				"export.reference",
+				"export.edited",
+				"playback.reference",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "#4711: decode-error fallback, identical framemd5 required; decoder::model tests never run in CI",
+			"timing": true
+		},
+		{
+			"paths": ["crates/project/**"],
+			"rows": [
+				"ci.tests",
+				"ci.engine-verify",
+				"export.reference",
+				"export.zoom",
+				"export.edited",
+				"playback.zoom",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "#4572 #4387: config and motion defaults must leave old projects' frames byte-equal",
+			"timing": true
+		},
+		{
+			"paths": [
+				"crates/editor/**",
+				"crates/export/**",
+				"apps/desktop-gpui/src/editor*.rs",
+				"apps/desktop-gpui/src/editor_*/**",
+				"apps/desktop-gpui/src/timeline*",
+				"apps/desktop-gpui/src/timeline/**",
+				"apps/desktop-gpui/src/transcript*",
+				"apps/desktop-gpui/src/transcript/**"
+			],
+			"rows": [
+				"ci.tests",
+				"playback.reference",
+				"playback.zoom",
+				"playback.gpu-mini",
+				"export.reference",
+				"export.edited",
+				"ui.screenshots",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "#4387 #4582 #4671 #4672: playback CPU and GPU on a real Mac, export identical",
+			"timing": true
+		},
+		{
+			"paths": [
+				"crates/recording/**",
+				"crates/enc-avfoundation/**",
+				"crates/enc-mediafoundation/**",
+				"crates/timestamp/**",
+				"crates/mediafoundation-*/**",
+				"crates/scap-*/**",
+				"crates/camera*/**",
+				"crates/cursor-capture/**",
+				"crates/cpal-ffmpeg/**",
+				"crates/d3d-adapter/**",
+				"crates/cap-muxer*/**"
+			],
+			"rows": [
+				"ci.tests",
+				"ci.recording-verify",
+				"ci.av-sync",
+				"ci.engine-verify",
+				"recording.studio",
+				"recording.instant",
+				"recording.mini",
+				"recording.120fps"
+			],
+			"evidence": "#4517 #4525 #4545 #4557 #4574 #4581 #4585 #4588 #4606 #4638 #4666 #4670: stop time, frames and recovery found every recording defect this week",
+			"timing": true
+		},
+		{
+			"paths": [
+				"crates/enc-ffmpeg/**",
+				"crates/media/**",
+				"crates/ffmpeg-hw-device/**",
+				"crates/frame-converter/**"
+			],
+			"rows": [
+				"ci.tests",
+				"ci.recording-verify",
+				"ci.av-sync",
+				"ci.engine-verify",
+				"recording.studio",
+				"recording.instant",
+				"recording.mini",
+				"recording.120fps",
+				"export.reference",
+				"export.zoom",
+				"export.edited",
+				"playback.reference",
+				"playback.zoom",
+				"golden.frames"
+			],
+			"timing": true,
+			"evidence": "Shared media crates: enc-ffmpeg also supplies the export encoders and playback readers (#4711 decode path, #4666 h264)"
+		},
+		{
+			"paths": ["crates/audio/**"],
+			"rows": [
+				"ci.tests",
+				"ci.av-sync",
+				"recording.studio",
+				"recording.instant",
+				"recording.mini",
+				"export.reference",
+				"playback.reference",
+				"golden.frames"
+			],
+			"timing": true,
+			"evidence": "crates/audio also renders editor and export audio (render_audio, LatencyCorrector), not only capture"
+		},
+		{
+			"paths": [
+				"crates/recording/src/sources/screen_capture/windows*",
+				"crates/scap-direct3d/**",
+				"crates/enc-mediafoundation/**",
+				"crates/mediafoundation-*/**",
+				"crates/recording/src/output_pipeline/**",
+				"crates/recording/src/studio_recording.rs",
+				"crates/recording/src/stop_progress.rs",
+				"crates/enc-ffmpeg/src/video/**",
+				"crates/d3d-adapter/**"
+			],
+			"rows": ["box.windows-gpu"],
+			"evidence": "#4525 #4585 #4666 #4670: driver reset and NVENC rows only exist on the NVIDIA box",
+			"timing": true
+		},
+		{
+			"paths": [
+				"crates/enc-ffmpeg/**",
+				"crates/enc-mediafoundation/**",
+				"crates/recording/src/output_pipeline/win_fragmented_m4s.rs",
+				"crates/recording/src/output_pipeline/core.rs",
+				"crates/recording/src/sources/screen_capture/windows.rs",
+				"crates/recording/src/studio_recording.rs",
+				"crates/recording/src/stop_progress.rs",
+				"crates/recording/src/recovery.rs",
+				"crates/media-info/**",
+				"crates/export/tests/windows_odd_size_export.rs",
+				"Cargo.lock"
+			],
+			"rows": ["ci.windows-encoder"],
+			"evidence": "exactly the paths windows-recording-encoder.yml starts on, so the plan names only runs that exist",
+			"timing": false
+		},
+		{
+			"paths": ["crates/scap-cpal/**"],
+			"rows": [
+				"ci.tests",
+				"recording.studio",
+				"recording.instant",
+				"notes.scripted"
+			],
+			"evidence": "Windows system audio capture for recordings and Notes (buffer sizing, silence keepalive)",
+			"timing": true
+		},
+		{
+			"paths": ["crates/media-info/**"],
+			"rows": [
+				"ci.tests",
+				"export.reference",
+				"playback.reference",
+				"recording.studio",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "stream and format info that editor, export, rendering, recording, decode and the encoders all read",
+			"timing": true
+		},
+		{
+			"paths": ["crates/d3d-adapter/**"],
+			"rows": ["box.no-gpu"],
+			"evidence": "picks the Windows GPU for capture, encode and decode and skips the WARP and Basic Render adapters a no-GPU machine falls back to",
+			"timing": true
+		},
+		{
+			"paths": ["crates/camera-effects/**"],
+			"rows": [
+				"ci.tests",
+				"export.reference",
+				"playback.reference",
+				"golden.frames"
+			],
+			"evidence": "cap-rendering runs its blur on camera frames in editor playback and exports, not only in capture",
+			"timing": true
+		},
+		{
+			"paths": [
+				"crates/recording/src/feeds/**",
+				"crates/scap-cpal/**",
+				"apps/desktop-gpui/src/session/input_watch.rs"
+			],
+			"rows": ["box.device-unplug"],
+			"evidence": "#4581 #4647",
+			"timing": false
+		},
+		{
+			"paths": [
+				"crates/recording/src/recovery*",
+				"crates/recording/src/recording_lock*",
+				"crates/enc-ffmpeg/src/remux.rs"
+			],
+			"rows": [
+				"recording.studio",
+				"export.reference",
+				"golden.frames",
+				"golden.project",
+				"recording.120fps"
+			],
+			"evidence": "#4588 #4606: recovery then export, stop by length",
+			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/recording.rs",
+				"apps/desktop-gpui/src/recording/**",
+				"apps/desktop-gpui/src/session.rs",
+				"apps/desktop-gpui/src/session/**"
+			],
+			"rows": [
+				"ci.tests",
+				"ci.recording-verify",
+				"recording.studio",
+				"recording.instant",
+				"recording.mini",
+				"recording.120fps"
+			],
+			"evidence": "#4666 #4715",
+			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/upload.rs",
+				"apps/desktop-gpui/src/upload/**"
+			],
+			"rows": ["ci.tests", "ci.instant"],
+			"evidence": "#4543 #4554; recording-verify sync A/B on these was not needed (train 3)",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/main_window*",
+				"apps/desktop-gpui/src/deeplink*",
+				"apps/desktop-gpui/src/auth*",
+				"apps/desktop-gpui/src/sign_in*"
+			],
+			"rows": ["ci.tests", "box.deeplink-cold", "ui.screenshots"],
+			"evidence": "#4577 merged without a cold-start row; #4667 found Windows refused every link start",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/app_windows.rs",
+				"apps/desktop-gpui/src/feeds.rs"
+			],
+			"rows": [
+				"ci.tests",
+				"notes.scripted",
+				"box.notes-devices",
+				"recording.studio"
+			],
+			"evidence": "#4689 #4705",
+			"timing": false
+		},
+		{
+			"paths": ["apps/desktop-gpui/patches/**"],
+			"rows": [
+				"ci.tests",
+				"ci.draw-bench",
+				"playback.reference",
+				"ui.screenshots",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "#4506 #4672",
+			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/onboarding*",
+				"apps/desktop-gpui/src/tray*",
+				"apps/desktop-gpui/src/platform*",
+				"apps/desktop-gpui/glass/**",
+				"apps/desktop-gpui/kernels/**"
+			],
+			"rows": [
+				"ci.tests",
+				"playback.reference",
+				"ui.screenshots",
+				"golden.frames",
+				"golden.project"
+			],
+			"timing": true,
+			"evidence": "#4506 #4672"
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/ui/**",
+				"apps/desktop-gpui/src/settings*",
+				"apps/desktop-gpui/assets/**",
+				"apps/desktop-gpui/src/theme*",
+				"apps/desktop-gpui/src/components/**"
+			],
+			"rows": ["ci.tests", "ui.screenshots"],
+			"evidence": "#4601 #4684: UI-only changes need screenshots and tests, no engine rows",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/*_window.rs",
+				"apps/desktop-gpui/src/*_window/**",
+				"apps/desktop-gpui/src/library*",
+				"apps/desktop-gpui/src/assets.rs",
+				"apps/desktop-gpui/src/menus.rs",
+				"apps/desktop-gpui/src/notifications.rs",
+				"apps/desktop-gpui/src/focus_border.rs",
+				"apps/desktop-gpui/icons/**"
+			],
+			"rows": ["ci.tests", "ui.screenshots"],
+			"evidence": "#4684 #4717 (library visuals): window and asset changes need screenshots and tests; editor and Notes windows also match their own rules",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/locales/**",
+				"apps/desktop-gpui/src/i18n/**",
+				"apps/desktop-gpui/i18n-build/**"
+			],
+			"rows": ["ci.tests"],
+			"evidence": "inferred: every translation change this week carried no row of its own",
+			"timing": false
+		},
+		{
+			"paths": ["apps/cli/**"],
+			"rows": [
+				"ci.tests",
+				"recording.studio",
+				"export.reference",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "#4583 #4589 #4517",
+			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/Cargo.toml",
+				"Cargo.toml",
+				"Cargo.lock",
+				"apps/desktop-gpui/Cargo.lock",
+				"vendor/**",
+				"rust-toolchain.toml",
+				"apps/desktop-gpui/rust-toolchain.toml",
+				"scripts/setup.js",
+				"scripts/prepare-gpui-dependency.sh"
+			],
+			"rows": [
+				"ci.tests",
+				"ci.engine-verify",
+				"export.reference",
+				"playback.reference",
+				"recording.studio",
+				"golden.frames",
+				"golden.project"
+			],
+			"evidence": "inferred: dependency and toolchain changes reach every path; one row per area is the smoke",
+			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/platform/**",
+				"apps/desktop-gpui/src/app_windows/**"
+			],
+			"rows": ["ci.tests", "playback.reference", "ui.screenshots"],
+			"evidence": "window and platform code sets how often the app draws (occlusion, display links), so playback speed and cost can move",
+			"timing": true
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/main.rs",
+				"apps/desktop-gpui/src/startup.rs",
+				"apps/desktop-gpui/src/store.rs",
+				"apps/desktop-gpui/src/single_instance.rs",
+				"apps/desktop-gpui/src/updates.rs",
+				"apps/desktop-gpui/src/installer.rs",
+				"apps/desktop-gpui/src/permission*",
+				"apps/desktop-gpui/src/permissions/**",
+				"apps/desktop-gpui/src/media_access.rs",
+				"apps/desktop-gpui/src/power.rs",
+				"apps/desktop-gpui/src/hotkeys.rs",
+				"apps/desktop-gpui/src/presets.rs",
+				"apps/desktop-gpui/src/style_presets.rs",
+				"apps/desktop-gpui/src/project_save.rs",
+				"apps/desktop-gpui/src/snapshot.rs",
+				"apps/desktop-gpui/src/dev_restore.rs",
+				"apps/desktop-gpui/src/crash_capture.rs",
+				"apps/desktop-gpui/src/diagnostics.rs",
+				"apps/desktop-gpui/src/local_page.rs",
+				"apps/desktop-gpui/src/app_sounds*",
+				"apps/desktop-gpui/src/app_sounds/**",
+				"apps/desktop-gpui/src/auth/**",
+				"apps/desktop-gpui/src/tray/**",
+				"apps/desktop-gpui/src/linux_*.rs",
+				"apps/desktop-gpui/src/automation.rs",
+				"apps/desktop-gpui/src/automation/**"
+			],
+			"rows": ["ci.tests", "playback.reference", "ui.screenshots"],
+			"evidence": "app startup, stored state and shell code: only the app links it (export, golden and recording rows run the CLI), so the app launching into the editor and playing to the end is the kit row",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/target_overlay*",
+				"apps/desktop-gpui/src/target_overlay/**",
+				"apps/desktop-gpui/src/target_thumbnails.rs",
+				"apps/desktop-gpui/src/all_in_one*",
+				"apps/desktop-gpui/src/all_in_one/**",
+				"apps/desktop-gpui/src/overlay_backdrop.rs",
+				"apps/desktop-gpui/src/window_arrange.rs",
+				"apps/desktop-gpui/src/recordings_overlay*",
+				"apps/desktop-gpui/src/recordings_overlay/**",
+				"apps/desktop-gpui/src/screenshot*",
+				"apps/desktop-gpui/src/screenshot/**",
+				"apps/desktop-gpui/src/screenshot_*/**",
+				"apps/desktop-gpui/src/doodle.rs",
+				"apps/desktop-gpui/src/live_draw.rs",
+				"apps/desktop-gpui/src/camera_loading*",
+				"apps/desktop-gpui/src/camera_loading/**",
+				"apps/desktop-gpui/src/camera_picture.rs",
+				"apps/desktop-gpui/src/unused_media*",
+				"apps/desktop-gpui/src/unused_media/**",
+				"apps/desktop-gpui/src/script_text.rs",
+				"apps/desktop-gpui/src/jpeg_thumbnail.rs"
+			],
+			"rows": ["ci.tests", "ui.screenshots"],
+			"evidence": "capture overlays, the screenshot editor and other app windows: no kit row runs this code (the kit's recording and export rows use the CLI)",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/desktop-gpui/src/*bench*.rs",
+				"apps/desktop-gpui/src/*_probe.rs",
+				"apps/desktop-gpui/src/*_probe/**",
+				"apps/desktop-gpui/src/keylat.rs",
+				"apps/desktop-gpui/tests/**",
+				"apps/desktop-gpui/examples/**",
+				"apps/desktop-gpui/gpui-benches/**",
+				"apps/desktop-gpui/docs/**",
+				"apps/desktop-gpui/dev.sh"
+			],
+			"rows": ["ci.tests"],
+			"evidence": "benchmarks, probes, tests and docs: nothing ships through them",
+			"timing": false
+		},
+		{
+			"paths": [
+				"crates/verify/**",
+				"crates/verify-expect/**",
+				"crates/verify-stimulus/**",
+				"crates/cap-test/**"
+			],
+			"rows": ["ci.tests", "ci.engine-verify", "ci.recording-verify"],
+			"evidence": "the verify harnesses: their own suites are the proof",
+			"timing": false
+		},
+		{
+			"paths": [".github/**", "scripts/**", "docs/**", "*.md", "**/*.md"],
+			"rows": [],
+			"evidence": "#4586 #4649: CI and docs changes are proven by their own runs",
+			"timing": false
+		},
+		{
+			"paths": [
+				"apps/web/**",
+				"apps/media-server/**",
+				"packages/**",
+				"apps/mobile*/**",
+				"apps/docs/**",
+				"infra/**"
+			],
+			"rows": ["ci.web"],
+			"evidence": "orchestrator rule 12-01: desktop trains land on top of web changes without reruns",
+			"timing": false
+		}
+	],
+	"fallback": {
+		"paths": ["crates/**", "apps/desktop-gpui/**"],
+		"rows": [
+			"ci.tests",
+			"export.reference",
+			"playback.reference",
+			"recording.studio",
+			"golden.frames",
+			"golden.project"
+		],
+		"why": "a desktop file no rule names gets one row per engine area, so nothing unmapped ships unmeasured",
+		"timing": true
+	}
+}
