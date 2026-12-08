@@ -437,6 +437,32 @@ fn checked_recording_blur(
     }
 }
 
+/// The preview worker's effect code. Only Linux draws the cutout in this
+/// worker; elsewhere Remove previews unprocessed, as before.
+#[cfg(not(target_os = "macos"))]
+fn preview_blur_code(blur: crate::store::BlurMode) -> u8 {
+    match blur {
+        crate::store::BlurMode::Off => 0,
+        crate::store::BlurMode::Light => 1,
+        crate::store::BlurMode::Heavy => 2,
+        #[cfg(target_os = "linux")]
+        crate::store::BlurMode::Remove => 3,
+        #[cfg(not(target_os = "linux"))]
+        crate::store::BlurMode::Remove => 0,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn preview_blur_mode(code: u8) -> Option<cap_camera_effects::BlurMode> {
+    match code {
+        1 => Some(cap_camera_effects::BlurMode::Light),
+        2 => Some(cap_camera_effects::BlurMode::Heavy),
+        #[cfg(target_os = "linux")]
+        3 => Some(cap_camera_effects::BlurMode::Remove),
+        _ => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn frozen_processing_state(
     processing: cap_recording::instant_recording::LinuxCameraProcessing,
@@ -447,6 +473,7 @@ fn frozen_processing_state(
             LinuxCameraBlur::Off => 0,
             LinuxCameraBlur::Light => 1,
             LinuxCameraBlur::Heavy => 2,
+            LinuxCameraBlur::Remove => 3,
         },
         processing.mirrored,
     )
@@ -578,12 +605,8 @@ fn run_camera_preview_worker(config: CameraPreviewWorkerConfig) {
             blur_failed = false;
             previous_blur = requested_blur;
         }
-        let blur_mode = match requested_blur {
-            1 => Some(cap_camera_effects::BlurMode::Light),
-            2 => Some(cap_camera_effects::BlurMode::Heavy),
-            _ => None,
-        }
-        .filter(|_| !blur_failed && crate::camera_blur_portable::blur_allowed());
+        let blur_mode = preview_blur_mode(requested_blur)
+            .filter(|_| !blur_failed && crate::camera_blur_portable::blur_allowed());
         #[cfg(target_os = "linux")]
         if requested_blur != 0
             && blur_mode.is_none()
@@ -955,15 +978,8 @@ impl Feeds {
     pub fn set_camera_preview_state(&self, mirrored: bool, blur: crate::store::BlurMode) {
         self.camera_preview_mirrored
             .store(mirrored, Ordering::Relaxed);
-        self.camera_preview_blur.store(
-            match blur {
-                crate::store::BlurMode::Off => 0,
-                crate::store::BlurMode::Light => 1,
-                crate::store::BlurMode::Heavy => 2,
-                crate::store::BlurMode::Remove => 0,
-            },
-            Ordering::Relaxed,
-        );
+        self.camera_preview_blur
+            .store(preview_blur_code(blur), Ordering::Relaxed);
     }
 
     /// Select (or deselect) the camera. Opens/closes the preview window and
@@ -2349,6 +2365,25 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn preview_worker_codes_round_trip_each_drawn_effect() {
+        use crate::store::BlurMode;
+        assert_eq!(preview_blur_mode(preview_blur_code(BlurMode::Off)), None);
+        assert_eq!(
+            preview_blur_mode(preview_blur_code(BlurMode::Light)),
+            Some(cap_camera_effects::BlurMode::Light)
+        );
+        assert_eq!(
+            preview_blur_mode(preview_blur_code(BlurMode::Heavy)),
+            Some(cap_camera_effects::BlurMode::Heavy)
+        );
+        assert_eq!(
+            preview_blur_mode(preview_blur_code(BlurMode::Remove)),
+            cfg!(target_os = "linux").then_some(cap_camera_effects::BlurMode::Remove)
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn recording_processing_keeps_exact_mirror_and_light_heavy_identity() {
@@ -2357,6 +2392,7 @@ mod tests {
             (LinuxCameraBlur::Off, 0),
             (LinuxCameraBlur::Light, 1),
             (LinuxCameraBlur::Heavy, 2),
+            (LinuxCameraBlur::Remove, 3),
         ] {
             for mirrored in [false, true] {
                 assert_eq!(
