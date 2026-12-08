@@ -5843,22 +5843,31 @@ fn watch_placed_controls(
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        // Out of full screen once the desktop has the window on its output.
-        for _ in 0..60 {
+        // GNOME at times opens a full-screen window on the output in use, as
+        // with the pickers: ask again for its own output until it is there,
+        // then leave full screen.
+        let mut pinned = false;
+        for attempt in 0..40 {
             let on_output = handle
                 .update(cx, |_, window, _| {
-                    window
-                        .entered_displays()
-                        .is_some_and(|entered| output.is_some_and(|output| entered.contains(&output)))
+                    let on_output = window.entered_displays().is_some_and(|entered| {
+                        entered.len() == 1 && output.is_some_and(|output| entered.contains(&output))
+                    });
+                    if !on_output && attempt % 3 == 2 && window.fullscreen_on_preferred_output() {
+                        tracing::info!("the controls moved to their own output");
+                    }
+                    on_output
                 })
-                .unwrap_or(true);
+                .unwrap_or(false);
             if on_output {
+                pinned = true;
                 break;
             }
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(50))
                 .await;
         }
+        tracing::info!(pinned, "controls placed for a visible capture");
         handle
             .update(cx, |_, window, _| {
                 if window.is_fullscreen() {
