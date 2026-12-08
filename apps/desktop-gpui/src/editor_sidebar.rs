@@ -2878,9 +2878,9 @@ impl EditorWindow {
             .child(
                 div()
                     .block()
-                    .pt(px(18.))
+                    .pt(px(SIDEBAR_SCROLL_PADDING_TOP))
                     .px(px(SIDEBAR_INSET))
-                    .pb(px(20.))
+                    .pb(px(SIDEBAR_SCROLL_PADDING_BOTTOM))
                     .child(content),
             )
             // Painted, not built: the scroll's own repaint reads the handle
@@ -2957,6 +2957,9 @@ fn settle_caption_style_scroll(
     });
 }
 
+const SIDEBAR_SCROLL_PADDING_TOP: f32 = 18.;
+const SIDEBAR_SCROLL_PADDING_BOTTOM: f32 = 20.;
+
 const SCROLL_FADE_HEIGHT: f32 = 24.;
 
 /// How far content has to run past an edge before that edge fades: the
@@ -2978,11 +2981,22 @@ fn scroll_edge_fades(scrolled: f32, max: f32) -> (f32, f32) {
     (strength(scrolled), strength(max - scrolled))
 }
 
+/// [`scroll_edge_fades`] for the sidebar, whose scroll region pads the tab
+/// above and below: scrolling through that padding hides none of the tab, so
+/// an edge fades only once the tab itself runs past it, and a heading or a
+/// last control resting at an edge keeps its full strength.
+fn sidebar_scroll_fades(scrolled: f32, max: f32) -> (f32, f32) {
+    scroll_edge_fades(
+        scrolled - SIDEBAR_SCROLL_PADDING_TOP,
+        max - SIDEBAR_SCROLL_PADDING_TOP - SIDEBAR_SCROLL_PADDING_BOTTOM,
+    )
+}
+
 /// The sidebar's scroll region meets the card's bottom edge, so the bottom
 /// fade takes the card's inner corners; the top one sits under the tab rail.
 fn paint_scroll_edge_fades(scroll: &gpui::ScrollHandle, color: Hsla, window: &mut Window) {
     let bounds = scroll.bounds();
-    let (top, bottom) = scroll_edge_fades(
+    let (top, bottom) = sidebar_scroll_fades(
         f32::from(-scroll.offset().y),
         f32::from(scroll.max_offset().y),
     );
@@ -4669,6 +4683,8 @@ mod tests {
         assert_eq!(shown(SCROLL_FADE_EPSILON, 400.), (false, true));
         assert_eq!(shown(400. - SCROLL_FADE_EPSILON, 400.), (true, false));
         assert_eq!(shown(0., SCROLL_FADE_EPSILON), (false, false));
+        assert_eq!(shown(-10., 400.), (false, true));
+        assert_eq!(shown(410., 400.), (true, false));
     }
 
     #[test]
@@ -4677,6 +4693,26 @@ mod tests {
         assert_eq!(scroll_edge_fades(SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
         assert_eq!(
             scroll_edge_fades(400. - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
+    }
+
+    #[test]
+    fn the_sidebar_fades_an_edge_only_once_the_tab_runs_past_it() {
+        let top = SIDEBAR_SCROLL_PADDING_TOP;
+        let bottom = SIDEBAR_SCROLL_PADDING_BOTTOM;
+        assert_eq!(sidebar_scroll_fades(0., 400.), (0., 1.));
+        assert_eq!(sidebar_scroll_fades(top, 400.), (0., 1.));
+        assert_eq!(sidebar_scroll_fades(400. - bottom, 400.), (1., 0.));
+        assert_eq!(sidebar_scroll_fades(400., 400.), (1., 0.));
+        assert_eq!(sidebar_scroll_fades(0., bottom), (0., 0.));
+        assert_eq!(sidebar_scroll_fades(top, top + bottom), (0., 0.));
+        assert_eq!(
+            sidebar_scroll_fades(top + SCROLL_FADE_HEIGHT / 2., 400.),
+            (0.5, 1.)
+        );
+        assert_eq!(
+            sidebar_scroll_fades(400. - bottom - SCROLL_FADE_HEIGHT / 4., 400.),
             (1., 0.25)
         );
     }
