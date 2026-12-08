@@ -317,6 +317,8 @@ pub(crate) struct PagesState {
     feedback: FeedbackStatus,
     /// Best-effort local stand-in for `commands.getSystemDiagnostics`.
     os_version: Option<Option<String>>,
+    #[cfg(target_os = "linux")]
+    capture_supported: bool,
     /// "Upload Logs" under Debug Information.
     logs_upload: UploadStatus,
 
@@ -435,6 +437,8 @@ impl PagesState {
             feedback_draft: String::new(),
             feedback: FeedbackStatus::Idle,
             os_version: None,
+            #[cfg(target_os = "linux")]
+            capture_supported: false,
             logs_upload: UploadStatus::Idle,
             diagnostic: DiagnosticStatus::Idle,
             diagnostic_mode: diagnostics::SyncMode::Both,
@@ -3363,7 +3367,18 @@ impl SettingsWindow {
                 .background_executor()
                 .spawn(async { diagnostics::resolve_selftest_binary() })
                 .await;
+            #[cfg(target_os = "linux")]
+            let capture_supported = match cx.update(|_window, cx| {
+                gpui_tokio::Tokio::spawn(cx, linux_screen_capture_supported())
+            }) {
+                Ok(task) => task.await.unwrap_or(false),
+                Err(_) => false,
+            };
             this.update_in(cx, |this, window, cx| {
+                #[cfg(target_os = "linux")]
+                {
+                    this.pages.capture_supported = capture_supported;
+                }
                 this.pages.os_version = Some(version);
                 this.pages.selftest_binary = Some(selftest);
                 cx.notify();
@@ -4202,7 +4217,10 @@ impl SettingsWindow {
                 };
                 // ScreenCaptureKit / Windows Graphics Capture are both a given
                 // on the OS versions this app runs on.
+                #[cfg(not(target_os = "linux"))]
                 let capture_supported = cfg!(any(target_os = "macos", target_os = "windows"));
+                #[cfg(target_os = "linux")]
+                let capture_supported = self.pages.capture_supported;
                 div()
                     .flex()
                     .flex_col()
@@ -4296,6 +4314,32 @@ impl SettingsWindow {
             .into_any_element(),
         ]
     }
+}
+
+/// Linux capture depends on the session: X11 capture needs the X server, and
+/// Wayland capture needs a ScreenCast portal that can share a screen.
+#[cfg(target_os = "linux")]
+async fn linux_screen_capture_supported() -> bool {
+    if !cap_recording::screenshot::uses_wayland_portal() {
+        return x11rb::connect(None).is_ok();
+    }
+    let sources = tokio::time::timeout(Duration::from_secs(5), async {
+        let portal = ashpd::desktop::screencast::Screencast::new().await.ok()?;
+        portal.available_source_types().await.ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    portal_can_share_a_screen(sources)
+}
+
+#[cfg(target_os = "linux")]
+fn portal_can_share_a_screen(
+    sources: Option<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>>,
+) -> bool {
+    sources.is_some_and(|sources| {
+        sources.contains(ashpd::desktop::screencast::SourceType::Monitor)
+    })
 }
 
 /// Best-effort `SystemDiagnostics.{macos,linux}Version.displayName`.
@@ -8968,6 +9012,19 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_capture_support_follows_the_screencast_portal() {
+        use ashpd::desktop::screencast::SourceType;
+        assert!(!portal_can_share_a_screen(None), "no portal");
+        assert!(!portal_can_share_a_screen(Some(Default::default())));
+        assert!(!portal_can_share_a_screen(Some(SourceType::Window.into())));
+        assert!(portal_can_share_a_screen(Some(SourceType::Monitor.into())));
+        assert!(portal_can_share_a_screen(Some(
+            SourceType::Monitor | SourceType::Window | SourceType::Virtual
+        )));
+    }
 
     #[test]
     fn lifetime_license_has_no_expiry_label() {
