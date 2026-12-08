@@ -228,11 +228,13 @@ pub(crate) fn x11_monitor_area(display: &scap_targets::Display, cx: &App) -> Opt
 }
 
 /// `area` (gpui's points) less the window manager's panels and docks on an
-/// X11 screen, as `_NET_WORKAREA` has them; `area` as it is elsewhere, or
-/// when the window manager says nothing usable about it.
+/// X11 screen with one monitor, as `_NET_WORKAREA` has them; `area` as it is
+/// elsewhere, or when the window manager says nothing usable about it.
+/// `_NET_WORKAREA` is one rectangle for the whole X screen, so with more than
+/// one monitor a panel on one would also cut into the others.
 #[cfg(target_os = "linux")]
 pub(crate) fn x11_panel_free(area: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
-    if uses_wayland() {
+    if uses_wayland() || scap_targets::Display::list().len() > 1 {
         return area;
     }
     let work = crate::x11_query::work_area()
@@ -251,9 +253,8 @@ pub(crate) fn x11_panel_free(area: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
     work.map_or(area, |work| clear_of_panels(area, work))
 }
 
-/// The part of `area` inside the screen's `work` area. `_NET_WORKAREA` is one
-/// rectangle for every monitor, so a panel on one can cut far into another:
-/// a cut that leaves less than half of `area` either way is not taken.
+/// The part of `area` inside the screen's `work` area; a cut that leaves
+/// less than half of `area` either way is not taken.
 #[cfg(target_os = "linux")]
 fn clear_of_panels(area: Bounds<Pixels>, work: Bounds<Pixels>) -> Bounds<Pixels> {
     let clear = area.intersect(&work);
@@ -11311,22 +11312,14 @@ mod tests {
             clear_of_panels(monitor, bounds(0., 0., 1920., 1050.)),
             bounds(0., 0., 1920., 1050.)
         );
-        // A second monitor to the right keeps the part the screen's work
-        // area covers.
+        // A work area that would leave less than half, or none, is not taken.
         assert_eq!(
-            clear_of_panels(
-                bounds(1920., 0., 1280., 1024.),
-                bounds(0., 0., 3200., 1050.)
-            ),
-            bounds(1920., 0., 1280., 1024.)
+            clear_of_panels(monitor, bounds(0., 0., 1920., 400.)),
+            monitor
         );
-        // A panel on a monitor above cuts this one away: kept whole.
         assert_eq!(
-            clear_of_panels(
-                bounds(0., 1080., 1920., 1080.),
-                bounds(0., 0., 1920., 1050.)
-            ),
-            bounds(0., 1080., 1920., 1080.)
+            clear_of_panels(monitor, bounds(0., 2000., 1920., 1050.)),
+            monitor
         );
     }
 
