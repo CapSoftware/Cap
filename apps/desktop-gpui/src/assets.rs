@@ -86,6 +86,7 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "enlarge.svg",
     "flag.svg",
     "flag-filled.svg",
+    "eye.svg",
     "eye-off.svg",
     "film-cut.svg",
     "flip-horizontal-2.svg",

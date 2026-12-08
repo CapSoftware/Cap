@@ -1649,6 +1649,7 @@ hidden = "Cette fenêtre est masquée dans les enregistrements Cap"
 mirror = "Texte en miroir"
 paused = "Défilement en pause avec l'enregistrement"
 placeholder = "Collez ou saisissez votre script…"
+shows_in_recordings = "Apparaît dans les enregistrements d'écran"
 words_per_minute = "{wpm} mots/min"
 
 [import]

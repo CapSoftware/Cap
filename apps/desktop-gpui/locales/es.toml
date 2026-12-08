@@ -1649,6 +1649,7 @@ hidden = "Esta ventana no aparece en las grabaciones de Cap"
 mirror = "Texto en espejo"
 paused = "Desplazamiento en pausa junto con la grabación"
 placeholder = "Pega o escribe tu guion…"
+shows_in_recordings = "Aparece en las grabaciones de pantalla"
 words_per_minute = "{wpm} ppm"
 
 [import]

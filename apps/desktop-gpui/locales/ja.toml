@@ -1649,6 +1649,7 @@ hidden = "このウィンドウはCapの録画に映りません"
 mirror = "テキストを反転"
 paused = "録画に合わせてスクロールを一時停止中"
 placeholder = "台本を貼り付けるか入力してください…"
+shows_in_recordings = "画面録画に映ります"
 words_per_minute = "{wpm}語/分"
 
 [import]

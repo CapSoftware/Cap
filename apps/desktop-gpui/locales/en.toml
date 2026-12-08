@@ -1651,6 +1651,7 @@ hidden = "This window is hidden from Cap recordings"
 mirror = { text = "Mirror text", context = "Toggle in a 192px popover." }
 paused = "Scrolling paused with recording"
 placeholder = "Paste or type your script…"
+shows_in_recordings = { text = "Shows in screen recordings", context = "Teleprompter header note on Linux, where the window shows in Display and Area recordings." }
 words_per_minute = { text = "{wpm} wpm", context = "Teleprompter scroll speed in words per minute; {wpm} is a number such as 150." }
 
 [import]

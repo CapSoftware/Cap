@@ -1649,6 +1649,7 @@ hidden = "此窗口不会出现在 Cap 录制中"
 mirror = "镜像文字"
 paused = "滚动已随录制暂停"
 placeholder = "粘贴或输入你的脚本…"
+shows_in_recordings = "会出现在屏幕录制中"
 words_per_minute = "{wpm} 字/分钟"
 
 [import]
