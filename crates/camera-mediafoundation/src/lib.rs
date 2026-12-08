@@ -246,8 +246,16 @@ impl Device {
         #[allow(clippy::arc_with_non_send_sync)]
         let callback: SampleCallback = Arc::new(Mutex::new(callback));
 
-        match Self::start_engine(media_source, Some(requested_format), callback.clone(), None) {
+        let controlling =
+            || Self::start_engine(media_source, Some(requested_format), callback.clone(), None);
+        match controlling() {
             Err(StartCapturingError::StartPreview(error)) if camera_in_use(error.code()) => {
+                // Cap's own previous stream on this camera can still be stopping
+                // (a new camera selection), and reads as another app for a moment.
+                std::thread::sleep(OWN_STREAM_RELEASE);
+                if let Ok(handle) = controlling() {
+                    return Ok(handle);
+                }
                 tracing::warn!(%error, "camera is held by another app, opening it in sharing mode");
                 let shared = self
                     .shared_media_source()
@@ -311,6 +319,8 @@ impl Device {
                 shared: Mutex::new(None),
                 delivered: delivered.clone(),
                 dropped: AtomicU64::new(0),
+                worker_gone: AtomicBool::new(false),
+                short_frames: AtomicBool::new(false),
             }
             .into_object();
 
@@ -443,6 +453,7 @@ impl Device {
                     ))
                 })?;
                 *video_callback.shared.lock() = Some(SharedStream {
+                    min_frame_bytes: min_frame_bytes(&format),
                     media_type: format.clone(),
                     handoff,
                 });
@@ -458,7 +469,9 @@ impl Device {
             wait_for_event(&event_rx, CaptureEngineEventVariant::PreviewStarted)
                 .map_err(|v| StartCapturingError::StartPreview(v.into()))?;
 
-            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT) {
+            if let Err(status) = wait_for_first_sample(&event_rx, &delivered, FIRST_SAMPLE_WAIT)
+                && camera_in_use(status)
+            {
                 let _ = engine.StopPreview();
                 return Err(StartCapturingError::StartPreview(status.into()));
             }
@@ -483,6 +496,8 @@ const FRAMESERVER_SHARE_MODE: windows_core::GUID =
 /// nothing. Waiting this long for the first sample or that error turns it into
 /// a start failure instead of a silent capture the caller times out on.
 const FIRST_SAMPLE_WAIT: Duration = Duration::from_secs(1);
+
+const OWN_STREAM_RELEASE: Duration = Duration::from_millis(250);
 
 fn camera_in_use(status: HRESULT) -> bool {
     status == MF_E_HW_MFT_FAILED_START_STREAMING
@@ -737,6 +752,7 @@ pub struct CallbackData {
 /// copied and handed to a worker, and dropped when the worker is still busy.
 struct SharedStream {
     media_type: IMFMediaType,
+    min_frame_bytes: u32,
     handoff: SyncSender<SharedFrame>,
 }
 
@@ -770,12 +786,18 @@ fn spawn_shared_handoff(callback: SampleCallback) -> std::io::Result<SyncSender<
     Ok(handoff)
 }
 
-fn copy_sample(sample: &IMFSample) -> windows_core::Result<IMFSample> {
+/// `None` when the sample is smaller than `min_bytes`: described with the shared
+/// format's size, it would be read past its end downstream.
+fn copy_sample(sample: &IMFSample, min_bytes: u32) -> windows_core::Result<Option<IMFSample>> {
     unsafe {
         let source = sample.ConvertToContiguousBuffer()?;
         let mut bytes = std::ptr::null_mut();
         let mut length = 0u32;
         source.Lock(&mut bytes, None, Some(&mut length))?;
+        if length < min_bytes {
+            source.Unlock()?;
+            return Ok(None);
+        }
         let copied = MFCreateMemoryBuffer(length).and_then(|buffer| {
             let mut target = std::ptr::null_mut();
             buffer.Lock(&mut target, None, None)?;
@@ -791,8 +813,43 @@ fn copy_sample(sample: &IMFSample) -> windows_core::Result<IMFSample> {
         if let Ok(duration) = sample.GetSampleDuration() {
             owned.SetSampleDuration(duration)?;
         }
-        Ok(owned)
+        Ok(Some(owned))
     }
+}
+
+/// A lower bound on one packed frame of `media_type`, 0 when compressed or
+/// unknown so nothing is held back.
+fn min_frame_bytes(media_type: &IMFMediaType) -> u32 {
+    let Ok(size) = (unsafe { media_type.GetUINT64(&MF_MT_FRAME_SIZE) }) else {
+        return 0;
+    };
+    let Ok(subtype) = (unsafe { media_type.GetGUID(&MF_MT_SUBTYPE) }) else {
+        return 0;
+    };
+    let pixels = (size >> 32) * (size & 0xFFFF_FFFF);
+    let bytes = match subtype {
+        s if s == MFVideoFormat_RGB32 || s == MFVideoFormat_ARGB32 => pixels * 4,
+        s if s == MFVideoFormat_RGB24 => pixels * 3,
+        s if s == MFVideoFormat_YUY2
+            || s == MFVideoFormat_UYVY
+            || s == MFVideoFormat_RGB565
+            || s == MFVideoFormat_L16 =>
+        {
+            pixels * 2
+        }
+        s if s == MFVideoFormat_NV12
+            || s == MFVideoFormat_NV21
+            || s == MFVideoFormat_I420
+            || s == MFVideoFormat_IYUV
+            || s == MFVideoFormat_YV12 =>
+        {
+            pixels * 3 / 2
+        }
+        s if s == MFVideoFormat_P010 => pixels * 3,
+        s if s == MFVideoFormat_L8 => pixels,
+        _ => 0,
+    };
+    u32::try_from(bytes).unwrap_or(u32::MAX)
 }
 
 #[implement(IMFCaptureEngineOnSampleCallback, IMFCaptureEngineOnEventCallback)]
@@ -802,6 +859,8 @@ struct VideoCallback {
     shared: Mutex<Option<SharedStream>>,
     delivered: Arc<AtomicBool>,
     dropped: AtomicU64,
+    worker_gone: AtomicBool,
+    short_frames: AtomicBool,
 }
 
 impl Drop for VideoCallback {
@@ -827,9 +886,21 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
         let timestamp = Duration::from_micros(sample_time as u64 / 10);
 
         if let Some(shared) = &*self.shared.lock() {
-            let Ok(copy) = copy_sample(sample) else {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                return Ok(());
+            let copy = match copy_sample(sample, shared.min_frame_bytes) {
+                Ok(Some(copy)) => copy,
+                Ok(None) => {
+                    if !self.short_frames.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(
+                            "shared camera frames are smaller than their format, the other app changed it; dropping them"
+                        );
+                    }
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Err(_) => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
             };
             let frame = SharedFrame(CallbackData {
                 sample: copy,
@@ -837,8 +908,17 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
                 timestamp,
                 perf_counter,
             });
-            if let Err(TrySendError::Full(_)) = shared.handoff.try_send(frame) {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+            match shared.handoff.try_send(frame) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                    if !self.worker_gone.swap(true, Ordering::Relaxed) {
+                        tracing::warn!("shared camera frame worker stopped, dropping frames");
+                    }
+                }
             }
             return Ok(());
         }
@@ -998,7 +1078,11 @@ mod tests {
 
     fn sample_with(bytes: &[u8], time: i64) -> IMFSample {
         unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+            MFStartup(
+                windows::Win32::Media::MediaFoundation::MF_VERSION,
+                MFSTARTUP_LITE,
+            )
+            .unwrap();
             let buffer = MFCreateMemoryBuffer(bytes.len() as u32).unwrap();
             let mut target = std::ptr::null_mut();
             buffer.Lock(&mut target, None, None).unwrap();
@@ -1027,7 +1111,7 @@ mod tests {
     #[test]
     fn a_shared_sample_is_copied_out_of_the_camera_buffer() {
         let original = sample_with(&[1, 2, 3, 4, 5], 1234);
-        let copy = copy_sample(&original).unwrap();
+        let copy = copy_sample(&original, 5).unwrap().unwrap();
         assert_eq!(sample_bytes(&copy), vec![1, 2, 3, 4, 5]);
         assert_eq!(unsafe { copy.GetSampleTime() }.unwrap(), 1234);
         let original_buffer = unsafe { original.GetBufferByIndex(0) }.unwrap();
@@ -1036,10 +1120,27 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_sample_smaller_than_its_format_is_not_passed_on() {
+        let short = sample_with(&[1, 2, 3], 0);
+        assert!(copy_sample(&short, 4).unwrap().is_none());
+        unsafe {
+            let nv12 = MFCreateMediaType().unwrap();
+            nv12.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
+            nv12.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).unwrap();
+            nv12.SetUINT64(&MF_MT_FRAME_SIZE, (1280u64 << 32) | 720)
+                .unwrap();
+            assert_eq!(min_frame_bytes(&nv12), 1280 * 720 * 3 / 2);
+            nv12.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_MJPG).unwrap();
+            assert_eq!(min_frame_bytes(&nv12), 0);
+        }
+    }
+
+    #[test]
     fn a_busy_consumer_never_holds_up_a_shared_camera() {
         let (entered_tx, entered_rx) = channel();
         let (release_tx, release_rx) = channel::<()>();
         let release_rx = std::sync::Mutex::new(release_rx);
+        #[allow(clippy::arc_with_non_send_sync)]
         let callback: SampleCallback = Arc::new(Mutex::new(Box::new(move |_| {
             let _ = entered_tx.send(());
             let _ = release_rx.lock().unwrap().recv();
