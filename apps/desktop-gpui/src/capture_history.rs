@@ -1371,6 +1371,9 @@ const DECODE_AHEAD: usize = 4;
 const DRAG_THRESHOLD: f32 = 5.;
 /// Decoded thumbnails kept beyond the ones in and near view.
 const THUMB_CACHE: usize = 48;
+/// How long the selection stays on a card before its preview image is
+/// decoded ahead of Space.
+const PREVIEW_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Popup {
@@ -1476,10 +1479,12 @@ pub struct HistoryView {
     /// Each card's image, already cut to the card (see [`card_tile`]).
     thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
-    /// The Space preview's image, decoded when the preview asks for it
-    /// rather than kept for every card: one at a time.
+    /// The selected card's preview image, decoded for that card alone
+    /// rather than kept for every card (see [`HistoryView::prepare_preview`]).
     preview_image: Option<(PathBuf, Arc<RenderImage>)>,
-    preview_decode: Option<gpui::Task<()>>,
+    /// The decode in flight: which capture, and whether it waits for the
+    /// selection to settle first.
+    preview_decode: Option<(PathBuf, bool, gpui::Task<()>)>,
     /// Recording lengths by bundle, read in the background for cards near
     /// view; `None` once read means the length is unknown.
     durations: HashMap<PathBuf, Option<f64>>,
@@ -1765,6 +1770,7 @@ impl HistoryView {
             }
         }
         self.preview_image = None;
+        self.preview_decode = None;
         if self.preview {
             self.show_preview(cx);
         }
@@ -1776,8 +1782,6 @@ impl HistoryView {
         if on {
             self.show_preview(cx);
         } else {
-            self.preview_image = None;
-            self.preview_decode = None;
             cx.defer(close_preview);
         }
         cx.notify();
@@ -1785,42 +1789,72 @@ impl HistoryView {
 
     fn show_preview(&mut self, cx: &mut Context<Self>) {
         let display = self.display;
-        let Some(path) = self.selected_item().and_then(|item| item.thumbnail) else {
-            self.preview_decode = None;
-            cx.defer(close_preview);
-            return;
-        };
-        if let Some((_, image)) = self
+        let path = self.selected_item().and_then(|item| item.thumbnail);
+        let ready = self
             .preview_image
             .as_ref()
-            .filter(|(shown, _)| *shown == path)
-        {
-            let image = image.clone();
+            .filter(|(shown, _)| path.as_ref() == Some(shown))
+            .map(|(_, image)| image.clone());
+        match (ready, path) {
+            (Some(image), _) => cx.defer(move |cx| open_preview(&display, image, cx)),
+            (None, Some(_)) => self.prepare_preview(false, cx),
+            (None, None) => {
+                self.preview_decode = None;
+                cx.defer(close_preview);
+            }
+        }
+    }
+
+    /// Decodes the selected capture's preview image ahead of Space, once the
+    /// selection has stayed on it for [`PREVIEW_SETTLE`] (`settle`), so a
+    /// pointer passing over the cards decodes nothing. Opens the preview
+    /// when it is up and waiting for this image.
+    fn prepare_preview(&mut self, settle: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_item().and_then(|item| item.thumbnail) else {
             self.preview_decode = None;
-            cx.defer(move |cx| open_preview(&display, image, cx));
+            return;
+        };
+        let ready = self
+            .preview_image
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == path);
+        let pending = self
+            .preview_decode
+            .as_ref()
+            .is_some_and(|(asked, settling, _)| *asked == path && (settle || !*settling));
+        if ready || pending {
             return;
         }
-        self.preview_decode = Some(cx.spawn(async move |this, cx| {
-            let source = path.clone();
+        let display = self.display;
+        let source = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if settle {
+                cx.background_executor().timer(PREVIEW_SETTLE).await;
+            }
+            let decoded = source.clone();
             let image = cx
                 .background_executor()
-                .spawn(async move { decode_preview(&source) })
+                .spawn(async move { decode_preview(&decoded) })
                 .await;
             this.update(cx, |view, cx| {
                 view.preview_decode = None;
-                let wanted = view.preview
-                    && view.selected_item().and_then(|item| item.thumbnail) == Some(path.clone());
+                if view.selected_item().and_then(|item| item.thumbnail) != Some(source.clone()) {
+                    return;
+                }
                 match image {
-                    Some(image) if wanted => {
-                        view.preview_image = Some((path, image.clone()));
-                        cx.defer(move |cx| open_preview(&display, image, cx));
+                    Some(image) => {
+                        view.preview_image = Some((source, image.clone()));
+                        if view.preview {
+                            cx.defer(move |cx| open_preview(&display, image, cx));
+                        }
                     }
-                    None if wanted => cx.defer(close_preview),
-                    _ => {}
+                    None if view.preview => cx.defer(close_preview),
+                    None => {}
                 }
             })
             .ok();
-        }));
+        });
+        self.preview_decode = Some((path, settle, task));
     }
 
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -2050,6 +2084,7 @@ impl HistoryView {
     }
 
     fn decode_around(&mut self, shown: &[usize], window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_preview(true, cx);
         let first = (self.scroll / CARD_STEP).floor() as usize;
         let fits = (self.row / CARD_STEP).ceil() as usize + 1;
         let start = first.saturating_sub(DECODE_AHEAD);
