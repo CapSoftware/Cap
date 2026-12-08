@@ -1,17 +1,17 @@
-//! Screenshot shortcuts on Wayland. The key grabs `hotkeys` registers go
-//! through X11, which reaches a Wayland desktop only while an X11 app has
-//! focus, so on Wayland the screenshot shortcuts are also registered with the
-//! desktop through the GlobalShortcuts portal, the way the recording Stop
-//! control is (`hotkeys::reserve_wayland_stop`). The desktop asks the user to
-//! approve them the first time and keeps the answer. Where there is no portal
-//! the X11 grabs stay the only ones, as before.
+//! Cap's shortcuts on Wayland. The key grabs `hotkeys` registers go through
+//! X11, which reaches a Wayland desktop only while an X11 app has focus, so on
+//! Wayland the screenshot, recording and Notes shortcuts are also registered
+//! with the desktop through the GlobalShortcuts portal, the way the recording
+//! Stop control is (`hotkeys::reserve_wayland_stop`). The desktop asks the
+//! user to approve them the first time and keeps the answer. Where there is no
+//! portal the X11 grabs stay the only ones, as before.
 //!
 //! GNOME keeps one stored set of shortcuts per app, and every bind replaces it
 //! with exactly the shortcuts that bind asked for, also a bind it grants
 //! without asking. So every Cap bind asks for the recording Stop shortcut and
-//! the screenshot shortcuts together ([`crate::hotkeys::portal_bind`]), and
+//! the other shortcuts together ([`crate::hotkeys::portal_bind`]), and
 //! only one Cap session is open at a time: a recording's Stop session takes
-//! over the screenshot shortcuts ([`hold_for_recording`]) and hands them back
+//! over the other shortcuts ([`hold_for_recording`]) and hands them back
 //! when it ends ([`release_from_recording`]).
 
 use gpui::{App, Global};
@@ -19,7 +19,7 @@ use gpui::{App, Global};
 use crate::hotkeys::HotkeyAction;
 use crate::store;
 
-/// Where the desktop's screenshot shortcuts stand, for the Shortcuts page.
+/// Where the desktop's shortcuts for Cap stand, for the Shortcuts page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Pending,
@@ -76,14 +76,26 @@ enum Event {
     Activated(String),
 }
 
-/// The state to show, or `None` outside Wayland or with no screenshot
-/// shortcut set.
+/// The state to show, or `None` outside Wayland or with no shortcut the
+/// desktop takes set.
 pub fn state(cx: &App) -> Option<State> {
     cx.try_global::<WaylandShortcuts>()
         .and_then(|shortcuts| shortcuts.state)
 }
 
-/// Registers the store's screenshot shortcuts with the desktop, or registers
+/// Hyprland's portal takes the shortcuts but binds no key to them: the user
+/// does, in its config, with the `global` dispatcher.
+pub fn bound_in_compositor_config() -> bool {
+    is_hyprland(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+}
+
+fn is_hyprland(current_desktop: &str) -> bool {
+    current_desktop
+        .split(':')
+        .any(|desktop| desktop.eq_ignore_ascii_case("hyprland"))
+}
+
+/// Registers the store's shortcuts with the desktop, or registers
 /// them again if they changed. Runs whenever `hotkeys` registers the store's
 /// bindings.
 pub fn sync(cx: &mut App) {
@@ -400,10 +412,17 @@ fn requests(stored: &serde_json::Map<String, serde_json::Value>) -> Vec<Request>
             }
             let binding = store::hotkey_from_value(value)?;
             let id = action.store_key();
+            let trigger = portal_trigger(&binding);
+            // Cap's own Stop shortcut asks for this combo in the same bind.
+            if action == HotkeyAction::StopRecording
+                && trigger.as_deref() == Some(crate::hotkeys::RECORDING_STOP_TRIGGER)
+            {
+                return None;
+            }
             Some(Request {
                 id,
                 description: crate::settings_pages::shortcut_label(id),
-                trigger: portal_trigger(&binding),
+                trigger,
             })
         })
         .collect();
@@ -412,10 +431,27 @@ fn requests(stored: &serde_json::Map<String, serde_json::Value>) -> Vec<Request>
     requested
 }
 
-/// The screenshot shortcuts this platform can act on.
+/// The shortcuts this platform can act on from any app. The marker and
+/// drawing shortcuts are left to the recording's own X11 grabs: they exist
+/// only while a recording runs, and a desktop shortcut would hold their combo
+/// all the time (and ask a new install to approve the default marker).
 fn registers_with_desktop(action: HotkeyAction) -> bool {
     match action {
-        HotkeyAction::ScreenshotDisplay
+        HotkeyAction::StartRecording
+        | HotkeyAction::StartStudioRecording
+        | HotkeyAction::StartInstantRecording
+        | HotkeyAction::StopRecording
+        | HotkeyAction::RestartRecording
+        | HotkeyAction::TogglePauseRecording
+        | HotkeyAction::CycleRecordingMode
+        | HotkeyAction::OpenRecordingPicker
+        | HotkeyAction::OpenRecordingPickerDisplay
+        | HotkeyAction::OpenRecordingPickerWindow
+        | HotkeyAction::OpenRecordingPickerArea
+        | HotkeyAction::ToggleMeetingNotes
+        | HotkeyAction::OpenMeetingNotes
+        | HotkeyAction::NewNote
+        | HotkeyAction::ScreenshotDisplay
         | HotkeyAction::ScreenshotWindow
         | HotkeyAction::ScreenshotArea => true,
         HotkeyAction::Shot(shot) => {
@@ -429,7 +465,7 @@ fn registers_with_desktop(action: HotkeyAction) -> bool {
         HotkeyAction::PinLastScreenshot
         | HotkeyAction::TogglePinsVisibility
         | HotkeyAction::CloseAllPins => crate::pinned_screenshots::SUPPORTED,
-        _ => false,
+        HotkeyAction::AddRecordingMarker | HotkeyAction::ToggleDrawing => false,
     }
 }
 
@@ -683,40 +719,96 @@ mod tests {
         assert_eq!(portal_trigger(&binding("", true, false, false, false)), None);
     }
 
+    /// On macOS every Cap shortcut works from any app, so on Wayland the
+    /// recording and Notes shortcuts go to the desktop with the screenshot
+    /// ones, in the same bind.
     #[test]
-    fn only_screenshot_shortcuts_are_registered_with_the_desktop() {
+    fn recording_and_notes_shortcuts_are_registered_with_the_desktop() {
+        let combo = |code: &str| {
+            serde_json::json!({"code": code, "meta": false, "ctrl": true, "alt": true, "shift": false})
+        };
         let stored = serde_json::json!({
-            "screenshotArea": {"code": "Digit4", "meta": false, "ctrl": true, "alt": false, "shift": true},
-            "screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true},
-            "startRecording": {"code": "KeyR", "meta": false, "ctrl": true, "alt": false, "shift": true},
-            "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true},
-            "someFutureAction": {"code": "KeyF", "meta": false, "ctrl": true, "alt": false, "shift": true}
+            "screenshotArea": combo("Digit4"),
+            "startRecording": combo("KeyR"),
+            "startStudioRecording": combo("KeyS"),
+            "startInstantRecording": combo("KeyI"),
+            "stopRecording": combo("KeyE"),
+            "restartRecording": combo("KeyT"),
+            "togglePauseRecording": combo("KeyP"),
+            "cycleRecordingMode": combo("KeyC"),
+            "openRecordingPicker": combo("KeyO"),
+            "openRecordingPickerDisplay": combo("KeyD"),
+            "openRecordingPickerWindow": combo("KeyW"),
+            "openRecordingPickerArea": combo("KeyA"),
+            "toggleMeetingNotes": combo("KeyN"),
+            "openMeetingNotes": combo("KeyY"),
+            "newNote": combo("KeyU"),
+            "someFutureAction": combo("KeyF")
         });
         let requested = requests(stored.as_object().unwrap());
         let ids: Vec<_> = requested.iter().map(|request| request.id).collect();
-        assert_eq!(ids, ["screenshotArea", "screenshotDisplay"]);
-        assert_eq!(requested[0].trigger.as_deref(), Some("CTRL+SHIFT+4"));
-        assert!(!requested[0].description.is_empty());
+        assert_eq!(
+            ids,
+            [
+                "cycleRecordingMode",
+                "newNote",
+                "openMeetingNotes",
+                "openRecordingPicker",
+                "openRecordingPickerArea",
+                "openRecordingPickerDisplay",
+                "openRecordingPickerWindow",
+                "restartRecording",
+                "screenshotArea",
+                "startInstantRecording",
+                "startRecording",
+                "startStudioRecording",
+                "stopRecording",
+                "toggleMeetingNotes",
+                "togglePauseRecording",
+            ]
+        );
+        let start = requested
+            .iter()
+            .find(|request| request.id == "startRecording")
+            .unwrap();
+        assert_eq!(start.trigger.as_deref(), Some("CTRL+ALT+r"));
+        assert!(requested.iter().all(|request| !request.description.is_empty()));
     }
 
     /// The shortcuts a new install gets on its own (the marker and drawing
-    /// defaults) are not screenshot ones, so with no screenshot shortcut set
+    /// defaults) exist only while a recording runs and stay off the desktop,
+    /// which would hold their combos all the time. With nothing else set
     /// nothing is asked of the desktop and no approval dialog opens.
     #[test]
-    fn no_screenshot_shortcut_set_asks_the_desktop_for_nothing() {
+    fn a_new_install_asks_the_desktop_for_nothing() {
         assert!(requests(&serde_json::Map::new()).is_empty());
         let stored = serde_json::json!({
             "addRecordingMarker": {"code": "KeyM", "meta": false, "ctrl": true, "alt": true, "shift": false},
-            "toggleDrawing": {"code": "KeyD", "meta": false, "ctrl": true, "alt": true, "shift": false},
-            "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true}
+            "toggleDrawing": {"code": "KeyD", "meta": false, "ctrl": true, "alt": true, "shift": false}
         });
         assert!(requests(stored.as_object().unwrap()).is_empty());
     }
 
-    /// GNOME keeps only the shortcuts of the last bind, so the screenshot
+    /// A Stop shortcut on Cap's own Stop combo is left to Cap's Stop, so one
+    /// bind never asks for the same combo twice.
+    #[test]
+    fn a_stop_shortcut_on_the_stop_combo_is_asked_for_once() {
+        let stored = serde_json::json!({
+            "stopRecording": {"code": "F9", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "togglePauseRecording": {"code": "F10", "meta": false, "ctrl": true, "alt": false, "shift": true}
+        });
+        let requested = requests(stored.as_object().unwrap());
+        let ids: Vec<_> = requested.iter().map(|request| request.id).collect();
+        assert_eq!(ids, ["togglePauseRecording"]);
+        let bind = crate::hotkeys::portal_bind(&requested);
+        let triggers: Vec<_> = bind.iter().map(|(_, _, trigger)| *trigger).collect();
+        assert_eq!(triggers, [Some("CTRL+SHIFT+F9"), Some("CTRL+SHIFT+F10")]);
+    }
+
+    /// GNOME keeps only the shortcuts of the last bind, so the idle
     /// session and a recording's session must ask for the same whole set.
     #[test]
-    fn every_bind_asks_for_stop_and_every_screenshot_shortcut() {
+    fn every_bind_asks_for_stop_and_every_other_shortcut() {
         let stored = serde_json::json!({
             "screenshotArea": {"code": "Digit4", "meta": false, "ctrl": true, "alt": false, "shift": true},
             "screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true},
@@ -727,11 +819,27 @@ mod tests {
         let ids: Vec<_> = recording.iter().map(|(id, _, _)| *id).collect();
         assert_eq!(
             ids,
-            ["cap-recording-stop", "screenshotArea", "screenshotDisplay"]
+            [
+                "cap-recording-stop",
+                "screenshotArea",
+                "screenshotDisplay",
+                "stopRecording"
+            ]
         );
         assert_eq!(recording[0].2, Some("CTRL+SHIFT+F9"));
         assert_eq!(recording[1].2, Some("CTRL+SHIFT+4"));
         assert!(idle.iter().all(|request| ids.contains(&request.id)));
+    }
+
+    #[test]
+    fn only_hyprland_binds_the_keys_in_its_config() {
+        assert!(is_hyprland("Hyprland"));
+        assert!(is_hyprland("hyprland"));
+        assert!(!is_hyprland("ubuntu:GNOME"));
+        assert!(!is_hyprland("KDE"));
+        assert!(!is_hyprland("sway"));
+        assert!(!is_hyprland("niri"));
+        assert!(!is_hyprland(""));
     }
 
     #[test]
