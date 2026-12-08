@@ -1,0 +1,183 @@
+name: gate070 Windows script check (hosted runner, no GPU)
+
+# Checks the gate's Windows-side scripts against a real CLI artifact before they are used on the rigs:
+# unpacks the artifact named in gate070/win.env exactly as the rig does (stage070.ps1), lists the folder,
+# records a short project, runs the R0 check and the past-the-end runner on it, and walks g070.cmd's
+# control flow with stand-in scripts. Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-winck"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    name: Windows script check
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read gate070/win.env and lay out C:\rig
+        id: in
+        shell: bash
+        run: |
+          set -euo pipefail
+          for k in HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT EXE_REL; do
+            v="$(grep -E "^$k=[A-Za-z0-9._\\\\-]*$" gate070/win.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing in gate070/win.env"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+            echo "$k=$v"
+          done
+          mkdir -p /c/rig/x /c/rig/dl /c/rig/out /c/rig/tmp /c/rig/bins /c/rig/ff /c/rig/real
+          cp gate070/*.py gate070/*.ps1 gate070/*.cmd gate070/*.json /c/rig/x/
+          cp gate070/*.py gate070/*.cmd /c/rig/real/
+          python --version
+      - name: Download the artifact zip the way the rig does
+        shell: pwsh
+        run: |
+          $run = "${{ steps.in.outputs.HEAD_RUN }}"; $name = "${{ steps.in.outputs.HEAD_ARTIFACT }}"
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" -q ".artifacts[] | select(.name==`"$name`" and .expired==false) | .id" | Select-Object -First 1
+          if (-not $id) { throw "run $run has no live artifact $name" }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -o C:\rig\dl\cli-head.zip "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+          if ($LASTEXITCODE -ne 0) { throw "download failed $LASTEXITCODE" }
+          "artifact $name id $id, zip $((Get-Item C:\rig\dl\cli-head.zip).Length) bytes"
+      - name: stage070.ps1 (Windows PowerShell, as on the rig)
+        shell: cmd
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\rig\x\stage070.ps1 -Zip C:\rig\dl\cli-head.zip -Side head -Layout ${{ steps.in.outputs.HEAD_LAYOUT }} -ExeRel "${{ steps.in.outputs.EXE_REL }}" > C:\rig\out\stage070.txt 2>&1
+          type C:\rig\out\stage070.txt
+          findstr /C:"head STAGE OK" C:\rig\out\stage070.txt
+      - name: The unpacked folder
+        shell: pwsh
+        run: |
+          $exe = Join-Path C:\rig\bins\head "${{ steps.in.outputs.EXE_REL }}"
+          $folder = Split-Path $exe
+          $list = Get-ChildItem $folder -File | Sort-Object Name | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.Name }
+          $list | Set-Content C:\rig\out\folder.txt
+          $list
+          "top level: $((Get-ChildItem C:\rig\bins\head | ForEach-Object Name) -join ', ')" | Tee-Object -Append C:\rig\out\folder.txt
+          "version: $(& $exe --version)" | Tee-Object -Append C:\rig\out\folder.txt
+          "cpu: $((Get-CimInstance Win32_Processor).Name)" | Tee-Object -Append C:\rig\out\folder.txt
+          "### Unpacked folder ($folder)`n" + '```' + "`n" + (Get-Content C:\rig\out\folder.txt -Raw) + '```' >> $env:GITHUB_STEP_SUMMARY
+      - name: Stand-in 0.6.3 folder (the head CLI under the shipped CLI's name) and ffmpeg
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $folder = Split-Path (Join-Path C:\rig\bins\head "${{ steps.in.outputs.EXE_REL }}")
+          New-Item -Force -ItemType Directory C:\rig\bins\063 | Out-Null
+          Copy-Item "$folder\*" C:\rig\bins\063\ -Recurse -Force
+          Copy-Item (Join-Path C:\rig\bins\head "${{ steps.in.outputs.EXE_REL }}") C:\rig\bins\063\cap-cli.exe -Force
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 3 }
+          $ff = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+          if ($ff) {
+            $real = (Get-Item $ff).Target; if (-not $real) { $real = $ff }
+            $dir = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg* -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            $src = if ($dir) { $dir.DirectoryName } else { Split-Path $ff }
+            Copy-Item "$src\ffmpeg.exe", "$src\ffprobe.exe" C:\rig\ff\ -Force -ErrorAction SilentlyContinue
+          }
+          "C:\rig\ff: $((Get-ChildItem C:\rig\ff | ForEach-Object Name) -join ', ')"
+      - name: Record a short project with the head CLI
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = Join-Path C:\rig\bins\head "${{ steps.in.outputs.EXE_REL }}"
+          $txt = & $exe targets screens --format json 2>&1 | Out-String
+          $txt.Substring(0, [Math]::Min(400, $txt.Length))
+          $arr = $txt.Substring($txt.IndexOf("[")) | ConvertFrom-Json
+          $sid = (@($arr | Where-Object primary) + @($arr))[0].id
+          & $exe record start --screen $sid --mode studio --fps 30 --duration 4 --path C:\rig\tmp\p.cap --format json 2>&1 | Select-Object -Last 4
+          "record exit $LASTEXITCODE"
+          Get-ChildItem C:\rig\tmp\p.cap -Recurse -File | Select-Object -First 12 | ForEach-Object { "{0,10} {1}" -f $_.Length, $_.FullName }
+      - name: R0 check on the recorded project (no GPU here, so judged as the no-GPU box)
+        shell: cmd
+        continue-on-error: true
+        run: |
+          python -I C:\rig\x\r0check.py ng C:\rig\out\g070 C:\rig\bins\063\cap-cli.exe "C:\rig\bins\head\${{ steps.in.outputs.EXE_REL }}" C:\rig\tmp\p.cap
+          echo r0check exit %ERRORLEVEL%
+      - name: Stage check and the past-the-end runner (the recorded project stands in for the three fixtures)
+        shell: cmd
+        continue-on-error: true
+        run: |
+          for %%p in (full15 startpast start30) do xcopy /E /I /Y /Q C:\rig\tmp\p.cap C:\rig\fx070\fx\%%p.cap >nul
+          set PATH=C:\rig\ff;%PATH%
+          python -m pip install -q psutil pygame
+          python -I C:\rig\x\stagecheck.py ng "C:\rig\bins\head\${{ steps.in.outputs.EXE_REL }}" > C:\rig\out\stagecheck.txt 2>&1
+          type C:\rig\out\stagecheck.txt
+          python -I C:\rig\x\r3past.py C:\rig\out\g070\past C:\rig\fx070\fx v063=C:\rig\bins\063\cap-cli.exe "head=C:\rig\bins\head\${{ steps.in.outputs.EXE_REL }}" > C:\rig\out\r3past.txt 2>&1
+          type C:\rig\out\r3past.txt
+          type C:\rig\out\g070\past\exits.txt
+      - name: Summary script on what exists so far
+        shell: cmd
+        continue-on-error: true
+        run: |
+          python -I C:\rig\x\g070sum.py --title "hosted Windows runner, head against itself" C:\rig\out\g070 > C:\rig\out\summary-real.md 2>&1
+          type C:\rig\out\summary-real.md
+      - name: g070.cmd control flow with stand-in scripts (t4, ng, a failing R0, a forced R0)
+        shell: cmd
+        run: |
+          for %%s in (setres mkproj xbench exptime7 mkdeco mkdamage mkmotion stoploop r0check r3past) do copy /Y gate070\stub\standin.py C:\rig\x\%%s.py >nul
+          set STUB_LOG=C:\rig\out\calls-t4.txt
+          rmdir /s /q C:\rig\out\g070 2>nul
+          cmd /c C:\rig\x\g070.cmd t4 > C:\rig\out\job-t4.txt 2>&1
+          echo t4 exit %ERRORLEVEL% > C:\rig\out\flow.txt
+          dir /b C:\rig\out\g070\*.done >> C:\rig\out\flow.txt
+          set STUB_LOG=C:\rig\out\calls-ng.txt
+          rmdir /s /q C:\rig\out\g070 2>nul
+          cmd /c C:\rig\x\g070.cmd ng "C:\rig\bins\head\${{ steps.in.outputs.EXE_REL }}" > C:\rig\out\job-ng.txt 2>&1
+          echo ng exit %ERRORLEVEL% >> C:\rig\out\flow.txt
+          dir /b C:\rig\out\g070\*.done >> C:\rig\out\flow.txt
+          type C:\rig\out\g070\r3.done >> C:\rig\out\flow.txt
+          set STUB_LOG=C:\rig\out\calls-r0fail.txt
+          set STUB_FAIL=r0check
+          rmdir /s /q C:\rig\out\g070 2>nul
+          cmd /c C:\rig\x\g070.cmd t4 > C:\rig\out\job-r0fail.txt 2>&1
+          echo r0fail exit %ERRORLEVEL% >> C:\rig\out\flow.txt
+          dir /b C:\rig\out\g070\*.done >> C:\rig\out\flow.txt
+          type C:\rig\out\g070\all.done >> C:\rig\out\flow.txt
+          set STUB_LOG=C:\rig\out\calls-r0force.txt
+          rmdir /s /q C:\rig\out\g070 2>nul
+          cmd /c C:\rig\x\g070.cmd t4 "" force > C:\rig\out\job-r0force.txt 2>&1
+          echo r0force exit %ERRORLEVEL% >> C:\rig\out\flow.txt
+          dir /b C:\rig\out\g070\*.done >> C:\rig\out\flow.txt
+          set STUB_FAIL=
+          type C:\rig\out\flow.txt
+          echo ---- calls t4
+          type C:\rig\out\calls-t4.txt
+          echo ---- calls ng
+          type C:\rig\out\calls-ng.txt
+          echo ---- calls r0fail
+          type C:\rig\out\calls-r0fail.txt
+          echo ---- job t4
+          type C:\rig\out\job-t4.txt
+      - name: Pack text results
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p res
+          cp /c/rig/out/*.txt /c/rig/out/*.md res/ 2>/dev/null || true
+          mkdir -p res/real
+          cp -r /c/rig/out/g070 res/real/ 2>/dev/null || true
+          find res -type f \( -name '*.mp4' -o -name '*.cap' \) -delete 2>/dev/null || true
+          find res -type d -name work -prune -exec rm -r {} + 2>/dev/null || true
+          {
+            echo '### Stage, R0, stage check, past-the-end runner, job control flow'
+            echo '```'
+            for f in stage070.txt stagecheck.txt r3past.txt flow.txt; do echo "== $f"; cat "res/$f" 2>/dev/null | cut -c1-300 || true; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: winck-results
+          path: res
+          retention-days: 14
