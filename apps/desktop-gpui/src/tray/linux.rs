@@ -8,7 +8,7 @@
 //! clean borrow. The rows are [`current_menu_entries`], so they match macOS
 //! and Windows by construction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use cap_utils::linux_status_item::{
@@ -92,6 +92,8 @@ struct Tray {
     /// Whether a host shows the item; None until the bus has answered.
     host_shown: Option<bool>,
     ids: HashMap<String, i32>,
+    /// The ids handed out for the menu being built.
+    used: HashSet<i32>,
     next_id: i32,
     actions: HashMap<i32, Action>,
     mode: Mode,
@@ -115,6 +117,7 @@ pub fn init(cx: &mut App) {
         visible: false,
         host_shown: None,
         ids: HashMap::new(),
+        used: HashSet::new(),
         next_id: 1,
         actions: HashMap::new(),
         mode: Mode::from_store(),
@@ -313,14 +316,26 @@ fn push(cx: &mut App) {
 }
 
 impl Tray {
+    /// A row's id, the same for the same key across rebuilds. A key seen
+    /// twice in one menu (one action in two places) gets a second id, so
+    /// every row the host is sent stays distinct.
     fn id_for(&mut self, key: String) -> i32 {
-        if let Some(id) = self.ids.get(&key) {
-            return *id;
+        let mut key = key;
+        loop {
+            let id = match self.ids.get(&key) {
+                Some(id) => *id,
+                None => {
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    self.ids.insert(key.clone(), id);
+                    id
+                }
+            };
+            if self.used.insert(id) {
+                return id;
+            }
+            key.push('+');
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        self.ids.insert(key, id);
-        id
     }
 }
 
@@ -336,11 +351,12 @@ fn snapshot(cx: &mut App) -> StatusItemState {
             tray.meeting_title.clone(),
         )
     };
-    let entries = menu_entries(mode, cx);
+    let entries = fold_sections(menu_entries(mode, cx));
     let pause = pause_row(paused, cx);
     let state = icon_state(recording, paused, notes_recording);
     let tray = cx.global_mut::<Tray>();
     let mut actions = HashMap::new();
+    tray.used.clear();
     let mut menu = rows(&entries, "", tray, &mut actions);
     if let Some((title, enabled, accelerator)) = pause {
         let id = tray.id_for("pause".into());
@@ -376,6 +392,46 @@ fn snapshot(cx: &mut App) -> StatusItemState {
         item_is_menu: true,
         menu,
     }
+}
+
+/// GNOME's panel draws menu rows about 37 px tall and does not scroll a
+/// menu, so the macOS menu with its sections inline ran past the bottom of a
+/// 1080p screen and Quit could not be reached. On Linux each section
+/// (Screenshot, Record, Pins, Recent) becomes a submenu under its heading.
+fn fold_sections(entries: Vec<Entry>) -> Vec<Entry> {
+    let ends_section = |entry: &Entry| {
+        matches!(
+            entry,
+            Entry::Separator
+                | Entry::SectionHeader { .. }
+                | Entry::Item {
+                    item: Some(TrayItem::ViewAllRecordings | TrayItem::ViewAllScreenshots),
+                    ..
+                }
+        )
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    let mut entries = entries.into_iter().peekable();
+    while let Some(entry) = entries.next() {
+        let Entry::SectionHeader { title } = entry else {
+            out.push(entry);
+            continue;
+        };
+        let mut items = Vec::new();
+        while let Some(next) = entries.next_if(|next| !ends_section(next)) {
+            items.push(next);
+        }
+        // A heading with nothing under it has nothing to open.
+        if !items.is_empty() {
+            out.push(Entry::Submenu {
+                title,
+                enabled: true,
+                items,
+                icon: None,
+            });
+        }
+    }
+    out
 }
 
 /// The macOS rows, or during a recording that hides Cap only the rows that
@@ -652,6 +708,62 @@ mod tests {
             code: Code::F9,
         });
         assert_eq!(keys, ["Alt", "F9"]);
+    }
+
+    fn full_menu() -> Vec<Entry> {
+        let mut entries = super::super::build_menu(Mode::Studio, "0.7.0");
+        super::super::screenshots::insert(
+            &mut entries,
+            super::super::screenshots::entries(
+                &super::super::screenshots::ShotMenu::everything(),
+                &[],
+            ),
+        );
+        entries
+    }
+
+    fn actions(entries: &[Entry]) -> Vec<TrayItem> {
+        entries
+            .iter()
+            .flat_map(|entry| match entry {
+                Entry::Item { item: Some(item), .. } => vec![item.clone()],
+                Entry::Submenu { items, .. } => actions(items),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sections_fold_into_submenus_and_keep_every_row() {
+        let entries = full_menu();
+        let folded = fold_sections(entries.clone());
+        assert_eq!(actions(&folded), actions(&entries));
+        assert!(!folded.iter().any(|entry| matches!(entry, Entry::SectionHeader { .. })));
+        let rows = folded
+            .iter()
+            .filter(|entry| !matches!(entry, Entry::Separator))
+            .count();
+        // About 37 px each in GNOME's panel menu: this keeps the whole menu,
+        // separators included, inside a 1080p screen under the top bar.
+        assert!(rows <= 20, "{rows} top-level rows");
+        assert!(matches!(
+            folded.last(),
+            Some(Entry::Item { item: Some(TrayItem::Quit), .. })
+        ));
+        // Library stays a row of its own after the Recent section.
+        assert!(folded.iter().any(|entry| matches!(
+            entry,
+            Entry::Item { item: Some(TrayItem::ViewAllRecordings), .. }
+        )));
+    }
+
+    #[test]
+    fn a_heading_with_no_rows_is_dropped() {
+        let folded = fold_sections(vec![
+            Entry::SectionHeader { title: "Recent".into() },
+            Entry::Separator,
+        ]);
+        assert_eq!(folded, vec![Entry::Separator]);
     }
 
     #[test]
