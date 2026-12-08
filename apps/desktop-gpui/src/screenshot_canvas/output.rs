@@ -116,8 +116,8 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
-    /// A Save As Project asked for while a render held the output; it starts
-    /// once that render ends.
+    /// A Save As Project asked for while a render or canvas reload held the
+    /// output; it starts once that ends.
     queued_project: Option<ProjectDest>,
     /// What waits for the running export or upload to end: a Get Link's
     /// upload, a save's close. In order; one that starts another export
@@ -623,9 +623,6 @@ impl ScreenshotEditorWindow {
                     }
                 }
                 this.drain_queued_writes(window, cx);
-                if let Some(dest) = this.canvas.output.queued_project.take() {
-                    this.save_project(dest, window, cx);
-                }
                 cx.notify();
             })
             .ok();
@@ -658,9 +655,16 @@ impl ScreenshotEditorWindow {
 
     /// The writes asked for while the output was taken, as one write of the
     /// edit as it is now; each asker's follow-up runs once it is on disk.
+    /// A Save As Project that waited starts first.
     pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.output.busy || self.canvas.reloading {
+            return;
+        }
+        if let Some(dest) = self.canvas.output.queued_project.take() {
+            self.save_project(dest, window, cx);
+        }
         let output = &self.canvas.output;
-        if output.queued_writes.is_empty() || output.writing || output.busy || self.canvas.reloading {
+        if output.queued_writes.is_empty() || output.writing || output.busy {
             return;
         }
         let queued = std::mem::take(&mut self.canvas.output.queued_writes);
@@ -908,7 +912,7 @@ impl ScreenshotEditorWindow {
             self.toast_error(tr::screenshot_editor::error::renderer_not_running(), window, cx);
             return;
         }
-        if self.canvas.output.busy {
+        if self.canvas.output.busy || self.canvas.reloading {
             self.canvas.output.queued_project = Some(dest);
             return;
         }
@@ -1950,6 +1954,83 @@ mod tests {
         fixture.release.send(()).unwrap();
         cx.run_until_parked();
         assert_eq!(fixture.renders(), 2);
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(finished.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Save As Project during Flatten Annotations waits for the flatten and
+    /// the canvas reload it starts, then copies once.
+    #[gpui::test]
+    fn a_project_copy_during_a_flatten_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let mut shape = redaction("box", 30.);
+            shape.annotation_type = cap_project::AnnotationType::Rectangle;
+            shape.mask_type = None;
+            editor.project.annotations.push(shape);
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: super::super::model::CanvasEdit::default(),
+                inset: 0,
+                original: (200, 100),
+                layer_sizes: Vec::new(),
+                transform: super::super::model::Affine::IDENTITY,
+            });
+            editor.flatten_annotations(window, cx);
+            assert!(editor.canvas.output.busy, "the flatten holds the output");
+            editor.save_to(SaveFormat::Project, target, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "the copy waits for the flatten");
+        assert!(!dest.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "one render for the copy");
+        let project = fixture
+            .editor
+            .read_with(cx, |editor, _| editor.project.clone());
+        let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
+        assert_eq!(finished.as_raw(), &fixture.expected(&project));
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.drain_queued_writes(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "and only one copy");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Save As Project during a canvas reload is drawn by the new renderer:
+    /// it starts once the reload ends (`renderer_restarted` drains).
+    #[gpui::test]
+    fn a_project_copy_during_a_canvas_reload_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.reloading = true;
+            editor.save_to(SaveFormat::Project, target, window, cx);
+            editor.drain_queued_writes(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 0, "the copy waits for the reload");
+        assert!(!dest.exists());
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.reloading = false;
+            editor.drain_queued_writes(window, cx);
+            editor.drain_queued_writes(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "it copies once");
         let project = fixture
             .editor
             .read_with(cx, |editor, _| editor.project.clone());
