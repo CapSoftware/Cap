@@ -348,6 +348,10 @@ fn frames_run_only_while_a_question_thinks() {
             ..thinking.clone()
         },
         Exchange {
+            canceled: true,
+            ..thinking.clone()
+        },
+        Exchange {
             error: Some(crate::meetings::NotesError::NotFound),
             ..thinking.clone()
         },
@@ -360,6 +364,8 @@ fn frames_run_only_while_a_question_thinks() {
         let alone = std::slice::from_ref(exchange);
         assert!(!animates(alone, false), "{exchange:?}");
     }
+    assert!(ended[1].completed());
+    assert!(!ended[2].completed());
     assert!(
         !animates(&[thinking.clone(), ended[0].clone()], false),
         "only the latest exchange drives frames"

@@ -107,6 +107,7 @@ struct Exchange {
     /// Refused because this free meeting's questions are used up.
     used_up: bool,
     done: bool,
+    canceled: bool,
     /// Which lines were left out of what the answer was given.
     left_out: String,
     started_at: Option<Instant>,
@@ -115,7 +116,15 @@ struct Exchange {
 
 impl Exchange {
     fn thinking(&self) -> bool {
-        !self.done && self.answer.is_empty() && self.error.is_none() && self.locked.is_none()
+        !self.done
+            && !self.canceled
+            && self.answer.is_empty()
+            && self.error.is_none()
+            && self.locked.is_none()
+    }
+
+    fn completed(&self) -> bool {
+        self.done && !self.canceled && self.error.is_none() && self.locked.is_none()
     }
 
     fn first_words(&mut self, now: Instant) {
@@ -290,7 +299,11 @@ impl AskPanel {
     }
 
     fn progress(&mut self, answer: &str, cx: &mut Context<Self>) {
-        let Some(last) = self.thread.last_mut().filter(|last| !last.done) else {
+        let Some(last) = self
+            .thread
+            .last_mut()
+            .filter(|last| !last.done && !last.canceled)
+        else {
             return;
         };
         last.answer.clear();
@@ -388,7 +401,7 @@ impl AskPanel {
     pub fn answer(&self, index: usize) -> Option<&str> {
         self.thread
             .get(index)
-            .filter(|e| e.done && e.error.is_none() && e.locked.is_none())
+            .filter(|e| e.completed())
             .map(|e| e.answer.as_str())
     }
 
@@ -517,7 +530,7 @@ impl AskPanel {
         let history: Vec<AskTurn> = self
             .thread
             .iter()
-            .filter(|e| e.done && e.error.is_none() && e.locked.is_none())
+            .filter(|e| e.completed())
             .flat_map(|e| {
                 [
                     AskTurn {
@@ -553,8 +566,8 @@ impl AskPanel {
             cx.notify();
             return;
         }
-        if let Some(prev) = self.thread.last_mut() {
-            prev.done = true;
+        if let Some(prev) = self.thread.last_mut().filter(|prev| !prev.done) {
+            prev.canceled = true;
         }
         self.thread.push(Exchange {
             question: question.clone(),
