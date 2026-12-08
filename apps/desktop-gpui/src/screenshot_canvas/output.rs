@@ -1789,27 +1789,50 @@ mod tests {
         }
     }
 
-    /// Where `mask` lands on the capture's own pixels, for `project`'s
-    /// content rect: the same rect means the same pixels are hidden.
+    /// Where `mask` lands on the capture's own pixels: through the content
+    /// rect the renderer itself draws the capture at for `project`
+    /// (`ProjectUniforms`, alignment included). The same rect means the same
+    /// pixels are hidden.
     fn image_rect_of(
         project: &cap_project::ProjectConfiguration,
         mask: &cap_project::Annotation,
     ) -> (f64, f64, f64, f64) {
-        let (_, transform) = super::super::apply::frame_layout((200, 100), project);
-        let scale = (200. / transform.size.0, 100. / transform.size.1);
+        use cap_rendering::{ProjectUniforms, RenderOptions};
+        let options = RenderOptions {
+            camera_size: None,
+            screen_size: cap_project::XY::new(200, 100),
+            preserve_screen_alpha: true,
+        };
+        let (width, height) = ProjectUniforms::get_base_size(&options, project);
+        let base = cap_project::XY::new(width, height);
+        let offset = ProjectUniforms::display_offset(&options, project, base).coord;
+        let size = ProjectUniforms::display_size(&options, project, base).coord;
+        let scale = (200. / size.x, 100. / size.y);
         (
-            (mask.x - transform.offset.0) * scale.0,
-            (mask.y - transform.offset.1) * scale.1,
+            (mask.x - offset.x) * scale.0,
+            (mask.y - offset.y) * scale.1,
             mask.width * scale.0,
             mask.height * scale.1,
         )
     }
 
+    /// The same layout drawn twice: the same rect, exactly.
     fn assert_same_pixels(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), what: &str) {
-        let close = |x: f64, y: f64| (x - y).abs() < 0.01;
+        assert_pixels_within(a, b, 0.01, what);
+    }
+
+    /// Two layouts: the editor places the capture as the renderer does to
+    /// half a frame pixel (`even_padding_places_the_image_where_the_renderer_draws_it`),
+    /// so each side of the mask lands within a pixel of the capture's.
+    fn assert_on_pixels(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), what: &str) {
+        assert_pixels_within(a, b, 1.1, what);
+    }
+
+    fn assert_pixels_within(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), within: f64, what: &str) {
+        let close = |x: f64, y: f64| (x - y).abs() < within;
         assert!(
             close(a.0, b.0) && close(a.1, b.1) && close(a.2, b.2) && close(a.3, b.3),
-            "{what}: the mask covers {a:?} of the capture, but {b:?} once the frame arrives"
+            "{what}: the mask covers {a:?} of the capture, but {b:?} before"
         );
     }
 
@@ -1826,7 +1849,7 @@ mod tests {
             editor.project.annotations.push(redaction("secret", 40.));
             // As a loaded capture with no alignment set has it.
             editor.canvas.panel.alignment = super::super::background::Alignment::CENTER;
-            let layout = super::super::apply::frame_layout((200, 100), &editor.project);
+            let layout = crate::screenshot_editor::laid_out((200, 100), &editor.project);
             editor.frame_size = layout.0;
             editor.previous_transform = Some(layout);
             editor.render_gate = crate::screenshot_editor::RenderInputGate::published(&mut editor.project);
@@ -1908,7 +1931,7 @@ mod tests {
             after,
             "the project file written with the edit",
         );
-        assert_same_pixels(after, before, "the frame keeps the mask on the capture");
+        assert_on_pixels(after, before, "the frame keeps the mask on the capture");
         crate::store::set_test_tauri_store_path(None);
     }
 
@@ -2020,6 +2043,223 @@ mod tests {
         cx.run_until_parked();
         let after = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_count());
         assert_eq!(after, 1, "the matching frame redraws it");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// The renderer's frame for the editor's layout arrives.
+    fn frame_in(fixture: &SaveFixture, cx: &mut gpui::VisualTestContext) {
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn shown_rect(fixture: &SaveFixture, cx: &mut gpui::VisualTestContext) -> (f64, f64, f64, f64) {
+        fixture.editor.read_with(cx, |editor, _| {
+            image_rect_of(&editor.project, &editor.project.annotations[0])
+        })
+    }
+
+    /// After a layout step: the mask hides the capture pixels it hid before,
+    /// in the project at once, in a write asked for before the step's frame,
+    /// and once that frame is in.
+    fn assert_step_keeps_pixels(
+        fixture: &SaveFixture,
+        cx: &mut gpui::VisualTestContext,
+        before: (f64, f64, f64, f64),
+        step: &str,
+    ) {
+        assert_on_pixels(shown_rect(fixture, cx), before, &format!("{step}, at once"));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        let drawn = fixture.drawn.lock().unwrap().last().cloned().expect("the write rendered");
+        assert_on_pixels(
+            image_rect_of(&drawn, &drawn.annotations[0]),
+            before,
+            &format!("{step}, written before its frame"),
+        );
+        frame_in(fixture, cx);
+        assert_on_pixels(shown_rect(fixture, cx), before, &format!("{step}, once its frame is in"));
+    }
+
+    fn preset(
+        alignment: super::super::background::Alignment,
+        padding: f64,
+        padding_mode: cap_project::PaddingMode,
+        aspect_ratio: Option<cap_project::AspectRatio>,
+    ) -> super::super::background::BackgroundPreset {
+        super::super::background::BackgroundPreset {
+            name: "Probe".into(),
+            source: cap_project::BackgroundSource::Color {
+                value: [200, 60, 90],
+                alpha: 255,
+            },
+            blur: 0.,
+            padding,
+            rounding: 0.,
+            shadow: 0.,
+            inset: 0,
+            alignment,
+            aspect_ratio,
+            padding_mode,
+        }
+    }
+
+    /// The capture aligned off centre: padding, aspect, a centred preset, an
+    /// aligned preset, and undo back across them all keep the mask on the
+    /// pixels it hid, wherever the alignment moves the capture.
+    /// `mode` and `aspect` give the capture room to move along the
+    /// alignment's axis (`Alignment::display_position` moves it only by the
+    /// padding one side has over the other).
+    fn an_off_centre_capture_keeps_its_mask(
+        cx: &mut gpui::TestAppContext,
+        alignment: super::super::background::Alignment,
+        mode: cap_project::PaddingMode,
+        aspect: Option<cap_project::AspectRatio>,
+        aspect_change: cap_project::AspectRatio,
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        let before = shown_rect(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.pick_source(
+                cap_project::BackgroundSource::Color {
+                    value: [30, 120, 220],
+                    alpha: 255,
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "the picked background");
+        let placed = aspect.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                move |project| {
+                    project.background.padding_mode = mode;
+                    project.background.padding = 40.;
+                    project.aspect_ratio = placed;
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "room to align");
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.panel.alignment = alignment;
+            editor.realign_background(window, cx);
+            let shift = crate::screenshot_editor::display_shift(&editor.project, editor.frame_size);
+            assert!(shift.0.abs() + shift.1.abs() > 1., "aligned off centre: {shift:?}");
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "the alignment");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.background.padding = 50.;
+                    true
+                },
+                window,
+                cx,
+            );
+            assert!(editor.project.background.display_position.is_some());
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "a padding change");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.aspect_ratio = Some(aspect_change);
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "an aspect change");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.apply_preset(
+                &preset(super::super::background::Alignment::CENTER, 30., cap_project::PaddingMode::Even, None),
+                window,
+                cx,
+            );
+            assert!(editor.project.background.display_position.is_none(), "the preset centres it");
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "a centred preset");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.apply_preset(&preset(alignment, 40., mode, aspect), window, cx);
+            let shift = crate::screenshot_editor::display_shift(&editor.project, editor.frame_size);
+            assert!(shift.0.abs() + shift.1.abs() > 1., "the preset aligns it: {shift:?}");
+        });
+        assert_step_keeps_pixels(&fixture, cx, before, "an aligned preset");
+
+        for step in [
+            "undo the aligned preset",
+            "undo the centred preset",
+            "undo the aspect",
+            "undo the padding",
+            "undo the alignment",
+            "undo the room to align",
+        ] {
+            fixture.editor.update_in(cx, |editor, window, cx| editor.undo(window, cx));
+            assert_step_keeps_pixels(&fixture, cx, before, step);
+        }
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_left_aligned_capture_keeps_its_mask_through_layout_edits(cx: &mut gpui::TestAppContext) {
+        an_off_centre_capture_keeps_its_mask(
+            cx,
+            super::super::background::Alignment { col: 0, row: 1 },
+            cap_project::PaddingMode::Proportional,
+            None,
+            cap_project::AspectRatio::Square,
+        );
+    }
+
+    #[gpui::test]
+    fn a_top_aligned_capture_keeps_its_mask_through_layout_edits(cx: &mut gpui::TestAppContext) {
+        an_off_centre_capture_keeps_its_mask(
+            cx,
+            super::super::background::Alignment { col: 1, row: 0 },
+            cap_project::PaddingMode::Even,
+            Some(cap_project::AspectRatio::Square),
+            cap_project::AspectRatio::Classic,
+        );
+    }
+
+    /// Done in the same tick as a picked background: the edit it writes hides
+    /// the pixels the mask hid.
+    #[gpui::test]
+    fn done_in_the_same_tick_as_a_layout_edit_masks_the_same_pixels(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        let before = shown_rect(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.pick_source(
+                cap_project::BackgroundSource::Color {
+                    value: [30, 120, 220],
+                    alpha: 255,
+                },
+                None,
+                window,
+                cx,
+            );
+            editor.save_and_close(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(edited_path(&fixture.bundle).is_file(), "Done wrote the edit");
+        let drawn = fixture.drawn.lock().unwrap().last().cloned().expect("Done rendered");
+        assert!(drawn.background.padding > 0.);
+        assert_on_pixels(image_rect_of(&drawn, &drawn.annotations[0]), before, "Done");
         crate::store::set_test_tauri_store_path(None);
     }
 

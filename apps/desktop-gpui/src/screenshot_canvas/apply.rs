@@ -442,12 +442,17 @@ impl ScreenshotEditorWindow {
             if let Some(to_original) = old_frame_to_original {
                 remap_onto(&mut self.project, image_size, &transform, &new, &to_original);
             }
+            // The alignment was dropped above: the plain layout is where the
+            // capture sits.
             self.previous_transform = Some((frame, transform));
+            self.frame_size = frame;
             self.history.record(&self.project);
             self.canvas.info = Some(new);
             self.remember_canvas_state();
         } else {
-            self.previous_transform = Some(frame_layout(image_size, &self.project));
+            let layout = crate::screenshot_editor::laid_out(image_size, &self.project);
+            self.frame_size = layout.0;
+            self.previous_transform = Some(layout);
             self.canvas.panel.alignment = super::background::Alignment::from_position(
                 self.project.background.display_position.as_ref(),
             );
