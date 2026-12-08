@@ -1,0 +1,156 @@
+name: Probe mask write rows
+
+on:
+  push:
+    branches:
+      - shots064-probe/maskrace2
+
+concurrency:
+  group: probe-maskrace2
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, base]
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.side == 'base' && 'shots064-probe/maskrace2-base' || github.sha }}
+
+      - name: Keep the probe outside the tree
+        run: cp -R probe-handout "$RUNNER_TEMP/probe"
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Screen capture permission
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener; do
+            sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('kTCCServiceScreenCapture','$client',1,2,4,1,'UNUSED',0,$now);"
+          done
+          sudo killall tccd || true
+          sleep 2
+
+      - name: Build and probe
+        shell: bash
+        run: |
+          set -uo pipefail
+          git rev-parse HEAD | tee "$RUNNER_TEMP/sha.txt"
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          for frameworks in "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/Frameworks" "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/Frameworks"; do
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+          done
+          app="$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui"
+          bash "$RUNNER_TEMP/probe/run.sh" "$app" "$RUNNER_TEMP/out/${{ matrix.side }}"
+          cp "$RUNNER_TEMP/sha.txt" "$RUNNER_TEMP/out/${{ matrix.side }}/sha.txt"
+          cat "$RUNNER_TEMP/out/${{ matrix.side }}/rows.txt" "$RUNNER_TEMP/out/${{ matrix.side }}/ocr.txt" || true
+
+      - name: Upload stills
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.side }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, base]
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.side == 'base' && 'shots064-probe/maskrace2-base' || github.sha }}
+
+      - name: Keep the probe outside the tree
+        run: cp -R probe-handout "$RUNNER_TEMP/probe"
+
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Run setup
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
+
+      - name: Prepare GPUI dependency
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+
+      - name: Build cap-gpui
+        run: >-
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
+          --config 'profile.dev.package.wgpu-types.debug-assertions=false'
+
+      - name: Probe
+        run: |
+          set -uo pipefail
+          sudo apt-get install -y -qq xvfb dbus tesseract-ocr python3-pil mesa-vulkan-drivers >/dev/null
+          git rev-parse HEAD
+          bash "$RUNNER_TEMP/probe/linux.sh" "$GITHUB_WORKSPACE/apps/desktop-gpui/target/debug/cap-gpui" \
+            "$GITHUB_WORKSPACE/target/native-deps/lib" "$RUNNER_TEMP/out/${{ matrix.side }}"
+          git rev-parse HEAD > "$RUNNER_TEMP/out/${{ matrix.side }}/sha.txt"
+          cat "$RUNNER_TEMP/out/${{ matrix.side }}/rows.txt" "$RUNNER_TEMP/out/${{ matrix.side }}/ocr.txt" || true
+
+      - name: Upload stills
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.side }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7

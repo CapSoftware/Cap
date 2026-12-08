@@ -1,0 +1,24 @@
+{
+  "annotations": [
+    {
+      "id": "probe-mask",
+      "type": "mask",
+      "x": 280.0,
+      "y": 340.0,
+      "width": 820.0,
+      "height": 220.0,
+      "strokeColor": "#000000",
+      "strokeWidth": 0.0,
+      "fillColor": "transparent",
+      "opacity": 1.0,
+      "rotation": 0.0,
+      "text": null,
+      "maskType": "pixelate",
+      "maskLevel": 40.0,
+      "points": null,
+      "style": {
+        "redactStyle": "blackOut"
+      }
+    }
+  ]
+}
