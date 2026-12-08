@@ -162,6 +162,11 @@ pub struct ProjectHistory {
     /// the stack, and the first undo after one appears to do nothing. That is a
     /// wart, not a contract; see the README deviation.
     dirty: bool,
+    /// Entries ever recorded. `entries.len()` stops growing at the limit.
+    recorded: usize,
+    /// Whether the newest entry went straight onto the one recorded before
+    /// it, rather than onto an older one after an undo.
+    newest_follows: bool,
 }
 
 impl ProjectHistory {
@@ -171,6 +176,8 @@ impl ProjectHistory {
             count: 0,
             paused: 0,
             dirty: false,
+            recorded: 1,
+            newest_follows: false,
         }
     }
 
@@ -188,7 +195,9 @@ impl ProjectHistory {
             self.entries.drain(0..excess);
         }
         self.entries.push(config.clone());
+        self.newest_follows = self.count == 0;
         self.count = 0;
+        self.recorded += 1;
     }
 
     /// Applies `change` to every entry, for a result that belongs to the
@@ -199,6 +208,7 @@ impl ProjectHistory {
         }
     }
 
+    #[cfg(test)]
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
@@ -216,6 +226,27 @@ impl ProjectHistory {
             let previous = self.entries.len() - 2;
             self.entries.remove(previous);
         }
+    }
+
+    /// A mark for the newest entry, for [`Self::fold_step_after`].
+    pub fn step(&self) -> usize {
+        self.recorded
+    }
+
+    /// Folds the newest entry into the one before it when it is the one
+    /// entry recorded since `step` was taken, and went straight onto the
+    /// entry `step` marks. Returns whether it folded.
+    pub fn fold_step_after(&mut self, step: usize) -> bool {
+        if self.recorded != step + 1 || !self.newest_follows {
+            return false;
+        }
+        let entries = self.entries.len();
+        self.fold_into_previous();
+        let folded = self.entries.len() < entries;
+        if folded {
+            self.newest_follows = false;
+        }
+        folded
     }
 
     /// `projectHistory.pause()`.
@@ -3525,6 +3556,73 @@ mod tests {
             history.redo().unwrap().background.padding,
             future.background.padding
         );
+    }
+
+    /// The keys regenerated after a keyboard setting change join that
+    /// change's undo step, however long the history already is. Asked a
+    /// second time, the steps before it are left alone.
+    #[test]
+    fn a_step_folds_into_the_one_before_with_the_history_full() {
+        for filled in [0, HISTORY_LIMIT + 5] {
+            let mut history = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                history.record(&with_zoom_count(count % 5));
+            }
+            history.record(&with_zoom_count(7));
+            history.record(&with_zoom_count(8));
+            let step = history.step();
+            history.record(&with_zoom_count(9));
+            assert_eq!(history.step(), step + 1, "{filled}");
+            assert!(history.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(history.undo().unwrap()), 7, "{filled}");
+            history.redo();
+            assert!(!history.fold_step_after(step), "{filled}");
+        }
+    }
+
+    /// A step folds only into the one it was recorded straight onto: not
+    /// once that one was undone, and not with another edit in between.
+    /// Undone and redone, that one is the newest again and the step folds.
+    #[test]
+    fn a_step_recorded_onto_another_entry_stays_its_own() {
+        for filled in [0, HISTORY_LIMIT + 5] {
+            let mut undone = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                undone.record(&with_zoom_count(count % 5));
+            }
+            undone.record(&with_zoom_count(7));
+            undone.record(&with_zoom_count(8));
+            let step = undone.step();
+            undone.undo();
+            undone.record(&with_zoom_count(9));
+            assert!(!undone.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(undone.undo().unwrap()), 7, "{filled}");
+
+            let mut edited = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                edited.record(&with_zoom_count(count % 5));
+            }
+            edited.record(&with_zoom_count(7));
+            edited.record(&with_zoom_count(8));
+            let step = edited.step();
+            edited.record(&with_zoom_count(6));
+            edited.record(&with_zoom_count(9));
+            assert!(!edited.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(edited.undo().unwrap()), 6, "{filled}");
+
+            let mut redone = ProjectHistory::new(with_zoom_count(0));
+            for count in 0..filled {
+                redone.record(&with_zoom_count(count % 5));
+            }
+            redone.record(&with_zoom_count(7));
+            redone.record(&with_zoom_count(8));
+            let step = redone.step();
+            redone.undo();
+            redone.redo();
+            redone.record(&with_zoom_count(9));
+            assert!(redone.fold_step_after(step), "{filled}");
+            assert_eq!(zoom_len(redone.undo().unwrap()), 7, "{filled}");
+        }
     }
 
     #[test]
