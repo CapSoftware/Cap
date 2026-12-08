@@ -1,4 +1,5 @@
-// Private probe, never in the repo. Times the zoom timeline on a default-speed project through
+// Private probe, never in the repo. Times the zoom timeline on a paced Manual-only project with a
+// style crop (the second cost row) through
 // the crate's public surface, so the same file builds on a commit from before zoom speeds
 // existed. Prints one COST line per run: nanoseconds per 8 ms step to build the timeline
 // (construct plus precompute) and nanoseconds per frame to sample it.
@@ -10,29 +11,46 @@ const DURATION: f64 = 120.0;
 const SCREEN: XY<u32> = XY { x: 1920, y: 1080 };
 
 fn project() -> ProjectConfiguration {
+    // Manual zooms only, every other one with a fast move in so the project
+    // has a speed, 0.6 s apart so each pair is joined and waits for the
+    // pointer, under a style crop that covers the whole timeline.
     let segments: Vec<serde_json::Value> = (0..38)
         .map(|index| {
             let start = f64::from(index) * 3.0 + 0.5;
-            if index % 2 == 0 {
-                serde_json::json!({ "start": start, "end": start + 2.0, "amount": 2.0, "mode": "auto" })
+            let spot = if index % 2 == 0 {
+                (0.3, 0.7)
             } else {
-                serde_json::json!({
-                    "start": start, "end": start + 2.0, "amount": 1.8,
-                    "mode": { "manual": { "x": 0.3, "y": 0.7 } }
-                })
+                (0.7, 0.3)
+            };
+            let mut segment = serde_json::json!({
+                "start": start, "end": start + 2.4, "amount": 2.0,
+                "mode": { "manual": { "x": spot.0, "y": spot.1 } }
+            });
+            if index % 2 == 0 {
+                segment["inSpeed"] = serde_json::json!(2.0);
             }
+            segment
         })
         .collect();
     let zoom_segments: Vec<ZoomSegment> =
         serde_json::from_value(serde_json::Value::Array(segments)).expect("zoom segments");
+    let mut background =
+        serde_json::to_value(cap_project::BackgroundConfiguration::default()).expect("background");
+    background["crop"] =
+        serde_json::json!({ "position": { "x": 0, "y": 0 }, "size": { "x": 1280, "y": 1080 } });
     let mut project = ProjectConfiguration::default();
     project.screen_motion_version = cap_project::SCREEN_MOTION_VERSION;
     let mut timeline: cap_project::TimelineConfiguration =
         serde_json::from_value(serde_json::json!({
             "segments": [{ "start": 0.0, "end": DURATION, "timescale": 1.0 }],
-            "zoomSegments": []
+            "zoomSegments": [],
+            "styleSegments": [{
+                "start": 0.0, "end": DURATION, "track": 0,
+                "overrides": { "background": background }
+            }]
         }))
         .expect("timeline");
+    assert_eq!(timeline.style_segments.len(), 1, "style segment");
     timeline.zoom_segments = zoom_segments;
     project.timeline = Some(timeline);
     project
