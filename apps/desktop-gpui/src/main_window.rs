@@ -5209,10 +5209,6 @@ impl MainWindow {
         }
     }
 
-    /// The label tooltip: a bubble under the hovered button with an arrow up
-    /// at its icon, drawn over the window so it covers nothing in the header.
-    /// Near a window edge the bubble shifts inward and the arrow stays on the
-    /// icon.
     fn header_slot_bounds(&self, slot: usize) -> Option<gpui::Bounds<gpui::Pixels>> {
         #[cfg(target_os = "linux")]
         if slot == crate::linux_app_menu::HEADER_SLOT {
@@ -5229,6 +5225,10 @@ impl MainWindow {
         header_label(slot)
     }
 
+    /// The label tooltip: a bubble under the hovered button with an arrow up
+    /// at its icon, drawn over the window so it covers nothing in the header.
+    /// Near a window edge the bubble shifts inward and the arrow stays on the
+    /// icon.
     fn render_header_tooltip(&self) -> Option<impl IntoElement> {
         let frame = self.header_frame.filter(|frame| frame.open > 0.)?;
         let button = self.header_slot_bounds(frame.shown)?;
