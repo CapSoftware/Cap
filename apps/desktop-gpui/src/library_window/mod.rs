@@ -172,7 +172,7 @@ pub enum Section {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
-    /// Magazine: big pictures, a lead story, a balanced grid.
+    /// Tile view: big pictures, a lead story, a balanced grid.
     Grid,
     /// Calm rows grouped by day.
     List,
@@ -189,6 +189,13 @@ impl Layout {
         }
     }
 
+    fn from_saved(slug: Option<&str>) -> Self {
+        match slug {
+            Some("magazine") => Self::Grid,
+            _ => Self::List,
+        }
+    }
+
     /// The person's saved choice; list until they pick, because a calm list
     /// is the least cluttered first view.
     fn saved() -> Self {
@@ -198,10 +205,7 @@ impl Layout {
                 .get(LAYOUT_KEY)
                 .and_then(|v| v.as_str().map(str::to_string))
         });
-        match saved.as_deref() {
-            Some("magazine") => Self::Grid,
-            _ => Self::List,
-        }
+        Self::from_saved(saved.as_deref())
     }
 }
 
@@ -621,6 +625,15 @@ struct Rescan {
     /// A folder's members can vanish from places no scan lists, so they are
     /// checked every time; the check runs off the main thread.
     check_members: bool,
+}
+
+fn picture_image(image: std::sync::Arc<gpui::RenderImage>, radius: f32) -> gpui::Img {
+    img(image)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .rounded(px(radius))
+        .object_fit(ObjectFit::Cover)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2538,16 +2551,10 @@ impl LibraryWindow {
                 } else {
                     style::thumb_well(dark)
                 })
-                .children(image.map(|image| {
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                }))
+                .children(image.map(|image| picture_image(image, radius)))
                 .children(
                     loaded
-                        .then(|| crate::streaming_mode::veil(0., style::thumb_well(dark)))
+                        .then(|| crate::streaming_mode::veil(radius, style::thumb_well(dark)))
                         .flatten(),
                 ),
         )
@@ -4606,5 +4613,24 @@ mod save_tests {
             LibraryKeyAction::None
         );
         assert_eq!(library_key_action(&key("escape"), base), LibraryKeyAction::None);
+    }
+
+    #[test]
+    fn saved_magazine_slug_loads_tile_view_layout() {
+        assert_eq!(Layout::Grid.slug(), "magazine");
+        assert_eq!(Layout::from_saved(Some("magazine")), Layout::Grid);
+        assert_eq!(Layout::from_saved(Some("list")), Layout::List);
+        assert_eq!(Layout::from_saved(None), Layout::List);
+        assert_eq!(Layout::from_saved(Some("unknown")), Layout::List);
+    }
+
+    #[test]
+    fn picture_image_matches_frame_corner_radius() {
+        let image = crate::library::rgba_to_render_image(image::RgbaImage::new(2, 2));
+        for radius in [style::MEDIA_RADIUS, style::LEAD_RADIUS] {
+            let mut frame = div().rounded(px(radius));
+            let mut thumb = picture_image(image.clone(), radius);
+            assert_eq!(thumb.style().corner_radii, frame.style().corner_radii);
+        }
     }
 }
