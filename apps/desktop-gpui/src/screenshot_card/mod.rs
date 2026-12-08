@@ -4835,7 +4835,9 @@ fn written_since(file: &Path, source: &Path) -> bool {
 
 /// Lets go of decoded images gpui keeps for the paths it was asked to draw
 /// (the asset cache and every window's texture atlas). Deferred so no window
-/// is mid-update and every atlas is reached.
+/// is mid-update and every atlas is reached. Every window then draws a new
+/// frame: one that showed an image only presents its last frame again, which
+/// still names the texture just freed.
 pub(crate) fn evict_images(paths: Vec<PathBuf>, cx: &mut App) {
     if paths.is_empty() {
         return;
@@ -4844,6 +4846,7 @@ pub(crate) fn evict_images(paths: Vec<PathBuf>, cx: &mut App) {
         for path in paths {
             gpui::ImageSource::from(path).evict(None, cx);
         }
+        cx.refresh_windows();
     });
 }
 
@@ -4961,6 +4964,36 @@ mod level_tests {
 #[cfg(test)]
 mod thumbnail_tests {
     use super::*;
+
+    struct CountsRenders {
+        renders: usize,
+    }
+
+    impl gpui::Render for CountsRenders {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            self.renders += 1;
+            gpui::div()
+        }
+    }
+
+    #[gpui::test]
+    fn evicting_a_cards_images_redraws_every_window(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| CountsRenders { renders: 0 });
+        cx.run_until_parked();
+        let before = view.read_with(cx, |view, _| view.renders);
+
+        cx.update(|_, cx| evict_images(vec![PathBuf::from("/nonexistent/capture.png")], cx));
+        cx.run_until_parked();
+
+        assert!(
+            view.read_with(cx, |view, _| view.renders) > before,
+            "a window that drew the image must draw again, not present its old frame"
+        );
+    }
 
     #[gpui::test]
     fn a_closed_cards_thumbnails_go_after_the_delay(cx: &mut gpui::TestAppContext) {
