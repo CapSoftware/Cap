@@ -7,7 +7,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageFilter
@@ -41,27 +40,30 @@ def require_rsvg_convert() -> str:
     return binary
 
 
-def rasterize_svg_file(svg_path: Path, size: int) -> Image.Image:
+def run_rsvg_convert(args: list[str], svg_input: bytes | None = None) -> Image.Image:
     rsvg = require_rsvg_convert()
     proc = subprocess.run(
-        [rsvg, "-w", str(size), "-h", str(size), str(svg_path)],
+        [rsvg, *args],
+        input=svg_input,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        check=True,
+        check=False,
     )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"rsvg-convert failed (exit {proc.returncode}): {err}")
     return Image.open(io.BytesIO(proc.stdout)).convert("RGBA")
+
+
+def rasterize_svg_file(svg_path: Path, size: int) -> Image.Image:
+    return run_rsvg_convert(["-w", str(size), "-h", str(size), str(svg_path)])
 
 
 def rasterize_svg_markup(svg_markup: str, size: int) -> Image.Image:
-    rsvg = require_rsvg_convert()
-    proc = subprocess.run(
-        [rsvg, "-w", str(size), "-h", str(size)],
-        input=svg_markup.encode("utf-8"),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True,
+    return run_rsvg_convert(
+        ["-w", str(size), "-h", str(size)],
+        svg_input=svg_markup.encode("utf-8"),
     )
-    return Image.open(io.BytesIO(proc.stdout)).convert("RGBA")
 
 
 def save_png(image: Image.Image, dest: Path) -> None:
@@ -141,7 +143,7 @@ def encode_legacy_icns_pair(image: Image.Image, color_tag: bytes, mask_tag: byte
     return [(color_tag, r + g + b), (mask_tag, a)]
 
 
-def write_icns_pure_python(iconset_images: dict[str, Image.Image], dest: Path) -> None:
+def write_icns(iconset_images: dict[str, Image.Image], dest: Path) -> None:
     chunks: list[tuple[bytes, bytes]] = []
     chunks.extend(encode_legacy_icns_pair(iconset_images["icon_16x16.png"], b"is32", b"s8mk"))
     chunks.extend(encode_legacy_icns_pair(iconset_images["icon_32x32.png"], b"il32", b"l8mk"))
@@ -161,24 +163,6 @@ def write_icns_pure_python(iconset_images: dict[str, Image.Image], dest: Path) -
     body = b"".join(struct.pack(">4sI", tag, len(payload) + 8) + payload for tag, payload in chunks)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(struct.pack(">4sI", b"icns", len(body) + 8) + body)
-
-
-def write_icns(iconset_images: dict[str, Image.Image], dest: Path) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    iconutil = shutil.which("iconutil")
-    if iconutil is None:
-        write_icns_pure_python(iconset_images, dest)
-        return
-
-    with tempfile.TemporaryDirectory() as tmp:
-        iconset_dir = Path(tmp) / "Cap.iconset"
-        iconset_dir.mkdir()
-        for name, image in iconset_images.items():
-            save_png(image, iconset_dir / name)
-        subprocess.run(
-            [iconutil, "-c", "icns", str(iconset_dir), "-o", str(dest)],
-            check=True,
-        )
 
 
 def write_ico(frames: list[Image.Image], dest: Path) -> None:
@@ -351,9 +335,9 @@ def generate_app_icons() -> None:
     )
 
     iconset: dict[str, Image.Image] = {
-        "icon_16x16.png": small_source.resize((16, 16), Image.Resampling.LANCZOS),
-        "icon_16x16@2x.png": small_source.resize((32, 32), Image.Resampling.LANCZOS),
-        "icon_32x32.png": small_source.resize((32, 32), Image.Resampling.LANCZOS),
+        "icon_16x16.png": macos_hig_1024.resize((16, 16), Image.Resampling.LANCZOS),
+        "icon_16x16@2x.png": macos_hig_1024.resize((32, 32), Image.Resampling.LANCZOS),
+        "icon_32x32.png": macos_hig_1024.resize((32, 32), Image.Resampling.LANCZOS),
         "icon_32x32@2x.png": macos_hig_1024.resize((64, 64), Image.Resampling.LANCZOS),
         "icon_128x128.png": macos_hig_1024.resize((128, 128), Image.Resampling.LANCZOS),
         "icon_128x128@2x.png": macos_hig_1024.resize((256, 256), Image.Resampling.LANCZOS),
@@ -450,7 +434,24 @@ def generate_tray_icons() -> None:
     save_png(render_linux_stop_tray_icon(), TRAY_DIR / "tray-stop-icon.png")
 
 
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise RuntimeError(message)
+
+
 def verify_outputs() -> None:
+    expected_pngs = {
+        ASSETS_DIR / "dock-icon.png": (512, 512),
+        ICONS_DIR / "icon.png": (512, 512),
+        ICONS_DIR / "32x32.png": (32, 32),
+        ICONS_DIR / "128x128.png": (128, 128),
+        ICONS_DIR / "128x128@2x.png": (256, 256),
+        ICONS_DIR / "Square310x310Logo.png": (310, 310),
+    }
+    for path, expected_size in expected_pngs.items():
+        im = Image.open(path).convert("RGBA")
+        require(im.size == expected_size, f"{path}: expected {expected_size}, got {im.size}")
+
     mac_marks = [
         TRAY_DIR / "tray-icon.png",
         TRAY_DIR / "tray-icon-recording.png",
@@ -458,53 +459,93 @@ def verify_outputs() -> None:
     ]
     for path in mac_marks:
         im = Image.open(path).convert("RGBA")
-        assert im.size == (MACOS_TRAY_SIZE, MACOS_TRAY_SIZE), f"{path}: bad size {im.size}"
+        require(im.size == (MACOS_TRAY_SIZE, MACOS_TRAY_SIZE), f"{path}: bad size {im.size}")
         raw = im.tobytes()
-        assert all(
-            raw[i] == 0 and raw[i + 1] == 0 and raw[i + 2] == 0
-            for i in range(0, len(raw), 4)
-        ), f"{path}: non-black RGB pixel"
-        assert any(raw[i + 3] == 255 for i in range(0, len(raw), 4)), (
-            f"{path}: missing opaque pixel"
+        require(
+            all(
+                raw[i] == 0 and raw[i + 1] == 0 and raw[i + 2] == 0
+                for i in range(0, len(raw), 4)
+            ),
+            f"{path}: non-black RGB pixel",
+        )
+        require(
+            any(raw[i + 3] == 255 for i in range(0, len(raw), 4)),
+            f"{path}: missing opaque pixel",
         )
 
     win_base = Image.open(TRAY_DIR / "tray-default-icon.png").convert("RGBA")
-    assert win_base.size == (WINDOWS_TRAY_SIZE, WINDOWS_TRAY_SIZE)
+    require(win_base.size == (WINDOWS_TRAY_SIZE, WINDOWS_TRAY_SIZE), "tray-default-icon.png size")
     for name in ("tray-icon-windows-recording.png", "tray-icon-windows-paused.png"):
         badged = Image.open(TRAY_DIR / name).convert("RGBA")
-        assert badged.size == win_base.size, f"{name}: size mismatch"
+        require(badged.size == win_base.size, f"{name}: size mismatch")
         half_w, half_h = win_base.size[0] // 2, win_base.size[1] // 2
         for y in range(half_h):
             for x in range(half_w):
-                assert win_base.getpixel((x, y)) == badged.getpixel((x, y)), (
-                    f"{name}: top-left quadrant mismatch at ({x}, {y})"
+                require(
+                    win_base.getpixel((x, y)) == badged.getpixel((x, y)),
+                    f"{name}: top-left quadrant mismatch at ({x}, {y})",
                 )
 
     linux_stop = Image.open(TRAY_DIR / "tray-stop-icon.png").convert("RGBA")
-    assert linux_stop.size == (LINUX_STOP_TRAY_SIZE, LINUX_STOP_TRAY_SIZE)
+    require(linux_stop.size == (LINUX_STOP_TRAY_SIZE, LINUX_STOP_TRAY_SIZE), "tray-stop-icon size")
     stop_raw = linux_stop.tobytes()
-    assert all(
-        stop_raw[i + 3] == 0
-        or (stop_raw[i] == 0 and stop_raw[i + 1] == 0 and stop_raw[i + 2] == 0)
-        for i in range(0, len(stop_raw), 4)
+    require(
+        all(
+            stop_raw[i + 3] == 0
+            or (stop_raw[i] == 0 and stop_raw[i + 1] == 0 and stop_raw[i + 2] == 0)
+            for i in range(0, len(stop_raw), 4)
+        ),
+        "tray-stop-icon.png: non-black visible pixel",
     )
-    assert any(stop_raw[i + 3] == 255 for i in range(0, len(stop_raw), 4))
+    require(
+        any(stop_raw[i + 3] == 255 for i in range(0, len(stop_raw), 4)),
+        "tray-stop-icon.png: missing opaque pixel",
+    )
 
     icns_data = (ICONS_DIR / "macos/icon.icns").read_bytes()
-    assert icns_data[:4] == b"icns"
+    require(len(icns_data) >= 8 and icns_data[:4] == b"icns", "icon.icns: bad header")
+    total_len = struct.unpack_from(">I", icns_data, 4)[0]
+    require(total_len == len(icns_data), f"icon.icns: header length {total_len} != {len(icns_data)}")
     pos = 8
     chunks: set[bytes] = set()
     while pos < len(icns_data):
+        require(pos + 8 <= len(icns_data), f"icon.icns: truncated chunk at {pos}")
         tag, length = struct.unpack_from(">4sI", icns_data, pos)
+        require(length >= 8 and pos + length <= len(icns_data), f"icon.icns: invalid length {length}")
         chunks.add(tag)
         pos += length
-    required_chunks = {b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"ic13", b"ic14"}
+    require(pos == len(icns_data), f"icon.icns: trailing bytes at {pos}")
+    required_chunks = {
+        b"is32",
+        b"s8mk",
+        b"il32",
+        b"l8mk",
+        b"ic07",
+        b"ic08",
+        b"ic09",
+        b"ic10",
+        b"ic11",
+        b"ic12",
+        b"ic13",
+        b"ic14",
+    }
     missing = required_chunks - chunks
-    assert not missing, f"icon.icns missing chunks: {sorted(missing)}"
+    require(not missing, f"icon.icns missing chunks: {sorted(missing)}")
 
     ico_data = (ICONS_DIR / "icon.ico").read_bytes()
     _, ico_type, ico_count = struct.unpack_from("<HHH", ico_data, 0)
-    assert ico_type == 1 and ico_count == 7, f"unexpected ICO header: type={ico_type} count={ico_count}"
+    require(ico_type == 1 and ico_count == 7, f"unexpected ICO header: type={ico_type} count={ico_count}")
+    ico_sizes: list[int] = []
+    for index in range(ico_count):
+        w, h, _, _, _, _, size_bytes, offset = struct.unpack_from("<BBBBHHII", ico_data, 6 + index * 16)
+        frame_img = Image.open(io.BytesIO(ico_data[offset : offset + size_bytes]))
+        expected_dim = 256 if w == 0 else w
+        require(
+            frame_img.size == (expected_dim, 256 if h == 0 else h),
+            f"icon.ico frame {index}: size mismatch {frame_img.size}",
+        )
+        ico_sizes.append(frame_img.size[0])
+    require(ico_sizes == [16, 24, 32, 48, 64, 128, 256], f"icon.ico sizes: {ico_sizes}")
 
 
 def main() -> None:

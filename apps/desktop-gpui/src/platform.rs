@@ -2796,16 +2796,45 @@ mod mac {
         }
     }
 
-    pub fn running_in_app_bundle() -> bool {
-        use objc2_foundation::NSBundle;
-        if NSBundle::mainBundle().bundleIdentifier().is_some() {
-            return true;
-        }
+    fn exe_in_app_bundle() -> bool {
         let Ok(exe) = std::env::current_exe() else {
             return false;
         };
-        let is_app = |path: &std::path::Path| path.extension().is_some_and(|ext| ext == "app");
-        exe.ancestors().any(is_app)
+        let Some(macos_dir) = exe.parent() else {
+            return false;
+        };
+        let Some(contents_dir) = macos_dir.parent() else {
+            return false;
+        };
+        let Some(app_dir) = contents_dir.parent() else {
+            return false;
+        };
+        macos_dir.file_name().is_some_and(|name| name == "MacOS")
+            && contents_dir
+                .file_name()
+                .is_some_and(|name| name == "Contents")
+            && app_dir.extension().is_some_and(|ext| ext == "app")
+    }
+
+    pub fn has_bundle_dock_icon() -> bool {
+        use objc2::msg_send;
+        use objc2::rc::autoreleasepool;
+        use objc2_foundation::{NSBundle, NSString};
+        autoreleasepool(|_| {
+            let bundle = NSBundle::mainBundle();
+            if bundle.bundleIdentifier().is_none() && !exe_in_app_bundle() {
+                return false;
+            }
+            let icon_file_key = NSString::from_str("CFBundleIconFile");
+            let icon_name_key = NSString::from_str("CFBundleIconName");
+            unsafe {
+                let icon_file: *mut AnyObject =
+                    msg_send![&*bundle, objectForInfoDictionaryKey: &*icon_file_key];
+                let icon_name: *mut AnyObject =
+                    msg_send![&*bundle, objectForInfoDictionaryKey: &*icon_name_key];
+                !icon_file.is_null() || !icon_name.is_null()
+            }
+        })
     }
 
     /// Loads the embedded dock icon for unbundled binaries; a `.app` bundle
@@ -2814,21 +2843,23 @@ mod mac {
     pub fn load_dock_icon(fallback_png: &[u8]) -> Option<DockIcon> {
         use objc2::rc::autoreleasepool;
         use objc2::{class, msg_send};
-        if running_in_app_bundle() {
-            return None;
-        }
-        autoreleasepool(|_| unsafe {
-            let data: *mut AnyObject = msg_send![
-                class!(NSData),
-                dataWithBytes: fallback_png.as_ptr().cast::<std::ffi::c_void>(),
-                length: fallback_png.len(),
-            ];
-            if data.is_null() {
+        autoreleasepool(|_| {
+            if has_bundle_dock_icon() {
                 return None;
             }
-            let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
-            let raw: *mut AnyObject = msg_send![alloc, initWithData: data];
-            Retained::from_raw(raw).map(|image| DockIcon { image })
+            unsafe {
+                let data: *mut AnyObject = msg_send![
+                    class!(NSData),
+                    dataWithBytes: fallback_png.as_ptr().cast::<std::ffi::c_void>(),
+                    length: fallback_png.len(),
+                ];
+                if data.is_null() {
+                    return None;
+                }
+                let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+                let raw: *mut AnyObject = msg_send![alloc, initWithData: data];
+                Retained::from_raw(raw).map(|image| DockIcon { image })
+            }
         })
     }
 

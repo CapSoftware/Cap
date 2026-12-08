@@ -503,7 +503,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     platform::install_appkit_exception_guards();
     #[cfg(target_os = "macos")]
-    let dock_icon = (!platform::running_in_app_bundle()).then(|| {
+    let dock_icon = (!platform::has_bundle_dock_icon()).then(|| {
         let (loaded, dock_icon) = flume::bounded(1);
         std::thread::spawn(move || {
             let _ = loaded.send(platform::load_dock_icon(include_bytes!(
