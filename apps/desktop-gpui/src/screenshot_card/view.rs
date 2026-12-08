@@ -1994,8 +1994,7 @@ fn extract_text(stack: &mut Stack, id: u64, cx: &mut Context<Stack>) {
     let recognize = super::hooks(cx).extract_text;
     let image = stack
         .card(id)
-        .and_then(|card| card.ready_content())
-        .map(std::path::Path::to_path_buf);
+        .and_then(|card| card.ready_content());
     if let (Some(recognize), Some(image)) = (recognize, image) {
         cx.defer(move |cx| recognize(image, cx));
     }
@@ -2285,7 +2284,7 @@ impl From<&Card> for CardSnapshot {
             check: card.check,
             dim: card.dim,
             id: card.id,
-            shown: card.ready_content().map(std::path::Path::to_path_buf),
+            shown: card.ready_content(),
             sharp: card.sharp.clone(),
             link_earlier: card.link_earlier,
             state: card.state.clone(),

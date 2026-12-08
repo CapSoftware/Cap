@@ -283,23 +283,49 @@ pub fn file_meta(bundle: &Path) -> ImageMeta {
 /// redactions followed the text under them. Whole or not at all: a reader
 /// never sees half a file.
 pub fn write_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
-    write_edit_marked(image, bundle, super::stale_edit::mark)
+    write_edit_from(image, bundle, project_digest(bundle).as_deref())
+}
+
+pub fn write_edit_from(
+    image: &RgbaImage,
+    bundle: &Path,
+    drawn_from: Option<&str>,
+) -> Result<PathBuf, String> {
+    write_edit_marked(image, bundle, super::stale_edit::mark, drawn_from)
 }
 
 /// [`write_edit`] for an edit drawn again from its project rather than made
 /// by a person (see `stale_edit::drawn_again`).
 pub fn write_redrawn_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
-    write_edit_marked(image, bundle, super::stale_edit::mark_redrawn)
+    write_redrawn_edit_from(image, bundle, project_digest(bundle).as_deref())
+}
+
+pub fn write_redrawn_edit_from(
+    image: &RgbaImage,
+    bundle: &Path,
+    drawn_from: Option<&str>,
+) -> Result<PathBuf, String> {
+    write_edit_marked(image, bundle, super::stale_edit::mark_redrawn, drawn_from)
+}
+
+/// The project file an edit is drawn from, by content: kept in the edit so
+/// a project changed after it was drawn is told apart from it.
+pub fn project_digest(bundle: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(bundle.join("project-config.json")).ok()?;
+    Some(format!("{:x}", sha2::Sha256::digest(&bytes)))
 }
 
 fn write_edit_marked(
     image: &RgbaImage,
     bundle: &Path,
     mark: fn(Vec<u8>) -> Vec<u8>,
+    drawn_from: Option<&str>,
 ) -> Result<PathBuf, String> {
     let (width, height) = image.dimensions();
     let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
     let png = mark(image_meta::tag_png(png, &file_meta(bundle)));
+    let png = super::stale_edit::with_project(png, drawn_from);
     let path = edited_path(bundle);
     // Each writer its own part file, so two writes never share one.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -752,13 +778,15 @@ impl ScreenshotEditorWindow {
             &self.project,
             self.canvas.info.as_ref().map(|info| &info.edit),
         );
+        // The project just written above is the one this render draws.
+        let drawn_from = project_digest(&bundle);
         self.canvas.output.writing = true;
         self.render_output_image(true, window, cx, move |_this, image, window, cx| {
             cx.spawn_in(window, async move |this, cx| {
                 let source = bundle.clone();
                 let written = cx
                     .background_executor()
-                    .spawn(async move { write_edit(&image, &source) })
+                    .spawn(async move { write_edit_from(&image, &source, drawn_from.as_deref()) })
                     .await;
                 this.update_in(cx, |this, window, cx| {
                     this.canvas.output.writing = false;
