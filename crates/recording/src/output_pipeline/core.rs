@@ -4040,7 +4040,9 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
             })
             .await;
 
-        let was_cancelled = res.is_none();
+        // A frame channel that closes once a stop is requested ends the track as a requested stop.
+        let was_cancelled =
+            res.is_none() || (matches!(res, Some(Ok(()))) && stop_token.is_cancelled());
         let stop_instant = Instant::now();
         // A still screen is extended to Stop, or to the stop request when Stop
         // reached the pipeline after it.
@@ -9427,7 +9429,61 @@ mod tests {
             }
         }
 
+        const CHANNEL_CLOSED: &str = "mux-video stream ended (rx closed)";
+
+        /// What the tasks of a current-thread test log while the guard lives.
+        #[derive(Clone, Default)]
+        struct CapturedLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for CapturedLog {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl tracing_subscriber::fmt::MakeWriter<'_> for CapturedLog {
+            type Writer = Self;
+
+            fn make_writer(&self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        impl CapturedLog {
+            fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+                let log = Self::default();
+                let subscriber = tracing_subscriber::fmt().with_writer(log.clone()).finish();
+                (log, tracing::subscriber::set_default(subscriber))
+            }
+
+            fn contains(&self, needle: &str) -> bool {
+                String::from_utf8_lossy(&self.0.lock().unwrap()).contains(needle)
+            }
+        }
+
+        enum SourceEnd {
+            /// The source is still open when the stop is requested.
+            Open,
+            /// The source's frame channel closes in the same instant as the
+            /// stop request.
+            ClosedWithStop,
+            /// The source ends by itself, before any stop.
+            ClosedBeforeStop,
+        }
+
         async fn record_static_capture(startup_delay: Duration) -> (Vec<Duration>, Duration) {
+            record_static_capture_ending(startup_delay, SourceEnd::Open).await
+        }
+
+        async fn record_static_capture_ending(
+            startup_delay: Duration,
+            end: SourceEnd,
+        ) -> (Vec<Duration>, Duration) {
             let temp_dir = tempfile::tempdir().unwrap();
             let clock = Timestamps::now();
             tokio::time::sleep(startup_delay).await;
@@ -9452,6 +9508,14 @@ mod tests {
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(180)).await;
             let capture_duration = first_frame_at.elapsed();
+            match end {
+                SourceEnd::Open => {}
+                SourceEnd::ClosedWithStop => drop(sender),
+                SourceEnd::ClosedBeforeStop => {
+                    drop(sender);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
             pipeline.stop().await.unwrap();
 
             let timestamps = sent.lock().unwrap().clone();
@@ -9518,6 +9582,62 @@ mod tests {
             assert!(
                 muxed.iter().all(|timestamp| *timestamp <= limit),
                 "nothing placed past the request plus one frame ({limit:?}): {muxed:?}"
+            );
+        }
+
+        /// A Stop reaches the pipeline after the request and the source's
+        /// frame channel closes with it: the still tail ends at the request.
+        #[cfg(windows)]
+        #[tokio::test]
+        async fn late_stop_cut_bounds_the_tail_when_the_channel_closes_with_the_stop() {
+            let (log, _guard) = CapturedLog::start();
+            let temp_dir = tempfile::tempdir().unwrap();
+            let cut = StopCut::default();
+            let (sender, receiver) = flume::bounded(16);
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pipeline = cut
+                .clone()
+                .scope(
+                    OutputPipeline::builder(temp_dir.path().join("closed.mp4"))
+                        .with_video::<ChannelVideoSource<StaticFrame>>(
+                            ChannelVideoSourceConfig::new(
+                                VideoInfo::from_raw(
+                                    cap_media_info::RawVideoFormat::Bgra,
+                                    16,
+                                    16,
+                                    30,
+                                ),
+                                receiver,
+                            ),
+                        )
+                        .with_timestamps(Timestamps::now())
+                        .build::<ObservedMuxer>(sent.clone()),
+                )
+                .await
+                .unwrap();
+
+            let first = Instant::now();
+            sender
+                .send_async(StaticFrame {
+                    timestamp: Timestamp::Instant(first),
+                })
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(cut.mark());
+            let request = cut.instant().unwrap().duration_since(first);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            drop(sender);
+            pipeline.stop().await.unwrap();
+
+            let muxed = sent.lock().unwrap().clone();
+            assert!(log.contains(CHANNEL_CLOSED));
+            assert_eq!(muxed.len(), 3, "{muxed:?}");
+            let final_frame = *muxed.last().unwrap();
+            assert!(final_frame > request.saturating_sub(Duration::from_millis(100)));
+            assert!(
+                final_frame <= request + Duration::from_nanos(33_333_334),
+                "the tail ends at the request ({request:?}): {muxed:?}"
             );
         }
 
@@ -9782,6 +9902,33 @@ mod tests {
             let final_frame = *timestamps.last().unwrap();
             assert!(final_frame > capture_duration.saturating_sub(Duration::from_millis(100)));
             assert!(final_frame < capture_duration.saturating_add(Duration::from_millis(250)));
+        }
+
+        /// The source closes its frame channel in the same instant as the
+        /// stop request, so the mux task meets the closed channel and the
+        /// cancellation together. That is still a requested stop.
+        #[tokio::test]
+        async fn static_capture_keeps_its_tail_when_the_channel_closes_with_the_stop() {
+            let (log, _guard) = CapturedLog::start();
+            let (timestamps, capture_duration) =
+                record_static_capture_ending(Duration::ZERO, SourceEnd::ClosedWithStop).await;
+            assert!(
+                log.contains(CHANNEL_CLOSED),
+                "the mux task must meet the closed channel before the cancellation"
+            );
+            assert_eq!(timestamps.len(), 3, "{timestamps:?}");
+            let final_frame = *timestamps.last().unwrap();
+            assert!(final_frame > capture_duration.saturating_sub(Duration::from_millis(100)));
+            assert!(final_frame < capture_duration.saturating_add(Duration::from_millis(250)));
+        }
+
+        #[tokio::test]
+        async fn a_source_that_ended_before_the_stop_gets_no_tail() {
+            let (log, _guard) = CapturedLog::start();
+            let (timestamps, _) =
+                record_static_capture_ending(Duration::ZERO, SourceEnd::ClosedBeforeStop).await;
+            assert!(log.contains(CHANNEL_CLOSED));
+            assert_eq!(timestamps, vec![Duration::ZERO]);
         }
     }
 
