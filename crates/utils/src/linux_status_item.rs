@@ -792,6 +792,73 @@ async fn wait_unlisted(name: &str) {
     }
 }
 
+/// Waits, at most a second, until no item the watcher lists has the
+/// StatusNotifierItem Id `id`, or no watcher answers. Closing an item's
+/// connection returns before the watcher drops it, and an item that has left
+/// the bus no longer answers for its Id, so an entry that does not answer
+/// counts as still listed.
+pub async fn wait_until_unlisted(id: &str) {
+    let _ = tokio::time::timeout(UNLIST_TIMEOUT, async {
+        let Ok(connection) = Connection::session().await else {
+            return;
+        };
+        let Ok(watcher) = watcher_proxy(&connection).await else {
+            return;
+        };
+        loop {
+            let Ok(items) = watcher
+                .get_property::<Vec<String>>("RegisteredStatusNotifierItems")
+                .await
+            else {
+                return;
+            };
+            let mut listed = false;
+            for item in &items {
+                match listed_item_id(&connection, item).await.as_deref() {
+                    Some(listed_id) if listed_id != id => {}
+                    _ => {
+                        listed = true;
+                        break;
+                    }
+                }
+            }
+            if !listed {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+async fn listed_item_id(connection: &Connection, item: &str) -> Option<String> {
+    let (name, path) = match item.split_once('@') {
+        Some((name, path)) => (name.to_owned(), path.to_owned()),
+        None => {
+            let at = item.find('/')?;
+            (item[..at].to_owned(), item[at..].to_owned())
+        }
+    };
+    let proxy = zbus::proxy::Builder::<Proxy<'_>>::new(connection)
+        .destination(name)
+        .ok()?
+        .path(path)
+        .ok()?
+        .interface(ITEM_INTERFACE)
+        .ok()?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .ok()?;
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        proxy.get_property::<String>("Id"),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
 /// Watchers list an item as "<bus name>/<path>" or "<bus name>@<path>".
 fn listed_for(item: &str, name: &str) -> bool {
     item.strip_prefix(name)
