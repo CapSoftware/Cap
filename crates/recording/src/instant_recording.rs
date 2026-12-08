@@ -1484,6 +1484,10 @@ async fn build_instant_recording_actor(
                 inputs.camera_feed.is_some(),
             );
 
+            #[cfg(target_os = "macos")]
+            let region_window =
+                crate::region_window_target(&inputs.capture_target, capture_window.as_ref());
+
             let screen_source = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
                 display,
                 crop_bounds,
@@ -1512,6 +1516,8 @@ async fn build_instant_recording_actor(
             )
             .await
             .context("screen capture init")?;
+            #[cfg(target_os = "macos")]
+            let screen_source = screen_source.with_region_window(region_window);
 
             debug!("screen capture: {screen_source:#?}");
 
