@@ -93,6 +93,16 @@ pub fn window_only_target(
     target.window().filter(|_| window_only)
 }
 
+/// The window a capture records as a region of its display: a window target
+/// that is not captured by itself.
+#[cfg(target_os = "macos")]
+pub fn region_window_target(
+    target: &ScreenCaptureTarget,
+    captured_window: Option<&scap_targets::WindowId>,
+) -> Option<scap_targets::WindowId> {
+    target.window().filter(|_| captured_window.is_none())
+}
+
 #[derive(Clone)]
 pub struct RecordingBaseInputs {
     pub capture_target: ScreenCaptureTarget,
