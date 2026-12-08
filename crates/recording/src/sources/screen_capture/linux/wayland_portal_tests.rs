@@ -282,7 +282,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         "close-error" => Behavior::CloseRejected,
         "already-closed-object" => Behavior::MissingObject,
         "already-closed-method" => Behavior::MissingMethod,
-        "cursor-metadata" => Behavior::CursorMetadata,
+        "cursor-metadata" | "cursor-other-desktop" => Behavior::CursorMetadata,
         _ => Behavior::Capture,
     };
     let closes = Arc::new(AtomicUsize::new(0));
@@ -313,9 +313,9 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         .await?;
     let proxy = ashpd::desktop::screencast::Screencast::new().await?;
     let proxy = &proxy;
-    if case == "cursor-metadata" || case == "cursor-embedded" {
-        // A cursor track asks for metadata only where the portal offers it,
-        // and keeps the cursor drawn in elsewhere.
+    if case == "cursor-metadata" || case == "cursor-embedded" || case == "cursor-other-desktop" {
+        // A cursor track asks for metadata only where the portal offers it on
+        // a measured desktop, and keeps the cursor drawn in elsewhere.
         let metadata = case == "cursor-metadata";
         let scope = PipelineBuildScope::new_lifetime();
         let mode = portal_cursor_mode(proxy, true, true).await;
@@ -504,12 +504,21 @@ fn portal_sessions_end_with_capture() {
         "already-closed-method",
         "cursor-metadata",
         "cursor-embedded",
+        "cursor-other-desktop",
     ] {
         let output = Command::new("dbus-run-session")
             .arg("--")
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", &test, "--nocapture", "--test-threads=1"])
             .env(CHILD_CASE, case)
+            .env(
+                "XDG_CURRENT_DESKTOP",
+                if case == "cursor-other-desktop" {
+                    "niri"
+                } else {
+                    "ubuntu:GNOME"
+                },
+            )
             .output()
             .expect("the Wayland portal regression requires dbus-run-session");
         assert!(

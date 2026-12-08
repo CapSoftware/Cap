@@ -602,7 +602,16 @@ async fn portal_cursor_mode(
     show_cursor: bool,
     cursor_track: bool,
 ) -> CursorMode {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let measured = cursor_metadata_desktop(desktop.as_deref());
+    if cursor_track && !measured {
+        tracing::info!(
+            ?desktop,
+            "keeping the cursor drawn into the video on this desktop"
+        );
+    }
     let metadata_available = cursor_track
+        && measured
         && match proxy.available_cursor_modes().await {
             Ok(modes) => {
                 tracing::info!(?modes, "screen capture portal cursor modes");
@@ -614,6 +623,18 @@ async fn portal_cursor_mode(
             }
         };
     wayland_cursor_mode(show_cursor, metadata_available)
+}
+
+/// Desktops whose portals were measured sending the cursor as metadata. Every
+/// other desktop keeps the cursor drawn into the video, as before: a portal
+/// that lists metadata but never sends it would leave a recording with no
+/// cursor at all.
+fn cursor_metadata_desktop(xdg_current_desktop: Option<&str>) -> bool {
+    xdg_current_desktop.is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop == "GNOME" || desktop == "KDE")
+    })
 }
 
 /// The cursor as metadata when it is recorded as its own track and the
@@ -6108,8 +6129,8 @@ mod wayland_window_frame_tests {
 #[cfg(test)]
 mod cursor_metadata_tests {
     use super::{
-        CropBounds, CursorOnly, VideoInfo, cursor_meta_param, cursor_only_buffer, cursor_sample,
-        fitted_cursor_position, spa, wayland_cursor_mode,
+        CropBounds, CursorOnly, VideoInfo, cursor_meta_param, cursor_metadata_desktop,
+        cursor_only_buffer, cursor_sample, fitted_cursor_position, spa, wayland_cursor_mode,
     };
     use ashpd::desktop::screencast::CursorMode;
     use scap_targets::bounds::{PhysicalPosition, PhysicalSize};
@@ -6292,6 +6313,24 @@ mod cursor_metadata_tests {
         assert!((y - (73.0 + 554.0) / 700.0).abs() < 1e-9);
         let (x, y) = fitted_cursor_position((0.5, 0.5), (1300, 800), video);
         assert!((x - 0.5).abs() < 1e-9 && (y - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_measured_desktops_get_the_cursor_as_metadata() {
+        for desktop in ["ubuntu:GNOME", "GNOME-Classic:GNOME", "KDE", "GNOME"] {
+            assert!(cursor_metadata_desktop(Some(desktop)), "{desktop}");
+        }
+        for desktop in [
+            None,
+            Some(""),
+            Some("GNOME-Flashback"),
+            Some("Unity"),
+            Some("niri"),
+            Some("COSMIC"),
+            Some("Hyprland"),
+        ] {
+            assert!(!cursor_metadata_desktop(desktop), "{desktop:?}");
+        }
     }
 
     #[test]
