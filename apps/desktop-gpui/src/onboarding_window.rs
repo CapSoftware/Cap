@@ -2204,6 +2204,32 @@ impl OnboardingWindow {
     }
 }
 
+const DEMO_RECORDING_BAR_PADDING: f32 = 24.;
+
+const fn demo_recording_bar_max_width(live_draw_supported: bool) -> f32 {
+    if live_draw_supported {
+        384. - DEMO_RECORDING_BAR_PADDING
+    } else {
+        352. - DEMO_RECORDING_BAR_PADDING
+    }
+}
+
+fn demo_recording_action_icons(studio: bool, live_draw_supported: bool) -> Vec<(&'static str, f32)> {
+    let mut icons = vec![
+        ("icons/pause-circle.svg", 20.),
+        ("icons/restart.svg", 20.),
+        ("icons/trash.svg", 20.),
+    ];
+    if live_draw_supported {
+        icons.push(("icons/pencil.svg", 18.));
+    }
+    if studio {
+        icons.push(("icons/flag.svg", 20.));
+    }
+    icons.push(("icons/settings.svg", 20.));
+    icons
+}
+
 impl OnboardingWindow {
     fn demo_steps(&self, labels: [&'static str; 3], active: usize) -> Div {
         let theme = self.theme;
@@ -2353,67 +2379,99 @@ impl OnboardingWindow {
             .into_any_element()
     }
 
-    fn demo_recording(&self) -> Div {
+    fn demo_recording(&self, studio: bool) -> Div {
         let theme = self.theme;
         let stopped = self.demo_phase >= 6;
         let time = format!("0:0{}", self.demo_phase.saturating_sub(2).min(3));
-        self.card()
-            .bg(if theme.is_dark() {
-                theme.gray_1.into()
-            } else {
-                gpui::white()
-            })
-            .w_full()
-            .min_w(px(280.))
+        div()
             .h(px(40.))
-            .rounded(px(16.))
+            .flex_shrink_0()
+            .w_full()
+            .max_w(px(demo_recording_bar_max_width(crate::live_draw::SUPPORTED)))
             .flex()
+            .flex_row()
             .items_stretch()
             .overflow_hidden()
+            .rounded(px(16.))
+            .bg(theme.gray_1)
+            .border_1()
+            .border_color(theme.gray_5)
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.1),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .flex()
+                    .flex_row()
                     .items_center()
                     .justify_between()
+                    .gap(px(4.))
                     .p(px(4.))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
+                            .flex_row()
                             .items_center()
                             .gap(px(4.))
-                            .px(px(8.))
-                            .flex_shrink_0()
+                            .rounded(px(8.))
+                            .py(px(4.))
+                            .px(px(6.))
                             .when(stopped, |el| {
-                                el.child(div().size(px(8.)).rounded_full().bg(theme.gray_8))
+                                el.child(
+                                    div()
+                                        .size(px(8.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(theme.gray_8),
+                                )
                             })
                             .when(!stopped, |el| {
-                                el.child(glyph("icons/stop-circle.svg", 20., rgb(0xf87171)))
+                                el.child(
+                                    glyph("icons/stop-circle.svg", 20., theme.red_300)
+                                        .flex_shrink_0(),
+                                )
                             })
-                            .child(copy(
-                                if stopped {
-                                    tr::onboarding::demo::stopped().into()
-                                } else {
-                                    time
-                                },
-                                14.,
-                                if stopped {
-                                    Hsla::from(theme.gray_10)
-                                } else {
-                                    rgb(0xf87171).into()
-                                },
-                            )),
+                            .child(
+                                copy(
+                                    if stopped {
+                                        tr::onboarding::demo::stopped().into()
+                                    } else {
+                                        time
+                                    },
+                                    14.,
+                                    if stopped {
+                                        theme.gray_10
+                                    } else {
+                                        theme.red_300
+                                    },
+                                )
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_row()
                             .items_center()
+                            .gap(px(2.))
+                            .flex_shrink_0()
                             .opacity(if stopped { 0.45 } else { 1. })
                             .child(
                                 div()
                                     .relative()
-                                    .size(px(28.))
+                                    .w(px(28.))
+                                    .h(px(32.))
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2421,11 +2479,12 @@ impl OnboardingWindow {
                                     .child(
                                         div()
                                             .absolute()
-                                            .bottom(px(3.))
+                                            .bottom(px(4.))
                                             .left(px(4.))
                                             .right(px(4.))
                                             .h(px(2.))
                                             .rounded_full()
+                                            .overflow_hidden()
                                             .bg(theme.gray_10)
                                             .child(
                                                 div().w(relative(0.6)).h_full().bg(theme.blue_9),
@@ -2433,35 +2492,35 @@ impl OnboardingWindow {
                                     ),
                             )
                             .children(
-                                [
-                                    "icons/pause-circle.svg",
-                                    "icons/restart.svg",
-                                    "icons/trash.svg",
-                                    "icons/settings.svg",
-                                ]
-                                .into_iter()
-                                .map(|path| {
-                                    div()
-                                        .size(px(28.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(glyph(path, 20., theme.gray_11))
-                                }),
+                                demo_recording_action_icons(studio, crate::live_draw::SUPPORTED)
+                                    .into_iter()
+                                    .map(|(path, size)| {
+                                        div()
+                                            .w(px(28.))
+                                            .h(px(32.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(8.))
+                                            .child(glyph(path, size, theme.gray_11))
+                                    }),
                             ),
                     ),
             )
             .child(
                 div()
-                    .w(px(32.))
+                    .w(px(24.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded_r(px(15.))
                     .border_l_1()
                     .border_color(theme.gray_5)
+                    .p(px(4.))
                     .opacity(if stopped { 0.45 } else { 1. })
-                    .child(glyph("icons/more-vertical.svg", 20., theme.gray_10)),
+                    .child(glyph("icons/more-vertical.svg", 16., theme.gray_10)),
             )
     }
 
@@ -3047,7 +3106,7 @@ impl OnboardingWindow {
                 .child(self.demo_start(index))
                 .into_any_element()
         } else if phase <= 6 {
-            self.demo_recording().into_any_element()
+            self.demo_recording(index == 1).into_any_element()
         } else if index == 0 {
             self.demo_link().into_any_element()
         } else {
@@ -3423,5 +3482,34 @@ mod tests {
             }
         );
         assert_eq!((hotkeys, login), (4, 3));
+    }
+
+    #[test]
+    fn demo_recording_bar_matches_controls_width_and_mode_buttons() {
+        assert_eq!(demo_recording_bar_max_width(true), 360.);
+        assert_eq!(demo_recording_bar_max_width(false), 328.);
+        assert_eq!(
+            demo_recording_bar_max_width(crate::live_draw::SUPPORTED),
+            crate::app_windows::CONTROLS_WIDTH - DEMO_RECORDING_BAR_PADDING
+        );
+
+        let studio_draw = demo_recording_action_icons(true, true);
+        let instant_draw = demo_recording_action_icons(false, true);
+        let studio_no_draw = demo_recording_action_icons(true, false);
+        let instant_no_draw = demo_recording_action_icons(false, false);
+
+        assert_eq!(studio_draw.len(), 6);
+        assert_eq!(instant_draw.len(), 5);
+        assert_eq!(studio_no_draw.len(), 5);
+        assert_eq!(instant_no_draw.len(), 4);
+
+        assert!(studio_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(studio_draw.contains(&("icons/flag.svg", 20.)));
+        assert!(instant_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(!instant_draw.contains(&("icons/flag.svg", 20.)));
+        assert!(!studio_no_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(studio_no_draw.contains(&("icons/flag.svg", 20.)));
+        assert!(!instant_no_draw.contains(&("icons/pencil.svg", 18.)));
+        assert!(!instant_no_draw.contains(&("icons/flag.svg", 20.)));
     }
 }
