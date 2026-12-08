@@ -1,0 +1,138 @@
+name: Audit Wave 6 3-OS Verify (Notes v2 + Blank v3 + Notes Mac Bin)
+on:
+  push:
+    branches: [shots064-probe/audit-verify-wave6]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: notes-linux
+            ref: 7365b904b057e315e65b3296f9d0f9e274dbc373
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "generate_notes_returns_busy_when_already_running auto_notes_for_while_running_does_not_block_cancel_notes failed_auto_notes_prepare_does_not_block_later_cancel_notes stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes write_notes_does_not_overwrite_pending_generation settle_and_load_enhanced_do_not_cancel_notes_load notes_load_does_not_clobber_or_unlock_newer_enhanced_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+          - name: notes-macos
+            ref: 7365b904b057e315e65b3296f9d0f9e274dbc373
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "generate_notes_returns_busy_when_already_running auto_notes_for_while_running_does_not_block_cancel_notes failed_auto_notes_prepare_does_not_block_later_cancel_notes stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes write_notes_does_not_overwrite_pending_generation settle_and_load_enhanced_do_not_cancel_notes_load notes_load_does_not_clobber_or_unlock_newer_enhanced_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+          - name: notes-windows
+            ref: 7365b904b057e315e65b3296f9d0f9e274dbc373
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "generate_notes_returns_busy_when_already_running auto_notes_for_while_running_does_not_block_cancel_notes failed_auto_notes_prepare_does_not_block_later_cancel_notes stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes write_notes_does_not_overwrite_pending_generation settle_and_load_enhanced_do_not_cancel_notes_load notes_load_does_not_clobber_or_unlock_newer_enhanced_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+          - name: blank-linux
+            ref: a89724d50884c33c10935f490e2a1200594967c3
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths fresh_blank_deleted_path_reuse_is_not_treated_as_fresh two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: blank-macos
+            ref: a89724d50884c33c10935f490e2a1200594967c3
+            target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths fresh_blank_deleted_path_reuse_is_not_treated_as_fresh two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+          - name: blank-windows
+            ref: a89724d50884c33c10935f490e2a1200594967c3
+            target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            filter: "fresh_blank_mark_hides_only_marked_blank_in_library_scan fresh_blank_take_is_idempotent_and_matches_canonical_paths fresh_blank_deleted_path_reuse_is_not_treated_as_fresh two_fresh_blanks_release_and_close_independently fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 30 /tmp/t.txt
+          echo "FIX exit=$rc"
+          [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
+  build-notes-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7365b904b057e315e65b3296f9d0f9e274dbc373
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - run: |
+          set -euo pipefail
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          mkdir -p "$RUNNER_TEMP/bin/Frameworks"
+          cp "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bin/cap-gpui"
+          cp -R "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bin/Frameworks/"
+          git rev-parse HEAD > "$RUNNER_TEMP/bin/sha.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cap-mac-pr-5125
+          path: ${{ runner.temp }}/bin
+          retention-days: 1
