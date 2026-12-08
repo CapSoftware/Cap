@@ -360,6 +360,10 @@ fn frames_run_only_while_a_question_thinks() {
         let alone = std::slice::from_ref(exchange);
         assert!(!animates(alone, false), "{exchange:?}");
     }
+    assert!(
+        !animates(&[thinking.clone(), ended[0].clone()], false),
+        "only the latest exchange drives frames"
+    );
 }
 
 #[gpui::test]

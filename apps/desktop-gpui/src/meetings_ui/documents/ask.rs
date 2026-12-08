@@ -109,20 +109,15 @@ struct Exchange {
     done: bool,
     /// Which lines were left out of what the answer was given.
     left_out: String,
-    /// When it was sent, for a question that waits on an answer.
     started_at: Option<Instant>,
-    /// How long the answer took to begin.
     thought_for: Option<Duration>,
 }
 
 impl Exchange {
-    /// Waiting on an answer that has shown nothing yet.
     fn thinking(&self) -> bool {
         !self.done && self.answer.is_empty() && self.error.is_none() && self.locked.is_none()
     }
 
-    /// Notes how long the answer took to begin, the first time any of it
-    /// shows.
     fn first_words(&mut self, now: Instant) {
         if self.thought_for.is_none()
             && !self.answer.is_empty()
@@ -132,7 +127,6 @@ impl Exchange {
         }
     }
 
-    /// The whole seconds an answer thought for, once it took one or more.
     fn thought_secs(&self) -> Option<u64> {
         let shown = !self.answer.is_empty() && self.error.is_none() && self.locked.is_none();
         self.thought_for
@@ -141,10 +135,8 @@ impl Exchange {
     }
 }
 
-/// Whether another frame must follow: only while a question is thinking and
-/// motion is allowed.
 fn animates(thread: &[Exchange], still: bool) -> bool {
-    !still && thread.iter().any(Exchange::thinking)
+    !still && thread.last().is_some_and(Exchange::thinking)
 }
 
 const COPIED_FOR: Duration = Duration::from_millis(1600);
@@ -297,7 +289,6 @@ impl AskPanel {
         }
     }
 
-    /// More of the latest answer arrived.
     fn progress(&mut self, answer: &str, cx: &mut Context<Self>) {
         let Some(last) = self.thread.last_mut().filter(|last| !last.done) else {
             return;
@@ -561,6 +552,9 @@ impl AskPanel {
             cx.emit(AskEvent::Asked);
             cx.notify();
             return;
+        }
+        if let Some(prev) = self.thread.last_mut() {
+            prev.done = true;
         }
         self.thread.push(Exchange {
             question: question.clone(),
