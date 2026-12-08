@@ -583,6 +583,7 @@ PY
         sleep 0.8
         timeout 30 python3 "$here/portal-shot.py" "$out/shots/$name.png" 2>>"$out/actions.log"
         result "$name" "$(notice_kind)"
+        [[ $locale == en && $theme == light ]] && result notess_command "$(grep -a 'tesseract install hint shown' "$log" | tail -1 | sed -n 's/.*command="\{0,1\}\([^"]*\)"\{0,1\} tesseract.*/\1/p')"
       else
         result "$name" "no-notice ($(grep -a 'capture text\|text capture' "$log" | tail -1 | cut -c1-160))"
       fi
@@ -602,7 +603,7 @@ PY
   if [[ $input == yes ]]; then
     hint_shown false
     clip_placeholder
-    text_launch notess-copy
+    text_launch notess-copy CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE=1
     if wait_log "$final_notice" 40; then
       sleep 0.8
       at=$(grep -a 'text capture toast controls' "$log" | tail -1 | grep -o 'copy_command=[0-9-]*,[0-9-]*' | cut -d= -f2)

@@ -415,6 +415,10 @@ fn failed_kind(error: &anyhow::Error) -> toast::Kind {
             tesseract_hint(tesseract_hint_shown(), engine::install_command());
         if mark_shown {
             save(TESSERACT_HINT_SHOWN_KEY, Value::Bool(true));
+            tracing::info!(
+                command = engine::install_command().unwrap_or("none"),
+                "tesseract install hint shown"
+            );
         }
         return kind;
     }
