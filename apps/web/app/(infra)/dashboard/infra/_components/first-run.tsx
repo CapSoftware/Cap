@@ -14,7 +14,7 @@ import {
 	KeysReveal,
 	useCreateApp,
 } from "./create-app";
-import { FirstCredit } from "./get-started";
+import { FirstCredit, TEST_KEY_NOTE } from "./get-started";
 import { Brand } from "./shell";
 import { Step, StepNote, Steps } from "./steps";
 import { Button, ButtonLink, Disclosure, EnvTag, FOCUS } from "./ui";
@@ -61,8 +61,8 @@ export function FirstRun({
 					</h1>
 					<p className={clsx(LEAD, "mt-5")}>
 						Name an app, drop in a video, and Cap stores it and plays it
-						wherever you put it. Usage is billed from prepaid credits, with no
-						plans or seats.
+						wherever you put it. Try it free with a test key, then go live on
+						prepaid credits, with no plans or seats.
 					</p>
 					<p className={clsx(LEAD, "mt-4")}>
 						Infra is separate from Cap. Your recordings, plan and team stay
@@ -120,13 +120,42 @@ export function FirstRun({
 								</div>
 							)}
 						</Step>
-						<Step title="Add credit" state={created ? "current" : "next"}>
+						<Step
+							title="Make your first video"
+							state={created ? "current" : "next"}
+						>
+							{created ? (
+								<div className="flex flex-col items-start gap-5">
+									{created.testSecretKey && (
+										<div className="w-full">
+											<KeysReveal
+												secretKey={created.testSecretKey}
+												label="Test key"
+											/>
+										</div>
+									)}
+									<StepNote>
+										Drop a video into your new app, or give the test key to your
+										agent. {TEST_KEY_NOTE}
+									</StepNote>
+									<ButtonLink href={infraAppPath(created.appId, "videos")}>
+										Upload a video
+									</ButtonLink>
+								</div>
+							) : (
+								<StepNote>
+									Your app comes with a free test key. {TEST_KEY_NOTE}
+								</StepNote>
+							)}
+						</Step>
+						<Step title="Go live" state={created ? "current" : "next"}>
 							{!created ? (
 								<StepNote>
-									Uploading needs a balance. Credits start at $5
+									Live videos are billed from prepaid credit. Credits start at
+									$5
 									{proCredit.status === "not_pro" ||
 									proCredit.status === "trial"
-										? "."
+										? ", and Cap Pro includes $5 of Infra every month."
 										: ", and your Cap Pro plan covers the first $5 each month."}
 								</StepNote>
 							) : (
@@ -135,29 +164,8 @@ export function FirstRun({
 									balanceMicroCredits={0}
 									proCredit={proCredit}
 									refresh={false}
+									showTestKey={false}
 								/>
-							)}
-						</Step>
-						<Step
-							title="Drop in your first video"
-							state={created ? "current" : "next"}
-						>
-							{created ? (
-								<div className="flex flex-col items-start gap-4">
-									<StepNote>
-										Drop a video into your new app. Once it has processed you
-										can watch it there and copy the links that play it on your
-										site.
-									</StepNote>
-									<ButtonLink href={infraAppPath(created.appId, "videos")}>
-										Upload a video
-									</ButtonLink>
-								</div>
-							) : (
-								<StepNote>
-									Watch it in the console, then copy the links that play it on
-									your site.
-								</StepNote>
 							)}
 						</Step>
 					</Steps>
@@ -165,7 +173,7 @@ export function FirstRun({
 						<div className="mt-10">
 							<Disclosure
 								summary="Using the API"
-								note="Your secret key and an agent prompt. The key is shown here once."
+								note="Your live secret key and an agent prompt. Keys are shown here once."
 								open
 							>
 								<div className="flex flex-col gap-8">

@@ -3086,12 +3086,10 @@ impl Pane {
             PaneAction::Microphone(name) => {
                 if let Some(meetings) = Meetings::try_global(cx) {
                     meetings.update(cx, |m, cx| {
-                        m.update_settings(
-                            |s| {
-                                s.recording.microphone = match name {
-                                    Some(name) => Microphone::Named(name),
-                                    None => Microphone::Auto,
-                                }
+                        m.pick_microphone(
+                            match name {
+                                Some(name) => Microphone::Named(name),
+                                None => Microphone::Auto,
                             },
                             cx,
                         )
@@ -3177,6 +3175,23 @@ mod mic_menu_tests {
             if cfg!(target_os = "macos") { 2 } else { 4 },
             "this computer's picker while a note records"
         );
+        let pick_moves_note = crate::meetings::pick_moves_note;
+        assert!(pick_moves_note(true, true));
+        assert!(
+            !pick_moves_note(true, false),
+            "a screen recording holds the microphone"
+        );
+        assert!(!pick_moves_note(false, true));
+        assert!(!pick_moves_note(false, false));
+        let pick_retries = crate::meetings::pick_retries;
+        let other = Microphone::Named("MacBook Pro Microphone".into());
+        assert!(
+            pick_retries(&current, &current),
+            "the same microphone picked again"
+        );
+        assert!(!pick_retries(&other, &current), "another microphone");
+        assert!(!pick_retries(&current, &Microphone::Auto));
+        assert!(!pick_retries(&Microphone::Auto, &Microphone::Auto));
     }
 }
 
@@ -3228,8 +3243,8 @@ impl Pane {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().recording.microphone.clone())
             .unwrap_or_default();
-        let next_note_only =
-            !crate::meetings::MIC_FOLLOWS_SETTING && self.bar.read(cx).recording(cx);
+        let next_note_only = self.bar.read(cx).recording(cx)
+            && !Meetings::try_global(cx).is_some_and(|m| m.read(cx).mic_pick_moves_note(cx));
         let entries = mic_entries(&current, &self.microphones, next_note_only);
         self.menu = Some(OpenMenu {
             id: "documents-mic-menu",

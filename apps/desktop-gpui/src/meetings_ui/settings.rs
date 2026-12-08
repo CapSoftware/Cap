@@ -1028,8 +1028,12 @@ impl SettingsWindow {
                         .cloned()
                         .map(Microphone::Named),
                 };
-                if let Some(value) = value {
-                    self.meetings_update(cx, |s| s.recording.microphone = value);
+                if let Some(value) = value
+                    && let Some(meetings) = Meetings::try_global(cx)
+                {
+                    meetings.update(cx, |m, cx| m.pick_microphone(value, cx));
+                    self.pages.meetings.settings = meetings.read(cx).settings().clone();
+                    cx.notify();
                 }
             }
             MeetingsMenu::Language => {
