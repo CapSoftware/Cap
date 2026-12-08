@@ -1,0 +1,147 @@
+name: S7 and S8 Linux Main Window Stills (X11 No-Compositor + KDE + GNOME)
+on:
+  push:
+    branches: [shots064-probe/s7-s8-linux-stills]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CAP_DEB_URL: https://cdn.crabnebula.app/asset/01M5CHFS77QM2HSZ69KT784SAV
+
+jobs:
+  linux-x11-nocomp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install minimal X11 capture & runtime libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox imagemagick xdotool libgtk-3-0t64 libxkbcommon-x11-0 libxcb-shape0 libxcb-xfixes0 libvulkan1 mesa-vulkan-drivers libgl1 libasound2t64 libpipewire-0.3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1
+      - name: Download prebuilt Linux binaries (frozen 54e7 & #5131)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin-54e7" "$RUNNER_TEMP/bin-5131"
+          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-54e7"
+          gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
+          chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
+      - name: Capture X11 no-compositor light/dark stills
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/x11-nocomp"
+          mkdir -p "$OUT"
+          xvfb-run -a --server-args="-screen 0 1280x800x24 -noreset" bash -c '
+            set -u
+            OUT="$1"
+            openbox &
+            OB=$!
+            sleep 1.0
+            xsetroot -solid "#c9d4e0" 2>/dev/null || true
+            for k in 54e7 5131; do
+              BIN="$RUNNER_TEMP/bin-$k/cap-gpui"
+              LIBS="$RUNNER_TEMP/bin-$k/libs"
+              for theme in light dark; do
+                PROF=$(mktemp -d "$OUT/prof-$k-$theme-XXXXXX")
+                mkdir -p "$PROF/recordings" "$PROF/logs"
+                printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0,"theme":"%s"}}\n' "$theme" > "$PROF/store"
+                LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+                  CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" \
+                  CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
+                  "$BIN" > "$OUT/$k-$theme.log" 2>&1 &
+                PID=$!
+                sleep 3.0
+                WIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
+                echo "x11-$k-$theme pid=$PID win=$WIN"
+                if [ -n "$WIN" ]; then
+                  eval "$(xdotool getwindowgeometry --shell "$WIN")"
+                  echo "  geom=${WIDTH}x${HEIGHT}+${X}+${Y}"
+                  import -window root -crop "$((WIDTH+48))x$((HEIGHT+48))+$((X>24 ? X-24 : 0))+$((Y>24 ? Y-24 : 0))" +repage "$OUT/x11-nocomp-$k-$theme.png" || true
+                else
+                  import -window root "$OUT/x11-nocomp-$k-$theme-root.png" || true
+                fi
+                kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
+              done
+            done
+            kill "$OB" 2>/dev/null || true
+          ' _ "$OUT"
+          ls -la "$OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-s7-s8-x11-nocomp
+          path: ${{ runner.temp }}/x11-nocomp
+          retention-days: 3
+
+  linux-kde-wayland:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt Linux binaries (frozen 54e7 & #5131)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin-54e7" "$RUNNER_TEMP/bin-5131"
+          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-54e7"
+          gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
+          chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+      - name: Capture KDE Plasma 6 Wayland stills (frozen 54e7 & #5131)
+        env:
+          SCENARIO: main-stills
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kde-out"
+          for k in 54e7 5131; do
+            sudo -E timeout 12m env DEV_BIN="$RUNNER_TEMP/bin-$k/cap-gpui" DEV_LIBS="$RUNNER_TEMP/bin-$k/libs" \
+              bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/bin-$k/cap-gpui" \
+              "$RUNNER_TEMP/kde-out/$k" SHOT_TOOL=portal VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
+            cat "$RUNNER_TEMP/kde-out/$k/result.txt" || true
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-s7-s8-kde
+          path: ${{ runner.temp }}/kde-out
+          retention-days: 3
+
+  linux-gnome-wayland:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt Linux binaries (frozen 54e7 & #5131) & deb integration
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin-54e7" "$RUNNER_TEMP/bin-5131"
+          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-54e7"
+          gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
+          chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$CAP_DEB_URL"
+      - name: Capture GNOME 50 Wayland stills (frozen 54e7 & #5131)
+        env:
+          SCENARIO: main-stills
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gnome-out"
+          for k in 54e7 5131; do
+            sudo -E timeout 12m env DEV_BIN="$RUNNER_TEMP/bin-$k/cap-gpui" DEV_LIBS="$RUNNER_TEMP/bin-$k/libs" \
+              bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+              "$RUNNER_TEMP/gnome-out/$k" GNOME_UNSAFE=1 SHOT_TOOL=gnome || true
+            cat "$RUNNER_TEMP/gnome-out/$k/result.txt" || true
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-s7-s8-gnome
+          path: ${{ runner.temp }}/gnome-out
+          retention-days: 3
