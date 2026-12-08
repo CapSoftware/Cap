@@ -1478,24 +1478,15 @@ mod tests {
         encode_segments(&source);
         let expected = yuv420_frames(&mut FFmpegDecoder::new(&source, None).unwrap());
 
-        // Render nodes the probe skips (vgem, vkms, NVIDIA) and paths that
-        // are not render nodes at all: libva fails on each.
-        let probed = cap_enc_ffmpeg::vaapi_render_nodes();
-        let mut nodes = std::fs::read_dir("/dev/dri")
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("renderD"))
-                    && !probed.contains(path)
-            })
-            .collect::<Vec<_>>();
-        nodes.extend([
+        // Paths that are never a usable render node: a device that is not a
+        // GPU, a plain file and a missing path. libva fails on each.
+        let not_a_node = directory.path().join("renderD128");
+        std::fs::write(&not_a_node, b"").unwrap();
+        let nodes = [
             PathBuf::from("/dev/null"),
+            not_a_node,
             PathBuf::from("/nonexistent/renderD128"),
-        ]);
+        ];
 
         let mut decoder = FFmpegDecoder::new(&source, None).unwrap();
         assert!(use_vaapi_device(&mut decoder.decoder, &nodes).is_err());
