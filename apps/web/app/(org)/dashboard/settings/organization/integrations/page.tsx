@@ -49,6 +49,7 @@ export default async function OrganizationIntegrationsPage({
 			<SlackIntegration
 				organizationId={user.activeOrganizationId}
 				configured={slackSettings.configured}
+				messagesEnabled={slackSettings.messagesEnabled}
 				installations={slackSettings.installations}
 				result={slack}
 			/>

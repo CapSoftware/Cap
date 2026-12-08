@@ -48,11 +48,13 @@ const resultMessages: Record<
 export function SlackIntegration({
 	organizationId,
 	configured,
+	messagesEnabled,
 	installations,
 	result,
 }: {
 	organizationId: Organisation.OrganisationId;
 	configured: boolean;
+	messagesEnabled: boolean;
 	installations: SlackInstallation[];
 	result?: string;
 }) {
@@ -102,8 +104,9 @@ export function SlackIntegration({
 				<div className="flex-1 min-w-0">
 					<p className="text-[13px] font-medium text-gray-12">Slack</p>
 					<p className="text-[11px] text-gray-9">
-						Play public Cap recordings inside Slack and get a message when your
-						Caps get their first view.
+						{messagesEnabled
+							? "Play public Cap recordings inside Slack and get a message when your Caps get their first view."
+							: "Play public Cap recordings directly inside Slack."}
 					</p>
 				</div>
 				<span
@@ -134,9 +137,9 @@ export function SlackIntegration({
 										{installation.teamName}
 									</p>
 									<p className="truncate text-[10px] text-gray-9">
-										{installation.canSendMessages
-											? installation.teamId
-											: "Connect this workspace again to get first view messages"}
+										{messagesEnabled && !installation.canSendMessages
+											? "Connect this workspace again to get first view messages"
+											: installation.teamId}
 									</p>
 								</div>
 								<Button

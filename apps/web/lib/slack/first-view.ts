@@ -1,3 +1,4 @@
+import { serverEnv } from "@cap/env";
 import type { Organisation } from "@cap/web-domain";
 import { findSlackUserIdByEmail, postSlackMessage } from "./client";
 import {
@@ -48,6 +49,7 @@ export const sendFirstViewSlackMessage = async ({
 	viewerName: string;
 	fetchImpl?: typeof fetch;
 }) => {
+	if (!serverEnv().SLACK_MESSAGES_ENABLED) return;
 	const installations = await listSlackInstallations(organizationId);
 	const message = buildFirstViewSlackMessage({
 		videoName,

@@ -5,8 +5,10 @@ const mocks = vi.hoisted(() => ({
 	listSlackInstallations: vi.fn(),
 	getSlackInstallationToken: vi.fn(),
 }));
+const env = vi.hoisted(() => ({ SLACK_MESSAGES_ENABLED: true }));
 
 vi.mock("@/lib/slack/installations", () => mocks);
+vi.mock("@cap/env", () => ({ serverEnv: () => env }));
 
 import { sendFirstViewSlackMessage } from "@/lib/slack/first-view";
 
@@ -53,6 +55,7 @@ const calls = (fetchImpl: ReturnType<typeof slackApi>) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	env.SLACK_MESSAGES_ENABLED = true;
 	mocks.getSlackInstallationToken.mockResolvedValue("xoxb-token");
 });
 
@@ -77,6 +80,17 @@ describe("first view Slack message", () => {
 			"Your Cap *<https://cap.so/s/video123|Q4 &lt;plan&gt; &amp; notes>* just got its first view from *Anonymous Otter*",
 		);
 		expect(mocks.getSlackInstallationToken).toHaveBeenCalledWith("T1");
+	});
+
+	it("sends nothing while Slack messages are turned off", async () => {
+		env.SLACK_MESSAGES_ENABLED = false;
+		mocks.listSlackInstallations.mockResolvedValue([installation("T1", true)]);
+		const fetchImpl = slackApi({ ok: true, user: { id: "U123" } });
+
+		await send(fetchImpl as unknown as typeof fetch);
+
+		expect(fetchImpl).not.toHaveBeenCalled();
+		expect(mocks.listSlackInstallations).not.toHaveBeenCalled();
 	});
 
 	it("skips workspaces connected before messages were allowed", async () => {
