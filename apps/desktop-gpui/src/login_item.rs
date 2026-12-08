@@ -16,6 +16,24 @@ pub fn supported() -> bool {
     imp::supported()
 }
 
+/// The Settings switch's line. Linux opens Cap with its main window at
+/// login, so its copy does not promise a start in the background.
+pub fn setting_description() -> &'static str {
+    if cfg!(target_os = "linux") {
+        tr::settings::general::app::open_at_login::description_linux()
+    } else {
+        tr::settings::general::app::open_at_login::description()
+    }
+}
+
+fn offer_message() -> &'static str {
+    if cfg!(target_os = "linux") {
+        tr::login_item::offer_message_linux()
+    } else {
+        tr::login_item::offer_message()
+    }
+}
+
 pub fn enabled() -> bool {
     imp::enabled()
 }
@@ -80,7 +98,7 @@ fn offer_after_keys(cx: &mut App) {
         // The dialog runs its own modal loop: keep it out of any gpui borrow.
         let accepted = crate::platform::confirm_dialog(
             tr::login_item::offer_title(),
-            tr::login_item::offer_message(),
+            offer_message(),
             tr::login_item::offer_accept(),
             tr::login_item::offer_cancel(),
             false,
@@ -461,6 +479,23 @@ fn autostart_entry_is_on(entry: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_copy_does_not_promise_a_background_start() {
+        let (setting, offer) = if cfg!(target_os = "linux") {
+            (
+                "Open Cap when you log in.",
+                "Your screenshot keys only work while Cap is running. Cap can open each time you log in. You can change this in Settings, General.",
+            )
+        } else {
+            (
+                "Start Cap in the background when you log in, so your shortcuts work right away.",
+                "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General.",
+            )
+        };
+        assert_eq!(setting_description(), setting);
+        assert_eq!(offer_message(), offer);
+    }
 
     #[test]
     fn the_box_starts_unticked_and_is_read_once() {
