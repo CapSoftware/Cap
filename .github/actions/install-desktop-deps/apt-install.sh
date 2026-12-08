@@ -72,6 +72,10 @@ rank_mirrors() {
 			candidates+=("${mirror%/}/")
 		fi
 	done <"$mirrors"
+	# A list that could not be read gives nothing to rank: keep it as it is.
+	if [ "${#candidates[@]}" -eq 0 ]; then
+		return 0
+	fi
 	candidates+=(http://archive.ubuntu.com/ubuntu/ http://azure.archive.ubuntu.com/ubuntu/)
 
 	local results
