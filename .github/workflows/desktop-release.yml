@@ -39,6 +39,16 @@ on:
         required: false
         type: string
         default: ""
+      rpm_update_feed:
+        description: "Put the rpm in the updater feed as linux-x86_64-rpm"
+        required: false
+        type: boolean
+        default: true
+      pacman_update_feed:
+        description: "Also put the Arch package in the updater feed as linux-x86_64-pacman"
+        required: false
+        type: boolean
+        default: false
 
 env:
   CN_APPLICATION: cap/cap
@@ -787,6 +797,7 @@ jobs:
           fi
           if [[ "$CAP_RELEASE_VERSION" != *-* ]]; then
             test -s "$RPM"
+            test -s "$RPM.sig"
             test "$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' "$RPM")" = "$CAP_RELEASE_VERSION-1"
             rpm -Kv "$RPM"
             if rpm -qpR "$RPM" | grep -Eq 'webkit2gtk|libgtk-3|gtk3'; then
@@ -847,6 +858,24 @@ jobs:
           test "${#PACKAGES[@]}" -eq 1
           test -s "${PACKAGES[0]}"
           test "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/package-format)" = arch
+
+      # The Arch package is built offline in a container, so it is signed for
+      # the updater here, with the same key and helper as the other Linux packages.
+      - name: Sign the Arch Linux package for the updater
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PACKAGES=("$GITHUB_WORKSPACE/$CAP_BUNDLE/arch/"*.pkg.tar.zst)
+          test "${#PACKAGES[@]}" -eq 1
+          # Import by relative path and pass only the package: finalize-linux-appimage.mjs
+          # runs as a script when process.argv[1] is its own path.
+          node --input-type=module -e 'const { signUpdaterArtifact } = await import("./scripts/finalize-linux-appimage.mjs"); await signUpdaterArtifact(process.argv[1]);' \
+            "${PACKAGES[0]}"
+          test -s "${PACKAGES[0]}.sig"
 
       - name: Verify Windows installer contents
         if: ${{ runner.os == 'Windows' }}
@@ -1000,6 +1029,9 @@ jobs:
             ${{ env.CAP_BUNDLE }}/appimage/*.AppImage
             ${{ env.CAP_BUNDLE }}/appimage/*.sig
             ${{ env.CAP_BUNDLE }}/rpm/*.rpm
+            ${{ env.CAP_BUNDLE }}/rpm/*.sig
+            ${{ env.CAP_BUNDLE }}/arch/*.pkg.tar.zst
+            ${{ env.CAP_BUNDLE }}/arch/*.sig
             target/${{ matrix.settings.target }}/release/windows-signing/payload-manifest.json
           if-no-files-found: error
           retention-days: 3
@@ -1079,14 +1111,14 @@ jobs:
         if: ${{ runner.os == 'Linux' && !contains(inputs.version, '-') }}
         uses: crabnebula-dev/cloud-release@v0
         with:
-          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_rpm }}" --public-platform rpm-x86_64 ${{ env.CN_CHANNEL_FLAG }}
+          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_rpm }}" --public-platform rpm-x86_64${{ inputs.rpm_update_feed && format(' --signature "{0}.sig" --update-platform linux-x86_64-rpm', steps.assets.outputs.cap_rpm) || '' }} ${{ env.CN_CHANNEL_FLAG }}
           api-key: ${{ secrets.CN_API_KEY }}
 
       - name: Upload Cap Arch Linux package
         if: ${{ runner.os == 'Linux' }}
         uses: crabnebula-dev/cloud-release@v0
         with:
-          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_arch }}" --public-platform pacman-x86_64 ${{ env.CN_CHANNEL_FLAG }}
+          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_arch }}" --public-platform pacman-x86_64${{ inputs.pacman_update_feed && format(' --signature "{0}.sig" --update-platform linux-x86_64-pacman', steps.assets.outputs.cap_arch) || '' }} ${{ env.CN_CHANNEL_FLAG }}
           api-key: ${{ secrets.CN_API_KEY }}
 
   done:
