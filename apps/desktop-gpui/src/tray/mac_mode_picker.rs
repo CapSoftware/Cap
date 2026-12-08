@@ -26,7 +26,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::{CALayer, CATransaction, kCACornerCurveContinuous};
 
-use super::mac::{post, set_status_mode};
+use super::mac::post;
 use super::{TrayItem, mode_heading, mode_name, mode_picker_icon};
 use crate::i18n::tr;
 use crate::main_window::Mode;
@@ -505,7 +505,6 @@ impl ModePickerView {
         self.refresh();
         post(self.ivars().tag_base + i as isize);
         super::mac::apply(mode, super::mac::current_option());
-        set_status_mode(mode);
 
         if !FLASH_ON_PICK {
             return;

@@ -135,6 +135,7 @@ actions!(
         /// Settings… -- ⌘, on macOS, Ctrl+, on Windows and Linux.
         OpenSettings,
         OpenFile,
+        NewBlankProject,
         ImportMedia,
         Changelog,
         HelpDashboard,
@@ -198,6 +199,9 @@ pub fn init(cx: &mut App) {
             }
         })
         .detach();
+    });
+    cx.on_action(|_: &NewBlankProject, cx: &mut App| {
+        crate::audio_project::open_blank_in_editor(cx);
     });
     cx.on_action(|_: &ImportMedia, cx: &mut App| {
         crate::import::pick_and_import_media(cx);
@@ -377,6 +381,7 @@ pub fn build_menus(update_status: &updates::UpdateStatus, settings_enabled: bool
             name: tr::menu::file::title().into(),
             disabled: false,
             items: vec![
+                MenuItem::action(tr::menu::file::new_blank_project(), NewBlankProject),
                 MenuItem::action(tr::menu::file::open_file(), OpenFile),
                 MenuItem::action(tr::menu::file::import_media(), ImportMedia),
                 MenuItem::separator(),
@@ -498,6 +503,15 @@ fn with_key_native(cx: &mut App, action: fn(&platform::NativeWindow)) {
 /// `api.prevent_close()` and hides the window instead
 /// (`apps/desktop/src-tauri/src/lib.rs:5644-5697`).
 pub fn close_key_window(cx: &mut App) {
+    // A pin under the pointer takes ⌘W (a key pin handles it itself).
+    if crate::pinned_screenshots::close_hovered(cx) {
+        return;
+    }
+    // Recent is on top while it is open, so it closes first.
+    if crate::capture_history::is_open(cx) {
+        cx.defer(crate::capture_history::close);
+        return;
+    }
     if let Some(handle) = cx.active_window() {
         close_window_by_handle(handle, cx);
         return;
@@ -1093,6 +1107,7 @@ fn any_window_fullscreen(cx: &mut App) -> bool {
 /// when closed -- except the main one, which is hidden and shown in place, so
 /// that one is asked.
 fn visible_window_classes(cx: &mut App) -> (bool, bool) {
+    let screenshot_editors_dock = crate::screenshot_canvas::window::editors_want_dock(cx);
     let main = cx.global::<AppWindows>().main;
     let main_visible = main
         .update(cx, |_, window, _| platform::window_is_visible(window))
@@ -1119,7 +1134,8 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         || windows.onboarding.is_some()
         || windows.mode_select.is_some()
         || !windows.editors.is_empty()
-        || meeting_dock;
+        || meeting_dock
+        || screenshot_editors_dock;
     (panel, dock)
 }
 
@@ -1525,6 +1541,7 @@ mod tests {
             .map(describe)
             .collect();
         let expected_file_items = vec![
+            "New Blank Project".into(),
             "Open File…".into(),
             "Import Media…".into(),
             "-".into(),

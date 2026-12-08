@@ -266,14 +266,63 @@ export function withStartupNotify(entry) {
 	);
 }
 
-export async function notifyStartupInDesktopEntries(root, entries) {
+// KWin lets an app take screenshots through its own interface, which leaves
+// the pointer out (the KDE screenshot portal always draws it in), only when
+// the app's desktop entry lists that interface and its Exec program is the
+// running binary: KWin compares the canonical path of Exec's first word with
+// the process's executable, so a bare `Cap` never matches. `exec` is that
+// absolute path where the package installs the binary at a fixed place.
+export function withKwinScreenshotAccess(entry, exec) {
+	let updated = entry;
+	if (exec) {
+		updated = updated.replace(/^Exec=Cap(?=\s|$)/m, `Exec=${exec}`);
+	}
+	if (/^X-KDE-DBUS-Restricted-Interfaces=/m.test(updated)) return updated;
+	return updated.replace(
+		/^\[Desktop Entry\]\n/m,
+		"[Desktop Entry]\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n",
+	);
+}
+
+export const IMAGE_MIME_TYPES = [
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/tiff",
+];
+
+// `%U` also hands cap-desktop:// links to Cap, which the entry's Exec
+// dropped before.
+export function withImageOpen(entry) {
+	let updated = entry.replace(/^Exec=.*$/m, (line) =>
+		/\s%[fFuU](?=\s|$)/.test(line) ? line : `${line} %U`,
+	);
+	const listed = updated.match(/^MimeType=(.*)$/m);
+	if (listed) {
+		const types = listed[1].split(";").filter(Boolean);
+		for (const type of IMAGE_MIME_TYPES) {
+			if (!types.includes(type)) types.push(type);
+		}
+		updated = updated.replace(/^MimeType=.*$/m, `MimeType=${types.join(";")};`);
+	} else {
+		updated = updated.replace(
+			/^\[Desktop Entry\]\n/m,
+			`[Desktop Entry]\nMimeType=${IMAGE_MIME_TYPES.join(";")};\n`,
+		);
+	}
+	return updated;
+}
+
+export async function notifyStartupInDesktopEntries(root, entries, exec) {
 	const changed = [];
 	for (const entry of entries) {
 		const filename = path.join(root, entry);
 		const stats = await lstat(filename).catch(() => null);
 		if (!stats?.isFile()) continue;
 		const before = await readFile(filename, "utf8");
-		const after = withStartupNotify(before);
+		const after = withImageOpen(
+			withKwinScreenshotAccess(withStartupNotify(before), exec),
+		);
 		if (after !== before) {
 			await writeFile(filename, after);
 			changed.push(entry);

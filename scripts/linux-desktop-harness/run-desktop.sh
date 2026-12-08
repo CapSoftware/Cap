@@ -61,7 +61,7 @@ for _ in $(seq 60); do
 done
 # The host's render and KMS node groups do not map into the image, so give the
 # test user the access a seat grants it on a real machine.
-docker exec "$name" sh -c 'chmod 666 /dev/dri/* 2>/dev/null || true'
+docker exec "$name" sh -c 'chmod 666 /dev/dri/* /dev/input/event* 2>/dev/null || true'
 envs=(-e HARNESS_OUT=/out -e DESKTOP="$desktop" "${extra_env[@]}")
 # Ubuntu's mirrors answer 502 for minutes at a time: apt-install.sh falls back
 # to another mirror, and a failed install is tried again.

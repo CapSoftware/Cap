@@ -31,6 +31,11 @@
 //!   starts; both roads feed one channel, and the channel buffers until the
 //!   drain task exists, so neither ordering loses the action.
 //!
+//! Screenshots have their own short form, `cap-desktop://screenshot/<name>`
+//! ([`ScreenshotUrlAction`]), named like the shortcut slots so launchers and
+//! scripts can call them without JSON. Both forms pass the same URL scheme
+//! API gate ([`crate::url_api`]) and the same queue.
+//!
 //! Execution mirrors `DeepLinkActionExecutor` (`deeplink_actions.rs:69-105`):
 //! a single queue, actions run strictly in arrival order. Over there the
 //! consumer is a dedicated thread `block_on`-ing each action; here it is one
@@ -40,6 +45,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cap_recording::feeds::camera::DeviceOrModelID;
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
@@ -52,6 +58,7 @@ use crate::{
     feeds::{Feeds, SelectedCamera},
     i18n::tr,
     library, recording,
+    screenshot_entry::ShotAction,
     session::{Phase, RecordingSession},
     settings_window::Page,
 };
@@ -191,17 +198,185 @@ impl TryFrom<&Url> for DeepLinkAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotUrlAction {
+    Shot(ShotAction),
+    PinLast,
+}
+
+const fn shot(action: ShotAction) -> ScreenshotUrlAction {
+    ScreenshotUrlAction::Shot(action)
+}
+
+pub const SCREENSHOT_URL_ACTIONS: [(&str, ScreenshotUrlAction); 10] = [
+    ("area", shot(ShotAction::Area)),
+    ("window", shot(ShotAction::Window)),
+    ("fullscreen", shot(ShotAction::Fullscreen)),
+    ("previous", shot(ShotAction::PreviousArea)),
+    ("all-in-one", shot(ShotAction::AllInOne)),
+    ("scrolling", shot(ShotAction::Scrolling)),
+    ("timer", shot(ShotAction::SelfTimer)),
+    ("text", shot(ShotAction::Text)),
+    ("history", shot(ShotAction::CaptureHistory)),
+    ("pin-last", ScreenshotUrlAction::PinLast),
+];
+
+impl ScreenshotUrlAction {
+    pub fn name(self) -> &'static str {
+        SCREENSHOT_URL_ACTIONS
+            .iter()
+            .find(|(_, action)| *action == self)
+            .map_or("", |(name, _)| name)
+    }
+
+    /// The exact name and nothing else: no query, fragment, credentials or
+    /// further path, so a URL means one thing only.
+    fn from_url(url: &Url) -> Result<Self, ActionParseFromUrlError> {
+        let name = url.path().strip_prefix('/').unwrap_or_default();
+        let name = name.strip_suffix('/').unwrap_or(name);
+        if url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return Err(ActionParseFromUrlError::Invalid);
+        }
+        SCREENSHOT_URL_ACTIONS
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, action)| *action)
+            .ok_or(ActionParseFromUrlError::Invalid)
+    }
+
+    fn url(self) -> String {
+        format!("cap-desktop://screenshot/{}", self.name())
+    }
+
+    fn captures_at_once(self) -> bool {
+        matches!(
+            self,
+            Self::Shot(ShotAction::Fullscreen | ShotAction::PreviousArea)
+        )
+    }
+
+    fn execute(self, cx: &mut App) {
+        match self {
+            Self::Shot(action) if self.captures_at_once() => {
+                crate::screenshot_entry::run_from_link(action, cx)
+            }
+            Self::Shot(action) => crate::screenshot_entry::run(action, cx),
+            Self::PinLast => crate::pinned_screenshots::pin_last_screenshot(cx),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UrlAction {
+    Action(DeepLinkAction),
+    Screenshot(ScreenshotUrlAction),
+    Command(crate::url_commands::Command),
+    OpenImage(PathBuf),
+}
+
+impl From<DeepLinkAction> for UrlAction {
+    fn from(action: DeepLinkAction) -> Self {
+        Self::Action(action)
+    }
+}
+
+/// Exact host match, like [`DeepLinkAction::try_from`]: `action`,
+/// `screenshot` and `settings` are ours, anything else (the sign-in
+/// callback's `auth`) is [`ActionParseFromUrlError::NotAction`]. A bare
+/// screenshot name keeps its own exact parser; a name with parameters, or a
+/// newer one, is a [`crate::url_commands::Command`].
+pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
+    match url.domain() {
+        Some("screenshot") => ScreenshotUrlAction::from_url(url)
+            .map(UrlAction::Screenshot)
+            .or_else(|_| {
+                crate::url_commands::parse_screenshot(url)
+                    .map(UrlAction::Command)
+                    .map_err(|_| ActionParseFromUrlError::Invalid)
+            }),
+        Some("settings") => crate::url_commands::parse_settings(url)
+            .map(UrlAction::Command)
+            .map_err(|_| ActionParseFromUrlError::Invalid),
+        _ => DeepLinkAction::try_from(url).map(UrlAction::Action),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum QueuedAction {
     DeepLink(DeepLinkAction),
+    /// A file Cap was asked to open (Finder, Open Recent, the Dock icon,
+    /// `open -a`): the user's own choice, never a command from another app.
+    FileOpen(DeepLinkAction),
+    ImageOpen(PathBuf),
+    /// The Services menu: the person's own choice, like a file open.
+    #[cfg(target_os = "macos")]
+    Service(ServiceItem, crate::image_open::Then),
+    Screenshot(ScreenshotUrlAction),
+    Command(crate::url_commands::Command),
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Reopen,
 }
 
 impl QueuedAction {
+    /// The command the URL scheme API prompt shows, for actions another app
+    /// can send. A reopen or a file open is the user's own and is never gated.
+    fn gated_command(&self) -> Option<String> {
+        match self {
+            Self::FileOpen(_) | Self::ImageOpen(_) => None,
+            #[cfg(target_os = "macos")]
+            Self::Service(..) => None,
+            Self::DeepLink(link) => Some(format!(
+                "cap-desktop://action?value={}",
+                serde_json::to_string(link).unwrap_or_default()
+            )),
+            Self::Screenshot(action) => Some(action.url()),
+            Self::Command(command) => Some(command.url()),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::Reopen => None,
+        }
+    }
+
+    fn needs_screenshot_entries(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Service(..)) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::Screenshot(_) | Self::Command(_) | Self::ImageOpen(_)
+        )
+    }
+
     fn execute(self, cx: &mut App) -> Result<(), String> {
         match self {
-            Self::DeepLink(action) => action.execute(cx),
+            Self::DeepLink(action) | Self::FileOpen(action) => action.execute(cx),
+            Self::Screenshot(action) => {
+                action.execute(cx);
+                Ok(())
+            }
+            Self::Command(command) => {
+                command.execute(cx);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::Service(ServiceItem::File(path), then) => {
+                crate::image_open::open(path, then, false, cx);
+                Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Self::Service(ServiceItem::Skipped(opened), _) => {
+                crate::text_capture::show_services_limit(opened, cx);
+                Ok(())
+            }
+            Self::ImageOpen(path) => {
+                crate::image_open::open(path, crate::image_open::Then::Edit, false, cx);
+                Ok(())
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             Self::Reopen => {
                 app_windows::handle_dock_reopen(cx);
@@ -209,6 +384,21 @@ impl QueuedAction {
             }
         }
     }
+}
+
+/// Set once the screenshot entries are registered (`capture_startup`, after
+/// the main window's first frame). A screenshot URL that opened Cap waits for
+/// it in the queue, so it never runs before its hook exists.
+static SCREENSHOT_ENTRIES_READY: AtomicBool = AtomicBool::new(false);
+
+fn screenshot_entries_ready_signal() -> &'static (flume::Sender<()>, flume::Receiver<()>) {
+    static SIGNAL: OnceLock<(flume::Sender<()>, flume::Receiver<()>)> = OnceLock::new();
+    SIGNAL.get_or_init(flume::unbounded)
+}
+
+pub fn screenshot_entries_ready() {
+    SCREENSHOT_ENTRIES_READY.store(true, Ordering::Release);
+    let _ = screenshot_entries_ready_signal().0.send(());
 }
 
 /// The action queue. Unbounded and created on first touch, so URLs submitted
@@ -225,6 +415,88 @@ pub(crate) fn submit_action(action: DeepLinkAction) {
     tracing::info!("queueing deep link action");
     if channel().0.send(QueuedAction::DeepLink(action)).is_err() {
         tracing::error!("failed to queue deep link action");
+    }
+}
+
+pub(crate) fn submit_url_action(action: UrlAction) {
+    match action {
+        UrlAction::Action(action) => submit_action(action),
+        UrlAction::Screenshot(action) => {
+            tracing::info!(action = action.name(), "queueing screenshot URL action");
+            if channel().0.send(QueuedAction::Screenshot(action)).is_err() {
+                tracing::error!("failed to queue screenshot URL action");
+            }
+        }
+        UrlAction::Command(command) => {
+            tracing::info!("queueing a Cap URL command");
+            if channel().0.send(QueuedAction::Command(command)).is_err() {
+                tracing::error!("failed to queue a Cap URL command");
+            }
+        }
+        UrlAction::OpenImage(path) => {
+            tracing::info!("queueing a file open");
+            if channel().0.send(QueuedAction::ImageOpen(path)).is_err() {
+                tracing::error!("failed to queue a file open");
+            }
+        }
+    }
+}
+
+/// Windows "Open with" and Linux desktop entries pass a path where macOS sends
+/// an open-file event; the path becomes the same `file://` open.
+pub fn launch_argument(argument: String) -> String {
+    let path = std::path::Path::new(&argument);
+    if crate::image_open::check_path(path).is_ok()
+        && let Ok(url) = Url::from_file_path(path)
+    {
+        return url.to_string();
+    }
+    argument
+}
+
+pub fn image_file_url(raw: &str) -> Option<PathBuf> {
+    let url = Url::parse(raw).ok()?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    let path = url.to_file_path().ok()?;
+    crate::image_open::check_path(&path).ok()?;
+    Some(path)
+}
+
+/// A `file://` URL is a file to open, routed apart from `cap-desktop://`
+/// commands so the URL scheme API setting never applies to it.
+fn file_open(url: &Url) -> Option<QueuedAction> {
+    if url.scheme() != "file" {
+        return None;
+    }
+    if let Ok(path) = url.to_file_path()
+        && crate::image_open::has_image_extension(&path)
+    {
+        return Some(QueuedAction::ImageOpen(path));
+    }
+    match DeepLinkAction::try_from(url) {
+        Ok(action) => Some(QueuedAction::FileOpen(action)),
+        Err(_) => {
+            tracing::debug!("file URL Cap cannot open; ignored");
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+pub(crate) enum ServiceItem {
+    File(PathBuf),
+    /// More images were selected than Cap takes at once; this many opened.
+    Skipped(usize),
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn submit_service(item: ServiceItem, then: crate::image_open::Then) {
+    tracing::info!(then = then.name(), "queueing a Services menu open");
+    if channel().0.send(QueuedAction::Service(item, then)).is_err() {
+        tracing::error!("failed to queue a Services menu open");
     }
 }
 
@@ -263,8 +535,15 @@ fn submit_action_url(raw: &str) {
         tracing::debug!("deep link is not a URL; ignored");
         return;
     };
-    match DeepLinkAction::try_from(&url) {
-        Ok(action) => submit_action(action),
+    if let Some(open) = file_open(&url) {
+        tracing::info!("queueing a file open");
+        if channel().0.send(open).is_err() {
+            tracing::error!("failed to queue a file open");
+        }
+        return;
+    }
+    match parse_url(&url) {
+        Ok(action) => submit_url_action(action),
         Err(ActionParseFromUrlError::ParseFailed(message)) => {
             tracing::error!(
                 scheme = url.scheme(),
@@ -290,15 +569,44 @@ fn submit_action_url(raw: &str) {
 /// a clean borrow. Called once from [`crate::app_windows::init`], after the
 /// window registry the actions dispatch into exists.
 pub fn init(cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    crate::mac_services::install();
     for argument in std::env::args().skip(1) {
         if argument.starts_with("cap-desktop://") || argument.starts_with("cap://") {
             submit_action_url(&argument);
+        } else if cfg!(not(target_os = "macos")) {
+            let argument = launch_argument(argument);
+            if image_file_url(&argument).is_some() {
+                submit_action_url(&argument);
+            }
         }
     }
 
     let rx = channel().1.clone();
     cx.spawn(async move |cx| {
         while let Ok(action) = rx.recv_async().await {
+            if action.needs_screenshot_entries()
+                && !SCREENSHOT_ENTRIES_READY.load(Ordering::Acquire)
+            {
+                let _ = screenshot_entries_ready_signal().1.recv_async().await;
+            }
+            if let Some(command) = action.gated_command() {
+                match crate::url_api::current_gate() {
+                    crate::url_api::Gate::Run => {}
+                    crate::url_api::Gate::Drop => {
+                        tracing::info!("URL scheme API is off; action dropped");
+                        continue;
+                    }
+                    crate::url_api::Gate::Ask => {
+                        let allow = crate::url_api::ask(&command);
+                        crate::url_api::remember_answer(allow);
+                        if !allow {
+                            tracing::info!("URL scheme API turned off from its prompt");
+                            continue;
+                        }
+                    }
+                }
+            }
             cx.update(|cx| {
                 tracing::info!("executing Cap action");
                 if let Err(error) = action.execute(cx) {
@@ -560,7 +868,7 @@ impl DeepLinkAction {
                 }
 
                 if crate::library::is_screenshot_bundle(&project_path) {
-                    cx.defer(move |cx| app_windows::open_screenshot_editor(project_path, cx));
+                    cx.defer(move |cx| app_windows::open_screenshot_editor_without_done(project_path, cx));
                     return Ok(());
                 }
 
@@ -689,7 +997,7 @@ fn start_confirmed_link_recording(
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn is_local_drive_path(path: &str) -> bool {
+pub(crate) fn is_local_drive_path(path: &str) -> bool {
     let path = path.replace('/', "\\");
     let rest = path.strip_prefix("\\\\?\\").unwrap_or(&path);
     let bytes = rest.as_bytes();
@@ -768,6 +1076,211 @@ fn camera_selection(id: DeviceOrModelID) -> SelectedCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finder, Open Recent and the Dock open files with `file://` URLs:
+    /// they never reach the URL scheme API prompt or its setting. A command
+    /// link that asks for the same editor still does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn file_opens_are_never_gated_and_command_links_are() {
+        let file = Url::parse("file:///tmp/Project%20One.cap").unwrap();
+        let open = file_open(&file).expect("a file open");
+        assert!(matches!(
+            open,
+            QueuedAction::FileOpen(DeepLinkAction::OpenEditor { .. })
+        ));
+        assert_eq!(open.gated_command(), None);
+        let image = Url::parse("file:///tmp/shot.png").unwrap();
+        assert_eq!(
+            file_open(&image).and_then(|open| open.gated_command()),
+            None
+        );
+
+        let link = Url::parse(
+            "cap-desktop://action?value=%7B%22open_editor%22%3A%7B%22project_path%22%3A%22%2Ftmp%2Fx.cap%22%7D%7D",
+        )
+        .unwrap();
+        assert!(file_open(&link).is_none());
+        let Ok(UrlAction::Action(action)) = parse_url(&link) else {
+            panic!("an action link")
+        };
+        assert!(QueuedAction::DeepLink(action).gated_command().is_some());
+    }
+
+    #[test]
+    fn every_screenshot_url_names_its_slot() {
+        let expected = [
+            ("area", shot(ShotAction::Area)),
+            ("window", shot(ShotAction::Window)),
+            ("fullscreen", shot(ShotAction::Fullscreen)),
+            ("previous", shot(ShotAction::PreviousArea)),
+            ("all-in-one", shot(ShotAction::AllInOne)),
+            ("scrolling", shot(ShotAction::Scrolling)),
+            ("timer", shot(ShotAction::SelfTimer)),
+            ("text", shot(ShotAction::Text)),
+            ("history", shot(ShotAction::CaptureHistory)),
+            ("pin-last", ScreenshotUrlAction::PinLast),
+        ];
+        for (name, action) in expected {
+            for scheme in ["cap-desktop", "cap"] {
+                for raw in [
+                    format!("{scheme}://screenshot/{name}"),
+                    format!("{scheme}://screenshot/{name}/"),
+                ] {
+                    let url = Url::parse(&raw).unwrap();
+                    assert_eq!(parse_url(&url), Ok(UrlAction::Screenshot(action)), "{raw}");
+                }
+            }
+            assert_eq!(action.name(), name);
+            assert_eq!(action.url(), format!("cap-desktop://screenshot/{name}"));
+        }
+    }
+
+    #[test]
+    fn only_bare_links_that_capture_at_once_are_link_captures() {
+        let at_once: Vec<_> = SCREENSHOT_URL_ACTIONS
+            .iter()
+            .filter(|(_, action)| action.captures_at_once())
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(at_once, ["fullscreen", "previous"]);
+    }
+
+    #[test]
+    fn screenshot_urls_accept_only_the_exact_name() {
+        for raw in [
+            "cap-desktop://screenshot",
+            "cap-desktop://screenshot/",
+            "cap-desktop://screenshot/Area",
+            "cap-desktop://screenshot/area/copy",
+            "cap-desktop://screenshot//area",
+            "cap-desktop://screenshot/area?value=1",
+            "cap-desktop://screenshot/area#x",
+            "cap-desktop://user@screenshot/area",
+            "cap-desktop://screenshot:1/area",
+            "cap-desktop://screenshot/record",
+            "cap-desktop://screenshot/toggle-desktop-icons",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(
+                parse_url(&url),
+                Err(ActionParseFromUrlError::Invalid),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "cap-desktop://screenshots/area",
+            "cap-desktop://auth?token=x",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(
+                parse_url(&url),
+                Err(ActionParseFromUrlError::NotAction),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn commands_with_parameters_are_gated_and_bare_names_unchanged() {
+        let bare = Url::parse("cap-desktop://screenshot/area").unwrap();
+        assert_eq!(
+            parse_url(&bare),
+            Ok(UrlAction::Screenshot(shot(ShotAction::Area)))
+        );
+        for raw in [
+            "cap-desktop://screenshot/area?x=1&y=2&width=30&height=40&then=copy",
+            "cap-desktop://screenshot/desktop-icons?set=hide",
+            "cap-desktop://screenshot/bring-back",
+            "cap-desktop://settings/screenshots",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            let Ok(UrlAction::Command(command)) = parse_url(&url) else {
+                panic!("{raw} is a command")
+            };
+            assert_eq!(
+                QueuedAction::Command(command.clone()).gated_command(),
+                Some(command.url())
+            );
+            assert!(QueuedAction::Command(command).needs_screenshot_entries());
+        }
+        for raw in [
+            "cap-desktop://screenshot/area?then=upload",
+            "cap-desktop://screenshot/area?x=1",
+            "cap-desktop://settings/nowhere",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(
+                parse_url(&url),
+                Err(ActionParseFromUrlError::Invalid),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_files_open_as_images() {
+        let root = if cfg!(windows) {
+            "file:///C:/"
+        } else {
+            "file:///"
+        };
+        for name in ["shot.png", "Photo.JPG", "scan.tiff", "pic.webp"] {
+            let url = Url::parse(&format!("{root}tmp/{name}")).unwrap();
+            let open = file_open(&url).expect("an image open");
+            assert!(matches!(open, QueuedAction::ImageOpen(_)), "{name}");
+            assert_eq!(open.gated_command(), None);
+            assert!(open.needs_screenshot_entries());
+        }
+    }
+
+    #[test]
+    fn launch_arguments_turn_image_paths_into_file_opens() {
+        let path = if cfg!(windows) {
+            r"C:\Shots\My Shot.png"
+        } else {
+            "/Shots/My Shot.png"
+        };
+        let url = launch_argument(path.to_string());
+        assert!(url.starts_with("file:///"), "{url}");
+        assert_eq!(image_file_url(&url), Some(PathBuf::from(path)));
+        for other in [
+            "cap-desktop://screenshot/area",
+            "--foreground",
+            "relative.png",
+            "/Shots/notes.txt",
+            "/Shots/../shot.png",
+        ] {
+            assert_eq!(launch_argument(other.to_string()), other);
+        }
+        assert_eq!(image_file_url("cap-desktop://screenshot/area"), None);
+        assert_eq!(image_file_url("file:///Shots/notes.txt"), None);
+    }
+
+    #[test]
+    fn action_urls_still_parse_as_before() {
+        let url = Url::parse("cap-desktop://action?value=%22stop_recording%22").unwrap();
+        assert_eq!(
+            parse_url(&url),
+            Ok(UrlAction::Action(DeepLinkAction::StopRecording))
+        );
+    }
+
+    /// Screenshot URLs go through the URL scheme API gate with their own
+    /// URL as the command the prompt shows.
+    #[test]
+    fn screenshot_urls_are_gated_like_action_urls() {
+        for (name, action) in SCREENSHOT_URL_ACTIONS {
+            assert_eq!(
+                QueuedAction::Screenshot(action).gated_command(),
+                Some(format!("cap-desktop://screenshot/{name}"))
+            );
+        }
+        assert_eq!(
+            QueuedAction::DeepLink(DeepLinkAction::StopRecording).gated_command(),
+            Some("cap-desktop://action?value=\"stop_recording\"".to_string())
+        );
+    }
 
     #[test]
     fn open_editor_paths_must_be_on_a_local_drive() {

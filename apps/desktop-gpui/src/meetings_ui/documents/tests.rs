@@ -262,7 +262,7 @@ fn transcript_rows_mark_you_partial_lines_and_stable_colours() {
     let TRow::Turn(you) = &rows[1] else {
         panic!("expected a turn")
     };
-    assert_eq!(you.label, "You");
+    assert_eq!(you.label, "Me");
     assert_eq!(you.color, None);
     assert!(
         you.placeholder,
@@ -397,7 +397,7 @@ fn no_two_speakers_share_a_colour_until_the_palette_runs_out() {
         names.observe(&voices);
         t.apply(LogLine::SpeakerNames { names });
         let speakers = speaker_colours(&t, None);
-        assert_eq!(speakers[0], ("You".to_string(), None));
+        assert_eq!(speakers[0], ("Me".to_string(), None));
         let (coloured, distinct) = distinct_colours(&speakers);
         assert_eq!(coloured, count as usize + 1, "{speakers:?}");
         assert_eq!(
@@ -1363,6 +1363,26 @@ fn an_answer_splits_into_the_sentences_that_can_carry_a_time() {
         super::ask::answer_sentences("Version 2.5 ships."),
         vec!["Version 2.5 ships.".to_string()],
         "a decimal point does not end a sentence"
+    );
+}
+
+#[test]
+fn an_unnamed_user_reads_me_and_is_found_by_the_summary_label() {
+    let mut t = Transcript::new();
+    t.apply(utterance("a", Source::Mic, 0, "Hello", true));
+    t.apply(utterance("b", Source::System, 5_000, "Hi there", true));
+    let rows = transcript_rows(&t, None, None, &HashSet::new());
+    let user = super::transcript::unnamed_user(&rows).expect("the user's line");
+    assert_eq!(user.label, "Me");
+    assert_eq!(
+        cap_meetings::transcript::SpeakerLabel::User.english(None),
+        "You",
+        "AI notes keep calling the user You, so summary pills map it back"
+    );
+    let named = transcript_rows(&t, None, Some("Ada"), &HashSet::new());
+    assert!(
+        super::transcript::unnamed_user(&named).is_none(),
+        "a named user has no stand-in"
     );
 }
 

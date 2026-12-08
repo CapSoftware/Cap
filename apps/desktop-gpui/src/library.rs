@@ -1270,12 +1270,23 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
         .into_iter()
         .filter_map(|(bundle, png, sort_time_millis)| {
             let meta = RecordingMeta::load_for_project(&bundle).ok()?;
+            // An edit drawn before redactions followed the text shows no
+            // thumbnail until it is drawn again.
+            let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+                crate::screenshot_canvas::stale_edit::request(&bundle);
+                None
+            } else {
+                Some(
+                    crate::screenshot_canvas::output::edited_image(&bundle)
+                        .unwrap_or_else(|| png.clone()),
+                )
+            };
             Some(ScreenshotItem {
-                path: png.clone(),
+                path: png,
                 pretty_name: meta.pretty_name,
                 sort_time_millis,
-                thumbnail_version: source_version(&png),
-                thumbnail: Some(png),
+                thumbnail_version: thumbnail.as_deref().and_then(source_version),
+                thumbnail,
                 bundle,
             })
         })
@@ -1311,7 +1322,10 @@ fn screenshot_png(bundle: &Path) -> Option<(PathBuf, f64)> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))?;
+        .find(|path| {
+            path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                && !crate::screenshot_canvas::output::is_canvas_file(path)
+        })?;
     let sort_time_millis = media_sort_time_millis(&png);
     Some((png, sort_time_millis))
 }
@@ -1322,6 +1336,24 @@ pub fn list_screenshots() -> Vec<ScreenshotItem> {
 
 pub fn list_screenshots_limited(limit: usize) -> Vec<ScreenshotItem> {
     screenshot_items_in(&screenshots_dir())
+        .take(limit)
+        .collect()
+}
+
+/// Screenshots taken at or after `since_millis`, newest first. The scan stops
+/// at the first older bundle, so only recent bundles have their meta read.
+pub fn screenshots_since(since_millis: f64, limit: usize) -> Vec<ScreenshotItem> {
+    screenshot_items_in(&screenshots_dir())
+        .take_while(|item| item.sort_time_millis >= since_millis)
+        .take(limit)
+        .collect()
+}
+
+/// Recordings created at or after `since_millis`, newest first, the same
+/// early stop as [`screenshots_since`].
+pub fn recordings_since(since_millis: f64, limit: usize) -> Vec<RecordingItem> {
+    recording_items_in(&known_recordings_dirs())
+        .take_while(|item| item.sort_time_millis >= since_millis)
         .take(limit)
         .collect()
 }
@@ -1407,6 +1439,19 @@ pub fn recent_media_in(recording_dirs: &[PathBuf], screenshots_dir: &Path) -> Ve
 /// The `recentMedia` query against the real library.
 pub fn recent_media() -> Vec<RecentItem> {
     recent_media_in(&known_recordings_dirs(), &screenshots_dir())
+}
+
+/// The newest recordings, newest first, capped at `RECENT_MEDIA_LIMIT`.
+/// Screenshots never take their places.
+pub fn recent_recordings_in(recording_dirs: &[PathBuf]) -> Vec<RecentItem> {
+    let mut recordings = Vec::new();
+    scan_recordings(recording_dirs, &mut recordings);
+    newest_first(&mut recordings);
+    recordings
+}
+
+pub fn recent_recordings() -> Vec<RecentItem> {
+    recent_recordings_in(&known_recordings_dirs())
 }
 
 // ---------------------------------------------------------------------------
@@ -1691,6 +1736,14 @@ impl CacheSlot {
                 let _ = std::fs::remove_file(&path);
             }
         }
+    }
+}
+
+/// Drops every cached thumbnail of `source` but the one for its current
+/// version: an image rewritten in place leaves none of its old pixels behind.
+pub(crate) fn drop_cached_thumbnails(source: &Path) {
+    if let Some(slot) = CacheSlot::for_source(source) {
+        slot.remove_stale_variants(&slot.file());
     }
 }
 
@@ -2327,6 +2380,34 @@ mod tests {
                 .all(|pair| pair[0].sort_time_millis >= pair[1].sort_time_millis),
             "descending by sort time"
         );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn recent_recordings_keep_a_recording_older_than_nine_screenshots() {
+        let root = temp_dir("recordings-only");
+        let recordings = root.join("recordings");
+        let screenshots = root.join("screenshots");
+        std::fs::create_dir_all(&recordings).unwrap();
+        std::fs::create_dir_all(&screenshots).unwrap();
+
+        write_studio_bundle(&recordings, "recording", 1);
+        next_timestamp();
+        for i in 0..RECENT_MEDIA_LIMIT {
+            write_screenshot_bundle(&screenshots, &format!("shot-{i}"));
+            next_timestamp();
+        }
+
+        assert!(
+            recent_media_in(std::slice::from_ref(&recordings), &screenshots)
+                .iter()
+                .all(|item| item.kind == MediaKind::Screenshot),
+            "nine newer screenshots fill the mixed list"
+        );
+        let items = recent_recordings_in(std::slice::from_ref(&recordings));
+        let names: Vec<&str> = items.iter().map(|item| item.pretty_name.as_str()).collect();
+        assert_eq!(names, ["recording"]);
 
         std::fs::remove_dir_all(&root).ok();
     }
@@ -4619,6 +4700,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rewritten_image_leaves_no_older_thumbnail_behind() {
+        let root = temp_dir("drop-thumbnails");
+        let screenshots = root.join("bundle.cap").join("screenshots");
+        std::fs::create_dir_all(&screenshots).unwrap();
+        let display = screenshots.join("display.jpg");
+        image::RgbImage::from_pixel(800, 600, image::Rgb([10, 120, 240]))
+            .save_with_format(&display, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert!(decode_thumbnail(&display).is_some());
+        let older = thumbnail_cache_file(&display).expect("a cache slot");
+        assert!(older.is_file());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        image::RgbImage::from_pixel(600, 600, image::Rgb([240, 120, 10]))
+            .save_with_format(&display, image::ImageFormat::Jpeg)
+            .unwrap();
+        drop_cached_thumbnails(&display);
+        assert!(!older.exists(), "the older thumbnail is gone");
+        assert!(display.is_file(), "the image itself stays");
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_same_mtime_length_change_misses_the_decode_cache() {
         let root = temp_dir("same-mtime-cache");
         let screenshots = root.join("bundle.cap").join("screenshots");
@@ -4743,6 +4848,32 @@ mod tests {
         assert_ne!(
             rewritten[0].thumbnail_version, items[0].thumbnail_version,
             "a length change bumps the version even at the same mtime"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_edited_screenshot_shows_its_edit_and_keeps_its_capture() {
+        let root = temp_dir("screenshot-edited");
+        let bundle = write_screenshot_bundle(&root, "shot");
+        crate::screenshot_output::capture_config()
+            .write(&bundle)
+            .unwrap();
+        let png = bundle.join("shot.png");
+        let edited = bundle.join("edited.png");
+        std::fs::write(&edited, b"edited").unwrap();
+        std::fs::write(bundle.join("layer-1.png"), b"layer").unwrap();
+        for _ in 0..3 {
+            let items = list_screenshots_in(&root);
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].path, png, "the capture stays the row's file");
+            assert_eq!(items[0].thumbnail.as_deref(), Some(edited.as_path()));
+            assert_eq!(items[0].thumbnail_version, source_version(&edited));
+        }
+        assert_eq!(
+            crate::screenshot_editor::bundle_image_path(&bundle).as_deref(),
+            Some(png.as_path())
         );
 
         std::fs::remove_dir_all(root).unwrap();

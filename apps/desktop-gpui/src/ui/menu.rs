@@ -33,6 +33,7 @@ pub(crate) type OpenHandler = Box<dyn Fn(&Bounds<Pixels>, &mut Window, &mut App)
 pub struct MenuItem {
     pub label: SharedString,
     pub checked: bool,
+    pub keys: Option<SharedString>,
 }
 
 impl MenuItem {
@@ -40,7 +41,13 @@ impl MenuItem {
         Self {
             label: label.into(),
             checked,
+            keys: None,
         }
+    }
+
+    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
+        self.keys = Some(keys.into());
+        self
     }
 }
 
@@ -170,6 +177,8 @@ pub struct Menu {
     text: Hsla,
     on_select: Option<SelectHandler>,
     on_dismiss: Option<crate::ui::button::ClickHandler>,
+    /// Drawn without its click-catching backdrop, for a menu fading out.
+    passive: bool,
 }
 
 impl Menu {
@@ -209,6 +218,7 @@ impl Menu {
             text: theme.settings_text(),
             on_select: None,
             on_dismiss: None,
+            passive: false,
         }
     }
 
@@ -239,8 +249,12 @@ impl Menu {
         Self {
             radius: px(12.),
             shadow: theme.editor.pop_shadow(),
-            bg: Hsla::from(theme.editor.card),
-            border: Hsla::from(theme.editor.line),
+            bg: Hsla::from(if theme.is_dark() {
+                theme.editor.card_2
+            } else {
+                theme.editor.card
+            }),
+            border: Hsla::from(theme.editor.line_strong),
             hover: Hsla::from(theme.editor.ctl_hover),
             text: Hsla::from(theme.editor.text_1),
             ..Self::settings(theme, id, items, state)
@@ -249,6 +263,23 @@ impl Menu {
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+
+    pub fn passive(mut self) -> Self {
+        self.passive = true;
+        self
+    }
+
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = height;
+        self
+    }
+
+    pub fn surface(mut self, bg: Hsla, border: Hsla, radius: Pixels) -> Self {
+        self.bg = bg;
+        self.border = border;
+        self.radius = radius;
         self
     }
 
@@ -382,6 +413,7 @@ impl RenderOnce for Menu {
             text,
             on_select,
             on_dismiss,
+            passive,
         } = self;
 
         let prefix: SharedString = match &id {
@@ -445,6 +477,9 @@ impl RenderOnce for Menu {
                     ),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(item.label))
+                .when_some(item.keys, |this, keys| {
+                    this.child(div().flex_none().pl(px(12.)).opacity(0.55).child(keys))
+                })
                 .when_some(handler, |this, handler| {
                     this.on_click(move |_, window, cx| handler(&index, window, cx))
                 })
@@ -521,18 +556,20 @@ impl RenderOnce for Menu {
             .top_0()
             .left_0()
             .size_full()
-            .child(
-                div()
-                    .id(SharedString::from(format!("{prefix}-backdrop")))
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .when_some(on_dismiss, |this, handler| {
-                        this.on_click(move |event, window, cx| handler(event, window, cx))
-                    }),
-            )
+            .when(!passive, |this| {
+                this.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-backdrop")))
+                        .occlude()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .when_some(on_dismiss, |this, handler| {
+                            this.on_click(move |event, window, cx| handler(event, window, cx))
+                        }),
+                )
+            })
             .child(
                 gpui::anchored()
                     .position(origin)
