@@ -5510,8 +5510,17 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     {
         return None;
     }
-    let display = config.target.display()?;
-    let display_bounds = display.raw_handle().logical_bounds()?;
+    let Some((display, display_bounds)) = config
+        .target
+        .display()
+        .and_then(|display| {
+            let bounds = display.raw_handle().logical_bounds()?;
+            Some((display, bounds))
+        })
+    else {
+        tracing::info!("the recorded display has no bounds; Cap hides while it records");
+        return None;
+    };
     let desktop = if !wayland {
         Desktop::X11
     } else if crate::linux_controls_place::wayland_has_layer_shell() {
@@ -5519,6 +5528,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     } else {
         Desktop::Placed
     };
+    tracing::info!(?desktop, "looking for a place for the controls outside the capture");
     let screens = capture_screens();
     // On Wayland every display has to be one Cap can name to the desktop.
     let outputs = if wayland {
@@ -5560,7 +5570,13 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     let x11_recorded = if wayland {
         None
     } else {
-        Some(linux_capture_bounds(&config.target).ok()?)
+        match linux_capture_bounds(&config.target) {
+            Ok(bounds) => Some(bounds),
+            Err(error) => {
+                tracing::info!(%error, "no X11 capture bounds; Cap hides while it records");
+                return None;
+            }
+        }
     };
     // GNOME puts a window that leaves full screen back on its primary
     // display, so only the primary display can hold the controls there.
@@ -5569,7 +5585,10 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         return None;
     }
     // The window has to be one Cap can open where it decided.
-    controls_window_for(desktop, &place, CONTROLS_HEIGHT, cx)?;
+    if controls_window_for(desktop, &place, CONTROLS_HEIGHT, cx).is_none() {
+        tracing::info!(?desktop, ?place, "the controls' display has no matching output; Cap hides while it records");
+        return None;
+    }
     tracing::info!(?desktop, ?place, "recording with the controls on screen, outside the capture");
     Some(VisibleCapture {
         desktop,
