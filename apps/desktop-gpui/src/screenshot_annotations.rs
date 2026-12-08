@@ -1475,6 +1475,8 @@ pub struct AnnotationState {
     favorite_hover: Option<String>,
     color_alert: bool,
     picking: bool,
+    #[cfg(target_os = "linux")]
+    eyedropper: crate::linux_pick_color::EyedropperRequests,
     tool_slider: Option<tool_bar::ToolSlider>,
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
     emoji_button: BoundsCell,

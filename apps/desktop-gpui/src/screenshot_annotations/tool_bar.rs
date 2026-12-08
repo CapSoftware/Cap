@@ -296,6 +296,8 @@ impl ScreenshotEditorWindow {
         self.fade_out_tool_popover(cx);
         self.annotation_state.group_menu = None;
         self.annotation_state.picking = false;
+        #[cfg(target_os = "linux")]
+        self.annotation_state.eyedropper.invalidate();
         let shown = self.annotation_state.tools.group_last;
         self.annotation_state.tools.remember_tool(tool);
         if self.annotation_state.tools.tool != tool
@@ -2467,6 +2469,7 @@ impl ScreenshotEditorWindow {
         #[cfg(target_os = "linux")]
         {
             use crate::linux_pick_color::PickedColor;
+            let request = self.annotation_state.eyedropper.start();
             let pick = crate::linux_pick_color::pick_screen_color(window, cx);
             cx.spawn_in(window, async move |this, cx| {
                 let picked = pick.await;
@@ -2477,9 +2480,11 @@ impl ScreenshotEditorWindow {
                     }
                     PickedColor::Cancelled => {}
                     PickedColor::Unavailable(reason) => {
-                        tracing::info!(%reason, "screen color picker unavailable, picking inside the screenshot");
-                        this.annotation_state.picking = true;
-                        cx.notify();
+                        if this.annotation_state.eyedropper.is_current(request) {
+                            tracing::info!(%reason, "screen color picker unavailable, picking inside the screenshot");
+                            this.annotation_state.picking = true;
+                            cx.notify();
+                        }
                     }
                 })
                 .ok();
