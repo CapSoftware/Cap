@@ -121,6 +121,14 @@ pub(crate) fn track_capture_stop(stop: CaptureStopFuture) -> CaptureStopFuture {
     let (done, stopped) = tokio::sync::oneshot::channel();
     drop(runtime.spawn(async move {
         let result = stop.await;
+        match &result.1 {
+            Ok(dir) => {
+                tracing::info!(stopped = result.0, dir = %dir.display(), "capture stop finished")
+            }
+            Err(error) => {
+                tracing::warn!(stopped = result.0, %error, "capture stop ended with an error")
+            }
+        }
         drop(tracked);
         let _ = done.send(result);
     }));
