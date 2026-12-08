@@ -12,8 +12,10 @@ use serde::Deserialize;
 
 use crate::store::UpdateChannel;
 
-const UPDATE_ENDPOINT: &str = "https://cdn.crabnebula.app/update/cap/cap";
-const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyOTAzOTdFNzJFQkRFOTMKUldTVDN1dHlmam1RNHFXb1VYTXlrQk1iMFFkcjN0YitqZlA5WnZNY0ZtQ1dvM1dxK211M3VIYUQK";
+// SCRATCH TEST BUILD ONLY: a local feed, never the real one.
+const UPDATE_ENDPOINT: &str = "https://127.0.0.1:8443/update/cap/cap";
+// SCRATCH TEST BUILD ONLY: a throwaway test public key.
+const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXkgQkYwREYwN0EzNjI3MEExOApSV1FZQ2ljMmV2QU52eFA0aEtvMnpSamtWR2N3TUNKUWxON0JBY0grMzNXMktMREl4eHFNVUp5MQo=";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(20);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -154,6 +156,7 @@ fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(concat!("Cap/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(CONNECT_TIMEOUT)
+        .danger_accept_invalid_certs(true)
         .build()
         .map_err(|error| error.to_string())
 }
