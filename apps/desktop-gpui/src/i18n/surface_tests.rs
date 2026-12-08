@@ -306,6 +306,7 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::main::after_capture::recent(), "Recent captures"),
         (tr::main::after_capture::open(), "Open"),
         (tr::main::header::library(), "Library"),
+        (tr::main::header::menu(), "Menu"),
         (tr::main::plan::personal(), "Personal"),
         (tr::main::plan::commercial(), "Commercial"),
         (tr::main::clip::record_new(), "Record a new clip"),

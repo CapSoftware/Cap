@@ -56,13 +56,8 @@ fn update_label(status: &UpdateStatus) -> String {
         UpdateStatus::Downloading {
             version,
             fraction: Some(fraction),
-        } => tr::settings::sidebar::downloading_progress(
-            version,
-            (fraction * 100.).round() as u32,
-        ),
-        UpdateStatus::Downloading { version, .. } => {
-            tr::settings::sidebar::downloading(version)
-        }
+        } => tr::settings::sidebar::downloading_progress(version, (fraction * 100.).round() as u32),
+        UpdateStatus::Downloading { version, .. } => tr::settings::sidebar::downloading(version),
         UpdateStatus::Ready { version } | UpdateStatus::Installed { version, .. } => {
             tr::settings::sidebar::restart_to_update(version)
         }
@@ -92,10 +87,9 @@ pub(crate) fn choose(index: usize, cx: &mut App) {
     };
     tracing::info!(?row, "linux app menu row chosen");
     match row {
-        Row::About => crate::platform::show_about_panel(
-            crate::menus::APP_NAME,
-            crate::menus::app_version(),
-        ),
+        Row::About => {
+            crate::platform::show_about_panel(crate::menus::APP_NAME, crate::menus::app_version())
+        }
         // The Settings sidebar's update link, unchanged.
         Row::Update => {
             if matches!(

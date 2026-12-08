@@ -5195,13 +5195,14 @@ impl MainWindow {
         self.header_reduce_motion = cx.reduce_motion();
         self.header_label
             .set_reduce_motion(self.header_reduce_motion);
-        self.header_label.set_target(target, immediate, now, |slot| {
-            #[cfg(target_os = "linux")]
-            if slot == crate::linux_app_menu::HEADER_SLOT {
-                return app_menu_geometry;
-            }
-            geometry[slot]
-        });
+        self.header_label
+            .set_target(target, immediate, now, |slot| {
+                #[cfg(target_os = "linux")]
+                if slot == crate::linux_app_menu::HEADER_SLOT {
+                    return app_menu_geometry;
+                }
+                geometry[slot]
+            });
         self.header_frame = self.header_label.frame(now);
         if self.header_frame.is_some_and(|frame| frame.animating) {
             window.request_animation_frame();
