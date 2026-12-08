@@ -485,6 +485,32 @@ async fn capture_and_write(
         // A window screenshot grabs the window alone, for its background and
         // shadow, even when the picker froze the screen.
         (Some(plan), _) => {
+            #[cfg(target_os = "macos")]
+            if let ScreenCaptureTarget::Window { id } = &target {
+                match std::env::var("CAP_PROBE_GRAB").as_deref() {
+                    Ok("focus") => {
+                        let started = std::time::Instant::now();
+                        let focused = crate::platform::focus_capture_target_window(id);
+                        tracing::info!(
+                            focused,
+                            ms = started.elapsed().as_secs_f64() * 1e3,
+                            "probe: focused target"
+                        );
+                    }
+                    Ok("twice") => {
+                        let started = std::time::Instant::now();
+                        let warm = cap_recording::screenshot::capture_screenshot(target.clone())
+                            .await
+                            .is_ok();
+                        tracing::info!(
+                            warm,
+                            ms = started.elapsed().as_secs_f64() * 1e3,
+                            "probe: throwaway grab"
+                        );
+                    }
+                    _ => {}
+                }
+            }
             tracing::info!("probe: window_shot capture");
             crate::window_shot::capture(target.clone(), plan.settings, plan.wallpaper)
                 .await
