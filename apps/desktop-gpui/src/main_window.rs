@@ -49,7 +49,7 @@ const MODE_HOVER_CARD_OFFSET: f32 = 3. + 4. + 11. + 8.;
 const DEVICE_ROW_HEIGHT: f32 = 42.;
 /// Space above the logo row. Windows draws a divider under its caption row,
 /// so the logo and the mode badge get clear of it there.
-pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(target_os = "windows") { 12. } else { 4. };
+pub(crate) const LOGO_ROW_TOP: f32 = if cfg!(not(target_os = "macos")) { 12. } else { 4. };
 /// The chevron on the Display, Window and Camera tiles. Three tiles share a
 /// row, so it is narrower than a two-column tile's.
 const TILE_CHEVRON_WIDTH: f32 = 20.;

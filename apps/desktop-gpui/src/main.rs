@@ -186,7 +186,7 @@ use crate::{assets::Assets, main_window::MainWindow, session::RecordingSession};
 const MAIN_WINDOW_WIDTH: f32 = 360.;
 /// Windows draws a divider under its caption row, so the logo row gets 8px
 /// more room below it there (`main_window::LOGO_ROW_TOP`).
-const MAIN_WINDOW_HEIGHT: f32 = if cfg!(target_os = "windows") {
+const MAIN_WINDOW_HEIGHT: f32 = if cfg!(not(target_os = "macos")) {
     443.
 } else {
     435.
