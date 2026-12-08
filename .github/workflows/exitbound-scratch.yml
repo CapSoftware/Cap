@@ -1,0 +1,178 @@
+name: Scratch CLI exit checks, sixth round (test-only change)
+
+on:
+  push:
+    branches:
+      - "ci/exitbound-*"
+
+permissions:
+  contents: read
+
+env:
+  BASE_SHA: 54e7511f57dc3e858607556cf7299006403c737c
+  HEAD_SHA: e93a3e30c435e438adfff5b3a5e1a6d83e05820b
+
+jobs:
+  check:
+    name: lint and tests, ${{ matrix.settings.target }}
+    runs-on: ${{ matrix.settings.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - target: aarch64-apple-darwin
+            runner: blacksmith-6vcpu-macos-15
+            cache: v1-rust-clippy
+          - target: x86_64-pc-windows-msvc
+            runner: blacksmith-8vcpu-windows-2025
+            cache: v1-rust-clippy
+          - target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            cache: v1-rust-tests
+    env:
+      RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+    steps:
+      - name: Allow long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.settings.target }}
+          components: clippy, rustfmt
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.settings.target }}
+          prefix-key: ${{ matrix.settings.cache }}
+          save-cache: "false"
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+      - name: Add FFmpeg DLLs to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
+      - name: The source is the head's
+        shell: bash
+        run: |
+          git diff --quiet "$HEAD_SHA" HEAD -- apps crates Cargo.toml Cargo.lock scripts vendor && echo "SOURCE same as $HEAD_SHA"
+      - name: Format
+        shell: bash
+        run: cargo fmt --check
+      - name: Clippy, the CLI as CI lints it
+        if: runner.os != 'Linux'
+        shell: bash
+        run: cargo clippy --locked -p cap -- -D warnings
+      - name: Clippy, the CLI with its tests (lines of main.rs only)
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = Linux ]; then cargo clippy --locked -p cap --all-targets > "$RUNNER_TEMP/clippy-all.txt" 2>&1; else cargo clippy --locked -p cap --all-targets -- -D warnings > "$RUNNER_TEMP/clippy-all.txt" 2>&1; fi
+          echo "clippy all targets exit $?"
+          grep -n -B6 -A14 "apps/cli/src/main.rs" "$RUNNER_TEMP/clippy-all.txt" | head -120
+          if grep -q "apps/cli/src/main.rs" "$RUNNER_TEMP/clippy-all.txt"; then echo "MAIN_RS_LINT yes"; exit 1; fi
+          echo "MAIN_RS_LINT none"
+      - name: CLI unit tests
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set +e
+          cargo test --locked -p cap --bin cap > "$RUNNER_TEMP/unit.txt" 2>&1
+          rc=$?
+          grep -E "^test tests::exit|test result|FAILED|panicked|failures:|error" "$RUNNER_TEMP/unit.txt" | head -60
+          if [ $rc != 0 ]; then tail -60 "$RUNNER_TEMP/unit.txt"; fi
+          echo "UNIT target=${{ matrix.settings.target }} exit=$rc $(grep 'test result:' "$RUNNER_TEMP/unit.txt" | tail -1)"
+          exit $rc
+      - name: Whole CLI suite, as CI runs it
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set +e
+          xvfb-run -a cargo test --locked -p cap > "$RUNNER_TEMP/suite.txt" 2>&1
+          rc=$?
+          grep -E "test result|FAILED|panicked|failures:|Running" "$RUNNER_TEMP/suite.txt" | head -40
+          echo "SUITE target=${{ matrix.settings.target }} exit=$rc"
+          exit $rc
+      - name: The two exit tests, 30 rounds
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set +e
+          pass=0; fail=0
+          for round in $(seq 1 30); do
+            out=$(cargo test --locked -p cap --bin cap -- exit_after_finished_work 2>&1)
+            if echo "$out" | grep -q "test result: ok. 2 passed"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "ROUND $round FAILED"; echo "$out" | tail -40; fi
+            if [ "$round" = 1 ]; then echo "$out" | grep -E "^test |test result"; fi
+            echo "$out" | grep "test result" | sed -E 's/.*finished in ([0-9.]+)s.*/ROUND_SECONDS \1/'
+          done
+          echo "EXIT_TEST_ROUNDS pass=$pass fail=$fail"
+          [ "$fail" = 0 ]
+      - name: The exit test's children, as the parent sees them
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set +e
+          cargo test --locked -p cap --bin cap --no-run --message-format=json > "$RUNNER_TEMP/build.json" 2>/dev/null
+          exe=$(grep '"reason":"compiler-artifact"' "$RUNNER_TEMP/build.json" | grep '"test":true' | grep '"name":"cap"' | sed -E 's/.*"executable":"([^"]+)".*/\1/' | tail -1 | sed 's/\\\\/\//g')
+          echo "test binary $exe"
+          for mode in finished ordinary ended; do
+            CAP_TEST_EXIT_CHILD_MODE=$mode "$exe" --exact tests::exit_child --nocapture --test-threads=1 > "$RUNNER_TEMP/child.out" 2> "$RUNNER_TEMP/child.err"
+            echo "CHILD mode=$mode exit=$? stdout_tail=$(tail -c 11 "$RUNNER_TEMP/child.out") stderr=$(cat "$RUNNER_TEMP/child.err")"
+          done
+      - name: CLI integration tests (information only off Linux)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set +e
+          cargo test --locked -p cap --test cli > "$RUNNER_TEMP/cli.txt" 2>&1
+          echo "CLI_TESTS target=${{ matrix.settings.target }} exit=$? $(grep 'test result:' "$RUNNER_TEMP/cli.txt" | tail -1)"
+          grep -E "FAILED|failed$|panicked" "$RUNNER_TEMP/cli.txt" | head -20
+          true
+
+  winsame:
+    name: Windows release cap.exe, previous head against this head
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      CAP_BUILD_GIT: C:\nonexistent\git.exe
+      PREV_SHA: 83ee1ff7e10197028775a0a3d6f3759a4c5e48af
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 12
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Native deps
+        shell: bash
+        run: env -u PSModulePath node scripts/setup.js
+      - name: Release builds in turn, default release profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          one() {
+            git checkout -q --detach "$2"
+            echo "== $1 at $(git rev-parse HEAD)"
+            cargo build --release --locked -p cap --target "$TARGET" 2>&1 | grep -E "Compiling cap v|Finished|error" | tail -4
+            cp "target/$TARGET/release/cap.exe" "$RUNNER_TEMP/cap-$1.exe"
+            echo "BIN $1 $(sha256sum "$RUNNER_TEMP/cap-$1.exe" | cut -d' ' -f1) $(wc -c < "$RUNNER_TEMP/cap-$1.exe") bytes"
+          }
+          one prev1 "$PREV_SHA"
+          one head1 "$HEAD_SHA"
+          one prev2 "$PREV_SHA"
+          one head2 "$HEAD_SHA"
+          for n in prev1 head1 prev2 head2; do echo "$n $(sha256sum "$RUNNER_TEMP/cap-$n.exe" | cut -d' ' -f1)"; done | tee -a "$GITHUB_STEP_SUMMARY"
+          p=$(sha256sum "$RUNNER_TEMP/cap-prev2.exe" | cut -d' ' -f1); h=$(sha256sum "$RUNNER_TEMP/cap-head1.exe" | cut -d' ' -f1); h2=$(sha256sum "$RUNNER_TEMP/cap-head2.exe" | cut -d' ' -f1)
+          [ "$p" = "$h" ] && [ "$h" = "$h2" ] && echo "WINDOWS_RELEASE prev = head IDENTICAL" || echo "WINDOWS_RELEASE prev = head DIFFER"
