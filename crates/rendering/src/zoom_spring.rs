@@ -1992,14 +1992,7 @@ impl ZoomTransformTimeline {
                         .is_some_and(|pointer| !picture.keeps(pointer))
                 });
             let lead = leaves.map_or(0.0, |secs| (starts - secs).clamp(0.0, across));
-            let next = &self.zoom_segments[index];
-            let chosen = next.transition_speed(ZoomSide::In);
-            if chosen < 1.0 {
-                // The move in has from where it starts to the end of the
-                // segment to land in.
-                let to_land = spring_landing_secs(spring) / (next.end - next.start + lead);
-                self.transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
-            }
+            let _ = spring;
             self.transitions[index].lead_secs = lead;
         }
     }
