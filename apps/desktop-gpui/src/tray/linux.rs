@@ -191,6 +191,12 @@ pub fn login_starts_in_background() -> bool {
     crate::app_windows::uses_wayland() && host_shows_icon()
 }
 
+/// Anything that shows the main window takes over from a pending login
+/// reveal, so the reveal never reopens a window the user has since closed.
+pub fn login_window_shown() {
+    LOGIN_HIDDEN.store(false, Ordering::Release);
+}
+
 fn reveal_after_login(reason: &str, cx: &mut App) {
     if LOGIN_HIDDEN.swap(false, Ordering::AcqRel) {
         tracing::info!(reason, "showing the main window after a login launch");
