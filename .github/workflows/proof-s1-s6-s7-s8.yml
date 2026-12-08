@@ -1,0 +1,444 @@
+name: Proof S1a/S1b/S6/S7/S8 (PR #5135 vs #5131 Base)
+
+on:
+  push:
+    branches: [shots064-probe/proof-s1-s6-s7-s8]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: e58468961c96371c50f961e44b19a33c8a3a189d
+  HEAD_SHA: bd3813f5faf001266c8735fff2ac9b6a5d6e67b4
+  CAP_DEB_URL: https://cdn.crabnebula.app/asset/01M5CHFS77QM2HSZ69KT784SAV
+  CAP_DEB_SHA256: bb03dddc5268f64d3e6eb4c11534462e5b7a8a5c1c7bb5bca5f5bdaa99d11c56
+
+jobs:
+  proof-s1-s6-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preserve proof scripts before SHA checkouts
+        run: |
+          cp -R proof-s1-s6-s7-s8 "$RUNNER_TEMP/proof-tools"
+          chmod +x "$RUNNER_TEMP/proof-tools/probe-s1-s6-mac.sh"
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Build base (#5131) and head (#5135) on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "$BASE_SHA" "$HEAD_SHA"
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          for pair in "base:$BASE_SHA" "head:$HEAD_SHA"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS" "$RUNNER_TEMP/bins/$k/Frameworks"
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            cp -R target/Frameworks/Spacedrive.framework "$RUNNER_TEMP/bins/$k/Frameworks/"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            echo "BUILT mac $k ($sha)"
+          done
+          xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins" 2>/dev/null || true
+
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+
+      - name: Run macOS S1a, S1b, and S6 proofs (base vs head)
+        run: |
+          set -euo pipefail
+          export ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.dylib"
+          mkdir -p "$RUNNER_TEMP/out-mac"
+          bash "$RUNNER_TEMP/proof-tools/probe-s1-s6-mac.sh" \
+            "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/out-mac"
+          cat "$RUNNER_TEMP/out-mac/s1-s6-mac-table.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s1-s6-mac
+          path: ${{ runner.temp }}/out-mac
+          retention-days: 3
+
+  proof-s1-s6-s7-win:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preserve proof scripts and install OCR dependencies
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse -Force proof-s1-s6-s7-s8 "$env:RUNNER_TEMP\proof-tools"
+          python -m pip install --quiet pillow rapidocr-onnxruntime
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Build base (#5131) and head (#5135) on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "$BASE_SHA" "$HEAD_SHA"
+          node scripts/setup.js
+          for pair in "base:$BASE_SHA" "head:$HEAD_SHA"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            node scripts/sync-desktop-versions.mjs || true
+            ./scripts/prepare-gpui-dependency.sh
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-$k.exe"
+            echo "BUILT win $k ($sha)"
+          done
+
+      - name: Run Windows S1a, S6, and S7 proofs (base vs head)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;" + $env:PATH
+          $outDir = "$env:RUNNER_TEMP\out-win"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          & "$env:RUNNER_TEMP\proof-tools\probe-s1-s6-s7-win.ps1" `
+            -BaseBin "$env:RUNNER_TEMP\cap-base.exe" `
+            -HeadBin "$env:RUNNER_TEMP\cap-head.exe" `
+            -OutDir $outDir
+          Get-Content "$outDir\s1-s6-s7-win-table.txt" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s1-s6-s7-win
+          path: ${{ runner.temp }}\out-win
+          retention-days: 3
+
+  proof-s7-s8-linux-x11:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Preserve proof scripts and #5134 apt-install.sh
+        run: |
+          cp -R proof-s1-s6-s7-s8 "$RUNNER_TEMP/proof-tools"
+          cp .github/actions/install-desktop-deps/apt-install.sh "$RUNNER_TEMP/apt-install.sh"
+          chmod +x "$RUNNER_TEMP/apt-install.sh"
+
+      - uses: ./.github/actions/install-desktop-deps
+
+      - name: Install X11 tools using #5134 apt-install.sh
+        run: sudo bash "$RUNNER_TEMP/apt-install.sh" xvfb openbox xcompmgr imagemagick xdotool x11-xserver-utils python3-pil
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+
+      - name: Build base (#5131) and head (#5135) on Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "$BASE_SHA" "$HEAD_SHA"
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          mkdir -p "$RUNNER_TEMP/linux-bins/libs"
+          for pair in "base:$BASE_SHA" "head:$HEAD_SHA"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui \
+              --config 'profile.dev.package.wgpu-types.debug-assertions=false'
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/linux-bins/cap-$k"
+            strip --strip-debug "$RUNNER_TEMP/linux-bins/cap-$k"
+            chmod +x "$RUNNER_TEMP/linux-bins/cap-$k"
+            echo "BUILT linux $k ($sha)"
+          done
+          cp -a target/native-deps/lib/. "$RUNNER_TEMP/linux-bins/libs/"
+
+      - name: Upload built Linux binaries for Wayland job
+        uses: actions/upload-artifact@v4
+        with:
+          name: cap-gpui-s7-s8-linux-bins
+          path: ${{ runner.temp }}/linux-bins
+          retention-days: 1
+
+      - name: Run X11 without compositor and with xcompmgr compositor
+        shell: bash
+        run: |
+          set -euo pipefail
+          export OUT="$RUNNER_TEMP/out-x11"
+          mkdir -p "$OUT"
+          export LIBS="$RUNNER_TEMP/linux-bins/libs"
+          export META_JSON="$OUT/x11-meta.json"
+          echo "[]" > "$META_JSON"
+
+          cat > "$RUNNER_TEMP/run-x11-pass.sh" <<'INNER'
+          #!/usr/bin/env bash
+          set -u
+          MODE="$1"
+          openbox &
+          OB=$!
+          sleep 1.0
+          xsetroot -solid "#7aa2f7" 2>/dev/null || true
+          CM_PID=""
+          if [ "$MODE" = "comp" ]; then
+            xcompmgr -n > "$OUT/xcompmgr.log" 2>&1 &
+            CM_PID=$!
+            for _ in $(seq 1 30); do
+              OWN=$(python3 "$RUNNER_TEMP/proof-tools/x11_cm_owner.py" 2>/dev/null || echo 0)
+              if [ "$OWN" != "0" ]; then break; fi
+              sleep 0.2
+            done
+          fi
+          CM_OWNER=$(python3 "$RUNNER_TEMP/proof-tools/x11_cm_owner.py" 2>/dev/null || echo 0)
+          echo "MODE=$MODE _NET_WM_CM_S0_OWNER=$CM_OWNER"
+          BORDER=20
+          for k in base head; do
+            BIN="$RUNNER_TEMP/linux-bins/cap-$k"
+            for theme in light dark; do
+              PROF=$(mktemp -d "$OUT/prof-$MODE-$k-$theme-XXXXXX")
+              mkdir -p "$PROF/recordings" "$PROF/logs"
+              printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0,"theme":"%s"}}\n' "$theme" > "$PROF/store"
+              LD_LIBRARY_PATH="$LIBS" CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" \
+                CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" \
+                CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en RUST_LOG=cap_gpui=info \
+                "$BIN" > "$OUT/x11-$MODE-$k-$theme.log" 2>&1 &
+              PID=$!
+              WIN=""
+              for _ in $(seq 1 30); do
+                WIN=$(xdotool search --pid "$PID" 2>/dev/null | head -n 1 || true)
+                if [ -n "$WIN" ]; then break; fi
+                sleep 0.3
+              done
+              sleep 2.0
+              PNG="$OUT/s8-x11-${MODE}-${k}-${theme}.png"
+              GEOM="missing"
+              if [ -n "$WIN" ]; then
+                xdotool windowmove "$WIN" 120 100 2>/dev/null || true
+                sleep 0.4
+                eval "$(xdotool getwindowgeometry --shell "$WIN")"
+                GEOM="${WIDTH}x${HEIGHT}+${X}+${Y}"
+                echo "x11-$MODE-$k-$theme geom=$GEOM cm_owner=$CM_OWNER"
+                CX=$((X - BORDER)); CY=$((Y - BORDER))
+                CW=$((WIDTH + BORDER * 2)); CH=$((HEIGHT + BORDER * 2))
+                import -window root -crop "${CW}x${CH}+${CX}+${CY}" +repage "$PNG" || true
+              fi
+              python3 - "$META_JSON" "$MODE" "$k" "$theme" "$CM_OWNER" "$GEOM" "$PNG" "$BORDER" <<'PY'
+          import json, sys
+          p, mode, build, theme, cm, geom, png, border = sys.argv[1:9]
+          data = json.loads(open(p).read())
+          data.append({"mode": mode, "build": build, "theme": theme, "cm_owner": cm, "geom": geom, "png": png, "border": int(border)})
+          open(p, "w").write(json.dumps(data, indent=2))
+          PY
+              kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
+            done
+          done
+          if [ -n "$CM_PID" ]; then kill "$CM_PID" 2>/dev/null || true; fi
+          kill "$OB" 2>/dev/null || true
+          INNER
+          chmod +x "$RUNNER_TEMP/run-x11-pass.sh"
+
+          xvfb-run -a --server-args="-screen 0 1280x800x24 +extension Composite +extension RENDER -noreset" \
+            "$RUNNER_TEMP/run-x11-pass.sh" nocomp
+          xvfb-run -a --server-args="-screen 0 1280x800x24 +extension Composite +extension RENDER -noreset" \
+            "$RUNNER_TEMP/run-x11-pass.sh" comp
+
+          python3 "$RUNNER_TEMP/proof-tools/analyze_x11.py" "$META_JSON" "$OUT/x11-corners.txt"
+          cat "$OUT/x11-corners.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s7-s8-linux-x11
+          path: ${{ runner.temp }}/out-x11
+          retention-days: 3
+
+  proof-s7-s8-linux-wayland:
+    needs: proof-s7-s8-linux-x11
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-s7-s8-linux-bins
+          path: ${{ runner.temp }}/linux-bins
+
+      - name: Prepare binaries and Cap .deb
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/linux-bins/cap-base" "$RUNNER_TEMP/linux-bins/cap-head"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$CAP_DEB_URL"
+          echo "$CAP_DEB_SHA256  $RUNNER_TEMP/cap.deb" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/out-wayland"
+
+      - name: Capture GNOME 50 Wayland stills (base vs head, light & dark)
+        env:
+          SCENARIO: main-stills
+        run: |
+          set -euo pipefail
+          for k in base head; do
+            sudo -E timeout 12m env \
+              DEV_BIN="$RUNNER_TEMP/linux-bins/cap-$k" \
+              DEV_LIBS="$RUNNER_TEMP/linux-bins/libs" \
+              bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+              "$RUNNER_TEMP/out-wayland/gnome-$k" GNOME_UNSAFE=1 SHOT_TOOL=gnome || true
+            cat "$RUNNER_TEMP/out-wayland/gnome-$k/result.txt" || true
+            for theme in light dark; do
+              if [ -s "$RUNNER_TEMP/out-wayland/gnome-$k/main-$theme.png" ]; then
+                cp "$RUNNER_TEMP/out-wayland/gnome-$k/main-$theme.png" \
+                  "$RUNNER_TEMP/out-wayland/s8-gnome-$k-$theme.png"
+              fi
+            done
+          done
+          ls -lh "$RUNNER_TEMP/out-wayland/"s8-gnome-*.png || true
+
+      - name: Capture KDE Plasma 6 Wayland stills if vgem is available on runner
+        env:
+          SCENARIO: main-stills
+        run: |
+          set -euo pipefail
+          if ! sudo modprobe vgem 2>/dev/null; then
+            sudo bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)" || true
+            sudo modprobe vgem 2>/dev/null || sudo modprobe vkms 2>/dev/null || true
+          fi
+          if ls /dev/dri/renderD* >/dev/null 2>&1; then
+            sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+            for k in base head; do
+              sudo -E timeout 12m env \
+                DEV_BIN="$RUNNER_TEMP/linux-bins/cap-$k" \
+                DEV_LIBS="$RUNNER_TEMP/linux-bins/libs" \
+                bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/linux-bins/cap-$k" \
+                "$RUNNER_TEMP/out-wayland/kde-$k" SHOT_TOOL=spectacle VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
+              cat "$RUNNER_TEMP/out-wayland/kde-$k/result.txt" || true
+              for theme in light dark; do
+                if [ -s "$RUNNER_TEMP/out-wayland/kde-$k/main-$theme.png" ]; then
+                  cp "$RUNNER_TEMP/out-wayland/kde-$k/main-$theme.png" \
+                    "$RUNNER_TEMP/out-wayland/s8-kde-$k-$theme.png"
+                fi
+              done
+            done
+          else
+            echo "NOTE: /dev/dri/renderD* unavailable on Blacksmith kernel; KDE stills captured in proof-s7-s8-linux-kde (ubuntu-24.04)." | tee "$RUNNER_TEMP/out-wayland/kde-note.txt"
+          fi
+          ls -lh "$RUNNER_TEMP/out-wayland/"*.png || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s7-s8-linux-wayland
+          path: ${{ runner.temp }}/out-wayland
+          retention-days: 3
+
+  proof-s7-s8-linux-kde:
+    needs: proof-s7-s8-linux-x11
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-s7-s8-linux-bins
+          path: ${{ runner.temp }}/linux-bins
+
+      - name: Load vgem DRM render node
+        run: |
+          chmod +x "$RUNNER_TEMP/linux-bins/cap-base" "$RUNNER_TEMP/linux-bins/cap-head"
+          if ! sudo modprobe vgem 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe vgem || sudo modprobe vkms
+          fi
+          ls -la /dev/dri/ || true
+
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+
+      - name: Capture KDE Plasma 6 Wayland stills (base vs head, light & dark)
+        env:
+          SCENARIO: main-stills
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out-kde"
+          for k in base head; do
+            sudo -E timeout 12m env \
+              DEV_BIN="$RUNNER_TEMP/linux-bins/cap-$k" \
+              DEV_LIBS="$RUNNER_TEMP/linux-bins/libs" \
+              bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/linux-bins/cap-$k" \
+              "$RUNNER_TEMP/out-kde/kde-$k" SHOT_TOOL=spectacle VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
+            cat "$RUNNER_TEMP/out-kde/kde-$k/result.txt" || true
+            for theme in light dark; do
+              if [ -s "$RUNNER_TEMP/out-kde/kde-$k/main-$theme.png" ]; then
+                cp "$RUNNER_TEMP/out-kde/kde-$k/main-$theme.png" \
+                  "$RUNNER_TEMP/out-kde/s8-kde-$k-$theme.png"
+              fi
+            done
+          done
+          ls -lh "$RUNNER_TEMP/out-kde/"s8-kde-*.png || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-proof-s7-s8-linux-kde
+          path: ${{ runner.temp }}/out-kde
+          retention-days: 3
