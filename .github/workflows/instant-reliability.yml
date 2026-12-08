@@ -285,7 +285,7 @@ jobs:
       - name: Real-app Instant upload and recovery on Xvfb
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq xvfb x11-utils dbus pulseaudio pulseaudio-utils libasound2-plugins >/dev/null
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh xvfb x11-utils dbus pulseaudio pulseaudio-utils libasound2-plugins
           # An output device for the start cue, which the start-cue case waits on.
           pulse_dir=$(mktemp -d)
           pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
@@ -338,15 +338,17 @@ jobs:
 
       - name: Install camera test dependencies
         timeout-minutes: 10
+        env:
+          APT_ATTEMPT_SECONDS: "120"
+          APT_INSTALL_RECOMMENDS: "1"
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
           if ! sudo modprobe videodev 2>/dev/null; then
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            bash .github/actions/install-desktop-deps/apt-install.sh "linux-modules-extra-$(uname -r)"
             sudo modprobe videodev
           fi
-          sudo apt-get install -y -qq "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb x11-utils xdotool \
-            dbus ffmpeg pulseaudio pulseaudio-utils libasound2-plugins >/dev/null
+          bash .github/actions/install-desktop-deps/apt-install.sh "linux-headers-$(uname -r)" v4l2loopback-dkms xvfb x11-utils xdotool \
+            dbus ffmpeg pulseaudio pulseaudio-utils libasound2-plugins
 
       - name: Instant with a camera on Xvfb
         run: |

@@ -163,8 +163,7 @@ jobs:
       - name: Install software Vulkan driver (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+          APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh mesa-vulkan-drivers libvulkan1
 
       # Hosted Windows runners have no audio endpoint, so WASAPI loopback
       # capture (system audio) cannot run at all without a virtual sound
