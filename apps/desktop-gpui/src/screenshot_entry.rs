@@ -826,22 +826,22 @@ mod tests {
             titles,
             [
                 "Quick Capture",
-                "Screenshot Area",
-                "Screenshot Window",
-                "Screenshot Display",
-                "Scrolling Screenshot",
-                "Copy Text from Screen",
-                "Screenshot with Timer",
-                "Same Area Again",
+                "Screenshot area",
+                "Screenshot window",
+                "Screenshot display",
+                "Scrolling screenshot",
+                "Copy text from screen",
+                "Screenshot with timer",
+                "Same area again",
                 "Pin an Image\u{2026}",
                 "Edit an Image\u{2026}",
-                "Hide Desktop Icons",
+                "Hide desktop icons",
                 "Recent Captures\u{2026}",
             ]
         );
         assert_eq!(
             ShotAction::ToggleDesktopIcons.menu_title(true),
-            "Show Desktop Icons"
+            "Show desktop icons"
         );
         let more: Vec<_> = MENU_MORE.iter().flat_map(|group| group.iter()).collect();
         for action in MENU_SCREENSHOT.iter().chain(more) {
@@ -923,7 +923,7 @@ mod tests {
         );
         assert_eq!(
             actions.map(|action| action.menu_title(false)),
-            ["Show or hide cards", "Save All Cards", "Close All Cards"]
+            ["Show or hide cards", "Save all cards", "Close all cards"]
         );
     }
 

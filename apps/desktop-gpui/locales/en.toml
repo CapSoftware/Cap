@@ -11,7 +11,7 @@ loading = "Loading..."
 no = "No"
 ok = "OK"
 reset = "Reset"
-reset_to_default = "Reset to Default"
+reset_to_default = "Reset to default"
 save = "Save"
 search = "Search"
 yes = "Yes"
@@ -70,25 +70,25 @@ system_status = "System Status"
 discord = "Join Discord Community"
 
 [tray]
-import_media = "Import Media…"
+import_media = "Import media…"
 library = { text = "Library…", context = "Menu bar menu row: opens the library of recordings and screenshots." }
-open_main_window = "Open Main Window"
-recording_mode = "Recording Mode"
+open_main_window = "Open main window"
+recording_mode = "Recording mode"
 quit = "Quit Cap"
-record_area = "Record Area"
-record_display = "Record Display"
-record_window = "Record Window"
-request_permissions = "Request Permissions"
-screenshot_area = "Screenshot Area"
-screenshot_display = "Screenshot Display"
-screenshot_window = "Screenshot Window"
-select_mode = "Select Mode"
+record_area = "Record area"
+record_display = "Record display"
+record_window = "Record window"
+request_permissions = "Request permissions"
+screenshot_area = "Screenshot area"
+screenshot_display = "Screenshot display"
+screenshot_window = "Screenshot window"
+select_mode = "Select mode"
 settings = "Settings…"
 status_paused = { text = "Paused", context = "Tray icon hover text while a recording is paused, shown as Cap · Paused." }
 status_recording = { text = "Recording", context = "Tray icon hover text while a recording runs, shown as Cap · Recording." }
-streaming_mode = "Streaming Mode"
-take_screenshot = "Take a Screenshot"
-upload_logs = "Upload Logs"
+streaming_mode = "Streaming mode"
+take_screenshot = "Take a screenshot"
+upload_logs = "Upload logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
 
 [streaming_mode]
@@ -244,7 +244,7 @@ description = "Plays a short sound when you add a marker during a Studio recordi
 label = "Play a sound for markers"
 
 [settings.general.storage]
-choose_folder = "Choose Folder"
+choose_folder = "Choose folder"
 default_location = { text = "Default (Application Support)", context = "Shown in place of a folder path when recordings use the default location." }
 description = "Where Cap saves your recordings."
 title = "Storage"
@@ -309,7 +309,7 @@ ok = { text = "Ok", context = "The only button of an informational dialog." }
 
 [settings.sidebar]
 account = "Account"
-cancel_sign_in = { text = "Cancel Sign In", max_px = 180, size = 13 }
+cancel_sign_in = { text = "Cancel sign in", max_px = 180, size = 13 }
 check_for_updates = "Check for updates"
 checking_for_updates = "Checking for updates…"
 click_to_sign_in = "Click to sign in"
@@ -318,8 +318,8 @@ downloading_progress = { text = "Downloading v{version}… {percent}%", context 
 installing = { text = "Installing v{version}…", context = "{version} is a version number such as 0.6.2." }
 previous_versions = "View previous versions"
 restart_to_update = { text = "Restart to update to v{version}", context = "{version} is a version number such as 0.6.2." }
-sign_in = { text = "Sign In", max_px = 180, size = 13 }
-sign_out = { text = "Sign Out", max_px = 180, size = 13 }
+sign_in = { text = "Sign in", max_px = 180, size = 13 }
+sign_out = { text = "Sign out", max_px = 180, size = 13 }
 signed_in = "Signed in"
 
 [settings.recordings]
@@ -338,7 +338,7 @@ open_link = "Open link"
 retry_upload = "Retry upload"
 show_all = "Show all"
 title = "Recordings"
-save_audio = "Save Audio"
+save_audio = "Save audio"
 
 [settings.recordings.empty]
 all = "No recordings"
@@ -381,14 +381,14 @@ resolution_description = "Your screen's full resolution, up to 4K. Windows and a
 resolution_description_compatibility = "Each screen records at its full resolution, up to 4K. With a camera on, the Smaller files setting records at up to 1600 × 1000."
 resolution_description_several = "Each screen records at its own full resolution, up to 4K. Windows and areas record at their own size."
 resolution_up_to = { text = "Up to {resolution}", context = "Shown with several displays connected. {resolution} is the largest size Studio Mode records, such as 4K or 3456 × 2234." }
-title = "Studio Mode"
+title = "Studio mode"
 ultra = "Maximum detail"
 ultra_description = "Keeps the most detail for heavy editing. Uses the most disk space."
 
 [settings.quality.studio.frame_rate]
-description = "Studio Mode records up to this rate and never faster than your display refreshes. With a camera on, it records at 30 FPS or less."
-description_high = "Recording above 60 FPS uses more CPU and disk space, and some computers encode it in software. Studio Mode never records faster than your display refreshes. With a camera on, it records at 30 FPS or less."
-description_match = { text = "Records at your display's refresh rate, up to {fps} FPS. Recording above 60 FPS uses more CPU and disk space. With a camera on, Studio Mode records at 30 FPS or less.", context = "{fps} is the highest frame rate Studio Mode records on this computer: 240 on macOS, 120 on Windows and Linux." }
+description = "Studio mode records up to this rate and never faster than your display refreshes. With a camera on, it records at 30 FPS or less."
+description_high = "Recording above 60 FPS uses more CPU and disk space, and some computers encode it in software. Studio mode never records faster than your display refreshes. With a camera on, it records at 30 FPS or less."
+description_match = { text = "Records at your display's refresh rate, up to {fps} FPS. Recording above 60 FPS uses more CPU and disk space. With a camera on, Studio mode records at 30 FPS or less.", context = "{fps} is the highest frame rate Studio Mode records on this computer: 240 on macOS, 120 on Windows and Linux." }
 fps_120 = { text = "120 FPS", max_px = 180, size = 12 }
 fps_144 = { text = "144 FPS", max_px = 180, size = 12 }
 fps_165 = { text = "165 FPS", max_px = 180, size = 12 }
@@ -396,19 +396,19 @@ fps_24 = { text = "24 FPS", max_px = 180, size = 12 }
 fps_240 = { text = "240 FPS", max_px = 180, size = 12 }
 fps_25 = { text = "25 FPS", max_px = 180, size = 12 }
 fps_30 = { text = "30 FPS", max_px = 180, size = 12 }
-fps_60 = { text = "60 FPS (Recommended)", max_px = 180, size = 12 }
+fps_60 = { text = "60 FPS (recommended)", max_px = 180, size = 12 }
 label = "Frame rate"
 match_display = { text = "Match display", max_px = 180, size = 12 }
 
 [settings.quality.instant]
-description = "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio Mode: it records at the highest quality your screen allows, and you can export up to 4K."
+description = "Uploaded while you record, so the link is ready the moment you stop. For the best quality, use Studio mode: it records at the highest quality your screen allows, and you can export up to 4K."
 free_plan = "720p on the free plan. Cap Pro records up to 4K."
 max_resolution = "Maximum resolution"
 res_1080p = "Sharp text at a practical upload size."
 res_1440p = "Extra detail for large, high-resolution screens."
 res_4k = "The most detail. Best on a fast connection."
 res_720p = "Smallest uploads, so links are ready fastest."
-title = "Instant Mode"
+title = "Instant mode"
 
 [settings.quality.sharing]
 auto_open = "Open share links automatically"
@@ -615,7 +615,7 @@ repair = "Repair"
 repairing = "Repairing..."
 retry = "Retry"
 target = "Target"
-title = "Command Line"
+title = "Command line"
 
 [settings.experimental]
 muxer = "Out-of-process muxer"
@@ -623,27 +623,27 @@ muxer_description = "Run the fragmented-MP4 muxer in an isolated subprocess so m
 reliability = "Reliability"
 
 [settings.feedback]
-app_version = "App Version"
-capture_support = "Capture Support"
-capture_supported = "Screen Capture: Supported"
-capture_unsupported = "Screen Capture: Not Supported"
+app_version = "App version"
+capture_support = "Capture support"
+capture_supported = "Screen capture: supported"
+capture_unsupported = "Screen capture: not supported"
 community_description = "Have questions, want to share ideas, or just hang out? Join the Cap Discord community."
-community_title = "Join the Community"
+community_title = "Join the community"
 debug_description = "Upload your logs to help us diagnose issues with Cap. No personal information is included."
-debug_title = "Debug Information"
+debug_title = "Debug information"
 description = "Help us improve Cap by submitting feedback or reporting bugs. We'll get right on it."
 join_discord = "Join Discord"
-operating_system = "Operating System"
+operating_system = "Operating system"
 placeholder = "Tell us what you think about Cap..."
-submit = "Submit Feedback"
+submit = "Submit feedback"
 submit_failed = "Failed to submit feedback"
 submitting = "Submitting..."
 system_loading = "Loading system information..."
-system_title = "System Information"
+system_title = "System information"
 thanks = "Thank you for your feedback!"
 title = "Feedback"
 upload_interrupted = "The upload was interrupted"
-upload_logs = "Upload Logs"
+upload_logs = "Upload logs"
 upload_sent = "Sent. Thank you -- this helps us find the problem."
 uploading = "Uploading..."
 
@@ -660,23 +660,23 @@ mode_description = "Which pipeline to test. Both runs the studio leg and then th
 mode_label = "Recording mode"
 no_cli = "The Cap command-line tool was not found next to this build, so the report will cover your environment only."
 no_cli_sync = "The Cap command-line tool was not found next to this build, so the sync test could not run."
-run = "Run Diagnostic"
-run_again = "Run Again"
+run = "Run diagnostic"
+run_again = "Run again"
 send = "Send to Cap"
 sending = "Sending..."
-show_file = "Show File"
+show_file = "Show file"
 stop_recording_first = "Stop the current recording before running a diagnostic."
-title = "Diagnostic Report"
-try_again = "Try Again"
+title = "Diagnostic report"
+try_again = "Try again"
 warning_body = "A fullscreen window flashes black and white while 1kHz beeps play through your speakers, and Cap records it and measures how far the picture and the sound have drifted apart. Leave the machine alone while it runs. Both modes together take a couple of minutes."
 warning_title = "The test takes over your screen and makes noise."
 
 [settings.feedback.diagnostic.verdict]
-environment_only = "ENVIRONMENT ONLY"
-fail = "FAIL"
-inconclusive = "INCONCLUSIVE"
-pass = "PASS"
-warn = "WARN"
+environment_only = "Environment only"
+fail = "Fail"
+inconclusive = "Inconclusive"
+pass = "Pass"
+warn = "Warn"
 
 [settings.sign_in_required]
 body = "Please sign in to continue. Alternatively, email hello@cap.so or join our Discord at cap.link/discord"
@@ -689,16 +689,16 @@ new = "New"
 version = { text = "Version {version} - {date}", context = "{version} is a version number such as 0.6.2; {date} is a date such as 8/17/2026." }
 
 [settings.license]
-activate = "Activate License"
+activate = "Activate license"
 activating = "Activating..."
 active_title = "Desktop license"
 checking = "Checking…"
-deactivate = "Deactivate License"
+deactivate = "Deactivate license"
 deactivate_failed = "Couldn't deactivate your license. Check your connection and try again."
 deactivating = "Deactivating..."
 description = "Your Cap plan and desktop license, in one place."
 desktop_description = "Your desktop license covers commercial recording and editing. Cap Pro adds cloud sharing and collaboration features."
-desktop_name = "Desktop License"
+desktop_name = "Desktop license"
 expires = "Expires"
 explore_description = "Compare current pricing and everything included on our website."
 explore_desktop = "Desktop License · Commercial use of the desktop recorder and editor."
@@ -706,7 +706,7 @@ explore_pro = "Cap Pro · A desktop license, plus cloud sharing, AI features and
 explore_title = "Explore plans"
 free_description = "Record and edit locally for personal use. Choose a paid plan for commercial use or more cloud features."
 have_key = "Have a license key?"
-key = "License Key"
+key = "License key"
 no_instance = "No instance ID found"
 opens_pricing = "Opens cap.so/pricing in your browser."
 placeholder = "License key"
@@ -727,30 +727,30 @@ managed = "Managed by your organization"
 managed_by = { text = "Managed by your organization: {organization}", context = "{organization} is the name of the user's organization." }
 request_timed_out = "The request timed out"
 s3_description = "Connect your own S3 bucket for complete control over your data storage. All new shareable link uploads will be automatically uploaded to your configured S3 bucket, ensuring you maintain complete ownership and control over your content. Perfect for organizations requiring data sovereignty and custom storage policies."
-s3_name = "S3 Config"
+s3_name = "S3 config"
 title = "Integrations"
 upgrade = "Upgrade to Pro"
 
 [settings.integrations.s3]
-access_key = "Access Key ID"
-bucket = "Bucket Name"
+access_key = "Access key ID"
+bucket = "Bucket name"
 configuration = "Configuration"
 delete_failed = "Failed to delete S3 config"
 deleted = "S3 configuration deleted successfully"
 endpoint = "Endpoint"
 fetch_failed = "Failed to fetch S3 config"
-guide = "Storage Config Guide"
+guide = "Storage config guide"
 guide_intro = { text = "It should take under 10 minutes to set up and connect your storage bucket to Cap. View the\u00A0{guide}\u00A0to get started.", context = "{guide} is the link text settings.integrations.s3.guide. Keep the non-breaking spaces around it." }
 other_provider = "Other S3-Compatible"
-provider = "Storage Provider"
+provider = "Storage provider"
 region = "Region"
-remove = "Remove Config"
+remove = "Remove config"
 removing = "Removing..."
 save_failed = "Failed to save S3 config"
 saved = "S3 configuration saved successfully"
 saving = "Saving..."
-secret_key = "Secret Access Key"
-test = "Test Connection"
+secret_key = "Secret access key"
+test = "Test connection"
 test_failed = "S3 connection test failed. Check your config and network connection."
 test_ok = "S3 configuration test successful! Connection is working."
 test_timeout = "Connection test timed out after 5 seconds. Please check your endpoint URL and network connection."
@@ -1043,11 +1043,11 @@ camera = "Camera"
 fallback_camera = "Camera"
 heading = "Choose your camera and microphone"
 microphone = "Microphone"
-no_camera = { text = "No Camera", max_px = 180, size = 14 }
+no_camera = { text = "No camera", max_px = 180, size = 14 }
 no_cameras = "No cameras found"
 no_matching_cameras = "No matching cameras"
 no_matching_microphones = "No matching microphones"
-no_microphone = { text = "No Microphone", max_px = 180, size = 14 }
+no_microphone = { text = "No microphone", max_px = 180, size = 14 }
 no_microphones = "No microphones found"
 
 [main.device.picture]
@@ -1097,7 +1097,7 @@ title = "Something went wrong"
 
 [main.header]
 editor = "Editor"
-help = "Help & Tour"
+help = "Help & tour"
 library = "Library"
 notes = "Notes"
 recordings = "Recordings"
@@ -1122,8 +1122,8 @@ notes_description = "Your notes will appear here. Write one any time, or record 
 open_notes = "Open Notes"
 recordings_description = "Your screen recordings will appear here. Start recording to get started!"
 screenshots_description = "Your screenshots will appear here. Take a screenshot to get started!"
-view_all_recordings = "View All Recordings"
-view_all_screenshots = "View All Screenshots"
+view_all_recordings = "View all recordings"
+view_all_screenshots = "View all screenshots"
 
 [main.link_start]
 camera = { text = "Camera: {name}", context = "{name} is a camera name." }
@@ -1147,9 +1147,9 @@ title = "No microphone detected"
 info_tooltip = "Recording mode info"
 
 [main.mode.header]
-instant = "Instant Mode"
-screenshot = "Screenshot Mode"
-studio = "Studio Mode"
+instant = "Instant mode"
+screenshot = "Screenshot mode"
+studio = "Studio mode"
 
 [main.mode.hover]
 instant = "Instant mode"
@@ -1162,7 +1162,7 @@ studio_description = "Saves to your computer and opens the editor when you stop.
 
 [main.mode.info]
 current = "Current"
-title = "Recording Modes"
+title = "Recording modes"
 
 [main.mode.name]
 instant = "Instant"
@@ -1174,12 +1174,12 @@ commercial = "Commercial"
 personal = "Personal"
 
 [main.recording]
-cancel = "Cancel Recording"
+cancel = "Cancel recording"
 paused_notice = "Recording paused. Cap will hide before resuming."
 resume = "Resume"
 starting = "Starting..."
 starts_in = { text = "Recording starts in {remaining}", context = "{remaining} is a number of seconds." }
-stop = "Stop Recording"
+stop = "Stop recording"
 stopping = "Stopping..."
 
 [main.recovery]
@@ -1190,7 +1190,7 @@ duration_seconds = "~{seconds}s"
 recover = "Recover"
 segments = { one = "{count} segment", other = "{count} segments" }
 segments_with_duration = { one = "{count} segment · {duration}", other = "{count} segments · {duration}", context = "{duration} is an estimate such as ~45s or ~2m 5s." }
-title = "Incomplete Recording"
+title = "Incomplete recording"
 
 [main.recovery.error]
 nothing_saved = { text = "No video was saved before this recording stopped, so there is nothing to recover. Its files are still in {path}.", context = "{path} is a folder path." }
@@ -1199,13 +1199,13 @@ still_recording = { text = "Another Cap process is still recording this. Try aga
 storage = { text = "There is not enough free space to recover this recording ({error}). Free up some space and press Recover again. Nothing was deleted, and the files are in {path}.", context = "{error} is a technical error message, usually in English. {path} is a folder path." }
 
 [main.sign_in]
-message = "Instant Mode uploads while you record, so your shareable link is ready the moment you stop."
+message = "Instant mode uploads while you record, so your shareable link is ready the moment you stop."
 not_now = "Not now"
 open_browser_again = "Open browser again"
 pending_message = "Finish signing in to Cap in your browser. Cap comes back here and opens the recorder when you're done."
-sign_in = "Sign In"
+sign_in = "Sign in"
 timed_out = "Sign in timed out. Try again."
-title = "Sign in to use Instant Mode"
+title = "Sign in to use Instant mode"
 use_studio = "Use Studio"
 waiting = "Waiting for your browser"
 
@@ -1219,9 +1219,9 @@ title = "Low storage"
 [main.target]
 area = { text = "Area", max_px = 84, size = 12 }
 audio = { text = "Audio", max_px = 84, size = 12 }
-audio_only = { text = "Audio Only", max_px = 84, size = 12 }
+audio_only = { text = "Audio only", max_px = 84, size = 12 }
 camera = { text = "Camera", max_px = 82, size = 12 }
-camera_only = { text = "Camera Only", max_px = 84, size = 12 }
+camera_only = { text = "Camera only", max_px = 84, size = 12 }
 choose_camera = "Choose a camera"
 choose_display = "Choose a display"
 choose_window = "Choose a window"
@@ -1232,7 +1232,7 @@ no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
 notes = { text = "Notes", max_px = 84, size = 12 }
-read_text = { text = "Copy Text", max_px = 100, size = 12 }
+read_text = { text = "Copy text", max_px = 100, size = 12 }
 scrolling = { text = "Scrolling", max_px = 100, size = 12 }
 timer = { text = "Timer", max_px = 100, size = 12 }
 window = { text = "Window", max_px = 82, size = 12 }
@@ -1274,10 +1274,10 @@ paused_for_sleep = "Recording paused because your Mac went to sleep. Resume when
 [controls.confirm]
 delete = "Delete"
 delete_message = "Are you sure you want to delete the recording?"
-delete_title = "Confirm Delete"
+delete_title = "Confirm delete"
 restart = "Restart"
 restart_message = "Are you sure you want to restart the recording? The current recording will be discarded."
-restart_title = "Confirm Restart"
+restart_title = "Confirm restart"
 
 [controls.pause]
 pause = "Pause recording"
@@ -1380,32 +1380,32 @@ title = "Make Cap yours"
 
 [onboarding.customize.domain]
 description = "Use your own domain for shareable links instead of cap.so"
-title = "Custom Domain"
+title = "Custom domain"
 
 [onboarding.customize.preferences]
 description = "FPS, quality, countdown timer, cursor effects, and more"
-title = "Recording Preferences"
+title = "Recording preferences"
 
 [onboarding.customize.s3]
 description = "Connect your own S3-compatible bucket for full control over your recordings"
-title = "Custom S3 Storage"
+title = "Custom S3 storage"
 
 [onboarding.customize.shortcuts]
 description = "Global hotkeys for recording, screenshots, and switching modes"
-title = "Keyboard Shortcuts"
+title = "Keyboard shortcuts"
 
 [onboarding.demo]
 background = "Background"
 copied = "Copied!"
 copied_to_clipboard = "Copied to clipboard"
 copy = "Copy"
-editor = "Cap Editor"
+editor = "Cap editor"
 export = "Export"
 export_complete = "Export complete!"
 exporting = "Exporting..."
 link_ready = "Link ready to share!"
 save = "Save"
-start_recording = "Start Recording"
+start_recording = "Start recording"
 stopped = "Stopped"
 style = "Style"
 
@@ -1425,7 +1425,7 @@ save_sound = "Could not save the sound preference."
 pricing = "View pricing plans"
 pricing_link = "View pricing plans ↗"
 subtitle = "Everything you need to know to get started."
-title = "Frequently Asked Questions"
+title = "Frequently asked questions"
 
 [onboarding.faq.free]
 answer = "Cap is free for personal use. For teams and commercial use, check out our pricing plans."
@@ -1454,7 +1454,7 @@ feature_2 = "Background uploading"
 feature_3 = "AI transcription & summary"
 feature_4 = "Browser-based playback"
 tagline = "Record & share in seconds"
-title = "Instant Mode"
+title = "Instant mode"
 
 [onboarding.modes.screenshot]
 description = "Take screenshots with a single hotkey, add annotations and beautiful backgrounds, then share or copy instantly."
@@ -1463,7 +1463,7 @@ feature_2 = "Annotation & drawing tools"
 feature_3 = "Beautiful backgrounds"
 feature_4 = "Copy, save, or share"
 tagline = "Capture & beautify instantly"
-title = "Screenshot Mode"
+title = "Screenshot mode"
 
 [onboarding.modes.studio]
 description = "Record in full quality locally, then use the built-in editor to add backgrounds, padding, cursor effects, and more."
@@ -1472,7 +1472,7 @@ feature_2 = "Built-in editor & effects"
 feature_3 = "Custom backgrounds & padding"
 feature_4 = "Export or share when ready"
 tagline = "Professional editing tools"
-title = "Studio Mode"
+title = "Studio mode"
 
 [onboarding.nav]
 back = "←  Back"
@@ -1482,7 +1482,7 @@ next = "Continue"
 permissions_needed = "Allow the required permissions to continue"
 relaunch = "Relaunch Cap"
 skip = "Skip the tour"
-start = "Start Using Cap"
+start = "Start using Cap"
 
 [onboarding.overview]
 subtitle = "Whether you need speed, studio quality, or a quick screenshot, Cap has a mode for it."
@@ -1495,7 +1495,7 @@ title = "Switch modes anytime"
 [onboarding.welcome]
 click_or_press = "Click here, or press"
 enter_key = "Enter"
-get_started = "Get Started"
+get_started = "Get started"
 tagline = "The open source screen sharing app for everyone."
 title = "Welcome"
 
@@ -1620,7 +1620,7 @@ instant = "Share instantly with a link. Uploads as you record."
 screenshot = "Capture and annotate screenshots instantly."
 studio = "Highest quality local recording for editing later."
 subtitle = "Select how you want to capture your screen"
-title = "Choose Recording Mode"
+title = "Choose recording mode"
 
 [dialog.saving]
 in_background = "Your recording is still saving and will appear in your library when it is done. You can start a new recording now."
@@ -1645,16 +1645,16 @@ words_per_minute = { text = "{wpm} wpm", context = "Teleprompter scroll speed in
 audio_failed = { text = "Failed to import audio: {error}", context = "{error} is a technical error message, usually in English." }
 blank_failed = { text = "Failed to create a project: {error}", context = "{error} is a technical error message, usually in English." }
 blank_name = { text = "Untitled", context = "The name of a new blank project, made without recording anything." }
-error_title = "Import Error"
+error_title = "Import error"
 image_failed = { text = "Failed to import image: {error}", context = "{error} is a technical error message, usually in English." }
 unsupported = "Unsupported media file."
 video_failed = { text = "Failed to import video: {error}", context = "{error} is a technical error message, usually in English." }
 
 [import.filter]
-audio = { text = "Audio Files", context = "File type name in the file picker's filter list." }
-image = { text = "Image Files", context = "File type name in the file picker's filter list." }
-media = { text = "Media Files", context = "File type name in the file picker's filter list." }
-video = { text = "Video Files", context = "File type name in the file picker's filter list." }
+audio = { text = "Audio files", context = "File type name in the file picker's filter list." }
+image = { text = "Image files", context = "File type name in the file picker's filter list." }
+media = { text = "Media files", context = "File type name in the file picker's filter list." }
+video = { text = "Video files", context = "File type name in the file picker's filter list." }
 
 [import.progress]
 analyzing = "Analyzing video file..."
@@ -1711,12 +1711,12 @@ microphone_allow = "Allow microphone access…"
 microphone_turn_on = "Turn on microphone access in Settings…"
 
 [overlay.start]
-instant = { text = "Instant Mode · Record shareable link", context = "Second line of the start button, 11px, truncates." }
-instant_sign_in = { text = "Instant Mode · Sign in to record instantly", context = "Second line of the start button, 11px, truncates." }
-sign_in = "Sign In To Use"
-start_recording = "Start Recording"
-studio = { text = "Studio Mode · Record and edit locally", context = "Second line of the start button, 11px, truncates." }
-take_screenshot = "Take Screenshot"
+instant = { text = "Instant mode · Record shareable link", context = "Second line of the start button, 11px, truncates." }
+instant_sign_in = { text = "Instant mode · Sign in to record instantly", context = "Second line of the start button, 11px, truncates." }
+sign_in = "Sign in to use"
+start_recording = "Start recording"
+studio = { text = "Studio mode · Record and edit locally", context = "Second line of the start button, 11px, truncates." }
+take_screenshot = "Take screenshot"
 
 [overlay.window]
 size_needs_permission_body = "Click to see how to let Cap resize windows."
@@ -1728,8 +1728,8 @@ size_unavailable_body = "Wayland doesn't let apps resize other apps' windows."
 focus_title = { text = "Focus mode", context = "Card title above a switch in the window picker. Focus mode centres the picked window and records only it." }
 focus_on = { text = "Recording only this window", context = "Subtitle under Focus mode while it is on, before recording starts. 11.5px, one line." }
 focus_off = { text = "Record only this window", context = "Subtitle under Focus mode while it is off. 11.5px, one line." }
-focus_enable = "Enable Focus mode"
-focus_disable = "Turn off Focus mode"
+focus_enable = "Enable focus mode"
+focus_disable = "Turn off focus mode"
 focus_body = "Only what's inside this window is recorded. Other windows, even ones on top of it, and the rest of your screen stay out of the video."
 focus_body_instant_camera = "With a camera, Instant still records the screen region so the camera stays in the video."
 center_title = { text = "Center on screen", context = "Option under Focus mode in the window picker, with a switch." }
@@ -1861,8 +1861,8 @@ system_settings = "Waiting for System Settings"
 
 [screenshot_editor]
 loading_preview = "Loading preview..."
-zoom_in = "Zoom In"
-zoom_out = "Zoom Out"
+zoom_in = "Zoom in"
+zoom_out = "Zoom out"
 project_lost = "Cap couldn't read this capture's edits. Its redactions aren't shown, so add them again before sharing."
 
 [screenshot_editor.annotation]
@@ -1876,13 +1876,13 @@ transparent = "Transparent"
 
 [screenshot_editor.background]
 animated_gradient = "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it."
-blur_title = "Background Blur"
+blur_title = "Background blur"
 choose_image = "Click to select or drag and drop image"
 color = { text = "Color", context = "Background source tab; four tabs share a 400px popover." }
 gradient = { text = "Gradient", context = "Background source tab; four tabs share a 400px popover." }
 image = { text = "Image", context = "Background source tab; four tabs share a 400px popover." }
 image_files = { text = "Image", context = "File type name in the file picker's filter list." }
-image_title = "Background Image"
+image_title = "Background image"
 wallpaper = { text = "Wallpaper", context = "Background source tab; four tabs share a 400px popover." }
 
 [screenshot_editor.corner]
@@ -1923,7 +1923,7 @@ background = "Background"
 blur = "Blur"
 border = "Border"
 color = "Color"
-corner_rounding = "Corner Rounding"
+corner_rounding = "Corner rounding"
 opacity = "Opacity"
 padding = "Padding"
 rounding = "Rounding"
@@ -1980,7 +1980,7 @@ import = "Import file"
 
 [editor.audio_only]
 body = "This recording has no video. Export the sound as MP3 or WAV, or add visuals to turn it into a video."
-export_audio = "Export Audio"
+export_audio = "Export audio"
 make_video = { text = "Make it a video", context = "Heading over visualiser choices that turn an audio-only recording into a video." }
 show_visuals = "Show visuals"
 size_large = "Large"
@@ -1995,7 +1995,7 @@ visuals = "Visuals"
 [editor.color]
 apply_to_cursor = "Apply to cursor"
 fine_tune = "Fine-tune colors"
-title = "Color Correction"
+title = "Color correction"
 
 [editor.color.preset.cinematic]
 description = "Teal shadows and orange highlights with light grain"
@@ -2039,7 +2039,7 @@ exposure = "Exposure"
 fade = "Fade"
 grain = "Grain"
 saturation = "Saturation"
-split_tone = "Split Tone"
+split_tone = "Split tone"
 strength = "Strength"
 temperature = "Temperature"
 tint = "Tint"
@@ -2049,7 +2049,7 @@ vignette = "Vignette"
 aspect_ratio = "Aspect ratio"
 center = "Center"
 dimensions = "Size"
-editing_style = { text = "Editing Style {number} only", context = "{number} is the style segment's position, starting at 1." }
+editing_style = { text = "Editing style {number} only", context = "{number} is the style segment's position, starting at 1." }
 editing_style_override = { text = "Editing Style {number} only · Saving enables its background override", context = "{number} is the style segment's position, starting at 1." }
 free = "Free"
 full = "Full"
@@ -2069,7 +2069,7 @@ duration = "Duration"
 edge_in = "In"
 edge_out = "Out"
 enabled = "Enabled"
-fade_duration = "Fade Duration"
+fade_duration = "Fade duration"
 flip_horizontally = "Flip horizontally"
 flip_vertically = "Flip vertically"
 name = "Name"
@@ -2078,8 +2078,8 @@ opacity = "Opacity"
 [editor.panel.audio]
 change = "Change"
 change_hint = "Tap to change track"
-fade_in = "Fade In"
-fade_out = "Fade Out"
+fade_in = "Fade in"
+fade_out = "Fade out"
 fallback_name = "Audio"
 title = "Audio {number}"
 volume = "Volume"
@@ -2173,15 +2173,15 @@ still = "Still shot"
 title = "Caption {number}"
 
 [editor.panel.font]
-system_mono = "System Mono"
-system_sans = "System Sans"
-system_serif = "System Serif"
+system_mono = "System mono"
+system_sans = "System sans"
+system_serif = "System serif"
 
 [editor.panel.font_weight]
 black = "Black"
 bold = "Bold"
 custom = { text = "Custom ({weight})", context = "{weight} is a numeric font weight such as 450." }
-extra_bold = "Extra Bold"
+extra_bold = "Extra bold"
 light = "Light"
 medium = "Medium"
 regular = "Regular"
@@ -2204,18 +2204,18 @@ title = "Keyboard {number}"
 blur = "Blur"
 effect = "Effect"
 highlight = "Highlight"
-outside_darkness = "Outside Darkness"
-pixel_size = "Pixel Size"
+outside_darkness = "Outside darkness"
+pixel_size = "Pixel size"
 pixelate = "Pixelate"
 sensitive = "Sensitive"
 solid = "Solid"
 title = "Mask {number}"
 
 [editor.panel.scene]
-camera_layout = "Camera Layout"
-camera_position = "Camera Position"
+camera_layout = "Camera layout"
+camera_position = "Camera position"
 camera_zoom = "Camera Zoom"
-screen_position = "Screen Position"
+screen_position = "Screen position"
 screen_zoom = "Screen Zoom"
 transition = "Transition"
 
@@ -2227,36 +2227,36 @@ hide_camera = "Shows only the screen recording"
 split_screen = "Screen and camera side by side (auto-stacks in portrait)"
 
 [editor.panel.scene.mode]
-camera_only = "Camera Only"
+camera_only = "Camera only"
 default = "Default"
 floating = "Floating"
-hide_camera = "Hide Camera"
-split_screen = "Split Screen"
+hide_camera = "Hide camera"
+split_screen = "Split screen"
 
 [editor.panel.style]
-camera_only_background = "Camera Only background"
+camera_only_background = "Camera only background"
 camera_only_help = "Use a Camera Only scene. Padding reveals the background around the camera."
-camera_only_padding = "Camera Only padding"
+camera_only_padding = "Camera only padding"
 crop_height = "Height"
 crop_left = "Left"
 crop_title = "Screen crop (source pixels)"
 crop_top = "Top"
 crop_width = "Width"
-edit_background = "Edit Background & frame"
-edit_camera = "Edit Camera"
-edit_cursor = "Edit Cursor"
+edit_background = "Edit background & frame"
+edit_camera = "Edit camera"
+edit_cursor = "Edit cursor"
 help = "Overrides apply only during this segment. Enable a group to copy its global settings."
 reset_crop = "Reset crop"
 
 [editor.panel.style_presets]
 apply = "Apply"
 create = "Save"
-create_title = "Save Style Preset"
+create_title = "Save style preset"
 custom = { text = "Custom style", context = "Shown on the presets button when the selected item matches no saved preset." }
 default_badge = { text = "Default", context = "Badge on the saved preset that new items start with." }
 delete = "Delete"
 delete_confirm = { text = "Delete \"{name}\"? Items that already use this style keep it.", context = "{name} is the preset's name." }
-delete_title = "Delete Style Preset"
+delete_title = "Delete style preset"
 empty = "No saved presets yet"
 empty_help = "Save a style to reuse it in any project."
 font_missing = { text = "{font} is not installed on this computer, so {fallback} is used instead.", context = "{font} is a font family name; {fallback} is the name of the system font used in its place." }
@@ -2264,7 +2264,7 @@ move_down = "Move down"
 move_up = "Move up"
 remove_default = "Remove as default"
 rename = "Rename"
-rename_title = "Rename Style Preset"
+rename_title = "Rename style preset"
 save = "Save style as preset"
 save_failed = "Couldn't save presets. Cap can't write its settings file."
 set_default = "Set as default"
@@ -2397,7 +2397,7 @@ title = "Timing"
 to = { text = "to", context = "Sits between the start and end time boxes." }
 
 [editor.panel.zoom]
-amount = "Zoom Amount"
+amount = "Zoom amount"
 auto = "Auto"
 auto_help = "Automatic zoom follows your cursor around the screen."
 auto_locked = "Auto mode needs cursor capture. Enable \"Custom cursor capture (Studio)\" in Settings → General."
@@ -2405,7 +2405,7 @@ how_it_works = "How does it work?"
 manual = "Manual"
 manual_help = "Manual zoom stays on a fixed spot you pick below."
 mixed = "Mixed"
-mode = "Zoom Mode"
+mode = "Zoom mode"
 positions_mixed = "Segments zoom into different spots. Drag to move them all to the same one."
 start_early = "Start zooms early"
 title = { text = "Zoom {number}", context = "{number} is the segment's position on the track, starting at 1." }
@@ -2445,16 +2445,16 @@ contrast = "Contrast"
 curvature = "Curvature"
 detail = "Detail"
 direction = "Direction"
-dither_size = "Dither Size"
+dither_size = "Dither size"
 exposure = "Exposure"
-flow_scale = "Flow Scale"
-flow_strength = "Flow Strength"
-grain_amount = "Grain Amount"
-grain_size = "Grain Size"
+flow_scale = "Flow scale"
+flow_strength = "Flow strength"
+grain_amount = "Grain amount"
+grain_size = "Grain size"
 highlights = "Highlights"
-motion_speed = "Motion Speed"
+motion_speed = "Motion speed"
 relief = "Relief"
-ripple_size = "Ripple Size"
+ripple_size = "Ripple size"
 shading = "Shading"
 vibrance = "Vibrance"
 
@@ -2469,19 +2469,19 @@ texture = "Texture"
 title = "Background"
 
 [editor.sidebar.border]
-color = "Border Color"
-opacity = "Border Opacity"
+color = "Border color"
+opacity = "Border opacity"
 title = "Border"
-width = "Border Width"
+width = "Border width"
 
 [editor.sidebar.corner]
 rounded = "Rounded"
 squircle = "Squircle"
-title = "Corner Style"
+title = "Corner style"
 
 [editor.sidebar.cursor]
 circle = "Circle"
-click_ripple = "Click Ripple"
+click_ripple = "Click ripple"
 color = "Color"
 default = "Default"
 description_circle = "Replaces all cursor shapes with a circle."
@@ -2504,7 +2504,7 @@ reimport = "Re-import"
 [editor.sidebar.gradient]
 angle = "Angle"
 from = "From"
-grain_scale = "Grain Scale"
+grain_scale = "Grain scale"
 noise = "Noise"
 to = "To"
 
@@ -2512,10 +2512,10 @@ to = "To"
 prompt = "Click to select or drag and drop image"
 
 [editor.sidebar.input_sounds]
-click_sounds = "Click Sounds"
+click_sounds = "Click sounds"
 deep = "Deep"
 deep_description = "Linear switches with a low, rounded thock."
-key_sounds = "Key Sounds"
+key_sounds = "Key sounds"
 laptop = "Laptop"
 laptop_description = "Soft, shallow laptop keys."
 mechanical = "Mechanical"
@@ -2529,20 +2529,20 @@ typewriter_description = "Type bars striking, with a carriage return on enter."
 volume = "Volume"
 
 [editor.sidebar.layout]
-background_blur = "Background Blur"
+background_blur = "Background blur"
 custom_position = "Custom screen position (dragged on canvas)"
-motion_blur = "Motion Blur"
+motion_blur = "Motion blur"
 padding = "Padding"
-padding_style = "Padding Style"
-rounded_corners = "Rounded Corners"
+padding_style = "Padding style"
+rounded_corners = "Rounded corners"
 title = "Layout"
 
 [editor.sidebar.notch]
 description = "Draws a MacBook notch over the recording. Recordings made on a Mac with a notch use their own measurements; otherwise start from the size below and adjust to match."
-height = "Notch Height"
-position = "Notch Position"
+height = "Notch height"
+position = "Notch position"
 title = "MacBook notch"
-width = "Notch Width"
+width = "Notch width"
 
 [editor.sidebar.shadow]
 advanced = "Advanced shadow settings"
@@ -2561,7 +2561,7 @@ none = "None"
 wallpaper = "Wallpaper"
 
 [editor.sidebar.style_group]
-back = "Back to Style"
+back = "Back to style"
 background = "Background & frame"
 camera = "Camera"
 cursor = "Cursor"
@@ -2597,18 +2597,18 @@ text_item = "Text"
 
 [editor.clips]
 append_error = { text = "Failed to add clip: {message}", context = "{message} explains why." }
-append_error_title = "Recording Error"
+append_error_title = "Recording error"
 clip = { text = "Clip {number}", context = "Default clip name; {number} starts at 1." }
 count = { one = "{count} clip", other = "{count} clips", context = "How many clips the Clips tab lists." }
 empty_description = "Record or import a clip and it will show up here."
 empty_title = "No clips yet"
 import = "Import"
 import_error = { text = "Failed to import clip: {message}", context = "{message} explains why." }
-import_error_title = "Import Error"
+import_error_title = "Import error"
 import_existing = "Existing recording"
-import_mp4 = "MP4 Video…"
+import_mp4 = "MP4 video…"
 importing = "Importing…"
-mp4_filter = { text = "MP4 Video", context = "File type filter name in the file picker." }
+mp4_filter = { text = "MP4 video", context = "File type filter name in the file picker." }
 prepare_controls_failed = "Could not prepare the recording controls: {error}"
 record = { text = "Record", context = "Button that records a new clip into this project." }
 record_new = "Record a new clip"
@@ -2662,7 +2662,7 @@ upgrade_title = "Upgrade required"
 upload_failed = "Failed to upload recording"
 
 [editor.export.audio]
-cta = "Export Audio"
+cta = "Export audio"
 exported = "Audio exported"
 exporting = "Exporting audio"
 failed_message = "Try again, or save it somewhere else."
@@ -2683,27 +2683,27 @@ title = "Advanced"
 transparent_mov = "Exports as a transparent MOV. Files are large and best for compositing or editing."
 
 [editor.export.cta]
-cancel_sign_in = "Cancel Sign In"
-clipboard = "Export to Clipboard"
+cancel_sign_in = "Cancel sign in"
+clipboard = "Export to clipboard"
 create_link = "Create shareable link"
-file = "Export to File"
+file = "Export to file"
 reupload = "Reupload to same link"
 sign_in = "Sign in to share"
 
 [editor.export.destination]
 clipboard = { text = "Clipboard", context = "Export destination." }
 file = { text = "File", context = "Export destination." }
-link = { text = "Shareable Link", context = "Export destination." }
+link = { text = "Shareable link", context = "Export destination." }
 
 [editor.export.done]
-copy_file = "Copy to Clipboard"
+copy_file = "Copy to clipboard"
 copy_link = "Copy link"
 file_copied = "Copied"
-instant_hint = "Use Instant Mode for your next recording if you want a link the moment you stop."
+instant_hint = "Use Instant mode for your next recording if you want a link the moment you stop."
 link_copied = "Link copied"
-open_file = "Open File"
+open_file = "Open file"
 open_link = "Open link"
-retry_copy = "Retry Copy"
+retry_copy = "Retry copy"
 reuploaded = "Your latest edit is ready at the same link"
 uploaded = "Your Cap has been uploaded successfully"
 
@@ -2783,7 +2783,7 @@ aligned = "Tracks follow your cuts and speed, so they line up in any video edito
 audio_detail = "WAV · 48 kHz"
 camera = "Camera"
 choose_one = "Choose at least one track to export."
-cta = "Export Tracks"
+cta = "Export tracks"
 exported = "Tracks exported"
 exporting = "Exporting tracks"
 file_count = { one = "{count} file", other = "{count} files", context = "How many files a tracks export writes." }
@@ -2791,11 +2791,11 @@ file_only = "Tracks are saved as separate files in a folder."
 files = "Files"
 format = { text = "Tracks", context = "Export format: separate screen, camera and audio files." }
 microphone = "Microphone"
-open_folder = "Open Folder"
+open_folder = "Open folder"
 screen = "Screen"
 separate = "Separate tracks"
 separate_description = "Screen, camera and audio, each as its own file"
-studio_only = "Separate tracks are only recorded in Studio Mode."
+studio_only = "Separate tracks are only recorded in Studio mode."
 system_audio = "System audio"
 video_detail = { text = "MP4 · {width}×{height}", context = "Video track file type and size, for example MP4 · 1920×1080." }
 
@@ -2818,13 +2818,13 @@ isolation_light = "Light"
 isolation_light_description = "Keep more of your original voice and room sound."
 isolation_strong = "Strong"
 isolation_strong_description = "More isolation for noisy spaces. May change voice texture."
-mic_volume = "Microphone Volume"
-mute = "Mute Audio"
-stereo_mode = "Microphone Stereo Mode"
+mic_volume = "Microphone volume"
+mute = "Mute audio"
+stereo_mode = "Microphone stereo mode"
 studio_sound_description = "Reduces background noise and balances your voice level."
-studio_sound_save_failed = "Could not save the Studio Sound default"
-system_volume = "System Audio Volume"
-title = "Audio Controls"
+studio_sound_save_failed = "Could not save the Studio sound default"
+system_volume = "System audio volume"
+title = "Audio controls"
 use_for_new = "Use for new recordings"
 
 [editor.tabs.audio.stereo]
@@ -2867,21 +2867,21 @@ title = "Voice EQ"
 [editor.tabs.camera]
 advanced_shadow = "Advanced shadow settings"
 background = "Background"
-corner_style = "Corner Style"
+corner_style = "Corner style"
 custom_position = "Custom position (dragged on canvas)"
 empty_description = "Choose a camera before you record and you can shape and place it here."
 empty_title = "No camera in this recording"
-hide = "Hide Camera"
+hide = "Hide camera"
 keep_size_during_zoom = "Keep original size during zoom"
-mirror = "Mirror Camera"
+mirror = "Mirror camera"
 position = "Position"
 reset = "Reset"
-rounded_corners = "Rounded Corners"
+rounded_corners = "Rounded corners"
 shadow = "Shadow"
 shadow_blur = "Blur"
 shadow_opacity = "Opacity"
 shape_label = "Shape"
-size_during_zoom = "Size During Zoom"
+size_during_zoom = "Size during zoom"
 size_label = "Size"
 title = "Camera"
 
@@ -2894,40 +2894,40 @@ replace = "Replace"
 remove = "Remove"
 
 [editor.tabs.camera.blur]
-heavy = "Heavy Blur"
-light = "Light Blur"
+heavy = "Heavy blur"
+light = "Light blur"
 off = "Off"
-remove = "Remove Background"
+remove = "Remove background"
 
 [editor.tabs.camera.shape]
 source = { text = "Source", context = "Camera shape that keeps the camera's own aspect ratio." }
 square = "Square"
 
 [editor.tabs.captions]
-active_word_highlight = "Active Word Highlight"
+active_word_highlight = "Active word highlight"
 animation_section = "Animation"
-animation_style = "Animation Style"
-background_color = "Background Color"
-background_opacity = "Background Opacity"
-background_settings = "Background Settings"
+animation_style = "Animation style"
+background_color = "Background color"
+background_opacity = "Background opacity"
+background_settings = "Background settings"
 beta = "Beta"
-caption_style = "Caption Style"
+caption_style = "Caption style"
 delete = "Delete"
 deleting = "Deleting..."
-download = "Download {model} Model"
+download = "Download {model} model"
 download_note = "One time download to your system. All captions are stored locally."
 downloading = "Downloading {model}... {percent}%"
-fade_duration = "Fade Duration"
-font_family = "Font Family"
-font_settings = "Font Settings"
-font_weight = "Font Weight"
-generate = "Generate Captions"
+fade_duration = "Fade duration"
+font_family = "Font family"
+font_settings = "Font settings"
+font_weight = "Font weight"
+generate = "Generate captions"
 generate_failed = "Failed to generate captions: {reason}"
 generating = "Generating..."
-highlight_color = "Highlight Color"
+highlight_color = "Highlight color"
 highlight_note = "This is the first version of captions in Cap. Active word highlighting may be inaccurate in some situations. We're working on a fix for this and it will be released in upcoming versions."
-highlight_style = "Highlight Style"
-horizontal_position = "Horizontal Position"
+highlight_style = "Highlight style"
+horizontal_position = "Horizontal position"
 intel_unavailable = "Parakeet caption models are unavailable on Intel Macs. Whisper models remain available."
 keep_open = "Keep Cap open while the model downloads. Editor reloads will reconnect automatically."
 language_label = "Language"
@@ -2938,16 +2938,16 @@ model_updated_description = "We recommend the new version. It is more accurate a
 new_caption = "New caption"
 position = "Position"
 refining_word_timings = "Refining word timings…"
-regenerate = "Regenerate Captions"
-reset_position = "Reset Position"
-show_existing = "Show Captions"
-show_filler_words = "Show Filler Words"
+regenerate = "Regenerate captions"
+reset_position = "Reset position"
+show_existing = "Show captions"
+show_filler_words = "Show filler words"
 size_label = "Size"
 style = "Style"
-text_color = "Text Color"
+text_color = "Text color"
 title = "Captions"
 uppercase = "Uppercase"
-vertical_position = "Vertical Position"
+vertical_position = "Vertical position"
 
 [editor.tabs.captions.animation]
 bounce = "Bounce"
@@ -2960,7 +2960,7 @@ pill = "Pill"
 
 [editor.tabs.captions.language]
 ar = "Arabic"
-auto = "Auto Detect"
+auto = "Auto detect"
 bn = "Bengali"
 de = "German"
 en = "English"
@@ -2987,7 +2987,7 @@ ur = "Urdu"
 zh = "Chinese"
 
 [editor.tabs.captions.model]
-high_accuracy = "High Accuracy"
+high_accuracy = "High accuracy"
 high_accuracy_description = "Larger download, higher accuracy"
 medium = { text = "Medium", context = "Caption model size." }
 medium_description = "Slower, more accurate"
@@ -3017,17 +3017,17 @@ squircle = "Squircle"
 [editor.tabs.cursor]
 empty_description = "This recording didn't capture the cursor, so there's nothing to style yet."
 empty_title = "No cursor in this recording"
-follow_hover = "Follow Hover Highlights"
+follow_hover = "Follow hover highlights"
 friction = "Friction"
-hide_when_idle = "Hide When Idle"
-inactivity_delay = "Inactivity Delay"
+hide_when_idle = "Hide when idle"
+inactivity_delay = "Inactivity delay"
 mass = "Mass"
-movement_style = "Cursor Movement Style"
+movement_style = "Cursor movement style"
 show = "Show cursor"
 size_label = "Size"
-smooth_movement = "Smooth Movement"
-style_label = "Cursor Style"
-svg_cursors = "High Quality SVG Cursors"
+smooth_movement = "Smooth movement"
+style_label = "Cursor style"
+svg_cursors = "High quality SVG cursors"
 tension = "Tension"
 tilt = "Tilt"
 
@@ -3042,27 +3042,27 @@ smooth = "Smooth"
 smooth_description = "Soft, floaty movement"
 
 [editor.tabs.keyboard]
-add_to_timeline = "Add to Timeline"
+add_to_timeline = "Add to timeline"
 animation = "Animation"
-background_color = "Background Color"
-background_opacity = "Background Opacity"
-background_settings = "Background Settings"
+background_color = "Background color"
+background_opacity = "Background opacity"
+background_settings = "Background settings"
 behavior = "Behavior"
 beta = "Beta"
 changed_during_generation = "The timeline or keyboard settings changed during generation. Try again."
 empty_description = "Click \"Generate Keyboard Segments\" to create segments from recorded keyboard presses."
 empty_title = "No keyboard segments yet."
-fade_duration = "Fade Duration"
-font_family = "Font Family"
-font_settings = "Font Settings"
-font_weight = "Font Weight"
-generate = "Generate Keyboard Segments"
+fade_duration = "Fade duration"
+font_family = "Font family"
+font_settings = "Font settings"
+font_weight = "Font weight"
+generate = "Generate keyboard segments"
 generating = "Generating Keyboard Segments..."
-grouping_threshold = "Grouping Threshold"
+grouping_threshold = "Grouping threshold"
 kept_edits = "Your edits to the recorded keys are kept. Regenerate to apply this change to them."
-key_style = "Key Style"
-key_theme = "Key Theme"
-linger_duration = "Linger Duration"
+key_style = "Key style"
+key_theme = "Key theme"
+linger_duration = "Linger duration"
 load_failed = "Failed to load recording data: {error}"
 no_presses = "No recorded keyboard presses were found."
 no_shortcuts = "No shortcuts were pressed in this recording."
@@ -3070,14 +3070,14 @@ permission_action = "Show me how"
 permission_body = "Give Cap your OK so your next recordings include the keys you press."
 permission_title = "Keystrokes aren't being recorded"
 position = "Position"
-regenerate = "Regenerate Keyboard Segments"
+regenerate = "Regenerate keyboard segments"
 show_all_keys = "All keys"
 show_all_keys_hint = "Shows shortcuts and everything you type."
-show_as = "Show As"
-show_modifiers = "Show Modifiers"
+show_as = "Show as"
+show_modifiers = "Show modifiers"
 show_shortcuts = "Shortcuts"
 show_shortcuts_hint = "Shows key combos such as ⌘C. Typing stays hidden."
-show_special_keys = "Show Special Keys"
+show_special_keys = "Show special keys"
 size_label = "Size"
 split_keys = { text = "Keys", context = "How typed text shows: one key per keystroke." }
 split_sentence = { text = "Sentence", context = "How typed text shows: the whole sentence on one key." }
@@ -3087,15 +3087,15 @@ style_linux = "Linux"
 style_macos = "macOS"
 style_mechanical = "Mechanical"
 style_windows = "Windows"
-text_color = "Text Color"
+text_color = "Text color"
 theme_dark = "Dark"
 theme_light = "Light"
 theme_retro = "Retro"
 timeline_unavailable = "The project timeline is unavailable."
 timeline_unreadable = "The project timeline could not be read."
 title = "Show keyboard"
-type_keys = "Add Keystrokes"
-type_keys_button = "Add Keystrokes…"
+type_keys = "Add keystrokes"
+type_keys_button = "Add keystrokes…"
 type_keys_hint = { text = "Paste a sentence, a script or a transcript, or a shortcut like cmd+shift+p. It types out as key presses from where you opened this.", context = "cmd+shift+p is typed as is and must stay in English." }
 type_keys_placeholder = { text = "A sentence, or a shortcut like cmd+k", context = "Placeholder in a text box; cmd+k is typed as is and must stay in English." }
 type_keys_summary = { text = "About {seconds} s of typing", context = "{seconds} is a number of seconds, like 4.2." }
@@ -3106,25 +3106,25 @@ even = "Even"
 proportional = "Proportional"
 
 [editor.tabs.position]
-bottom_center = "Bottom Center"
-bottom_left = "Bottom Left"
-bottom_right = "Bottom Right"
+bottom_center = "Bottom center"
+bottom_left = "Bottom left"
+bottom_right = "Bottom right"
 center = "Center"
 manual = "Manual"
-middle_left = "Middle Left"
-middle_right = "Middle Right"
-top_center = "Top Center"
-top_left = "Top Left"
-top_right = "Top Right"
+middle_left = "Middle left"
+middle_right = "Middle right"
+top_center = "Top center"
+top_left = "Top left"
+top_right = "Top right"
 
 [editor.tabs.sync]
 auto_description = "Cap calculated these offsets automatically to keep audio in sync with the video. Adjust them if anything still sounds off."
 auto_synced = "Auto-synced"
-camera = "Camera Offset"
+camera = "Camera offset"
 clip = "Clip {number}"
 description = "Fine-tune source offsets if audio or camera drifts out of sync with the screen recording."
-microphone = "Microphone Offset"
-system_audio = "System Audio Offset"
+microphone = "Microphone offset"
+system_audio = "System audio offset"
 title = "Sync"
 
 [editor.tabs.weight]
@@ -3134,16 +3134,16 @@ normal = "Normal"
 
 [editor.tabs.font]
 system_sans_serif = { text = "System Sans-Serif", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
-system_serif = { text = "System Serif", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
-system_monospace = { text = "System Monospace", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
+system_serif = { text = "System serif", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
+system_monospace = { text = "System monospace", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
 
 [editor.shape]
 title = { text = "Shape {number}", context = "Inspector heading; {number} starts at 1." }
 stroke = "Stroke"
 width = "Width"
 fill = "Fill"
-fill_opacity = "Fill Opacity"
-corner_radius = "Corner Radius"
+fill_opacity = "Fill opacity"
+corner_radius = "Corner radius"
 arrowhead = "Arrowhead"
 number = "Number"
 look = "Look"
@@ -3223,11 +3223,11 @@ three_d = "Remove the 3D track."
 zoom = "Remove the Zoom track."
 
 [editor.timeline.scene]
-camera_only = "Camera Only"
+camera_only = "Camera only"
 default = "Default"
 floating = "Floating"
-hide_camera = "Hide Camera"
-split_screen = "Split Screen"
+hide_camera = "Hide camera"
+split_screen = "Split screen"
 
 [editor.timeline.segment]
 audio = { text = "Audio", context = "Name of an audio segment that has none." }
@@ -3326,7 +3326,7 @@ title = "Pauses"
 audio_filter = { text = "Audio", context = "File type filter name in the audio file picker." }
 audio_segment_changed = "This audio segment changed. Select it and choose a replacement again."
 crop = "Crop"
-crop_tooltip = "Crop Video"
+crop_tooltip = "Crop video"
 no_room_for_3d_shot = "No room for another 3D shot"
 no_room_for_caption = "No room for another caption here"
 no_room_for_key = "No room for another key press here"
@@ -3347,7 +3347,7 @@ square = "Square"
 square_ratio = "Square ⋅1:1"
 tall = "Tall"
 tall_ratio = "Tall ⋅3:4"
-tooltip = "Aspect Ratio"
+tooltip = "Aspect ratio"
 vertical = "Vertical"
 vertical_ratio = "Vertical ⋅9:16"
 wide = "Wide"
@@ -3380,8 +3380,8 @@ how_many = "How many shots?"
 prompt = "Add cinematic 3D shots to your recording"
 
 [editor.window.clip_menu]
-audio = { text = "AUDIO", context = "Section heading in the clip menu, written in capitals." }
-cursor = { text = "CURSOR", context = "Section heading in the clip menu, written in capitals." }
+audio = { text = "Audio", context = "Section heading in the clip menu, written in capitals." }
+cursor = { text = "Cursor", context = "Section heading in the clip menu, written in capitals." }
 delete = "Delete clip"
 delete_only_clip = "Can't delete the only clip"
 hide_cursor = "Hide cursor"
@@ -3394,11 +3394,11 @@ mute = "Mute"
 mute_clip = "Mute clip"
 mute_clip_description = "Silence this clip's audio"
 rename = "Rename clip"
-speed = { text = "SPEED", context = "Section heading in the clip menu, written in capitals." }
+speed = { text = "Speed", context = "Section heading in the clip menu, written in capitals." }
 split = "Split at playhead"
 split_hint = "Move the playhead into this clip"
 volume = "Volume"
-transition = { text = "TRANSITION", context = "Section heading in the clip menu, written in capitals." }
+transition = { text = "Transition", context = "Section heading in the clip menu, written in capitals." }
 transition_none = { text = "None", context = "Transition chip: no transition before this clip." }
 transition_seconds = { text = "{seconds}s", context = "Transition length chip; {seconds} is a number such as 0.5." }
 voice_eq = "Voice EQ"
@@ -3435,13 +3435,13 @@ windows_description = "Title bar with window controls"
 button = { text = "Still", context = "Toolbar button in the video editor that opens the menu for turning the current video frame into an image." }
 capture_name = { text = "{name} ({time})", context = "Name of a screenshot made from a video frame. {name} is the recording's name, {time} is where the frame is, such as 1:05." }
 copied = "Frame copied"
-copy = { text = "Copy Frame", context = "Menu item: copies the current video frame to the clipboard as an image." }
-copy_text = { text = "Copy Text in Frame", context = "Menu item: reads the text in the current video frame and copies it." }
-edit = { text = "Edit Frame", context = "Menu item: saves the current video frame as a screenshot and opens it in the image editor." }
+copy = { text = "Copy frame", context = "Menu item: copies the current video frame to the clipboard as an image." }
+copy_text = { text = "Copy text in frame", context = "Menu item: reads the text in the current video frame and copies it." }
+edit = { text = "Edit frame", context = "Menu item: saves the current video frame as a screenshot and opens it in the image editor." }
 failed = { text = "Could not get this frame: {error}", context = "{error} is a technical message that stays in English." }
 link_copied = "Copied the link"
 no_text = "No text in this frame"
-pin = { text = "Pin Frame", context = "Menu item: pins the current video frame above other windows." }
+pin = { text = "Pin frame", context = "Menu item: pins the current video frame above other windows." }
 reading = "Reading text"
 tooltip = "Use this frame as an image"
 words_copied = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown after the text in a video frame was copied." }
@@ -3467,40 +3467,40 @@ not_found = "Video path {path} not found!"
 not_studio = "Cannot edit non-studio recordings"
 
 [editor.window.looks]
-launch_day = "Launch Day"
+launch_day = "Launch day"
 launch_day_description = "A vivid gradient, snappy zooms and bold captions."
-mac_native = "Mac Native"
+mac_native = "Mac native"
 mac_native_description = "A macOS window on Tahoe with white Mac keys."
 midnight = "Midnight"
 midnight_description = "A deep, dark backdrop with a crisp edge."
 minimal = "Minimal"
 minimal_description = "A quiet off-white canvas and nothing extra."
 preview_hint = "Hover a look to see it on your video."
-retro_desk = "Retro Desk"
+retro_desk = "Retro desk"
 retro_desk_description = "Warm beige and chunky mechanical keys."
-saved = "Your Presets"
-smooth_demo = "Smooth Demo"
+saved = "Your presets"
+smooth_demo = "Smooth demo"
 smooth_demo_description = "A drifting color field, gentle zooms and a big, calm cursor."
 title = "Looks"
 tutorial = "Tutorial"
 tutorial_description = "Slow, steady zooms and keys anyone can follow."
-web_product = "Web Product"
+web_product = "Web product"
 web_product_description = "A browser window for site and app demos."
 
 [editor.window.presets]
 apply = "Apply"
 create = "Create"
 create_new = "Create new preset"
-create_title = "Create Preset"
+create_title = "Create preset"
 default = { text = "Default", context = "Name of the built-in preset." }
 default_badge = { text = "Default", context = "Badge on the preset used for new recordings." }
 delete = "Delete"
 delete_confirm = { text = "Are you sure you want to delete \"{name}\"?", context = "{name} is the preset's name." }
-delete_title = "Delete Preset"
+delete_title = "Delete preset"
 name_placeholder = "Preset name"
 none_saved = "No saved presets"
 rename = "Rename"
-rename_title = "Rename Preset"
+rename_title = "Rename preset"
 save_settings = "Save settings to preset"
 set_default = "Set as default"
 
@@ -3559,7 +3559,7 @@ enhance_card_local = "Runs on this computer, so nothing is uploaded."
 enhance_card_preview = "Pause the video to see it in the preview."
 enhance_off = "Off"
 enhance_on = "On"
-play_pause = "Play/Pause video"
+play_pause = "Play/pause video"
 speed = { text = "Preview speed", context = "Tooltip for the menu in the editor transport bar that sets how fast the preview plays. It never changes the exported video." }
 split = "Split"
 split_tooltip = "Click a segment to split. Esc to finish."
@@ -3591,7 +3591,7 @@ stack = { one = "{count} marker. Click to see it.", other = "{count} markers clo
 title = "Markers"
 
 [ui]
-coming_soon = "Coming Soon"
+coming_soon = "Coming soon"
 
 [ui.caption]
 close = "Close"
@@ -3621,20 +3621,20 @@ zoom_some = { one = "{count} of {total} selected", other = "{count} of {total} s
 [dialog.quit]
 canceled = { text = "Quit canceled: {error}. Cap will stay open so you can finish or recover the recording.", context = "{error} explains why the recording could not stop." }
 files_kept = "Everything recorded so far stays in the recording's folder."
-keep_open = "Keep Cap Open"
+keep_open = "Keep Cap open"
 pending = "Quit canceled because recording shutdown is still pending. Cap will stay open. Use Stop once available, then try Quit again."
-quit_anyway = "Quit Anyway"
+quit_anyway = "Quit anyway"
 still_open = "Cap is still open"
 unconfirmed = "Quit canceled because recording shutdown could not be confirmed. Cap will stay open. Use Stop, then try Quit again."
 meeting_title = "Stop recording this meeting?"
 meeting_message = "Quitting stops the recording. Cap keeps everything so far and finishes the transcript."
-meeting_quit = "Stop and Quit"
-meeting_keep = "Keep Recording"
+meeting_quit = "Stop and quit"
+meeting_keep = "Keep recording"
 
 [dialog.startup]
 failed = { text = "{error}\n\nDetails were saved in {folder}.", context = "{error} is a technical reason, usually in English. {folder} is a folder path." }
 failed_title = "Cap couldn't start"
-quit_and_reopen = { text = "Quit and Reopen", context = "Button: quit the copy of Cap that is not responding and start a new one." }
+quit_and_reopen = { text = "Quit and reopen", context = "Button: quit the copy of Cap that is not responding and start a new one." }
 unresponsive = "Cap is already running but isn't responding. Quit that copy and open Cap again?"
 unresponsive_title = "Cap isn't responding"
 
@@ -3650,11 +3650,11 @@ failed = { text = "{message}\n\nYou can always download the latest version from 
 install_failed = { text = "Couldn't install version {version}: {error}", context = "{error} is a technical reason, usually in English." }
 later = "Later"
 no_update = "You're already using the latest version of Cap."
-no_update_title = "No Update Available"
-not_now = "Not Now"
+no_update_title = "No update available"
+not_now = "Not now"
 package_not_installed = "The package wasn't installed. Approve the system prompt, or install it from Cap.so/download."
 ready = { text = "Cap {version} is ready. Restart Cap to finish updating.", context = "{version} is a version number such as 0.6.2." }
-restart_now = "Restart Now"
+restart_now = "Restart now"
 title = { text = "Update Cap", context = "Title of every update dialog." }
 
 [message.recording]
@@ -4672,18 +4672,18 @@ shortcuts = "Keyboard shortcuts"
 
 [shot_entry.menu]
 all_in_one = { text = "Quick Capture", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
-capture_area = "Screenshot Area"
-capture_fullscreen = "Screenshot Display"
-capture_history = "Recent Captures…"
-capture_previous_area = "Same Area Again"
-capture_text = "Copy Text from Screen"
-capture_window = "Screenshot Window"
-hide_desktop_icons = "Hide Desktop Icons"
-open = { text = "Edit an Image…", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
-pin_to_screen = { text = "Pin an Image…", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
-scrolling_capture = "Scrolling Screenshot"
-self_timer = "Screenshot with Timer"
-show_desktop_icons = "Show Desktop Icons"
+capture_area = "Screenshot area"
+capture_fullscreen = "Screenshot display"
+capture_history = "Recent captures…"
+capture_previous_area = "Same area again"
+capture_text = "Copy text from screen"
+capture_window = "Screenshot window"
+hide_desktop_icons = "Hide desktop icons"
+open = { text = "Edit an image…", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
+pin_to_screen = { text = "Pin an image…", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
+scrolling_capture = "Scrolling screenshot"
+self_timer = "Screenshot with timer"
+show_desktop_icons = "Show desktop icons"
 
 [shot_entry.label]
 all_in_one = "Quick capture"
@@ -4748,7 +4748,7 @@ scrolling = "Scrolling screenshot"
 
 [shot_entry.shortcuts]
 give_back = "Give ⇧⌘3 and ⇧⌘4 back to macOS…"
-give_back_confirm = "Give Back"
+give_back_confirm = "Give back"
 give_back_failed_message = "Cap couldn't save its shortcuts, so nothing changed. Try again."
 give_back_failed_title = "Cap still has these keys"
 give_back_message = "Cap stops using ⇧⌘3, ⇧⌘4 and ⇧⌘5. In the window that opens, turn the macOS screenshot shortcuts back on."
@@ -4768,12 +4768,12 @@ use_system_defaults = { text = "Use ⇧⌘3 and ⇧⌘4…", context = "Button: 
 
 [shot_entry.defaults]
 all_in_one_accept = "Use ⇧⌘5"
-all_in_one_cancel = "Not Now"
+all_in_one_cancel = "Not now"
 all_in_one_message = "⇧⌘5 opens Quick Capture instead of the macOS screenshot bar."
 all_in_one_title = "Use ⇧⌘5 for Quick Capture?"
 done = "Done"
 intro_accept = "Use Cap"
-intro_cancel = "Not Now"
+intro_cancel = "Not now"
 intro_message = "⇧⌘3 and ⇧⌘4 will open Cap instead of the macOS tools."
 intro_title = "Use Cap for screenshots?"
 later = "Later"
@@ -4783,7 +4783,7 @@ ok = "OK"
 [shot_entry.card]
 allow = "Allow"
 allowed = "Allowed"
-open_settings = "Open Settings"
+open_settings = "Open settings"
 screen = "Screen Recording access (screenshots and video)"
 shortcuts = "Turn off the macOS screenshot shortcuts"
 
@@ -4901,7 +4901,7 @@ summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase
 upload = "get a link"
 
 [capture_overlay.action]
-previous_area = "Same Area Again"
+previous_area = "Same area again"
 self_timer = "Timer"
 
 [capture_overlay.crosshair]
@@ -4958,32 +4958,32 @@ update_link = "Update link"
 
 [screenshot_card.menu]
 close = "Close"
-hide = "Hide for Now"
+hide = "Hide for now"
 open_editor = "Edit"
 pin = "Pin"
 quick_look = "Quick Look"
 save_as = "Export…"
 show_in_explorer = "Show in Explorer"
 show_in_finder = "Show in Finder"
-show_in_folder = "Show in Folder"
-upload = "Get Link"
-upload_pro = { text = "Get Link · Pro", context = "Row in the screenshot card's menu on a plan without links: Get Link, marked as part of Cap Pro." }
-extract_text = "Copy Text"
-turn = "Turn and Flip"
-turn_left = "Turn Left"
-turn_right = "Turn Right"
-flip_horizontal = "Flip Horizontally"
-flip_vertical = "Flip Vertically"
+show_in_folder = "Show in folder"
+upload = "Get link"
+upload_pro = { text = "Get link · Pro", context = "Row in the screenshot card's menu on a plan without links: Get Link, marked as part of Cap Pro." }
+extract_text = "Copy text"
+turn = "Turn and flip"
+turn_left = "Turn left"
+turn_right = "Turn right"
+flip_horizontal = "Flip horizontally"
+flip_vertical = "Flip vertically"
 resize = "Resize"
-resize_other = "Other Size…"
-open_with = "Open With"
-open_with_choose = "Open With…"
+resize_other = "Other size…"
+open_with = "Open with"
+open_with_choose = "Open with…"
 share = "Share…"
 email = "Email"
 print = "Print…"
 move_to_trash = "Move to Trash"
 move_to_recycle_bin = "Delete"
-upload_with_options = "Get Link with Options…"
+upload_with_options = "Get link with options…"
 
 [screenshot_card.link_options]
 title = "New link"
@@ -5043,11 +5043,11 @@ behavior_title = "Card behavior"
 
 [screenshot_card.actions]
 group = "Capture cards"
-hide_overlays = "Hide Cards"
-show_overlays = "Show Cards"
+hide_overlays = "Hide cards"
+show_overlays = "Show cards"
 toggle_label = "Show or hide cards"
-save_all = "Save All Cards"
-close_all = "Close All Cards"
+save_all = "Save all cards"
+close_all = "Close all cards"
 toggle_setting = "Show or hide cards"
 save_all_setting = "Save all cards"
 close_all_setting = "Close all cards"
@@ -5092,7 +5092,7 @@ window_title = "Window screenshots"
 with_wallpaper = "With wallpaper"
 
 [text_capture]
-overlay_pill = "Copy Text"
+overlay_pill = "Copy text"
 
 [text_capture.link]
 copy = "Copy"
@@ -5142,13 +5142,13 @@ tooltip_lock = "Click-through"
 [pinned_screenshots.menu]
 close = "Close"
 copy = "Copy"
-extract_text = "Copy Text"
+extract_text = "Copy text"
 lock = "Click-through"
 open_annotation_tool = "Edit"
 save = "Export…"
 border = "Border"
 opacity = "Opacity"
-rounded_corners = "Rounded Corners"
+rounded_corners = "Rounded corners"
 shadow = "Shadow"
 zoom = "Zoom"
 
@@ -5171,26 +5171,26 @@ toggle_effect = "show or hide your pinned screenshots"
 toggle_sentence = "Show or hide your pinned screenshots."
 
 [pinned_screenshots.tray]
-close_all = "Close All Pins"
-hide_pins = "Hide Pins"
-pin_last = "Pin Last Screenshot"
-show_pins = "Show Pins"
-unlock_pins = "Turn Off Click-through"
+close_all = "Close all pins"
+hide_pins = "Hide pins"
+pin_last = "Pin last screenshot"
+show_pins = "Show pins"
+unlock_pins = "Turn off click-through"
 
 [capture_history]
 all = "All"
-clear_all = "Clear All"
+clear_all = "Clear all"
 clear_body = "Your screenshots and recordings stay in your library."
 clear_history = "Clear Recent…"
 clear_title = "Clear recent captures?"
 copy = "Copy"
 days_ago = { one = "{count} day ago", other = "{count} days ago" }
-disabled = "Recent Captures is off. Turn it on in Settings."
+disabled = "Recent captures is off. Turn it on in Settings."
 dont_ask = { text = "Don't ask again", max_px = 202, size = 12 }
-get_link = "Get Link"
+get_link = "Get link"
 hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
 just_now = "Just now"
-keep_history = "Keep Captures For"
+keep_history = "Keep captures for"
 minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
 nothing_to_restore = "Nothing yet. New captures show up here."
 open_editor = "Edit"
@@ -5201,20 +5201,20 @@ remove = "Remove from Recent"
 remove_body = { text = "It stays in your library.", max_px = 222, size = 12 }
 remove_confirm = { text = "Remove", max_px = 100, size = 13 }
 remove_title = { text = "Remove from Recent?", context = "Title of the confirm before hiding one capture from Recent Captures. The capture's name shows on the next line.", max_px = 222, size = 13 }
-restore = "Bring Back"
+restore = "Bring back"
 screenshots = "Screenshots"
 shortcut_effect = { text = "open your recent screenshots and recordings", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
 shortcut_label = "Open recent captures"
 shortcut_sentence = "Open your recent screenshots and recordings."
 space_key = "Space"
-tray_item = "Recent Captures…"
+tray_item = "Recent captures…"
 yesterday = "Yesterday"
 
 [settings.capture_history]
 title = "Recent captures"
 keep_label = "Keep captures for"
-keep_description = "Find them under Recent Captures in the menu bar."
-keep_description_tray = "Find them under Recent Captures in the tray menu."
+keep_description = "Find them under Recent captures in the menu bar."
+keep_description_tray = "Find them under Recent captures in the tray menu."
 keep_never = "Off"
 keep_one_day = "1 day"
 keep_three_days = "3 days"
@@ -5228,7 +5228,7 @@ reset_warnings_description = { text = "Bring back every question you chose not t
 reset_warnings_label = { text = "“Don't ask again” questions", context = "Row label. Use the same wording as the Don't ask again checkbox." }
 
 [scrolling_capture]
-menu = "Scrolling Screenshot"
+menu = "Scrolling screenshot"
 move_cursor_here = "Move the pointer here, then scroll"
 slow_down = "Slow down a little"
 scroll_back = "Scroll back up a little"
@@ -5253,7 +5253,7 @@ area = "Area"
 fullscreen = "Display"
 record = "Record"
 scrolling = "Scrolling"
-text_capture = { text = "Copy Text", context = "Quick Capture mode button, 64px wide: Copy Text from Screen. Keep it short.", max_px = 64, size = 11.5 }
+text_capture = { text = "Copy text", context = "Quick Capture mode button, 64px wide: Copy Text from Screen. Keep it short.", max_px = 64, size = 11.5 }
 timer = "Timer"
 window = "Window"
 
@@ -5287,7 +5287,7 @@ fancy = "Tapered"
 standard = "Standard"
 
 [screenshot_tools.color]
-add_to_my_colors = "Save Color"
+add_to_my_colors = "Save color"
 black = "Black"
 blue = "Blue"
 custom = "Custom…"
@@ -5301,7 +5301,7 @@ pink = "Pink"
 purple = "Purple"
 red = "Red"
 teal = "Teal"
-update_with_current = "Replace with Current Color"
+update_with_current = "Replace with current color"
 white = "White"
 yellow = "Yellow"
 
@@ -5325,25 +5325,25 @@ size_label = "Size:"
 starting_number = "Start at"
 
 [screenshot_tools.keys]
-arrow = "Arrow Tool"
-counter = "Counter Tool"
-decrease_size = "Decrease Tool Size"
+arrow = "Arrow tool"
+counter = "Counter tool"
+decrease_size = "Decrease tool size"
 description = "Keys for the screenshot editor. Click one to change it."
-draw = "Draw Tool"
-ellipse = "Ellipse Tool"
-filled_rectangle = "Filled Rectangle Tool"
-highlighter = "Highlighter Tool"
-increase_size = "Increase Tool Size"
-line = "Line Tool"
-move_tool = "Move Tool"
-rectangle = "Rectangle Tool"
-redact = "Redact Tool"
-spotlight = "Spotlight Tool"
-text_tool = "Text Tool"
+draw = "Draw tool"
+ellipse = "Ellipse tool"
+filled_rectangle = "Filled rectangle tool"
+highlighter = "Highlighter tool"
+increase_size = "Increase tool size"
+line = "Line tool"
+move_tool = "Move tool"
+rectangle = "Rectangle tool"
+redact = "Redact tool"
+spotlight = "Spotlight tool"
+text_tool = "Text tool"
 title = "Image editor tools"
 
 [screenshot_tools.redact]
-black_out = "Black Out"
+black_out = "Black out"
 pixelate = "Pixelate"
 secure_blur = "Secure blur"
 smooth_blur = "Soft blur"
@@ -5361,15 +5361,15 @@ tools = "Tools"
 [screenshot_tools.spotlight]
 ellipse = "Ellipse"
 rectangle = "Rectangle"
-rounded_rectangle = "Rounded Rectangle"
+rounded_rectangle = "Rounded rectangle"
 
 [screenshot_tools.text_styles]
 boxed = "Box"
 mono = "Mono"
-mono_box = "Mono Box"
+mono_box = "Mono box"
 outlined = "Outlined"
 rounded = "Rounded"
-rounded_box = "Rounded Box"
+rounded_box = "Rounded box"
 sample = "Text"
 standard = "Standard"
 
@@ -5378,7 +5378,7 @@ arrow = "Arrow"
 counter = "Counter"
 draw = "Draw"
 ellipse = "Ellipse"
-filled_rectangle = "Filled Rectangle"
+filled_rectangle = "Filled rectangle"
 highlighter = "Highlighter"
 line = "Line"
 move_tool = "Move"
@@ -5390,26 +5390,26 @@ with_key = { text = "{action} ({key})", context = "Tooltip on a screenshot edito
 
 
 [screenshot_canvas.add]
-choose_file = "From a File…"
-move_bottom = "Move Below"
-move_image = "Move Added Image"
-move_left = "Move to the Left"
-move_right = "Move to the Right"
-move_top = "Move Above"
-place_bottom = "Add Below"
-place_left = "Add on the Left"
-place_right = "Add on the Right"
-place_top = "Add Above"
-take_screenshot = "New Screenshot"
+choose_file = "From a file…"
+move_bottom = "Move below"
+move_image = "Move added image"
+move_left = "Move to the left"
+move_right = "Move to the right"
+move_top = "Move above"
+place_bottom = "Add below"
+place_left = "Add on the left"
+place_right = "Add on the right"
+place_top = "Add above"
+take_screenshot = "New screenshot"
 
 [screenshot_canvas.background]
-add_preset = "Save as Preset…"
+add_preset = "Save as preset…"
 add_preset_tooltip = "Save as preset"
 alignment = "Alignment"
 auto_balance = "Auto-balance"
 blurred = "Blurred"
 corners = "Corners"
-default_preset = "Use for New Screenshots"
+default_preset = "Use for new screenshots"
 delete = "Delete"
 delete_preset = "Delete preset"
 delete_preset_detail = "This can't be undone."
@@ -5420,7 +5420,7 @@ preset_default_name = "My preset"
 preset_name_prompt = "Name this preset"
 presets = "Presets…"
 ratio = "Ratio"
-save_preset = "Update Preset"
+save_preset = "Update preset"
 show_less = "Show less"
 show_more = "Show more"
 
@@ -5430,25 +5430,25 @@ drag_me = "Drag"
 pin = "Pin"
 save = "Save"
 share = "Share"
-upload = "Get Link"
+upload = "Get link"
 
 [screenshot_canvas.crop]
 crop = "Crop"
-custom_ratio = "Custom Ratio"
+custom_ratio = "Custom ratio"
 fill = "Fill color"
-flatten = "Merge Edits into Image"
+flatten = "Merge edits into image"
 flatten_hint = "(merged into the image)"
-flip_horizontal = "Flip Horizontal"
+flip_horizontal = "Flip horizontal"
 freeform = "Freeform"
 height = "Height:"
 image_size = { text = "{width} × {height} px", context = "{width} and {height} are pixel sizes." }
 image_size_label = "Image size:"
 keeps_ratio = "Width and height keep the image's proportions."
-original_ratio = "Original Ratio"
+original_ratio = "Original ratio"
 percent = "percent"
 pixels = "pixels"
 resize = "Resize"
-revert = "Back to Original"
+revert = "Back to original"
 rotate = "Rotate"
 snap_hint = "Hold Ctrl to disable snapping."
 snap_hint_mac = "Hold Command ⌘ to disable snapping."
@@ -5459,7 +5459,7 @@ width = "Width:"
 [screenshot_canvas.fill]
 auto = "Auto"
 black = "Black"
-custom = "Custom Color…"
+custom = "Custom color…"
 gray = "Gray"
 transparent = "Transparent"
 white = "White"
@@ -5467,7 +5467,7 @@ white = "White"
 [screenshot_canvas.header]
 add_screenshot = "Add image"
 background = "Add background (B)"
-crop_resize = "Crop & Resize (K)"
+crop_resize = "Crop & resize (K)"
 
 [screenshot_canvas.redraw]
 failed = "Cap couldn't redraw this screenshot's redactions, so nothing was copied, saved or shared. Open it in the editor to redo them."
@@ -5478,7 +5478,7 @@ done_tooltip = "Done (Ctrl+S)"
 done_tooltip_mac = "Done (⌘S)"
 failed = "Couldn't save. Try again."
 format_help = "Cap files stay editable. Images don't."
-format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
+format_image = { text = "{format} image", context = "{format} is a file format such as PNG or JPEG." }
 format_label = "Format:"
 previous_kept = { text = "Couldn't save. Your previous Cap file is at {path}", context = "{path} is the full path of a hidden folder where the Cap file the save would have replaced was left." }
 project = "Cap file (editable)"
@@ -5502,8 +5502,8 @@ fit = "Fit"
 [login_item]
 failed_message = "Your system didn't allow it. Check Cap in your login or startup items, then try again in Settings, General."
 failed_title = "Cap can't open at login"
-offer_accept = "Open at Login"
-offer_cancel = "Not Now"
+offer_accept = "Open at login"
+offer_cancel = "Not now"
 offer_message = "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General."
 offer_title = "Open Cap at login?"
 with_keys = "Also open Cap at login, so the keys work after a restart"
@@ -5514,7 +5514,7 @@ cancel = "Not now"
 failed_message = "Cap could not change the Windows setting. Turn off \"Use the Print screen key to open screen capture\" in Settings, Accessibility, Keyboard, then try again."
 failed_title = "Print Screen still opens the Snipping Tool"
 give_back = "Give Print Screen back to Windows..."
-give_back_confirm = "Give Back"
+give_back_confirm = "Give back"
 give_back_message = "Cap stops using Print Screen and puts the Windows setting back to its default."
 give_back_settings_message = "Cap let go of Print Screen, but couldn't change the Windows setting. Turn it back on in Windows Settings."
 give_back_settings_title = "Windows didn't take Print Screen back"
@@ -5535,7 +5535,7 @@ keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
 
 [capture_overlay.mode]
 timer_label = { text = "Timer", context = "Small badge on the screenshot picker's bar while a timer screenshot is being picked." }
-text_label = { text = "Copy Text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
+text_label = { text = "Copy text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
 timer_help = { text = "Drag for an area · click a window · captured after {seconds} s", context = "{seconds} is the timer length, a whole number from 1 to 99. The countdown starts once an area or window is picked." }
 text_help = "Drag over text or click a window to copy its text"
 text_keys = "Arrows nudge 1 pt · Esc cancels"
@@ -5570,7 +5570,7 @@ unavailable = "This desktop does not let apps add global shortcuts, so screensho
 [pro_link]
 badge = { text = "Pro", context = "Small marker beside Get Link in the screenshot editor on a plan without links." }
 message = { text = "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.", context = "Body of the dialog shown when Get link is clicked on a plan without links. No prices." }
-not_now = "Not Now"
+not_now = "Not now"
 title = { text = "Get link is part of Cap Pro", context = "Title of the dialog shown when Get link is clicked on a plan without links. No prices." }
 tooltip = "Get link · Pro"
 upgrade = { text = "Upgrade", context = "Dialog button that opens the plans page." }

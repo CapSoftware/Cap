@@ -4007,25 +4007,25 @@ mod tests {
             (tr::capture_history::all(), "All"),
             (tr::capture_history::screenshots(), "Screenshots"),
             (tr::capture_history::recordings(), "Recordings"),
-            (tr::capture_history::restore(), "Bring Back"),
+            (tr::capture_history::restore(), "Bring back"),
             (
                 disabled_message(),
-                "Recent Captures is off. Turn it on in Settings.",
+                "Recent captures is off. Turn it on in Settings.",
             ),
-            (tr::capture_history::keep_history(), "Keep Captures For"),
+            (tr::capture_history::keep_history(), "Keep captures for"),
             (tr::capture_history::clear_history(), "Clear Recent…"),
             (tr::capture_history::clear_title(), "Clear recent captures?"),
             (
                 tr::capture_history::clear_body(),
                 "Your screenshots and recordings stay in your library.",
             ),
-            (tr::capture_history::clear_all(), "Clear All"),
+            (tr::capture_history::clear_all(), "Clear all"),
             (tr::capture_history::open_editor(), "Edit"),
             (tr::capture_history::pin(), "Pin"),
             (tr::capture_history::preview(), "Preview"),
             (tr::capture_history::space_key(), "Space"),
             (tr::capture_history::copy(), "Copy"),
-            (tr::capture_history::get_link(), "Get Link"),
+            (tr::capture_history::get_link(), "Get link"),
             (tr::capture_history::remove(), "Remove from Recent"),
             (
                 tr::capture_history::nothing_to_restore(),
@@ -4039,7 +4039,7 @@ mod tests {
             (tr::capture_history::dont_ask(), "Don't ask again"),
             (tr::capture_history::just_now(), "Just now"),
             (tr::capture_history::yesterday(), "Yesterday"),
-            (tr::capture_history::tray_item(), "Recent Captures…"),
+            (tr::capture_history::tray_item(), "Recent captures…"),
             (
                 tr::capture_history::shortcut_label(),
                 "Open recent captures",
@@ -4059,11 +4059,11 @@ mod tests {
             ),
             (
                 tr::settings::capture_history::keep_description(),
-                "Find them under Recent Captures in the menu bar.",
+                "Find them under Recent captures in the menu bar.",
             ),
             (
                 tr::settings::capture_history::keep_description_tray(),
-                "Find them under Recent Captures in the tray menu.",
+                "Find them under Recent captures in the tray menu.",
             ),
             (tr::settings::capture_history::other_title(), "Other"),
             (

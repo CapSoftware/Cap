@@ -7301,9 +7301,9 @@ mod tests {
                 .map(|item| (item.label.to_string(), item.checked))
                 .collect::<Vec<_>>(),
             vec![
-                ("Studio Mode".to_string(), false),
-                ("Instant Mode".to_string(), true),
-                ("Screenshot Mode".to_string(), false),
+                ("Studio mode".to_string(), false),
+                ("Instant mode".to_string(), true),
+                ("Screenshot mode".to_string(), false),
             ],
         );
         assert_eq!(MODE_MENU[2].1, Mode::Screenshot);
