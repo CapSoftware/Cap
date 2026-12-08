@@ -811,10 +811,17 @@ impl ScreenshotEditorWindow {
     ) {
         // The edit on screen is not on disk: the older `edited.png` must not
         // stand for it once this window is gone.
-        if edit.is_none() || edit != self.written_edit {
-            super::stale_edit::supersede(&self.bundle);
-        }
+        let marked = (edit.is_some() && edit == self.written_edit)
+            || super::stale_edit::supersede(&self.bundle);
         let output = &mut self.canvas.output;
+        if !marked {
+            // The older edit could not be marked on disk: the window stays
+            // open with the newer edit on screen, and a close tries the save
+            // again instead of closing on it.
+            output.failed_edit = None;
+            output.closing = false;
+            return;
+        }
         output.failed_edit = edit;
         // A newer write is queued behind this one: it reports for itself.
         if !output.queued_writes.is_empty()
@@ -1945,6 +1952,54 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.windows().is_empty(), "then the window closes");
         assert_eq!(fixture.renders(), 2);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// The older edit's replaced mark cannot be written (a read-only
+    /// capture): it is still never handed out this run, and the window stays
+    /// open with the newer edit instead of closing on it.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_failed_save_whose_mark_cannot_be_written_keeps_the_window(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(2));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        assert!(edited_path(&fixture.bundle).is_file());
+        let writable = std::fs::metadata(&fixture.bundle).unwrap().permissions();
+        std::fs::set_permissions(&fixture.bundle, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(fixture.bundle.join("probe"), b"").is_ok() {
+            // Running as root: nothing is read-only here.
+            std::fs::set_permissions(&fixture.bundle, writable).unwrap();
+            crate::store::set_test_tauri_store_path(None);
+            return;
+        }
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.history.record(&editor.project);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        let stale = super::super::stale_edit::is_stale(&fixture.bundle);
+        let shown = display_image(&fixture.bundle);
+        std::fs::set_permissions(&fixture.bundle, writable).unwrap();
+
+        assert!(stale, "the older edit is not handed out");
+        assert!(shown.is_none());
+        assert_eq!(cx.windows().len(), 1, "the window stays open");
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.error_toasts() > 0, "the error shows");
+            assert!(editor.closing_saves_edits(), "a close tries the save again");
+        });
         crate::store::set_test_tauri_store_path(None);
     }
 

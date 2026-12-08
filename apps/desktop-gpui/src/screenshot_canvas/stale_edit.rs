@@ -39,20 +39,41 @@ fn head_text(edited: &Path, keyword: &str) -> Option<String> {
     image_meta::read_text(&head, keyword)
 }
 
+/// Replaced edits this run, so one whose mark could not be written is still
+/// never handed out while Cap runs.
+fn superseded_here() -> &'static Mutex<std::collections::HashSet<PathBuf>> {
+    static HERE: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    HERE.get_or_init(Default::default)
+}
+
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
 /// disk but is never handed out as current. It is drawn again from the
-/// project first, or refused. The next written edit clears this.
-pub fn supersede(bundle: &Path) {
+/// project first, or refused. The next written edit clears this. `false`
+/// when the mark could not be written to disk, so it holds only until Cap
+/// quits.
+pub fn supersede(bundle: &Path) -> bool {
     if super::output::edited_image(bundle).is_none() {
-        return;
+        return true;
     }
-    if let Err(error) = std::fs::write(bundle.join(SUPERSEDED), b"") {
-        tracing::error!(bundle = %bundle.display(), %error, "could not mark the older edit as replaced");
+    superseded_here()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(bundle.to_path_buf());
+    match std::fs::write(bundle.join(SUPERSEDED), b"") {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!(bundle = %bundle.display(), %error, "could not mark the older edit as replaced");
+            false
+        }
     }
 }
 
 /// An edit was written: what it replaced is current again.
 pub fn clear_superseded(bundle: &Path) {
+    superseded_here()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(bundle);
     match std::fs::remove_file(bundle.join(SUPERSEDED)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             tracing::error!(bundle = %bundle.display(), %error, "could not clear the replaced-edit mark");
@@ -62,7 +83,11 @@ pub fn clear_superseded(bundle: &Path) {
 }
 
 fn superseded(bundle: &Path) -> bool {
-    bundle.join(SUPERSEDED).is_file()
+    superseded_here()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(bundle)
+        || bundle.join(SUPERSEDED).is_file()
 }
 
 fn marked(edited: &Path) -> bool {
