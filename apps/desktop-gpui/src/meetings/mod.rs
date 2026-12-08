@@ -1649,6 +1649,48 @@ impl Meetings {
             .unwrap()
     }
 
+    #[cfg(test)]
+    pub(crate) fn unwritten_ids() -> Vec<String> {
+        access::unwritten_ids()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_unwritten_for_tests(&self, doc_id: &str) {
+        self.forget_unwritten(doc_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_running_notes_for_tests(
+        &mut self,
+        doc_id: &str,
+        auto: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NotesError>> {
+        self.auto_notes.remove(doc_id);
+        self.notes.insert(
+            doc_id.to_string(),
+            NotesState {
+                running: true,
+                ..NotesState::default()
+            },
+        );
+        self.remember_unwritten(vec![doc_id.to_string()]);
+        cx.emit(MeetingEvent::NotesProgress {
+            doc_id: doc_id.to_string(),
+            stage: NotesStage::Started,
+        });
+        let task: Task<Result<(), NotesError>> = cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+            Ok(())
+        });
+        if auto {
+            self.auto_notes.insert(doc_id.to_string(), task);
+            Task::ready(Ok(()))
+        } else {
+            task
+        }
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn enable_in_memory(&mut self, cx: &mut Context<Self>) {
         self.persist_settings = false;
@@ -5228,7 +5270,9 @@ impl Meetings {
             return;
         }
         let task = self.generate_notes(doc_id, GenerateOptions::default(), cx);
-        self.auto_notes.insert(doc_id.to_string(), task);
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            self.auto_notes.insert(doc_id.to_string(), task);
+        }
     }
 
     /// The person saw the note's one-time line ("recovered", or "transcript
@@ -6810,6 +6854,9 @@ impl Meetings {
         options: GenerateOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            return Task::ready(Err(NotesError::Busy));
+        }
         let prepared = self.prepare_notes(doc_id, &options);
         let (body, title_requested, template_id, left_out) = match prepared {
             Ok(prepared) => prepared,
@@ -6828,6 +6875,7 @@ impl Meetings {
                 return Task::ready(Err(error));
             }
         };
+        self.auto_notes.remove(doc_id);
         self.notes.insert(
             doc_id.to_string(),
             NotesState {
@@ -6895,6 +6943,29 @@ impl Meetings {
             })
             .unwrap_or(Err(NotesError::Failed("the app is closing".into())))
         })
+    }
+
+    pub fn cancel_notes(&mut self, doc_id: &str, forget_unwritten: bool, cx: &mut Context<Self>) {
+        if self.auto_notes.contains_key(doc_id) {
+            return;
+        }
+        let Some(state) = self.notes.get_mut(doc_id) else {
+            return;
+        };
+        if !state.running {
+            return;
+        }
+        state.running = false;
+        state.waiting = false;
+        state.offline = false;
+        if forget_unwritten {
+            self.forget_unwritten(doc_id);
+        }
+        self.drop_scratch_when_done(doc_id, cx);
+        if let Some(renames) = self.late_summary_renames.remove(doc_id) {
+            self.follow_late_renames(doc_id, renames, cx);
+        }
+        cx.notify();
     }
 
     fn prepare_notes(

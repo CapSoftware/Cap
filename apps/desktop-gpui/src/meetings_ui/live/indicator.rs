@@ -320,7 +320,7 @@ impl Indicator {
     }
 
     fn start_drag(&mut self, cx: &mut Context<Self>) {
-        if self.button_pressed {
+        if std::mem::take(&mut self.button_pressed) {
             return;
         }
         let (Some(cursor), Some(panel)) = (native::cursor(cx), &self.panel) else {
@@ -417,7 +417,6 @@ impl Indicator {
         label: &'static str,
         destructive: bool,
         on_click: impl Fn(&mut App) + 'static,
-        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme;
         let paper = crate::onboarding_window::Paper::new(&theme);
@@ -435,6 +434,7 @@ impl Indicator {
         };
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .role(gpui::Role::Button)
             .aria_label(label)
             .flex()
@@ -450,10 +450,7 @@ impl Indicator {
             .text_color(fg)
             .whitespace_nowrap()
             .child(label)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.button_pressed = true),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 on_click(cx);
@@ -512,7 +509,7 @@ impl Indicator {
             .pr(px(10.))
             .gap(px(10.))
             .child(if recording {
-                self.render_stop(30., cx).into_any_element()
+                self.render_stop(30.).into_any_element()
             } else {
                 div()
                     .size(px(8.))
@@ -551,6 +548,7 @@ impl Indicator {
             .child(
                 div()
                     .id("indicator-hide")
+                    .debug_selector(|| "indicator-hide".into())
                     .role(gpui::Role::Button)
                     .aria_label(tr::meeting::live::hide())
                     .flex()
@@ -571,10 +569,7 @@ impl Indicator {
                     .when(!self.hovered && !super::debug_indicator_hover(cx), |this| {
                         this.invisible()
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.button_pressed = true),
-                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.hide_for_good(cx);
@@ -612,7 +607,7 @@ impl Indicator {
             self.start_drag(cx);
             return;
         }
-        if self.button_pressed {
+        if std::mem::take(&mut self.button_pressed) {
             return;
         }
         self.drag = Some(Drag {
@@ -665,7 +660,7 @@ impl Indicator {
         }
     }
 
-    fn render_details(&self, active: &ActiveMeeting, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_details(&self, active: &ActiveMeeting) -> gpui::AnyElement {
         let theme = self.theme;
         let line1 = div()
             .truncate()
@@ -699,7 +694,6 @@ impl Indicator {
                             tr::meeting::live::keep_recording(),
                             false,
                             super::keep_recording,
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -709,7 +703,6 @@ impl Indicator {
                             tr::meeting::live::keep_recording(),
                             false,
                             super::keep_recording,
-                            cx,
                         )
                         .into_any_element(),
                         self.small_button(
@@ -717,7 +710,6 @@ impl Indicator {
                             tr::meeting::live::stop(),
                             true,
                             |cx| super::stop(StopReason::UserFromIndicator, cx),
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -727,7 +719,6 @@ impl Indicator {
                             tr::meeting::live::resume(),
                             false,
                             super::resume,
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -738,7 +729,6 @@ impl Indicator {
                             tr::meeting::live::stop(),
                             true,
                             |cx| super::stop(StopReason::UserFromIndicator, cx),
-                            cx,
                         )
                         .into_any_element(),
                     ],
@@ -789,10 +779,11 @@ impl Indicator {
         }
     }
 
-    fn render_stop(&self, size: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_stop(&self, size: f32) -> impl IntoElement {
         let paper = crate::onboarding_window::Paper::new(&self.theme);
         div()
             .id("indicator-stop-circle")
+            .debug_selector(|| "indicator-stop-circle".into())
             .role(gpui::Role::Button)
             .aria_label(tr::meeting::live::stop())
             .flex()
@@ -810,10 +801,7 @@ impl Indicator {
                     .rounded(px(3.))
                     .bg(gpui::white()),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.button_pressed = true),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| {
                 cx.stop_propagation();
                 cx.defer(|cx| super::stop(StopReason::UserFromIndicator, cx));
@@ -965,12 +953,12 @@ impl Render for Indicator {
                                 active.state,
                                 ActiveState::Recording | ActiveState::Starting
                             ) {
-                                self.render_stop(30., cx).into_any_element()
+                                self.render_stop(30.).into_any_element()
                             } else {
                                 div().size(px(8.)).mx(px(11.)).into_any_element()
                             },
                         )
-                        .child(self.render_details(active, cx)),
+                        .child(self.render_details(active)),
                 ),
                 Some(active) => this.child(self.render_row(active, cx)),
                 None => this,
@@ -1351,5 +1339,53 @@ pub(super) fn surface_ink(theme: &Theme) -> Hsla {
         gpui::hsla(240. / 360., 0.06, 0.1, 1.)
     } else {
         gpui::white()
+    }
+}
+
+#[cfg(test)]
+impl Indicator {
+    pub(super) fn new_for_tests(
+        active: ActiveMeeting,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            theme: Theme::light(),
+            hovered: false,
+            expanded: true,
+            collapse: None,
+            tick: None,
+            drag: None,
+            button_pressed: false,
+            dock: Dock::default(),
+            screen: None,
+            panel: None,
+            active: Some(active),
+            meter: (0, 0),
+            material: false,
+            countdown: None,
+            tick_fast: false,
+            hiding: None,
+        }
+    }
+
+    pub(super) fn is_button_pressed(&self) -> bool {
+        self.button_pressed
+    }
+
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub(super) fn set_button_pressed_for_tests(&mut self, pressed: bool) {
+        self.button_pressed = pressed;
+    }
+
+    pub(super) fn press_for_tests(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.press(position, cx);
     }
 }
