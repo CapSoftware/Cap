@@ -16,6 +16,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "proof"))
+import cap_profile  # noqa: E402
+
 LINE = re.compile(
     r"^timeline-bench: (?P<label>\S+) (?P<mean>[\d.]+) mean / (?P<p50>[\d.]+) p50 / "
     r"(?P<p95>[\d.]+) p95 / (?P<max>[\d.]+) max us"
@@ -40,6 +43,7 @@ def run(binary: Path, fixture: Path, log: Path, timeout: int) -> dict:
         for sub in ("recordings", "logs"):
             (profile / sub).mkdir(parents=True)
         (profile / "store").write_text(json.dumps(STORE), encoding="utf-8")
+        cap_profile.guard(profile)
         project = scratch / fixture.name
         shutil.copytree(fixture, project)
         env = dict(

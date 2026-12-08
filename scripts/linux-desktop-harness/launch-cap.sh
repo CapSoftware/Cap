@@ -4,6 +4,13 @@
 # CAP_ARGS is passed to Cap as its one argument (a deep link).
 # Logs go to $HARNESS_OUT/<name>.log; the PID to $XDG_RUNTIME_DIR/<name>.pid.
 set -euo pipefail
+# The shared profile helper: next to this folder in the repository, mounted at
+# /harness-lib inside run-desktop.sh's containers.
+here=$(cd "$(dirname "$0")" && pwd)
+lib=$here/../lib/cap-profile.sh
+[[ -f $lib ]] || lib=/harness-lib/cap-profile.sh
+# shellcheck source=../lib/cap-profile.sh
+. "$lib"
 name=$1
 shift
 : "${CAP_BIN:=/usr/bin/Cap}"
@@ -26,6 +33,7 @@ if [[ ! -f "$profile/store" ]]; then
 }
 JSON
 fi
+cap_profile_guard "$profile" || exit 1
 env \
   CAP_GPUI_APP_DATA_DIR="$profile" \
   CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \

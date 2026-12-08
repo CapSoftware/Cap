@@ -13,6 +13,7 @@
 param([string]$Bin, [string]$Work)
 $ErrorActionPreference = 'Continue'
 $Here = $PSScriptRoot
+. "$Here\..\..\lib\CapProfile.ps1"
 $Root = (Resolve-Path "$Here\..\..\..").Path
 $Fix = "$Root\apps\desktop-gpui\tests\fixtures\meetings"
 $Models = $env:CAP_MEETINGS_MODELS
@@ -127,6 +128,7 @@ function Meeting($Case, $Engine, $Ask) {
   New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
   "{`"enabled`": true, `"setupCompleted`": true, `"transcription`": {`"engine`": `"$Engine`", `"live`": true, `"nameSpeakersFromApps`": true}}" | Set-Content -Encoding ascii "$R\data\meetings\settings.json"
   "{`"general_settings`":{`"hasCompletedOnboarding`":true,`"hasCompletedStartup`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"recordingCountdown`":0,`"serverUrl`":`"http://127.0.0.1:8899`"},`"auth`":{`"secret`":{`"api_key`":`"ci-test-key`"},`"user_id`":`"citestuser0001`",`"plan`":{`"upgraded`":true,`"manual`":false,`"last_checked`":$([DateTimeOffset]::Now.ToUnixTimeSeconds())},`"organizations`":[]}}" | Set-Content -Encoding ascii "$R\data\store"
+  Set-CapProfileServerUrl "$R\data" 'http://127.0.0.1:8899'
   "3000 $Meet\mic.f32" | Set-Content -Encoding ascii "$R\mic_script.txt"
   $stub = Start-Process -PassThru -WindowStyle Hidden $py -ArgumentList "`"$Here\stub_server.py`" 8899 `"$R\stub.jsonl`""
   for ($i = 0; $i -lt 50; $i++) { if (Test-NetConnection 127.0.0.1 -Port 8899 -InformationLevel Quiet -WarningAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 200 }
@@ -180,6 +182,7 @@ function Meeting($Case, $Engine, $Ask) {
 function Indicator {
   $R = "$Work\indicator"; New-Item -ItemType Directory -Force "$R\data" | Out-Null
   '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false}}' | Set-Content -Encoding ascii "$R\data\store"
+  Set-CapProfileServerUrl "$R\data"
   foreach ($k in 'CAP_GPUI_AUTO_MEETING', 'CAP_GPUI_AUTO_MEETING_MIC_SCRIPT', 'CAP_GPUI_AUTO_MEETING_STOP_FILE', 'CAP_GPUI_DOCS_OPEN') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
   $env:CAP_GPUI_APP_DATA_DIR = "$R\data"; $env:CAP_GPUI_LOG_DIR = "$R\logs"; $env:CAP_GPUI_MEETING_UI = 'ind-ending'
   $p = Start-Process -PassThru -FilePath $Bin -WindowStyle Minimized
@@ -200,6 +203,7 @@ function NotesWindow {
   $R = "$Work\notes-window"; New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
   '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": true}}' | Set-Content -Encoding ascii "$R\data\meetings\settings.json"
   '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"hotkeys":{"hotkeys":{"openMeetingNotes":{"code":"KeyN","meta":false,"ctrl":true,"alt":true,"shift":false},"toggleMeetingNotes":{"code":"KeyY","meta":false,"ctrl":true,"alt":true,"shift":false}}}}' | Set-Content -Encoding ascii "$R\data\store"
+  Set-CapProfileServerUrl "$R\data"
   foreach ($k in 'CAP_GPUI_AUTO_MEETING', 'CAP_GPUI_AUTO_MEETING_MIC_SCRIPT', 'CAP_GPUI_DOCS_OPEN', 'CAP_GPUI_MEETING_UI') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
   $env:CAP_GPUI_APP_DATA_DIR = "$R\data"; $env:CAP_GPUI_LOG_DIR = "$R\logs"
   $p = Start-Process -PassThru -FilePath $Bin
