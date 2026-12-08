@@ -3096,6 +3096,120 @@ impl MainWindow {
         .detach();
     }
 
+    /// Probe only: `at` seconds after launch, cancel the recording start the
+    /// way the clean-capture sheet's Cancel does, then 15 s later start a
+    /// new recording from the Display overlay in the same process.
+    pub fn probe_cancel_then_retry(&mut self, at: u64, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(at))
+                .await;
+            // Through the app, not this window: the restore updates the main
+            // window, which a window-scoped update would hold.
+            let app: &gpui::AsyncApp = cx;
+            app.update(|cx| {
+                tracing::info!("probe: recording start cancelled");
+                app_windows::cancel_clean_capture(cx);
+            });
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(15))
+                .await;
+            tracing::info!("probe: second recording requested");
+            if this
+                .update_in(cx, |this, _window, cx| this.arm_overlay(TargetType::Display, cx))
+                .is_err()
+            {
+                return;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            cx.update(|_, cx| app_windows::start_from_overlay(auto_display(), cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Probe only: 1.5 s after each recording starts and ends, try what the
+    /// Shortcuts page does when a shortcut row is clicked (`hotkeys::pause`),
+    /// log whether it was allowed, and resume.
+    pub fn probe_editor_pause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            let mut was_recording = false;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let app: &gpui::AsyncApp = cx;
+                let recording =
+                    app.update(|cx| matches!(session.read(cx).phase, Phase::Recording { .. }));
+                if recording == was_recording {
+                    continue;
+                }
+                was_recording = recording;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let app: &gpui::AsyncApp = cx;
+                app.update(|cx| {
+                    let allowed = crate::hotkeys::pause(cx);
+                    tracing::info!(recording, allowed, "probe: shortcut editor pause");
+                    if allowed {
+                        crate::hotkeys::resume(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Probe only: after each finished recording, start another from the
+    /// Display overlay, `rounds` recordings in one process in all.
+    pub fn auto_record_rounds(&mut self, rounds: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            for round in 2..=rounds {
+                let mut seen = false;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(200))
+                        .await;
+                    let app: &gpui::AsyncApp = cx;
+                    let (recording, idle) = app.update(|cx| {
+                        let phase = &session.read(cx).phase;
+                        (matches!(phase, Phase::Recording { .. }), *phase == Phase::Idle)
+                    });
+                    if recording {
+                        seen = true;
+                    } else if seen && idle {
+                        break;
+                    }
+                }
+                let gap = std::env::var("CAP_GPUI_AUTO_ROUND_GAP")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(4);
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(gap))
+                    .await;
+                tracing::info!(round, "auto-record round");
+                if this
+                    .update_in(cx, |this, _window, cx| this.arm_overlay(TargetType::Display, cx))
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                cx.update(|_, cx| app_windows::start_from_overlay(auto_display(), cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Arm a target mode the way clicking its tile does, picking a concrete
     /// window for the window variant since the harness cannot hover one.
     pub fn arm_overlay(&mut self, kind: TargetType, cx: &mut Context<Self>) {

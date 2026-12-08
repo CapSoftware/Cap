@@ -1058,6 +1058,27 @@ fn main() {
                     view.auto_record(mode, secs, window, cx)
                 })
                 .expect("failed to arm auto-record");
+            if let Some(rounds) = std::env::var("CAP_GPUI_AUTO_RECORD_ROUNDS")
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+            {
+                window_handle
+                    .update(cx, |view, window, cx| view.auto_record_rounds(rounds, window, cx))
+                    .ok();
+            }
+            if std::env::var("CAP_GPUI_PROBE_EDIT").is_ok_and(|value| value == "1") {
+                window_handle
+                    .update(cx, |view, window, cx| view.probe_editor_pause(window, cx))
+                    .ok();
+            }
+            if let Some(at) = std::env::var("CAP_GPUI_PROBE_CANCEL_AT_SECS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                window_handle
+                    .update(cx, |view, window, cx| view.probe_cancel_then_retry(at, window, cx))
+                    .ok();
+            }
         } else if let Some(kind) = main_window::auto_overlay_kind() {
             // `CAP_GPUI_AUTO_OVERLAY` without a recording: put the overlays up
             // and leave them there, which is how they get screenshotted.
