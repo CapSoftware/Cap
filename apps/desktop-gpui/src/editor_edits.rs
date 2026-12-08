@@ -3574,7 +3574,6 @@ mod tests {
             assert_eq!(history.step(), step + 1, "{filled}");
             assert!(history.fold_step_after(step), "{filled}");
             assert_eq!(zoom_len(history.undo().unwrap()), 7, "{filled}");
-            // Asked again, it leaves the steps before it alone.
             history.redo();
             assert!(!history.fold_step_after(step), "{filled}");
         }
@@ -3609,7 +3608,6 @@ mod tests {
             assert!(!edited.fold_step_after(step), "{filled}");
             assert_eq!(zoom_len(edited.undo().unwrap()), 6, "{filled}");
 
-            // Undone and redone, the setting's step is the newest again.
             let mut redone = ProjectHistory::new(with_zoom_count(0));
             for count in 0..filled {
                 redone.record(&with_zoom_count(count % 5));

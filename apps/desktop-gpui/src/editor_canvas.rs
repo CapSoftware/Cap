@@ -2973,7 +2973,6 @@ mod tests {
                 .position_override
                 .clone()
         };
-        // Past the fade nothing is drawn, and nothing changes.
         assert!(!switch_captions_to_manual(&mut project, 2.6, drawn));
         assert_eq!(placement(&project).as_deref(), Some("top"));
         assert!(switch_captions_to_manual(&mut project, 2.2, drawn));

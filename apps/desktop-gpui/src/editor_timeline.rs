@@ -2658,7 +2658,8 @@ fn render_track_content(
         }
         // Key presses linger after the key goes up, so one often runs past
         // the next press; the overlay then shows the newer one. Each is drawn
-        // only until the next begins, so the row reads like the video.
+        // only until one that outlasts it begins, so the row reads like the
+        // video.
         let clipped = visible_ends
             .get(index)
             .copied()
@@ -2868,9 +2869,10 @@ pub fn new_gap_segment(
     Some((start, start + min_duration))
 }
 
-/// A track's segments as the row draws them: key presses end where the next
-/// begins; every other track as stored. Hit-testing uses this so a handle is
-/// where it is drawn. Indices are unchanged.
+/// A track's segments as the row draws them: key presses end where
+/// [`keyboard_visible_ends`] puts them; every other track as stored.
+/// Hit-testing uses this so a handle is where it is drawn. Indices are
+/// unchanged.
 pub fn drawn_segments(
     kind: TrackKind,
     segments: &[Segment],
@@ -2894,9 +2896,10 @@ pub fn drawn_segments(
 
 /// Where each key press stops being the one on screen: just before the next
 /// press to start before its own end and outlast it. A later press that ends
-/// first hands the screen back, so it ends nothing. Never shorter than a few
-/// pixels, so a burst of presses stays clickable, and never past the press's
-/// own end. One sort, so hovering a long track stays cheap.
+/// first hands the screen back, so it ends nothing unless this box would be
+/// painted over it. Never shorter than a few pixels, so a burst of presses
+/// stays clickable, and never past the press's own end. One sort, so hovering
+/// a long track stays cheap.
 pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
@@ -2908,12 +2911,15 @@ pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<O
         while next < order.len() && segments[order[next]].start <= segment.start {
             next += 1;
         }
-        let outlasting = order[next..]
+        // A later press that ends first is painted over this one only when
+        // it also comes later in the track's order; a drag can leave it
+        // earlier, and then this box has to make way for it.
+        let ending = order[next..]
             .iter()
-            .map(|&later| &segments[later])
-            .take_while(|later| later.start < segment.end)
-            .find(|later| later.end >= segment.end);
-        if let Some(later) = outlasting {
+            .map(|&later| (later, &segments[later]))
+            .take_while(|(_, later)| later.start < segment.end)
+            .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
+        if let Some((_, later)) = ending {
             ends[index] = Some(
                 (later.start - 2.0 * secs_per_pixel)
                     .max(segment.start + 6.0 * secs_per_pixel)
@@ -5242,10 +5248,10 @@ mod tests {
         assert!((middle.unwrap() - 30.).abs() < 1e-6);
     }
 
-    /// A key press that runs past the next one is drawn, and hit, only up
-    /// to it; the last press keeps its full length.
+    /// A key press that runs past a later one that outlasts it is drawn,
+    /// and hit, only up to it; the last press keeps its full length.
     #[test]
-    fn key_presses_end_where_the_next_one_begins() {
+    fn key_presses_end_where_one_that_outlasts_them_begins() {
         let press = |start: f64, end: f64| Segment {
             start,
             end,
@@ -5295,6 +5301,27 @@ mod tests {
         assert_eq!(drawn[2].end, 6.);
     }
 
+    /// A press dragged inside a longer one sits earlier in the track's order
+    /// than the press around it, which is painted over it: the longer one
+    /// still stops where it starts, so it stays in view and in reach.
+    #[test]
+    fn a_key_press_dragged_inside_a_longer_one_still_ends_it() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let dragged_inside = [press(1.5, 2.), press(1., 3.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &dragged_inside, 0.01);
+        assert_eq!(drawn[0].end, 2.);
+        assert!((drawn[1].end - 1.48).abs() < 1e-9);
+    }
+
     /// The few pixels a cut-short press keeps never reach past its own end,
     /// which is where a trim of it starts from.
     #[test]
@@ -5313,7 +5340,6 @@ mod tests {
         let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.1);
         assert_eq!(drawn[0].end, 0.2);
         assert_eq!(drawn[1].end, 0.32);
-        // With room for them, the few pixels still hold.
         let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
         assert!((drawn[0].end - 0.14).abs() < 1e-9);
     }

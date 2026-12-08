@@ -3044,7 +3044,6 @@ mod timing_tests {
         }
     }
 
-    /// A shortcut made by hand is not split between its modifier and its key.
     #[test]
     fn a_hand_made_shortcut_is_not_split_from_its_modifier() {
         let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
@@ -3061,7 +3060,6 @@ mod timing_tests {
         assert!(segment.split_at(2.5).is_none());
     }
 
-    /// A letter typed twice is typing: each half of a split gets its letter.
     #[test]
     fn a_doubled_typed_letter_divides_with_its_keys() {
         let segment = group_key_events(
@@ -3078,7 +3076,6 @@ mod timing_tests {
         assert_eq!(right.display_text, "a");
     }
 
-    /// The presses a cut leaves keep their places in time.
     #[test]
     fn a_cut_through_a_repeated_shortcut_rebases_the_presses_left() {
         let mut segment = repeated_shortcut(&["LMeta"], "c", &[1000.0, 2200.0, 3400.0]);

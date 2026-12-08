@@ -3019,7 +3019,7 @@ impl EditorWindow {
         self.keyboard_refresh_step = Some(self.history.step());
         self.generate_keyboard_segments(Some(previous), window, cx);
         // Generation that could not start leaves nothing to wait for.
-        self.finish_keyboard_refresh(None);
+        self.finish_keyboard_refresh(false);
     }
 
     fn wait_out_gesture_then_generate(
@@ -3060,7 +3060,7 @@ impl EditorWindow {
                     }
                     this.keyboard_generation_message =
                         Some(tr::editor::tabs::keyboard::changed_during_generation().into());
-                    this.finish_keyboard_refresh(None);
+                    this.finish_keyboard_refresh(false);
                     cx.notify();
                     window.refresh();
                     return;
@@ -3076,11 +3076,11 @@ impl EditorWindow {
     /// one undo step, when they were recorded right after it. Any other edit
     /// in between keeps them as separate steps, so it is never undone with
     /// them.
-    fn finish_keyboard_refresh(&mut self, recorded_at: Option<usize>) {
+    fn finish_keyboard_refresh(&mut self, recorded: bool) {
         if self.generating_keyboard {
             return;
         }
-        if let (Some(step), Some(_)) = (self.keyboard_refresh_step, recorded_at) {
+        if recorded && let Some(step) = self.keyboard_refresh_step {
             self.history.fold_step_after(step);
         }
         self.keyboard_refresh_step = None;
@@ -3298,7 +3298,7 @@ impl EditorWindow {
                 let before = this.history.step();
                 apply(this, window, cx);
                 let after = this.history.step();
-                this.finish_keyboard_refresh((after > before).then_some(after));
+                this.finish_keyboard_refresh(after > before);
             })
             .ok();
         })
