@@ -379,6 +379,7 @@ impl EditorWindow {
         // does for every other transition edit.
         self.synchronize_caption_track(false);
         self.transcript.dirty = true;
+        crate::library::release_fresh_blank(&self.project_path, cx);
         self.history.record(&self.project);
         self.rebuild_timeline();
         self.publish_project();

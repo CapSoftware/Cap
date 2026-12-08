@@ -2864,6 +2864,7 @@ pub fn open_editor_recording_main(editor_path: PathBuf, cx: &mut App) {
         abort_editor_recording_flow(cx);
         return;
     }
+    crate::library::release_fresh_blank(&key, cx);
     close_target_overlays(cx);
     cx.global_mut::<AppWindows>().main_hidden_for_picker = false;
     cx.global_mut::<AppWindows>().editor_hidden_for_picker = Some(key.clone());
@@ -6535,15 +6536,19 @@ fn open_editor_window(
 ) -> Option<gpui::WindowId> {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {
+        crate::library::release_fresh_blank(&project_path, cx);
         return None;
     }
     let key = editor_key(&project_path);
     if cx.global::<AppWindows>().deleting_editors.contains(&key) {
+        crate::library::release_fresh_blank(&key, cx);
         tracing::info!(path = %key.display(), "recording deletion is still settling; editor remains closed");
         return None;
     }
 
-    cx.add_recent_document(&project_path);
+    if !crate::library::is_fresh_blank(&key) {
+        cx.add_recent_document(&project_path);
+    }
 
     if let Some(window_id) = cx
         .global::<AppWindows>()
@@ -6624,6 +6629,7 @@ fn open_editor_window(
         Ok(handle) => handle,
         Err(error) => {
             tracing::error!("editor window failed to open: {error:#}");
+            crate::library::release_fresh_blank(&key, cx);
             return None;
         }
     };
@@ -8020,18 +8026,29 @@ pub fn editor_closed(project_path: &Path, window_id: gpui::WindowId, cx: &mut Ap
     // `onCleanup(() => { clearTimeout(saveTimer); flushProjectConfig() })`
     // (`ED/context.ts:1246-1252`): a `.cap` closed inside the 250ms save
     // debounce still gets its last edit written.
+    let discard_blank = crate::library::is_fresh_blank(&key);
     if let Ok(pending) = handle.update(cx, |view, _window, _cx| view.pending_save()) {
-        pending.borrow_mut().flush();
+        if discard_blank {
+            pending.borrow_mut().discard();
+        } else {
+            pending.borrow_mut().flush();
+        }
     }
-    let unused_media = handle
-        .update(cx, |view, _window, _cx| view.unused_media_request())
-        .ok()
+    let unused_media = (!discard_blank)
+        .then(|| {
+            handle
+                .update(cx, |view, _window, _cx| view.unused_media_request())
+                .ok()
+                .flatten()
+        })
         .flatten();
     let instance = handle
         .update(cx, |view, _window, _cx| view.take_instance())
         .ok()
         .flatten();
-    if let Some(instance) = instance {
+    if discard_blank {
+        discard_fresh_blank_after_close(key.clone(), instance, cx);
+    } else if let Some(instance) = instance {
         let refresh =
             gpui_tokio::Tokio::spawn(cx, async move { instance.dispose_with_thumbnail().await });
         let closed = key.clone();
@@ -8051,6 +8068,40 @@ pub fn editor_closed(project_path: &Path, window_id: gpui::WindowId, cx: &mut Ap
     }
 
     restore_after_editor_close(&key, cx);
+}
+
+fn discard_fresh_blank_after_close(
+    key: PathBuf,
+    instance: Option<Arc<cap_editor::EditorInstance>>,
+    cx: &mut App,
+) {
+    let windows = cx.global_mut::<AppWindows>();
+    windows.deleting_editors.insert(key.clone());
+    let release = instance.map(|instance| {
+        gpui_tokio::Tokio::spawn(cx, async move { release_editor_instance(instance).await })
+    });
+    cx.spawn(async move |cx| {
+        if let Some(release) = release {
+            let _ = release.await;
+        }
+        let deleting = key.clone();
+        let result = cx
+            .background_executor()
+            .spawn(async move { crate::library::delete_fresh_blank_directory(&deleting) })
+            .await;
+        cx.update(|cx| {
+            cx.global_mut::<AppWindows>().deleting_editors.remove(&key);
+            if let Err(error) = result {
+                tracing::warn!(
+                    path = %key.display(),
+                    %error,
+                    "could not discard untouched blank project; keeping it"
+                );
+            }
+            crate::import::refresh_libraries(cx);
+        });
+    })
+    .detach();
 }
 
 /// Runs once the closed editor's engine has let go of the media, off the UI
@@ -8295,6 +8346,7 @@ pub(crate) fn request_editor_deletion(
         ) {
             return;
         }
+        cx.update(|cx| crate::library::release_fresh_blank(&key, cx));
         close_editor_and_delete(key, handle, cx).await;
     })
     .detach();
@@ -8479,6 +8531,7 @@ pub fn reload_editor(project_path: &Path, cx: &mut App) {
     if cx.global::<AppWindows>().deleting_editors.contains(&key) {
         return;
     }
+    crate::library::release_fresh_blank(&key, cx);
     let handle = {
         let editors = &mut cx.global_mut::<AppWindows>().editors;
         let index = editors.iter().position(|(path, _)| path == &key);
