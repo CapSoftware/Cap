@@ -173,7 +173,7 @@ pub fn run_plain(action: Action, target: Target, cx: &mut App) {
         #[cfg(target_os = "linux")]
         (Action::CopyLink, Target::Recording { item, .. }) => {
             if let Some(url) = item.sharing {
-                crate::wayland_clipboard::copy_link(url, cx);
+                crate::wayland_clipboard::copy_link(url, None, cx);
             }
         }
         (Action::OpenFolder, Target::Recording { item, .. }) => {

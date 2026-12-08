@@ -302,11 +302,14 @@ mod tests {
     }
 }
 
-/// The activation token the desktop sent with the latest press of the
-/// recording Stop shortcut, and when it came. GNOME has no data control, so
-/// the share link copied after that Stop needs a focused window of Cap's,
-/// and this token is what lets Cap take focus there.
+/// The activation tokens the desktop sent with the latest press and release
+/// of the recording Stop shortcut, and when each came. GNOME has no data
+/// control, so the share link copied after that Stop needs a focused window of
+/// Cap's: the press's token raises Cap for the copy, and the release's brings
+/// the browser the link opens in to the front after it.
 static STOP_ACTIVATION: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+static STOP_RELEASE_ACTIVATION: std::sync::Mutex<Option<(String, std::time::Instant)>> =
     std::sync::Mutex::new(None);
 
 /// How long a Stop press's activation token is offered to the copy after it.
@@ -319,6 +322,10 @@ const LINK_FOCUS_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// maps a moment after it is shown, and a raise sent before then is lost.
 const LINK_RAISE_AT_MS: [u64; 4] = [0, 150, 400, 1000];
 
+/// The programs that open a link with an activation token, in order: the ones
+/// gpui's own open tries first.
+const LINK_OPENERS: &[&[&str]] = &[&["xdg-open"], &["gio", "open"]];
+
 /// The newest link copy; an older one still waiting for focus gives way.
 static LATEST_LINK_COPY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -327,14 +334,31 @@ pub fn remember_stop_activation(token: Option<&str>) {
     remember_in(&mut stop_activation(), token, std::time::Instant::now());
 }
 
-/// Drops the kept Stop press token: the recording it came with has ended,
-/// and a later copy must not raise Cap with it.
+/// Keeps the activation token of a recording Stop shortcut release.
+pub fn remember_stop_release_activation(token: Option<&str>) {
+    remember_in(
+        &mut stop_release_activation(),
+        token,
+        std::time::Instant::now(),
+    );
+}
+
+/// Drops the kept Stop tokens: the recording they came with has ended, and a
+/// later copy must not raise Cap or a browser with them.
 pub fn forget_stop_activation() {
     stop_activation().take();
+    stop_release_activation().take();
 }
 
 fn stop_activation() -> std::sync::MutexGuard<'static, Option<(String, std::time::Instant)>> {
     STOP_ACTIVATION
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn stop_release_activation() -> std::sync::MutexGuard<'static, Option<(String, std::time::Instant)>>
+{
+    STOP_RELEASE_ACTIVATION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -385,34 +409,72 @@ fn link_copy(wayland: bool, focused: bool) -> LinkCopy {
     }
 }
 
-/// Copies a share link made after a recording. On Wayland no window of
-/// Cap's has focus then: data control takes it on Plasma and the wlroots
+/// When a link that opens in the browser after the recording opens,
+/// against the copy.
+#[derive(Debug, PartialEq, Eq)]
+enum OpenLink {
+    BeforeCopy,
+    AfterCopy,
+}
+
+/// X11 keeps the order it always had. A copy that raises Cap opens the link
+/// after it, so the browser is not left behind Cap; with no token nothing
+/// raises Cap, so the link opens at once as it always did.
+fn open_link_at(copy: &LinkCopy, raises_cap: bool) -> OpenLink {
+    match copy {
+        LinkCopy::Gpui => OpenLink::BeforeCopy,
+        LinkCopy::Focused => OpenLink::AfterCopy,
+        LinkCopy::Unfocused if raises_cap => OpenLink::AfterCopy,
+        LinkCopy::Unfocused => OpenLink::BeforeCopy,
+    }
+}
+
+/// Copies a share link made after a recording, and opens `open` in the
+/// browser when the recording asks for that. On Wayland no window of Cap's
+/// has focus then: data control takes the link on Plasma and the wlroots
 /// desktops; on GNOME the main window, shown again after the recording, is
-/// raised with the Stop press's activation token and the link is written
-/// once it has focus.
-pub fn copy_link(link: String, cx: &mut gpui::App) {
+/// raised with the Stop press's activation token, the link is written once
+/// it has focus, and then the browser opens with the release's token.
+pub fn copy_link(link: String, open: Option<String>, cx: &mut gpui::App) {
     let copy = begin_link_copy();
     let item = ClipboardItem::new_string(link);
-    match link_copy(
+    let how = link_copy(
         cap_recording::screenshot::uses_wayland_portal(),
         cx.active_window().is_some(),
-    ) {
-        LinkCopy::Gpui => cx.write_to_clipboard(item),
+    );
+    match how {
+        LinkCopy::Gpui => {
+            if let Some(url) = &open {
+                cx.open_url(url);
+            }
+            cx.write_to_clipboard(item);
+        }
         LinkCopy::Focused => {
             if let Err(error) = write(item, cx) {
                 tracing::warn!("copying the share link failed: {error:#}");
             }
+            if let Some(url) = &open {
+                cx.open_url(url);
+            }
         }
-        LinkCopy::Unfocused => copy_link_unfocused(item, copy, cx),
+        LinkCopy::Unfocused => copy_link_unfocused(item, open, copy, cx),
     }
 }
 
-fn copy_link_unfocused(item: ClipboardItem, copy: u64, cx: &mut gpui::App) {
+fn copy_link_unfocused(
+    item: ClipboardItem,
+    mut open: Option<String>,
+    copy: u64,
+    cx: &mut gpui::App,
+) {
     use std::time::{Duration, Instant};
 
     match set(data_control_entries(&item)) {
         Ok(()) => {
             tracing::info!("share link copied through the desktop's data control");
+            if let Some(url) = &open {
+                cx.open_url(url);
+            }
             return;
         }
         Err(error) => {
@@ -420,13 +482,19 @@ fn copy_link_unfocused(item: ClipboardItem, copy: u64, cx: &mut gpui::App) {
         }
     }
     let token = take_fresh_activation(&mut stop_activation(), Instant::now());
+    let release = take_fresh_activation(&mut stop_release_activation(), Instant::now());
+    if open_link_at(&LinkCopy::Unfocused, token.is_some()) == OpenLink::BeforeCopy
+        && let Some(url) = open.take()
+    {
+        cx.open_url(&url);
+    }
     let main: gpui::AnyWindowHandle = cx.global::<crate::app_windows::AppWindows>().main.into();
     cx.spawn(async move |cx| {
         let started = Instant::now();
         let mut raises = LINK_RAISE_AT_MS.iter().peekable();
         loop {
             if !is_latest_link_copy(copy) {
-                return;
+                break;
             }
             if cx.update(|cx| cx.active_window().is_some()) {
                 match cx.update(|cx| write(item.clone(), cx)) {
@@ -436,7 +504,7 @@ fn copy_link_unfocused(item: ClipboardItem, copy: u64, cx: &mut gpui::App) {
                     ),
                     Err(error) => tracing::warn!("copying the share link failed: {error:#}"),
                 }
-                return;
+                break;
             }
             let elapsed = started.elapsed();
             if elapsed >= LINK_FOCUS_LIMIT {
@@ -444,7 +512,7 @@ fn copy_link_unfocused(item: ClipboardItem, copy: u64, cx: &mut gpui::App) {
                     had_activation_token = token.is_some(),
                     "share link not copied: no window of Cap's was focused in time"
                 );
-                return;
+                break;
             }
             if let Some(token) = &token
                 && raises
@@ -463,8 +531,58 @@ fn copy_link_unfocused(item: ClipboardItem, copy: u64, cx: &mut gpui::App) {
                 .timer(Duration::from_millis(50))
                 .await;
         }
+        if let Some(url) = open {
+            cx.update(|cx| open_link(url, release, cx));
+        }
     })
     .detach();
+}
+
+/// Opens `url` in the browser. With the desktop's activation token the
+/// browser comes to the front, as when a person opens a link; without one,
+/// gpui's own open, as before.
+fn open_link(url: String, token: Option<String>, cx: &gpui::App) {
+    let Some(token) = token else {
+        cx.open_url(&url);
+        return;
+    };
+    let fallback = url.clone();
+    let spawned = std::thread::Builder::new()
+        .name("share-link-open".into())
+        .spawn(move || match run_openers(LINK_OPENERS, &url, &token) {
+            Ok(opener) => tracing::info!(%opener, "share link opened with the Stop release's activation token"),
+            Err(errors) => tracing::warn!(%errors, "share link not opened: no opener worked"),
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not start the share link opener; opening it without a token");
+        cx.open_url(&fallback);
+    }
+}
+
+/// Runs each opener in turn with `url` and the activation token until one
+/// succeeds: the one that did, or every failure.
+fn run_openers(openers: &[&[&str]], url: &str, token: &str) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let mut errors = Vec::new();
+    for opener in openers {
+        let Some((program, args)) = opener.split_first() else {
+            continue;
+        };
+        let status = Command::new(program)
+            .args(args)
+            .arg(url)
+            .env("XDG_ACTIVATION_TOKEN", token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match status {
+            Ok(status) if status.success() => return Ok(opener.join(" ")),
+            Ok(status) => errors.push(format!("{}: {status}", opener.join(" "))),
+            Err(error) => errors.push(format!("{}: {error}", opener.join(" "))),
+        }
+    }
+    Err(errors.join("; "))
 }
 
 #[cfg(test)]
@@ -479,6 +597,39 @@ mod link_copy_tests {
         assert_eq!(link_copy(false, true), LinkCopy::Gpui);
         assert_eq!(link_copy(true, true), LinkCopy::Focused);
         assert_eq!(link_copy(true, false), LinkCopy::Unfocused);
+    }
+
+    #[test]
+    fn the_browser_opens_after_a_copy_that_raises_cap_and_at_once_otherwise() {
+        // X11 keeps its order: open, then copy.
+        assert_eq!(open_link_at(&LinkCopy::Gpui, false), OpenLink::BeforeCopy);
+        assert_eq!(open_link_at(&LinkCopy::Gpui, true), OpenLink::BeforeCopy);
+        assert_eq!(open_link_at(&LinkCopy::Focused, false), OpenLink::AfterCopy);
+        // GNOME after a shortcut Stop: Cap is raised, so the browser follows.
+        assert_eq!(
+            open_link_at(&LinkCopy::Unfocused, true),
+            OpenLink::AfterCopy
+        );
+        // No token (a tray Stop): nothing raises Cap, so no wait.
+        assert_eq!(
+            open_link_at(&LinkCopy::Unfocused, false),
+            OpenLink::BeforeCopy
+        );
+    }
+
+    #[test]
+    fn the_next_opener_runs_when_one_is_missing_and_every_failure_is_reported() {
+        let missing: &[&str] = &["/nonexistent/k12-opener"];
+        let works: &[&str] = &["true"];
+        let fails: &[&str] = &["false"];
+        assert_eq!(
+            run_openers(&[missing, works], "https://cap.link/x", "token").as_deref(),
+            Ok("true")
+        );
+        let errors = run_openers(&[missing, fails], "https://cap.link/x", "token").unwrap_err();
+        assert!(errors.contains("/nonexistent/k12-opener"), "{errors}");
+        assert!(errors.contains("false"), "{errors}");
+        assert!(run_openers(&[], "https://cap.link/x", "token").is_err());
     }
 
     #[test]
@@ -518,9 +669,14 @@ mod link_copy_tests {
     #[test]
     fn a_token_is_forgotten_when_its_recording_ends() {
         remember_stop_activation(Some("from the stop press"));
+        remember_stop_release_activation(Some("from the stop release"));
         forget_stop_activation();
         assert_eq!(
             take_fresh_activation(&mut stop_activation(), Instant::now()),
+            None
+        );
+        assert_eq!(
+            take_fresh_activation(&mut stop_release_activation(), Instant::now()),
             None
         );
     }

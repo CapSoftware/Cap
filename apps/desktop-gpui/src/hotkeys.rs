@@ -1020,7 +1020,7 @@ async fn run_portal_stop(
                 }
                 event = deactivated.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut release stream closed"))?;
-                    if event.session_handle().as_str() == session_path && event.shortcut_id() == shortcut_id { events.send(WaylandStopEvent::Key(HotKeyState::Released))?; }
+                    if event.session_handle().as_str() == session_path && event.shortcut_id() == shortcut_id { crate::wayland_clipboard::remember_stop_release_activation(event.options().get("activation_token").and_then(|token| token.downcast_ref::<&str>().ok())); events.send(WaylandStopEvent::Key(HotKeyState::Released))?; }
                 }
                 event = changed.next() => {
                     let event = event.ok_or_else(|| anyhow::anyhow!("Recording shortcut change stream closed"))?;
