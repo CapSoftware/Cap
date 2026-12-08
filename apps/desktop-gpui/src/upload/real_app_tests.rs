@@ -1999,3 +1999,90 @@ async fn real_app_automation_preset_is_saved_before_the_next_action() {
         "the preset never ran:\n{log}"
     );
 }
+
+/// A finished MP4 has its `moov`; a capture cut off mid-write has none.
+#[cfg(target_os = "linux")]
+fn finished_mp4s(project: &Path) -> Vec<PathBuf> {
+    fn has_moov(path: &Path) -> bool {
+        let Ok(data) = std::fs::read(path) else {
+            return false;
+        };
+        let mut at = 0;
+        while at + 8 <= data.len() {
+            let mut size = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+            if &data[at + 4..at + 8] == b"moov" {
+                return true;
+            }
+            if size == 1 && at + 16 <= data.len() {
+                size = u64::from_be_bytes(data[at + 8..at + 16].try_into().unwrap()) as usize;
+            }
+            if size < 8 {
+                return false;
+            }
+            at += size;
+        }
+        false
+    }
+    fn walk(directory: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "mp4")
+                && !entry.file_name().to_string_lossy().starts_with("init")
+                && has_moov(&path)
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&project.join("content"), &mut found);
+    found
+}
+
+/// SIGTERM, as logout and shutdown send it, stops and saves a running
+/// recording before the app ends, in both modes.
+#[cfg(target_os = "linux")]
+#[ignore]
+#[tokio::test(flavor = "multi_thread")]
+async fn real_app_sigterm_saves_the_recording() {
+    for mode in ["studio", "instant"] {
+        let mock = MockCap::start(Vec::new()).await;
+        let sandbox = Sandbox::new(&mock.url, 0);
+        let name = format!("sigterm-{mode}");
+        let auto = format!("{mode}:120");
+        let mut app = sandbox.launch(&name, &[("CAP_GPUI_AUTO_RECORD", auto.as_str())]);
+        wait_for_app(
+            &sandbox,
+            &app,
+            "the recording to start",
+            Duration::from_secs(120),
+            || sandbox.log(&name).contains("recording started"),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(unsafe { libc::kill(app.id() as i32, libc::SIGTERM) }, 0);
+        let child = app.0.as_mut().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "{mode}: the app did not end after SIGTERM"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let log = without_ansi(&sandbox.log(&name));
+        assert!(
+            log.contains("recording finished"),
+            "{mode}: SIGTERM did not finish the recording:\n{log}"
+        );
+        let projects = sandbox.projects();
+        assert_eq!(projects.len(), 1, "{mode}: {projects:?}");
+        assert!(
+            !finished_mp4s(&projects[0]).is_empty(),
+            "{mode}: no finished MP4 in {}",
+            projects[0].display()
+        );
+    }
+}

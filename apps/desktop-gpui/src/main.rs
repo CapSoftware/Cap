@@ -88,6 +88,8 @@ mod linux_menu;
 #[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
+mod linux_session_end;
+#[cfg(target_os = "linux")]
 mod linux_wallpaper;
 mod live_draw;
 mod local_page;
@@ -685,6 +687,8 @@ fn main() {
 
         app_windows::init(window_handle, session, cx);
         power::install(cx);
+        #[cfg(target_os = "linux")]
+        linux_session_end::install(cx);
         #[cfg(target_os = "macos")]
         match platform::install_native_quit_handler() {
             Ok(requests) => {
