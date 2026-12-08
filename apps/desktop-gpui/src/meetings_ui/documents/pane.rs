@@ -566,6 +566,9 @@ impl Pane {
                 AskEvent::CloseSheet => this.set_ask_sheet(false, cx),
                 AskEvent::Room => cx.notify(),
             }),
+            cx.on_release(|this: &mut Self, cx| {
+                this.drop_generation(false, cx);
+            }),
         ];
         if let Some(meetings) = Meetings::try_global(cx) {
             subscriptions.push(cx.subscribe_in(&meetings, window, Self::on_meeting_event));
@@ -821,7 +824,7 @@ impl Pane {
         self.menu = None;
         self.popover = None;
         self.mention = None;
-        self.generation = None;
+        self.drop_generation(false, cx);
         self.gen_error = None;
         self.streaming = false;
         self.settle_after_drain = false;
@@ -2397,6 +2400,7 @@ impl Pane {
     pub fn closing(&mut self, cx: &mut Context<Self>) {
         self.commit_title(cx);
         self.flush_saves(cx);
+        self.drop_generation(false, cx);
         self.tidy_left_note(cx);
         self.transcript.update(cx, |t, cx| t.set_doc(None, cx));
     }
@@ -2717,10 +2721,13 @@ impl Pane {
     }
 
     pub fn write_notes(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
-        if !self.is_meeting() || self.streaming || self.is_trashed() {
+        if !self.is_meeting() || self.streaming || self.generation.is_some() || self.is_trashed() {
             return;
         }
         if self.has_enhanced() && self.enhanced_edited {
+            let Some(doc_id) = self.doc_id() else {
+                return;
+            };
             // Deferred: a click or menu action in the documents window is
             // still dispatching there, and the window can't be updated from
             // inside its own event.
@@ -2747,7 +2754,16 @@ impl Pane {
                         );
                         cx.spawn(async move |cx| {
                             if answer.await.ok() == Some(0) {
-                                pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
+                                pane.update(cx, |pane, cx| {
+                                    if pane.doc_id().as_deref() == Some(doc_id.as_str())
+                                        && !pane.streaming
+                                        && pane.generation.is_none()
+                                        && !pane.is_trashed()
+                                    {
+                                        pane.generate(options, cx);
+                                    }
+                                })
+                                .ok();
                             }
                         })
                         .detach();
@@ -2760,6 +2776,9 @@ impl Pane {
     }
 
     fn generate(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
+        if self.streaming || self.generation.is_some() {
+            return;
+        }
         let Some(id) = self.doc_id() else {
             return;
         };
@@ -2795,8 +2814,20 @@ impl Pane {
         })
     }
 
-    fn stop_generation(&mut self, cx: &mut Context<Self>) {
+    fn drop_generation(&mut self, forget_unwritten: bool, cx: &mut App) -> bool {
         if self.generation.take().is_none() {
+            return false;
+        }
+        if let Some(id) = self.doc_id()
+            && let Some(meetings) = Meetings::try_global(cx)
+        {
+            meetings.update(cx, |m, cx| m.cancel_notes(&id, forget_unwritten, cx));
+        }
+        true
+    }
+
+    pub(super) fn stop_generation(&mut self, cx: &mut Context<Self>) {
+        if !self.drop_generation(true, cx) {
             return;
         }
         self.stopped = self.doc_id();
@@ -5439,3 +5470,18 @@ fn parse_payload(payload: Result<Option<String>, String>) -> Result<Option<Docum
     }
 }
 
+#[cfg(test)]
+impl Pane {
+    pub(super) fn set_generation_for_tests(
+        &mut self,
+        task: Task<Result<(), NotesError>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation = Some(task);
+        self.sync_bar(cx);
+    }
+
+    pub(super) fn is_streaming(&self) -> bool {
+        self.streaming
+    }
+}
