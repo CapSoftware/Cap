@@ -1047,7 +1047,6 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    /// A Save As Project asked for and not yet ended.
     fn project_copy_pending(&self) -> bool {
         !self.canvas.output.queued_projects.is_empty() || self.canvas.output.projects_running > 0
     }
