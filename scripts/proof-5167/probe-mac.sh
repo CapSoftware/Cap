@@ -469,7 +469,7 @@ capture_win() {
 TABLE="$OUT_DIR/mac-5167-table.txt"
 {
 	echo "PR #5167 macOS Real-App Proof"
-	echo "base=c939bae17a5a3112cdae01b441b3355e29360bee head=f1dd91034eab5d0dcc56f028a2a66989a473a328"
+	echo "base=c939bae17a5a3112cdae01b441b3355e29360bee head=c54066aca64f9dde091f7f4bdd6685160737ee52"
 	echo ""
 	printf "| %-24s | %-62s | %-10s |\n" "row" "details" "status"
 	printf "|--------------------------|----------------------------------------------------------------|------------|\n"

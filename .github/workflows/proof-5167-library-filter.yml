@@ -48,12 +48,12 @@ jobs:
           prefix-key: v1-rust-gpui
           save-cache: "false"
           workspaces: apps/desktop-gpui -> target
-      - name: Build base (c939bae17a) and head (f1dd91034e) and run library_window tests
+      - name: Build base (c939bae17a) and head (c54066aca6) and run library_window tests
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin c939bae17a5a3112cdae01b441b3355e29360bee f1dd91034eab5d0dcc56f028a2a66989a473a328 || true
-          for pair in "base:c939bae17a5a3112cdae01b441b3355e29360bee" "head:f1dd91034eab5d0dcc56f028a2a66989a473a328"; do
+          git fetch origin c939bae17a5a3112cdae01b441b3355e29360bee c54066aca64f9dde091f7f4bdd6685160737ee52 || true
+          for pair in "base:c939bae17a5a3112cdae01b441b3355e29360bee" "head:c54066aca64f9dde091f7f4bdd6685160737ee52"; do
             k="${pair%%:*}"; sha="${pair#*:}"
             git checkout --force "$sha"
             RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
@@ -126,14 +126,14 @@ jobs:
           prefix-key: v1-rust-gpui
           save-cache: "false"
           workspaces: apps/desktop-gpui -> target
-      - name: Build head (f1dd91034e), run library_window tests, and stage for windows-2022
+      - name: Build head (c54066aca6), run library_window tests, and stage for windows-2022
         shell: bash
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/win-5167-stage"
           mkdir -p "$stage/gpui-windows-shaders"
-          git fetch origin f1dd91034eab5d0dcc56f028a2a66989a473a328 || true
-          git checkout --force f1dd91034eab5d0dcc56f028a2a66989a473a328
+          git fetch origin c54066aca64f9dde091f7f4bdd6685160737ee52 || true
+          git checkout --force c54066aca64f9dde091f7f4bdd6685160737ee52
           RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
@@ -237,12 +237,12 @@ jobs:
           prefix-key: v1-rust-gpui
           save-cache: "false"
           workspaces: apps/desktop-gpui -> target
-      - name: Build base (c939bae17a) and head (f1dd91034e) and run library_window tests
+      - name: Build base (c939bae17a) and head (c54066aca6) and run library_window tests
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin c939bae17a5a3112cdae01b441b3355e29360bee f1dd91034eab5d0dcc56f028a2a66989a473a328 || true
-          for pair in "base:c939bae17a5a3112cdae01b441b3355e29360bee" "head:f1dd91034eab5d0dcc56f028a2a66989a473a328"; do
+          git fetch origin c939bae17a5a3112cdae01b441b3355e29360bee c54066aca64f9dde091f7f4bdd6685160737ee52 || true
+          for pair in "base:c939bae17a5a3112cdae01b441b3355e29360bee" "head:c54066aca64f9dde091f7f4bdd6685160737ee52"; do
             k="${pair%%:*}"; sha="${pair#*:}"
             git checkout --force "$sha"
             RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
