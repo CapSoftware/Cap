@@ -5875,6 +5875,18 @@ fn watch_placed_controls(
                 }
             })
             .ok();
+        // Leaving full screen hands the window the display's size: back to
+        // the controls' own, as a pin on GNOME resizes itself.
+        for wait in [250, 600] {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(wait))
+                .await;
+            handle
+                .update(cx, |_, window, _| {
+                    window.resize(size(px(CONTROLS_WIDTH), px(CONTROLS_HEIGHT)));
+                })
+                .ok();
+        }
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
