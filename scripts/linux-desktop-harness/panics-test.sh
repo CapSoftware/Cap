@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Checks cap_panics (panics.sh) against every form Cap writes a panic or a
 # crash in, and that a step whose logs hold one cannot pass. run-desktop.sh
-# runs it before each desktop; it needs only bash, sed and grep.
+# runs it before each desktop, and the picker smoke and glass probe runs
+# before they launch Cap on macOS, Linux and Windows. It needs only bash, sed
+# and grep.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=panics.sh
@@ -44,6 +46,15 @@ expect 1 "a panic in the crash record" "$dir/clean.log" "$dir/panic.crashes"
 expect 1 "a native crash in the crash record" "$dir/native.crashes"
 expect 1 "Rust's own panic line" "$dir/stderr"
 expect 3 "every form at once" "$dir/coloured.log" "$dir/panic.crashes" "$dir/stderr"
+
+if ! cap_panic_check "$dir/clean.log" "$dir/clean.crashes" 2>/dev/null; then
+  echo "panics-test: cap_panic_check failed a clean run" >&2
+  failed=1
+fi
+if cap_panic_check "$dir/clean.log" "$dir/panic.crashes" 2>/dev/null; then
+  echo "panics-test: cap_panic_check passed a run with a panic" >&2
+  failed=1
+fi
 
 # A step whose crash record holds a panic must not write panics=0, which is
 # what each workflow step and check-results.sh require.
