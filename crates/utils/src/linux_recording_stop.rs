@@ -156,7 +156,11 @@ fn has_ended(state: &Mutex<ActivationState>) -> bool {
 /// status shows the attention icon (the stop symbol) and the title and menu
 /// entry say Stop; after `leave_recording_state` the status is Passive, which
 /// hosts hide, and the words are back to Start.
-async fn announce_state(connection: &Connection, state: &Mutex<ActivationState>, labels: &StopTrayLabels) {
+async fn announce_state(
+    connection: &Connection,
+    state: &Mutex<ActivationState>,
+    labels: &StopTrayLabels,
+) {
     let (status, entry, revision) = state_view(state, labels);
     let result = async {
         let item = SignalEmitter::new(connection, ITEM_PATH)?;
