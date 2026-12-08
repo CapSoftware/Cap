@@ -159,4 +159,16 @@ describe("card update link after the plan lapsed", () => {
 		expect((await start()).location).toBe(PORTAL_URL);
 		expect(mocks.stripe.billingPortal.sessions.create).toHaveBeenCalledTimes(1);
 	});
+
+	it("skips the lookup for third-party plans and users without a plan", async () => {
+		for (const overrides of [
+			{ thirdPartyStripeSubscriptionId: "sub_partner" },
+			{ stripeSubscriptionId: null, stripeSubscriptionStatus: null },
+		]) {
+			mocks.user = { ...mocks.user, ...overrides };
+
+			expect((await start()).location).toBe(PORTAL_URL);
+		}
+		expect(mocks.stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+	});
 });
