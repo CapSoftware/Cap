@@ -116,13 +116,16 @@ if [[ ${CANCEL_ONLY:-0} == 1 ]]; then
     ready_before=$(count "recording Stop control ready")
     result C_second_dialog "$(dialog 10)"
     wait_log "recording Stop control ready" 30 "$ready_before" || result C_second_ready never
+    control=shortcut
+    grep -a "recording Stop control ready" "$log" | tail -1 | grep -q "tray icon" && control=tray
+    result C_second_control "$control"
     sleep 1
-    stop_key
+    if [[ $control == tray ]]; then echo click >&"${TRAY_HOST[1]}"; else stop_key; fi
     wait_log "recording started" 4 || share
     if wait_log "recording started" 30; then
       result C_second_started yes
       sleep 3
-      stop_key
+      if [[ $control == tray ]]; then echo click >&"${TRAY_HOST[1]}"; else stop_key; fi
       restored=no
       wait_log "recording UI restored" 30 && restored=yes
       a=$(media_bytes); sleep 3; b=$(media_bytes)
@@ -135,7 +138,7 @@ if [[ ${CANCEL_ONLY:-0} == 1 ]]; then
   else
     result C_second_start_pressed no
   fi
-  result C_cleanup_errors "$(count "Stop cleanup is unconfirmed\|cleanup has not joined\|has not closed")"
+  result C_cleanup_errors "$(count "ERROR.*cleanup")"
   result C_session_error "$(grep -a "cleanup_incomplete\|could not be cleaned\|Stop cleanup" "$log" | tail -1 | cut -c1-200)"
   grep -a "probe:\|Stop control\|GlobalShortcuts\|shortcut session\|cleanup\|preflight" "$log" | cut -c1-220 >>"$out/actions.log"
   result cap_alive "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
