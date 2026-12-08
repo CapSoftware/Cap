@@ -608,3 +608,23 @@ fn use_cap_cloud_on_a_slow_computer_switches_the_engine(cx: &mut TestAppContext)
     );
     crate::meetings::device::TEST_CLASS.with(|c| c.set(crate::meetings::device::Class::Capable));
 }
+
+#[gpui::test]
+fn open_notes_button_renders_before_and_after_setup(cx: &mut TestAppContext) {
+    let initial = MeetingSettings {
+        setup_completed: false,
+        ..MeetingSettings::default()
+    };
+    let (settings, _meetings, mut cx, _dir) = open(cx, initial);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    settings.update(&mut cx, |s, _| {
+        s.pages.meetings.settings.setup_completed = true;
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+}
