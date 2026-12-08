@@ -1793,10 +1793,56 @@ struct BlurBridge {
     _pump: gpui::Task<()>,
 }
 
+/// X11: the bubble is an override-redirect window, which no window manager
+/// moves, so `start_window_move` leaves it where it is. While the button is
+/// held the bubble follows the pointer itself, kept where it was grabbed.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct X11Move {
+    window: u32,
+    /// Pointer minus window origin at the press, in root window pixels.
+    grab: (i32, i32),
+}
+
+#[cfg(target_os = "linux")]
+impl X11Move {
+    fn new(window: u32, origin: (i32, i32), pointer: (f64, f64)) -> Self {
+        Self {
+            window,
+            grab: (
+                pointer.0.round() as i32 - origin.0,
+                pointer.1.round() as i32 - origin.1,
+            ),
+        }
+    }
+
+    fn origin_for(self, pointer: (f64, f64)) -> (i32, i32) {
+        (
+            pointer.0.round() as i32 - self.grab.0,
+            pointer.1.round() as i32 - self.grab.1,
+        )
+    }
+
+    fn start(window: &Window) -> Option<Self> {
+        let id = platform::x11_window_id(window)?;
+        let origin = crate::x11_query::unmanaged_window_origin(id)?;
+        let pointer = crate::x11_query::pointer()?;
+        Some(Self::new(id, origin, pointer))
+    }
+
+    fn follow(self) {
+        if let Some(pointer) = crate::x11_query::pointer() {
+            crate::x11_query::move_unmanaged_window(self.window, self.origin_for(pointer));
+        }
+    }
+}
+
 pub struct CameraWindow {
     theme: Theme,
     state: CameraWindowState,
     inline: bool,
+    #[cfg(target_os = "linux")]
+    x11_move: Option<X11Move>,
     picker_size: Option<(f32, f32)>,
     size_generation: Arc<AtomicU64>,
     chrome_visible: bool,
@@ -2086,6 +2132,8 @@ impl CameraWindow {
             theme,
             state,
             inline: false,
+            #[cfg(target_os = "linux")]
+            x11_move: None,
             picker_size: None,
             size_generation: Arc::new(AtomicU64::new(0)),
             chrome_visible: false,
@@ -2131,6 +2179,10 @@ impl CameraWindow {
         self.inline = inline;
         self.invalidate_pending_resize();
         self.resizing = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.x11_move = None;
+        }
         self.chrome_visible = false;
         self.hovered_handle = None;
         self.hints.dismiss();
@@ -3230,6 +3282,29 @@ impl CameraWindow {
             cx.notify();
         }
     }
+
+    /// The window's bounds observer saves the new place, as after any move.
+    fn follow_move(&mut self, dragging: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(drag) = self.x11_move {
+            if dragging {
+                drag.follow();
+            } else {
+                self.end_move(cx);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (dragging, cx);
+    }
+
+    fn end_move(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.x11_move.take().is_some() {
+            cx.notify();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
+    }
 }
 
 struct ToolbarHints {
@@ -3302,6 +3377,10 @@ impl Render for CameraWindow {
         #[cfg(not(target_os = "windows"))]
         let _ = window;
         let resizing = self.resizing.is_some();
+        #[cfg(target_os = "linux")]
+        let moving = self.x11_move.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let moving = false;
 
         div()
             .id("camera-root")
@@ -3328,12 +3407,48 @@ impl Render for CameraWindow {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    if this.resizing.is_none() && !this.inline {
-                        window.start_window_move();
+                cx.listener(|this, _, window, cx| {
+                    if this.resizing.is_some() || this.inline {
+                        return;
                     }
+                    #[cfg(target_os = "linux")]
+                    if let Some(drag) = X11Move::start(window) {
+                        this.x11_move = Some(drag);
+                        cx.notify();
+                        return;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = cx;
+                    window.start_window_move();
                 }),
             )
+            .when(moving, |this| {
+                let move_camera = cx.entity().downgrade();
+                let up_camera = cx.entity().downgrade();
+                this.child(gpui::canvas(
+                    |_bounds, _window, _cx| (),
+                    move |_bounds, (), window, _cx| {
+                        let camera = move_camera.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            camera
+                                .update(cx, |this, cx| this.follow_move(event.dragging(), cx))
+                                .ok();
+                        });
+                        let camera = up_camera.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble
+                                || event.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            camera.update(cx, |this, cx| this.end_move(cx)).ok();
+                        });
+                    },
+                ))
+            })
             .when(resizing, |this| {
                 let move_camera = cx.entity().downgrade();
                 let up_camera = cx.entity().downgrade();
@@ -3645,6 +3760,21 @@ fn persist_camera_position(x: f64, y: f64, capture_scale: f64) {
             "cameraWindowPositionsByMonitorName",
             Value::Object(map),
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod x11_move_tests {
+    use super::X11Move;
+
+    #[test]
+    fn the_bubble_stays_held_where_it_was_grabbed() {
+        let drag = X11Move::new(7, (1362, 520), (1477.0, 710.0));
+        assert_eq!(drag.grab, (115, 190));
+        assert_eq!(drag.origin_for((1477.0, 710.0)), (1362, 520));
+        assert_eq!(drag.origin_for((977.0, 410.0)), (862, 220));
+        // Past the screen's top-left corner, as a drag there can go.
+        assert_eq!(drag.origin_for((20.4, 10.6)), (-95, -179));
     }
 }
 
