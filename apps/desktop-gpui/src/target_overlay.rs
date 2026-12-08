@@ -2201,6 +2201,10 @@ impl OverlayWindow {
             self.backdrop_crop = self.crop;
             return;
         }
+        // Linux's glass keeps that still: a capture now would hold the overlay.
+        if !crate::overlay_backdrop::SUPPORTED {
+            return;
+        }
         if self.backdrop_crop != self.crop {
             self.backdrop_crop = self.crop;
             self.crop_moved_at = Some(Instant::now());
