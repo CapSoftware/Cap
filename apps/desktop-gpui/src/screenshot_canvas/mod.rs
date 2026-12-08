@@ -430,9 +430,9 @@ pub(crate) fn pill(theme: &crate::theme::Theme, child: impl gpui::IntoElement) -
         .into_any_element()
 }
 
-/// A filled dropdown trigger: label on the left, chevron on the right.
 const DROPDOWN_LABEL_INSET: f32 = 9.;
 
+/// A filled dropdown trigger: label on the left, chevron on the right.
 pub(crate) fn dropdown(
     theme: &crate::theme::Theme,
     id: &'static str,
