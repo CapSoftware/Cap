@@ -16,7 +16,6 @@ use super::InputKind;
 /// microphones, and each records whatever the server's default source is.
 const SERVER_INPUTS: [&str; 3] = ["default", "pipewire", "pulse"];
 
-/// One input of the sound server, from `pactl list sources`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Source {
     name: String,
@@ -29,20 +28,17 @@ impl Source {
         self.props.get(key).map(String::as_str)
     }
 
-    /// What kind of microphone this is, as the server describes its device.
-    /// A monitor (what an output plays) is no microphone at all; a source
-    /// with no device behind it (a filter, a virtual or network input) is
-    /// `Other`, as macOS has a virtual input.
     fn is_monitor(&self) -> bool {
         self.name.ends_with(".monitor") || self.prop("device.class") == Some("monitor")
     }
 
+    /// A source with no device behind it (a filter, a virtual or network
+    /// input) is `Other`, as a virtual input is on macOS.
     fn kind(&self) -> InputKind {
         if self.is_monitor() {
             return InputKind::Other;
         }
-        if self.prop("device.api") == Some("bluez5")
-            || self.prop("device.bus") == Some("bluetooth")
+        if self.prop("device.api") == Some("bluez5") || self.prop("device.bus") == Some("bluetooth")
         {
             return InputKind::Bluetooth;
         }
@@ -53,7 +49,11 @@ impl Source {
         if self.prop("device.form_factor") == Some("internal")
             || (internal_port && matches!(self.prop("device.bus"), Some("pci" | "platform")))
         {
-            return InputKind::BuiltIn;
+            return if self.on_jack() {
+                InputKind::Wired
+            } else {
+                InputKind::BuiltIn
+            };
         }
         match self.prop("device.bus") {
             Some("usb" | "firewire" | "thunderbolt") => InputKind::Wired,
@@ -61,8 +61,29 @@ impl Source {
         }
     }
 
-    /// The device this source belongs to, to match an input with the
-    /// default output's own.
+    /// A headset or microphone plugged into the computer's own jack records
+    /// through the built-in sound card, but a closed lid does not cut it. The
+    /// card's active port says which one records.
+    fn on_jack(&self) -> bool {
+        self.active_port.as_deref().is_some_and(|port| {
+            let port = port.to_ascii_lowercase();
+            !port.contains("internal")
+                && (port == "analog-input-mic"
+                    || [
+                        "headset",
+                        "headphone",
+                        "front-mic",
+                        "rear-mic",
+                        "dock",
+                        "linein",
+                        "line-in",
+                        "[in] line",
+                    ]
+                    .iter()
+                    .any(|jack| port.contains(jack)))
+        })
+    }
+
     fn device(&self) -> Option<String> {
         if let Some(card) = self.prop("alsa.card") {
             return Some(format!("alsa:{card}"));
@@ -144,8 +165,6 @@ fn source_for<'a>(name: &str, sources: &'a [Source], default: Option<&str>) -> O
         .find(|source| !source.is_monitor() && source.prop("alsa.card_name") == Some(name))
 }
 
-/// One look at the sound server: its sources, default source, and (when
-/// asked) its sinks and default sink.
 #[derive(Default)]
 struct Server {
     sources: Vec<Source>,
@@ -154,16 +173,62 @@ struct Server {
     default_sink: Option<String>,
 }
 
+/// pactl answers in milliseconds. A sound server that hangs must not hold a
+/// note's microphone lookup, so a slow answer counts as none.
+const PACTL_WAIT: Duration = Duration::from_secs(1);
+
 fn pactl(args: &[&str]) -> Option<String> {
-    let output = Command::new("pactl")
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
+    let mut command = Command::new("pactl");
+    command.args(args).env("LC_ALL", "C");
+    run_within(command, PACTL_WAIT)
+}
+
+/// The command's output if it succeeds within `wait`; otherwise it is killed
+/// and reaped.
+fn run_within(mut command: Command, wait: Duration) -> Option<String> {
+    use std::{io::Read, process::Stdio, time::Instant};
+
+    let deadline = Instant::now() + wait;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        stop(&mut child);
+        return None;
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let Ok(out) = rx.recv_timeout(wait) else {
+        stop(&mut child);
+        return None;
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&out).into_owned());
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                stop(&mut child);
+                return None;
+            }
+        }
+    }
 }
 
 fn look(with_sinks: bool) -> Option<Server> {
@@ -457,7 +522,10 @@ Sink #62
                     "alsa_input.usb-046d_HD_Pro_Webcam_C920-02.analog-stereo".to_string(),
                     InputKind::Wired
                 ),
-                ("bluez_input.40_72_18_A1_B2_C3.0".to_string(), InputKind::Bluetooth),
+                (
+                    "bluez_input.40_72_18_A1_B2_C3.0".to_string(),
+                    InputKind::Bluetooth
+                ),
                 ("effect_input.rnnoise".to_string(), InputKind::Other),
             ]
         );
@@ -475,6 +543,44 @@ Sink #62
         assert_eq!(amd.kind(), InputKind::BuiltIn);
         amd.active_port = Some("analog-input-mic".into());
         assert_eq!(amd.kind(), InputKind::Other);
+    }
+
+    #[test]
+    fn a_microphone_in_the_computers_own_jack_is_wired_not_built_in() {
+        let mut laptop = parse_list(SOURCES).swap_remove(1);
+        assert_eq!(laptop.kind(), InputKind::BuiltIn);
+        for (port, kind) in [
+            ("analog-input-headset-mic", InputKind::Wired),
+            ("analog-input-headphone-mic", InputKind::Wired),
+            ("analog-input-mic", InputKind::Wired),
+            ("analog-input-front-mic", InputKind::Wired),
+            ("[In] Headset", InputKind::Wired),
+            ("analog-input-internal-mic", InputKind::BuiltIn),
+            ("[In] Mic1", InputKind::BuiltIn),
+        ] {
+            laptop.active_port = Some(port.into());
+            assert_eq!(laptop.kind(), kind, "{port}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_hangs_is_stopped_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let mut slow = Command::new("sleep");
+        slow.arg("5");
+        assert_eq!(run_within(slow, Duration::from_millis(200)), None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let mut quick = Command::new("echo");
+        quick.arg("hi");
+        assert_eq!(
+            run_within(quick, Duration::from_secs(5)).as_deref(),
+            Some("hi\n")
+        );
+        assert_eq!(
+            run_within(Command::new("false"), Duration::from_secs(5)),
+            None
+        );
     }
 
     #[test]
