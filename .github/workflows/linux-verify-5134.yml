@@ -57,7 +57,7 @@ jobs:
           set -euo pipefail
           git fetch origin "${{ matrix.sha }}"
           git checkout --force "${{ matrix.sha }}"
-          node scripts/setup.js
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
           export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -101,7 +101,7 @@ jobs:
 
           git fetch origin 6d8842b27814b353627df4b0fd9ca3c3b913e8f3 6b98bcca93a028b15f191aed26121818db91937e
           git checkout --force 6d8842b27814b353627df4b0fd9ca3c3b913e8f3
-          node scripts/setup.js
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
           cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
