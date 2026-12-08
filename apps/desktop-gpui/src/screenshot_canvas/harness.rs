@@ -51,6 +51,14 @@ pub enum Step {
     Escape,
     /// Opens a header popover, for Esc-with-a-popover runs.
     Popover,
+    /// Probe: a filled red box over the middle of the capture.
+    Draw,
+    /// Probe: Flatten Annotations, then an inset of 40 in the same step.
+    FlattenInset,
+    /// Probe: log the editor's annotations and canvas base.
+    State,
+    /// Probe: Cmd+Z.
+    Undo,
     Wait(u64),
 }
 
@@ -72,6 +80,10 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "done" => Step::Done,
                 "escape" => Step::Escape,
                 "popover" => Step::Popover,
+                "draw" => Step::Draw,
+                "flatteninset" => Step::FlattenInset,
+                "state" => Step::State,
+                "undo" => Step::Undo,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -221,6 +233,56 @@ impl ScreenshotEditorWindow {
             }
             Step::Popover => {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
+            }
+            Step::Draw => {
+                let size = self.frame_size;
+                let shape = cap_project::Annotation {
+                    id: "probe-box".into(),
+                    annotation_type: cap_project::AnnotationType::Rectangle,
+                    x: f64::from(size.0) * 0.3,
+                    y: f64::from(size.1) * 0.3,
+                    width: f64::from(size.0) * 0.4,
+                    height: f64::from(size.1) * 0.4,
+                    stroke_color: "#FF0000".into(),
+                    stroke_width: 8.,
+                    fill_color: "#FF0000".into(),
+                    opacity: 1.,
+                    rotation: 0.,
+                    text: None,
+                    mask_type: None,
+                    mask_level: None,
+                    points: None,
+                    style: None,
+                };
+                self.edit_project(
+                    move |project| {
+                        project.annotations.push(shape);
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                tracing::info!("probe drew");
+            }
+            Step::FlattenInset => {
+                self.flatten_annotations(window, cx);
+                let busy = self.canvas.output.busy;
+                self.apply_canvas_inset(40, window, cx);
+                tracing::info!(busy, reloading = self.canvas.reloading, "probe flatten then inset");
+            }
+            Step::State => {
+                let base = self.canvas.info.as_ref().and_then(|info| info.edit.base.clone());
+                let inset = self.canvas.info.as_ref().map(|info| info.inset);
+                tracing::info!(
+                    annotations = self.project.annotations.len(),
+                    ?base,
+                    ?inset,
+                    "probe state"
+                );
+            }
+            Step::Undo => {
+                self.undo(window, cx);
+                tracing::info!("probe undo");
             }
             Step::Wait(_) => {}
         }
