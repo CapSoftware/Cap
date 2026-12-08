@@ -982,7 +982,7 @@ pub struct ScreenshotEditorWindow {
     pub(crate) previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
     /// The layout each recent revision sent to the renderer was laid out in,
     /// so a frame is known by the layout it was drawn for.
-    published_layouts: Vec<(u64, ((f32, f32), annotations::ImageTransform))>,
+    pub(crate) published_layouts: Vec<(u64, ((f32, f32), annotations::ImageTransform))>,
     /// The layout the shown frame was drawn for: where the capture sits in
     /// its pixels.
     pub(crate) shown_layout: Option<((f32, f32), annotations::ImageTransform)>,
