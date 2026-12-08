@@ -893,11 +893,6 @@ pub(crate) struct PreviewGeometry {
     pub(crate) content: (f32, f32),
 }
 
-/// `handleWheel`'s pan arm (`Preview.tsx:317-320`), in gpui's sign convention.
-/// The webview's `deltaY` is AppKit's `scrollingDeltaY` negated, so the
-/// source's `pan - delta` is `pan + delta` here: an AppKit-positive delta --
-/// fingers sweeping down/right on a natural-scroll trackpad -- carries the
-/// content down/right with them.
 /// Whether a pinch over the editor's notice goes on to the image: only with
 /// the preview up (crop mode draws its own canvas there, which does not
 /// zoom) and only where the notice sits over the preview, not a side panel.
@@ -909,6 +904,11 @@ fn notice_pinch_reaches_image(
     !crop_mode && preview.is_some_and(|area| area.contains(&position))
 }
 
+/// `handleWheel`'s pan arm (`Preview.tsx:317-320`), in gpui's sign convention.
+/// The webview's `deltaY` is AppKit's `scrollingDeltaY` negated, so the
+/// source's `pan - delta` is `pan + delta` here: an AppKit-positive delta --
+/// fingers sweeping down/right on a natural-scroll trackpad -- carries the
+/// content down/right with them.
 fn wheel_pan(pan: (f32, f32), delta: (f32, f32)) -> (f32, f32) {
     (pan.0 + delta.0, pan.1 + delta.1)
 }
