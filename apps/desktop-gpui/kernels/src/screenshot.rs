@@ -723,9 +723,10 @@ pub const REDACT_FLOOR_PIXELATE: f64 = 0.8;
 pub const REDACT_FLOOR_SECURE_BLUR: f64 = 1.5;
 pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 3.05;
 
-/// Steps between neighbouring pixels below this (on any of `INK_SIGNALS`, the
-/// first being the 0..=765 sum of a pixel's colour bytes) are never edges.
-const INK_MIN_STEP: i32 = 24;
+/// Steps below this between neighbouring pixels, or across two pixels for a
+/// smoothed edge (on any of `INK_SIGNALS`, the first being the 0..=765 sum of
+/// a pixel's colour bytes), are never edges.
+const INK_MIN_STEP: i32 = 16;
 /// A row with this many edges crosses text. With two, it does when they close a
 /// band no wider than half the region (a stroke, as in a lone digit) rather
 /// than the sides of a panel.
@@ -777,11 +778,18 @@ fn ink_height_on(
         let mut first: Option<(usize, i8)> = None;
         let mut band = None;
         let mut previous = signal(&row[..4]);
+        let mut before = previous;
         for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
             let sum = signal(pixel);
-            let sign = if sum >= previous + INK_MIN_STEP {
+            // A smoothed edge spreads its step over two pixels.
+            let step = if (sum - previous).abs() >= INK_MIN_STEP {
+                sum - previous
+            } else {
+                sum - before
+            };
+            let sign = if step >= INK_MIN_STEP {
                 1
-            } else if previous >= sum + INK_MIN_STEP {
+            } else if step <= -INK_MIN_STEP {
                 -1
             } else {
                 0
@@ -795,6 +803,7 @@ fn ink_height_on(
                 }
             }
             last = sign;
+            before = previous;
             previous = sum;
         }
         let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width as usize);
@@ -1253,14 +1262,14 @@ mod tests {
                 "{ink:?} on {ground:?}"
             );
         }
-        // Faint text: one channel 24 apart (12 for green) is the least that
+        // Faint text: one channel 16 apart (8 for green) is the least that
         // counts; less is taken for flat ground.
         for (ink, counts) in [
-            ([128, 128, 152], true),
-            ([128, 128, 151], false),
-            ([152, 128, 128], true),
-            ([128, 140, 128], true),
-            ([128, 139, 128], false),
+            ([128, 128, 144], true),
+            ([128, 128, 143], false),
+            ([144, 128, 128], true),
+            ([128, 136, 128], true),
+            ([128, 135, 128], false),
         ] {
             let rgba = recolour(ink, [128, 128, 128]);
             let measured = ink_height(&rgba, width as usize * 4, (0, 0, width, height));
