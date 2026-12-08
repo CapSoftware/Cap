@@ -19,6 +19,7 @@ const KEYWORD: &str = "Cap render";
 /// again: 3 keeps a pixelate block's colour.
 const VERSION: &str = "3";
 const REDRAWN: &str = "Cap redrawn";
+const DRAWN_FROM: &str = "Cap project";
 
 pub fn mark(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(png, KEYWORD, VERSION)
@@ -26,6 +27,15 @@ pub fn mark(png: Vec<u8>) -> Vec<u8> {
 
 pub fn mark_redrawn(png: Vec<u8>) -> Vec<u8> {
     image_meta::with_text(mark(png), REDRAWN, "1")
+}
+
+/// An edit without one (written before it was recorded) counts as drawn
+/// from another project.
+pub fn with_project(png: Vec<u8>, drawn_from: Option<&str>) -> Vec<u8> {
+    match drawn_from {
+        Some(digest) => image_meta::with_text(png, DRAWN_FROM, digest),
+        None => png,
+    }
 }
 
 /// The marker sits right after IHDR, so the file's head is enough.
@@ -52,10 +62,16 @@ pub fn drawn_again(edited: &Path) -> bool {
 /// project cannot be read, which counts as yes: an edit that may hide
 /// something is never handed out on a guess.
 fn has_redaction(bundle: &Path) -> Option<bool> {
+    hides_anything(bundle, true)
+}
+
+/// [`has_redaction`], and with no edit drawn yet (`drawn` false) any mask,
+/// Black Out included: the capture itself shows what every mask covers.
+fn hides_anything(bundle: &Path, drawn: bool) -> Option<bool> {
     let config = ProjectConfiguration::load(bundle).ok()?;
     Some(config.annotations.iter().any(|annotation| {
         annotation.annotation_type == AnnotationType::Mask
-            && crate::screenshot_tools::kernel_redaction(annotation).is_some()
+            && (!drawn || crate::screenshot_tools::kernel_redaction(annotation).is_some())
     }))
 }
 
@@ -99,7 +115,7 @@ pub fn redacted_edit(bundle: &Path) -> Option<PathBuf> {
 }
 
 /// The edit's and the project's modification times.
-type Seen = (SystemTime, Option<SystemTime>);
+type Seen = (Option<SystemTime>, Option<SystemTime>);
 
 fn seen() -> &'static Mutex<HashMap<PathBuf, (Seen, bool)>> {
     static SEEN: OnceLock<Mutex<HashMap<PathBuf, (Seen, bool)>>> = OnceLock::new();
@@ -108,8 +124,9 @@ fn seen() -> &'static Mutex<HashMap<PathBuf, (Seen, bool)>> {
 
 /// The capture's edit predates the marker and covers a redaction (or its
 /// project was lost), so handing it out would hand out a redaction drawn the
-/// old way. Remembered per edit and project modification time: history asks
-/// while it draws.
+/// old way; or no edit was drawn yet while the project hides something (or
+/// cannot be read), so the capture itself would be handed out. Remembered per
+/// edit and project modification time: history asks while it draws.
 pub fn is_stale(bundle: &Path) -> bool {
     let edited = super::output::edited_path(bundle);
     let modified = |path: &Path| {
@@ -117,10 +134,10 @@ pub fn is_stale(bundle: &Path) -> bool {
             .and_then(|meta| meta.modified())
             .ok()
     };
-    let Some(edit_time) = modified(&edited) else {
-        return false;
-    };
-    let key = (edit_time, modified(&bundle.join("project-config.json")));
+    let key = (
+        modified(&edited),
+        modified(&bundle.join("project-config.json")),
+    );
     if let Some((at, stale)) = seen()
         .lock()
         .ok()
@@ -129,7 +146,22 @@ pub fn is_stale(bundle: &Path) -> bool {
     {
         return stale;
     }
-    let stale = !marked(&edited) && (lost_project(bundle) || has_redaction(bundle) != Some(false));
+    let stale = match key {
+        (Some(_), _) if !marked(&edited) => {
+            lost_project(bundle) || has_redaction(bundle) != Some(false)
+        }
+        // Drawn from another project than the one there now (changed with
+        // no edit written after it), while the project hides something.
+        (Some(_), project) => {
+            project.is_some()
+                && head_text(&edited, DRAWN_FROM) != super::output::project_digest(bundle)
+                && hides_anything(bundle, false) != Some(false)
+        }
+        (None, project) => {
+            lost_project(bundle)
+                || (project.is_some() && hides_anything(bundle, false) != Some(false))
+        }
+    };
     if let Ok(mut seen) = seen().lock() {
         seen.insert(edited, (key, stale));
     }
@@ -189,16 +221,18 @@ fn sources(bundle: &Path) -> [Option<SystemTime>; 3] {
 
 async fn redraw(bundle: &Path) -> Result<bool, String> {
     let check = bundle.to_path_buf();
-    let before = tokio::task::spawn_blocking(move || is_stale(&check).then(|| sources(&check)))
-        .await
-        .map_err(|error| error.to_string())?;
-    let Some(before) = before else {
+    let before = tokio::task::spawn_blocking(move || {
+        is_stale(&check).then(|| (sources(&check), super::output::project_digest(&check)))
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some((before, drawn_from)) = before else {
         return Ok(false);
     };
     // Drawn only from a project that reads: without it the render would be
     // the capture itself, redactions and all left out.
     let readable = bundle.to_path_buf();
-    if tokio::task::spawn_blocking(move || has_redaction(&readable))
+    if tokio::task::spawn_blocking(move || hides_anything(&readable, false))
         .await
         .map_err(|error| error.to_string())?
         != Some(true)
@@ -214,7 +248,7 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
         if sources(&target) != before {
             return Ok(false);
         }
-        super::output::write_redrawn_edit(&image, &target).map(|_| true)
+        super::output::write_redrawn_edit_from(&image, &target, drawn_from.as_deref()).map(|_| true)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -241,6 +275,14 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
 /// thread's executor. An error means the edit is still stale and must not be
 /// handed out; the person is told why.
 pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    // An open editor saves a change a moment after it is made: it writes
+    // what it shows first.
+    if in_editor(bundle)
+        && let Err(error) = crate::screenshot_card::take_open_edits(bundle, cx).await
+    {
+        refused(bundle, &error);
+        return Err(error);
+    }
     let check = bundle.to_path_buf();
     if !cx
         .background_executor()
@@ -271,7 +313,7 @@ pub async fn ensure(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String
 /// Runs `then` once `bundle`'s edit can be handed out: at once, or after it
 /// is drawn again. When that fails, nothing runs and the person is told.
 pub fn when_ready(bundle: &Path, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    if !is_stale(bundle) {
+    if !is_stale(bundle) && !in_editor(bundle) {
         then(cx);
         return;
     }
@@ -282,6 +324,36 @@ pub fn when_ready(bundle: &Path, cx: &mut App, then: impl FnOnce(&mut App) + 'st
         }
     })
     .detach();
+}
+
+/// Captures an editor has open. It writes their edit itself (on Done, on
+/// close, or when a hand-out asks it to first), so the background pass
+/// leaves them alone meanwhile.
+fn in_editors() -> &'static Mutex<std::collections::HashSet<PathBuf>> {
+    static OPEN: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    OPEN.get_or_init(Default::default)
+}
+
+fn editor_key(bundle: &Path) -> PathBuf {
+    std::fs::canonicalize(bundle).unwrap_or_else(|_| bundle.to_path_buf())
+}
+
+pub fn editor_open(bundle: &Path, open: bool) {
+    let key = editor_key(bundle);
+    if let Ok(mut editors) = in_editors().lock() {
+        if open {
+            editors.insert(key);
+        } else {
+            editors.remove(&key);
+        }
+    }
+}
+
+fn in_editor(bundle: &Path) -> bool {
+    let Ok(editors) = in_editors().lock() else {
+        return false;
+    };
+    !editors.is_empty() && editors.contains(&editor_key(bundle))
 }
 
 type Job = (PathBuf, bool);
@@ -311,6 +383,9 @@ fn failed() -> &'static Mutex<HashMap<PathBuf, [Option<SystemTime>; 3]>> {
 }
 
 fn send(job: Job) {
+    if !job.1 && in_editor(&job.0) {
+        return;
+    }
     let Some(queue) = queue().get() else {
         return;
     };
@@ -477,7 +552,14 @@ mod tests {
         let rgb = vec![200u8; 4 * 4 * 3];
         let png =
             cap_gpui_kernels::png::encode(&rgb, 4, 4, image::ExtendedColorType::Rgb8).unwrap();
-        let png = if mark_it { mark(png) } else { png };
+        let png = if mark_it {
+            with_project(
+                mark(png),
+                super::super::output::project_digest(dir).as_deref(),
+            )
+        } else {
+            png
+        };
         std::fs::write(super::super::output::edited_path(dir), png).unwrap();
     }
 
@@ -525,6 +607,126 @@ mod tests {
             is_stale(unreadable.path()),
             "a project read again after it was lost is never trusted"
         );
+    }
+
+    /// No edit drawn yet: the capture itself would go out, so a project that
+    /// hides anything (Black Out too) or cannot be read waits for one.
+    #[test]
+    fn with_no_edit_a_project_that_hides_anything_is_stale() {
+        use cap_project::RedactStyle;
+        let no_edit = |redaction: Option<RedactStyle>| {
+            let dir = tempfile::tempdir().unwrap();
+            bundle_with(dir.path(), redaction, false);
+            std::fs::remove_file(super::super::output::edited_path(dir.path())).unwrap();
+            dir
+        };
+        for (redaction, stale) in [
+            (Some(RedactStyle::Pixelate), true),
+            (Some(RedactStyle::BlackOut), true),
+            (None, false),
+        ] {
+            let dir = no_edit(redaction);
+            assert_eq!(is_stale(dir.path()), stale, "{redaction:?}");
+        }
+        let unreadable = no_edit(None);
+        std::fs::write(unreadable.path().join("project-config.json"), b"{ not json").unwrap();
+        assert!(
+            is_stale(unreadable.path()),
+            "an unreadable project is never trusted"
+        );
+        let bare = tempfile::tempdir().unwrap();
+        assert!(
+            !is_stale(bare.path()),
+            "a capture with no project hides nothing"
+        );
+    }
+
+    /// Sets the modification time of the bundle's project and edit to
+    /// `step` seconds, so each step below is a new (edit, project) pair to
+    /// the cache whatever the file system's time resolution.
+    fn at_step(dir: &Path, step: u64) {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + step);
+        for path in [
+            dir.join("project-config.json"),
+            super::super::output::edited_path(dir),
+        ] {
+            if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+                file.set_modified(time).unwrap();
+            }
+        }
+    }
+
+    /// An edit drawn from one project and a project changed since that hides
+    /// something (a redaction added with no edit written after it).
+    #[test]
+    fn an_edit_drawn_before_its_project_changed_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+        super::super::output::write_edit(&image, dir.path()).unwrap();
+        at_step(dir.path(), 1);
+        assert!(!is_stale(dir.path()), "drawn from the project there");
+
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::BlackOut), true);
+        at_step(dir.path(), 2);
+        assert!(!is_stale(dir.path()), "drawn from the project there");
+
+        let rgb = vec![200u8; 4 * 4 * 3];
+        let png =
+            cap_gpui_kernels::png::encode(&rgb, 4, 4, image::ExtendedColorType::Rgb8).unwrap();
+        std::fs::write(super::super::output::edited_path(dir.path()), mark(png)).unwrap();
+        at_step(dir.path(), 3);
+        assert!(
+            is_stale(dir.path()),
+            "an edit that does not say what it was drawn from"
+        );
+
+        super::super::output::write_edit(&image, dir.path()).unwrap();
+        at_step(dir.path(), 4);
+        assert!(!is_stale(dir.path()), "drawn from the project there");
+
+        let mut changed = ProjectConfiguration::load(dir.path()).unwrap();
+        changed.annotations[0].x = 1.;
+        changed.write(dir.path()).unwrap();
+        at_step(dir.path(), 5);
+        assert!(is_stale(dir.path()), "the project changed after the edit");
+
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        at_step(dir.path(), 6);
+        assert!(
+            !is_stale(dir.path()),
+            "a project that hides nothing needs no new edit"
+        );
+    }
+
+    /// A hand-out of a capture open in an editor waits for the editor to
+    /// write what it shows; with no editor it goes at once.
+    #[gpui::test]
+    fn a_hand_out_waits_for_an_open_editor(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::screenshot_output::capture_config()
+            .write(dir.path())
+            .unwrap();
+        editor_open(dir.path(), true);
+        let ran = Rc::new(Cell::new(false));
+        let done = ran.clone();
+        cx.update(|cx| when_ready(dir.path(), cx, move |_| done.set(true)));
+        assert!(!ran.get(), "not before the editor writes what it shows");
+        cx.run_until_parked();
+        assert!(ran.get());
+
+        editor_open(dir.path(), false);
+        let ran = Rc::new(Cell::new(false));
+        let done = ran.clone();
+        cx.update(|cx| when_ready(dir.path(), cx, move |_| done.set(true)));
+        assert!(ran.get(), "no editor: at once");
     }
 
     #[test]
