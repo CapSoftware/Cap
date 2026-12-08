@@ -515,3 +515,60 @@ fn the_indicator_remembers_where_it_was_left_and_reads_old_files() {
         model::Dock { x: 0.55, y: 0.4 }
     );
 }
+
+#[gpui::test]
+fn pressing_indicator_button_does_not_block_later_body_press_or_drag(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut live = active(crate::meetings::ActiveState::Recording);
+    live.warning = Some(crate::meetings::MeetingWarning::Ending {
+        stop_at: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        reason: crate::meetings::StopReason::CallEnded,
+    });
+    let (indicator, cx) = cx
+        .add_window_view(|window, cx| super::indicator::Indicator::new_for_tests(live, window, cx));
+    cx.simulate_resize(gpui::size(
+        gpui::px(model::INDICATOR_EXPANDED_WIDTH as f32),
+        gpui::px(model::INDICATOR_HEIGHT as f32),
+    ));
+    cx.run_until_parked();
+
+    let keep = cx
+        .debug_bounds("indicator-keep")
+        .expect("Keep recording button is drawn");
+    let stop = cx
+        .debug_bounds("indicator-stop-circle")
+        .expect("Stop button is drawn");
+
+    cx.simulate_click(keep.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        !indicator.read_with(cx, |i, _| i.is_button_pressed()),
+        "clicking a button must not leave button_pressed stuck true"
+    );
+    assert!(
+        !indicator.read_with(cx, |i, _| i.is_dragging()),
+        "clicking a button must not start dragging the indicator"
+    );
+
+    let body = gpui::point(stop.right() + gpui::px(12.), keep.center().y);
+    assert!(body.x < keep.left());
+    cx.simulate_mouse_down(body, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!indicator.read_with(cx, |i, _| i.is_button_pressed()));
+    if !super::native::can_move_windows() {
+        assert!(
+            indicator.read_with(cx, |i, _| i.is_dragging()),
+            "body press after clicking a button must still start a drag"
+        );
+    }
+
+    indicator.update(cx, |i, cx| {
+        i.set_button_pressed_for_tests(true);
+        i.press_for_tests(body, cx);
+    });
+    assert!(
+        !indicator.read_with(cx, |i, _| i.is_button_pressed()),
+        "press/start_drag must reset button_pressed when returning early"
+    );
+}
