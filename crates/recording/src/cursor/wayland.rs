@@ -140,6 +140,24 @@ impl TrackBuilder {
         );
     }
 
+    fn hidden_id(
+        &mut self,
+        response: &mut CursorActorResponse,
+        cursors_dir: &std::path::Path,
+        writer: Option<&CursorFileWriter>,
+    ) -> String {
+        if self.hidden_id.is_none() {
+            self.hidden_id = Some(cursor_id_for_image(
+                hidden_cursor(),
+                response,
+                cursors_dir,
+                writer,
+                &mut self.last_cursor_image,
+            ));
+        }
+        self.hidden_id.clone().expect("set above")
+    }
+
     fn apply(
         &mut self,
         sample: WaylandCursorSample,
@@ -179,16 +197,7 @@ impl TrackBuilder {
             self.cursor_id.clone()
         } else if self.position.is_some() {
             // Hidden, or off the stream: keep the last place, draw nothing.
-            if self.hidden_id.is_none() {
-                self.hidden_id = Some(cursor_id_for_image(
-                    hidden_cursor(),
-                    response,
-                    cursors_dir,
-                    writer,
-                    &mut self.last_cursor_image,
-                ));
-            }
-            self.hidden_id.clone()
+            Some(self.hidden_id(response, cursors_dir, writer))
         } else {
             None
         };
@@ -202,6 +211,20 @@ impl TrackBuilder {
             .is_some_and(|(position, written)| *position == (x, y) && *written == id)
         {
             return;
+        }
+        // Playback shows the first move from time zero, so a pointer that only
+        // came onto the stream after the start is hidden until then.
+        if self.last_written.is_none() && time_ms > 0.0 {
+            let hidden = self.hidden_id(response, cursors_dir, writer);
+            if hidden != id {
+                response.moves.push(CursorMoveEvent {
+                    active_modifiers: vec![],
+                    cursor_id: hidden,
+                    time_ms: 0.0,
+                    x,
+                    y,
+                });
+            }
         }
         self.last_written = Some(((x, y), id.clone()));
         response.moves.push(CursorMoveEvent {
@@ -520,6 +543,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_that_enters_after_the_start_is_hidden_until_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut response = empty();
+        let mut track = TrackBuilder::new();
+        track.arm(Instant::now(), &mut response, dir.path(), None);
+        assert!(response.moves.is_empty());
+        track.apply(
+            sample(Some((0.3, 0.7)), Some(arrow(0))),
+            500.0,
+            &mut response,
+            dir.path(),
+            None,
+        );
+        let moves: Vec<_> = response
+            .moves
+            .iter()
+            .map(|m| (m.time_ms, m.x, m.y))
+            .collect();
+        assert_eq!(moves, vec![(0.0, 0.3, 0.7), (500.0, 0.3, 0.7)]);
+        let first = response
+            .cursors
+            .values()
+            .find(|c| c.id.to_string() == response.moves[0].cursor_id)
+            .unwrap();
+        let image = image::open(dir.path().join(&first.file_name))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(image.dimensions(), (1, 1));
+        assert_ne!(response.moves[0].cursor_id, response.moves[1].cursor_id);
+    }
+
+    #[test]
     fn nothing_is_written_before_the_first_image_and_position() {
         let dir = tempfile::tempdir().unwrap();
         let mut response = empty();
@@ -539,8 +594,8 @@ mod tests {
             dir.path(),
             None,
         );
-        assert_eq!(response.moves.len(), 1);
-        assert_eq!(response.moves[0].time_ms, 3.0);
+        let times: Vec<_> = response.moves.iter().map(|m| m.time_ms).collect();
+        assert_eq!(times, vec![0.0, 3.0]);
     }
 
     #[test]
@@ -567,13 +622,16 @@ mod tests {
         std::thread::sleep(Duration::from_millis(40));
         actor.stop();
         let response = futures::executor::block_on(actor.rx.clone()).unwrap();
+        // The first sample came after the start, so a hidden move at time
+        // zero comes before it.
         let points: Vec<_> = response.moves.iter().map(|m| (m.x, m.y)).collect();
-        assert_eq!(points, vec![(0.2, 0.3), (0.6, 0.7)]);
-        assert!(response.moves[1].time_ms >= response.moves[0].time_ms);
+        assert_eq!(points, vec![(0.2, 0.3), (0.2, 0.3), (0.6, 0.7)]);
+        assert_eq!(response.moves[0].time_ms, 0.0);
+        assert!(response.moves[2].time_ms >= response.moves[1].time_ms);
         assert!(response.clicks.is_empty());
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&cursor_file).unwrap()).unwrap();
-        assert_eq!(written["moves"].as_array().unwrap().len(), 2);
+        assert_eq!(written["moves"].as_array().unwrap().len(), 3);
         assert_eq!(written["clicks"].as_array().unwrap().len(), 0);
     }
 }
