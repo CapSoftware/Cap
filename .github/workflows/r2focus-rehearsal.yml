@@ -1,0 +1,76 @@
+name: gate070 window close rehearsal
+
+on:
+  push:
+    branches: ["ci/gate064-app-probe"]
+    paths: ["rc064/r2-trigger"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rehearse:
+    name: window close rehearsal (hosted Windows)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress | Out-Null
+          python -m pip install -q psutil pygame
+          python --version
+          Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution
+          (Get-CimInstance Win32_Processor).Name
+
+      - name: App and harness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/app" "$RUNNER_TEMP/harness"
+          gh run download "$(cat rc064/r2/app-run)" -R "$GITHUB_REPOSITORY" -n "$(cat rc064/r2/app-artifact)" -D "$RUNNER_TEMP/dl/app"
+          ls -la "$RUNNER_TEMP/dl/app"
+          (cd "$RUNNER_TEMP/app" && for f in "$RUNNER_TEMP"/dl/app/*.tar.gz "$RUNNER_TEMP"/dl/app/*.tgz; do [ -f "$f" ] && tar --force-local -xzf "$f"; done; true)
+          find "$RUNNER_TEMP/app" -maxdepth 2 -name 'cap-gpui.exe' -o -maxdepth 2 -name 'commit.txt' | head
+          cat "$RUNNER_TEMP/app/commit.txt" || true
+          got=0
+          for i in $(seq 1 20); do
+            if gh run download "$(cat rc064/r2/harness-run)" -R "$GITHUB_REPOSITORY" -n harness-windows -D "$RUNNER_TEMP/dl/harness"; then got=1; break; fi
+            sleep 30
+          done
+          if [ "$got" = 1 ]; then
+            (cd "$RUNNER_TEMP/harness" && tar --force-local -xzf "$RUNNER_TEMP/dl/harness/harness-windows.tgz")
+            ls "$RUNNER_TEMP/harness/deps" | head -30
+          else
+            echo "no harness: Instant will not run"
+          fi
+
+      - name: Rehearse
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -uo pipefail
+          app="$(find "$RUNNER_TEMP/app" -maxdepth 2 -name 'cap-gpui.exe' | head -1)"
+          harness=""
+          if [ -f "$RUNNER_TEMP/harness/deps/harness.exe" ]; then harness="--harness $(cygpath -w "$RUNNER_TEMP/harness/deps/harness.exe")"; fi
+          mkdir -p out
+          python -I -u rc064/r2/r2focus.py --app "$(cygpath -w "$app")" --out "$(cygpath -w "$GITHUB_WORKSPACE/out")" \
+            --win "$(cygpath -w "$GITHUB_WORKSPACE/rc064/r2/r2win.py")" --ocr "$(cygpath -w "$GITHUB_WORKSPACE/rc064/r2/r2ocr.ps1")" \
+            $harness $(cat rc064/r2/args) || echo "driver exit $?"
+          python -I rc064/r2/r2focussum.py out > out/summary.md || true
+          cat out/summary.md || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r2focus-rehearsal
+          path: |
+            out/results.json
+            out/summary.md
+            out/logs
+          retention-days: 3
