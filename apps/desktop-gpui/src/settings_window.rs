@@ -2780,6 +2780,17 @@ impl SettingsWindow {
         // `variant="gray" size="sm" class="h-[36px] px-3 gap-1.5"` --
         // `importVideoFromPicker` (`recordings.tsx:192-215`), through this
         // build's own remux pipeline.
+        let settings = self
+            .button(
+                "recordings-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::recording_options::settings(),
+                false,
+                cx,
+                |this, window, cx| this.show_recording_settings(window, cx),
+            )
+            .height(px(36.))
+            .into_any_element();
         let import = self
             .button(
                 "recordings-import",
@@ -2790,6 +2801,14 @@ impl SettingsWindow {
                 |_, _, cx| crate::import::pick_and_import_video(cx),
             )
             .height(px(36.))
+            .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(settings)
+            .child(import)
             .into_any_element();
 
         // `when={recordings.data && recordings.data.length > 0}`: an empty
@@ -2817,7 +2836,7 @@ impl SettingsWindow {
             self.section(
                 tr::settings::recordings::title(),
                 Some(tr::settings::recordings::description()),
-                Some(import),
+                Some(actions),
                 children,
             )
             .into_any_element(),
