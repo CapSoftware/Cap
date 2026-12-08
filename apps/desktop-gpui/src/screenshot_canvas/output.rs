@@ -681,6 +681,9 @@ impl ScreenshotEditorWindow {
         let Some(export_tx) = self.export_tx.clone() else {
             return;
         };
+        if !during_export {
+            self.commit_open_edits(window, cx);
+        }
         self.canvas.output.busy = true;
         cx.notify();
         let config = self.project.clone();
@@ -1065,7 +1068,7 @@ impl ScreenshotEditorWindow {
             self.canvas.output.queued_projects.push_back(dest);
             return;
         }
-        self.pending_save().borrow_mut().flush();
+        self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
         let project = self.project.clone();
         // Read with the project: a crop or turn while the copy renders
