@@ -595,6 +595,33 @@ pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>
 /// sRGB and border settings as the export location, with the extension
 /// fixed to the format.
 pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Result<PathBuf, String>> {
+    let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
+    after_open_edits(open, bundle, cx, move |bundle, cx| save_bundle_to_now(bundle, path, cx))
+}
+
+/// An editor open on the capture (`open`) saves a change a moment after it
+/// is made: it writes what it shows before `then` hands the capture out, and
+/// a hand-out it cannot finish for is refused.
+fn after_open_edits<T: 'static>(
+    open: bool,
+    bundle: PathBuf,
+    cx: &mut App,
+    then: impl FnOnce(PathBuf, &mut App) -> Task<Result<T, String>> + 'static,
+) -> Task<Result<T, String>> {
+    if !open {
+        return then(bundle, cx);
+    }
+    cx.spawn(async move |cx| {
+        crate::screenshot_card::take_open_edits(&bundle, cx).await?;
+        cx.update(|cx| then(bundle, cx)).await
+    })
+}
+
+fn save_bundle_to_now(
+    bundle: PathBuf,
+    path: PathBuf,
+    cx: &mut App,
+) -> Task<Result<PathBuf, String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
     let source = bundle.clone();
@@ -772,6 +799,11 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
 // ---------------------------------------------------------------------------
 
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
+    let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
+    after_open_edits(open, bundle, cx, copy_bundle_now)
+}
+
+fn copy_bundle_now(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
     let plain = crate::screenshot_canvas::output::edited_image(&bundle).is_none()
@@ -934,6 +966,28 @@ pub fn migrate_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With an editor open, a hand-out starts only once the editor has
+    /// written what it shows; with none, at once.
+    #[gpui::test]
+    fn a_hand_out_waits_for_an_open_editor_to_write(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        for (open, at_once) in [(false, true), (true, false)] {
+            let ran = Rc::new(Cell::new(false));
+            let done = ran.clone();
+            let _task = cx.update(|cx| {
+                after_open_edits(open, PathBuf::from("/nowhere/Shot.cap"), cx, move |_, _| {
+                    done.set(true);
+                    Task::ready(Ok::<(), String>(()))
+                })
+            });
+            assert_eq!(ran.get(), at_once, "editor open: {open}");
+            cx.run_until_parked();
+            assert!(ran.get(), "editor open: {open}");
+        }
+    }
 
     /// Copy and Save read a capture through here: after Done, the edited
     /// image is the source, so what it blurs or pixelates stays hidden.

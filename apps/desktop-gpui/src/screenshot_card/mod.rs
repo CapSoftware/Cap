@@ -764,7 +764,10 @@ const OPEN_EDIT_TRIES: usize = 10;
 /// save, a drag) is the image as it is on screen, redactions and all. An
 /// error when the editor cannot write them, rather than handing on what it
 /// would hide.
-async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+pub(crate) async fn take_open_edits(
+    bundle: &Path,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), String> {
     for _ in 0..OPEN_EDIT_TRIES {
         let Some(written) =
             cx.update(|cx| crate::app_windows::save_open_screenshot_edits(bundle, cx))
