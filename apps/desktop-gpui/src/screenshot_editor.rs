@@ -190,6 +190,225 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
     })
 }
 
+pub enum ListImage {
+    Capture(PathBuf),
+    Render(ProjectConfiguration),
+}
+
+/// The capture only while its project is the one a capture writes (see
+/// [`as_captured`]), or there is none; any other project renders, and one
+/// that cannot be read is refused. Reads the bundle, so off the main thread.
+pub fn list_image(bundle: &Path) -> Result<ListImage, String> {
+    let capture = bundle_image_path(bundle)
+        .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
+    let text = match std::fs::read_to_string(bundle.join("project-config.json")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ListImage::Capture(capture));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if as_captured(&text)? {
+        return Ok(ListImage::Capture(capture));
+    }
+    ProjectConfiguration::load(bundle)
+        .map(ListImage::Render)
+        .map_err(|error| error.to_string())
+}
+
+/// Whether a project file is the one a capture writes, by this version or an
+/// earlier one: every key in it is a key this version writes for a capture,
+/// with the same value, and read by this version it is the capture's project.
+/// A file from before `interactionAnchors`, `hoverAnchors` and
+/// `clipAlignmentVersion` existed reads them differently; none of them
+/// changes a still. Anything else, an unknown key included, counts as an edit.
+fn as_captured(text: &str) -> Result<bool, String> {
+    let written = crate::screenshot::capture_project_text().map_err(|error| error.to_string())?;
+    if text == written {
+        return Ok(true);
+    }
+    let Ok(mut read) = serde_json::from_str::<ProjectConfiguration>(text) else {
+        return Ok(false);
+    };
+    let Ok(found) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Ok(false);
+    };
+    let known: serde_json::Value =
+        serde_json::from_str(&written).map_err(|error| error.to_string())?;
+    if !written_by_capture(&found, &known) {
+        return Ok(false);
+    }
+    let capture = crate::screenshot::capture_config();
+    read.cursor.interaction_anchors = capture.cursor.interaction_anchors;
+    read.cursor.hover_anchors = capture.cursor.hover_anchors;
+    read.clip_alignment_version = capture.clip_alignment_version;
+    let as_read = serde_json::to_value(&read).map_err(|error| error.to_string())?;
+    let as_written = serde_json::to_value(&capture).map_err(|error| error.to_string())?;
+    Ok(as_read == as_written)
+}
+
+fn written_by_capture(found: &serde_json::Value, known: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (found, known) {
+        (Value::Object(found), Value::Object(known)) => found.iter().all(|(key, value)| {
+            known
+                .get(key)
+                .is_some_and(|known| written_by_capture(value, known))
+        }),
+        (Value::Array(found), Value::Array(known)) => {
+            found.len() == known.len()
+                && found
+                    .iter()
+                    .zip(known)
+                    .all(|(found, known)| written_by_capture(found, known))
+        }
+        _ => found == known,
+    }
+}
+
+/// An open editor writes its project a moment after each change; a hand-out
+/// right after a change must include it.
+fn write_pending_edits(pending: &[Rc<RefCell<PendingConfigSave>>]) -> Result<(), String> {
+    for save in pending {
+        let mut save = save.borrow_mut();
+        save.flush();
+        if save.config.is_some() {
+            return Err("The screenshot's latest edit could not be saved".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// The editor's export render and annotation composite, without a window.
+/// Runs on Tokio.
+pub async fn render_bundle(
+    bundle: PathBuf,
+    config: ProjectConfiguration,
+) -> Result<crate::screenshot_export::Composited, String> {
+    let source = tokio::task::spawn_blocking(move || load_source(&bundle))
+        .await
+        .map_err(|error| error.to_string())??;
+    let options = RenderOptions {
+        screen_size: cap_project::XY::new(source.width, source.height),
+        camera_size: None,
+        preserve_screen_alpha: true,
+    };
+    let constants = match crate::app_windows::shared_wgpu_device().await {
+        Some(shared) => Ok(RenderVideoConstants::from_shared_device(
+            shared,
+            options,
+            source.studio_meta,
+            source.meta,
+            Arc::new(cap_rendering::BackgroundTextureCache::default()),
+        )),
+        None => {
+            RenderVideoConstants::new_with_options(options, source.meta, source.studio_meta).await
+        }
+    }
+    .map_err(tr::screenshot_editor::error::renderer_failed)?;
+    let decoded = DecodedFrame::new_with_arc(Arc::new(source.rgba), source.width, source.height);
+    let mut frame_renderer = FrameRenderer::new(&constants);
+    let mut layers = RendererLayers::new_with_options(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+    );
+    let raw = render_export_rgba(
+        &constants,
+        &mut frame_renderer,
+        &mut layers,
+        &decoded,
+        &config,
+    )
+    .await?;
+    tokio::task::spawn_blocking(move || crate::screenshot_export::composite(&raw, &config))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+thread_local! {
+    static LIST_RENDERS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// PNG bytes a list hands out: the capture file as it is, or the render
+/// encoded the way the editor's Copy (`for_copy`) or Save encodes it.
+fn list_bytes(
+    bundle: PathBuf,
+    for_copy: bool,
+    cx: &mut App,
+) -> gpui::Task<Result<Vec<u8>, String>> {
+    let pending = crate::app_windows::screenshot_editor_saves(&bundle, cx);
+    if let Err(error) = write_pending_edits(&pending) {
+        return gpui::Task::ready(Err(error));
+    }
+    let decide = bundle.clone();
+    let decided = cx
+        .background_executor()
+        .spawn(async move { list_image(&decide) });
+    cx.spawn(async move |cx| match decided.await? {
+        ListImage::Capture(png) => {
+            cx.background_executor()
+                .spawn(async move { std::fs::read(&png).map_err(|error| error.to_string()) })
+                .await
+        }
+        ListImage::Render(config) => {
+            #[cfg(test)]
+            LIST_RENDERS.with(|renders| renders.set(renders.get() + 1));
+            tracing::info!(
+                bundle = %bundle.display(),
+                for_copy,
+                "rendering a screenshot for a list hand-out"
+            );
+            let encode = config.clone();
+            let rendered =
+                cx.update(|cx| gpui_tokio::Tokio::spawn(cx, render_bundle(bundle, config)));
+            let out = rendered.await.map_err(|error| error.to_string())??;
+            cx.background_executor()
+                .spawn(async move {
+                    if for_copy {
+                        crate::screenshot_export::encode_for_copy(&out, &encode)
+                    } else {
+                        crate::screenshot_export::encode_for_save(&out)
+                    }
+                })
+                .await
+        }
+    })
+}
+
+pub fn copy_list_screenshot(bundle: PathBuf, cx: &mut App) -> gpui::Task<Result<(), String>> {
+    let bytes = list_bytes(bundle, true, cx);
+    crate::platform::copy_image_bytes_to_clipboard(bytes, cx)
+}
+
+pub fn save_list_screenshot(
+    bundle: PathBuf,
+    dest: PathBuf,
+    cx: &mut App,
+) -> gpui::Task<Result<(), String>> {
+    let bytes = list_bytes(bundle, false, cx);
+    cx.spawn(async move |cx| {
+        let bytes = bytes.await?;
+        cx.background_executor()
+            .spawn(async move {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                std::fs::write(&dest, bytes).map_err(|error| error.to_string())
+            })
+            .await
+    })
+}
+
+/// What a share uploads: the same image as a Save.
+pub fn shared_list_screenshot(
+    bundle: PathBuf,
+    cx: &mut App,
+) -> gpui::Task<Result<Vec<u8>, String>> {
+    list_bytes(bundle, false, cx)
+}
+
 // ---------------------------------------------------------------------------
 // The still renderer
 // ---------------------------------------------------------------------------
