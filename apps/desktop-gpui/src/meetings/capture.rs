@@ -3771,7 +3771,11 @@ mod tests {
                     let opened = first.recv_timeout(Duration::from_secs(30));
                     assert_eq!(opened, Ok(Ok(())), "the reader never started");
                     let waited = Instant::now();
-                    while !pid_file.exists() && waited.elapsed() < Duration::from_secs(10) {
+                    // The file exists before the reader has written its pid.
+                    let written = || {
+                        std::fs::read_to_string(&pid_file).is_ok_and(|pid| !pid.trim().is_empty())
+                    };
+                    while !written() && waited.elapsed() < Duration::from_secs(10) {
                         std::thread::sleep(Duration::from_millis(20));
                     }
                 }
@@ -3788,9 +3792,9 @@ mod tests {
                 let pid = std::fs::read_to_string(&pid_file)
                     .ok()
                     .map(|pid| pid.trim().to_string());
-                let alive = pid
-                    .as_ref()
-                    .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+                let alive = pid.as_ref().is_some_and(|pid| {
+                    !pid.is_empty() && std::path::Path::new(&format!("/proc/{pid}")).exists()
+                });
                 seen.push(format!(
                     "reader={} alive={alive} threads={} quick={quick}",
                     pid.is_some(),

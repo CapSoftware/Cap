@@ -424,7 +424,9 @@ impl SettingsWindow {
                 .spawn(async {
                     (
                         shared::sweep_permissions(),
-                        cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        crate::meetings::pickable_inputs(
+                            cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        ),
                     )
                 })
                 .await;
@@ -974,6 +976,7 @@ impl SettingsWindow {
         let mut names = self.pages.meetings.microphones.clone();
         if let Microphone::Named(name) = &self.pages.meetings.settings.recording.microphone
             && !names.contains(name)
+            && crate::meetings::pickable_input(name)
         {
             names.push(name.clone());
         }
