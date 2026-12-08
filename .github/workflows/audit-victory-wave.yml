@@ -1,7 +1,7 @@
-name: S7 and S8 GNOME (portal-shot) + Shipped 0.6.3 Stills (GNOME & KDE)
+name: S7 and S8 GNOME (with vgem) + KDE 0.6.3 (with /usr/lib/cap)
 on:
   push:
-    branches: [shots064-probe/s7-s8-gnome-and-063]
+    branches: [shots064-probe/s7-s8-gnome-vgem-and-kde063]
 
 permissions:
   contents: read
@@ -15,11 +15,19 @@ env:
   CAP_063_DEB_URL: https://cdn.crabnebula.app/download/cap/cap/latest/platform/deb-x86_64
 
 jobs:
-  linux-gnome-portal:
+  linux-gnome-vgem:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Load vgem DRM render node
+        run: |
+          if ! sudo modprobe vgem 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe vgem || sudo modprobe vkms
+          fi
+          ls -la /dev/dri/ || true
       - name: Download 0.6.3 deb + prebuilt 54e7 and #5131 binaries
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -30,28 +38,24 @@ jobs:
           gh run download 48073872505 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-5131"
           chmod +x "$RUNNER_TEMP/bin-54e7/cap-gpui" "$RUNNER_TEMP/bin-5131/cap-gpui"
           curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap-063.deb" "$CAP_063_DEB_URL"
-          dpkg-deb --info "$RUNNER_TEMP/cap-063.deb" | grep -E "Package|Version" || true
-      - name: Capture GNOME 50 Wayland stills via portal-shot (0.6.3, 54e7, #5131)
+      - name: Capture GNOME 50 Wayland stills (0.6.3, 54e7, #5131)
         env:
           SCENARIO: main-stills
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/gnome-out"
-          # 0.6.3 installed straight from cap-063.deb (no DEV_BIN override!)
           sudo -E timeout 10m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap-063.deb" \
-            "$RUNNER_TEMP/gnome-out/063" GNOME_UNSAFE=1 SHOT_TOOL=portal || true
+            "$RUNNER_TEMP/gnome-out/063" GNOME_UNSAFE=1 SHOT_TOOL=gnome || true
           ls -lh "$RUNNER_TEMP/gnome-out/063/"*.png || true
-          cat "$RUNNER_TEMP/gnome-out/063/result.txt" || true
           for k in 54e7 5131; do
             sudo -E timeout 10m env DEV_BIN="$RUNNER_TEMP/bin-$k/cap-gpui" DEV_LIBS="$RUNNER_TEMP/bin-$k/libs" \
               bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap-063.deb" \
-              "$RUNNER_TEMP/gnome-out/$k" GNOME_UNSAFE=1 SHOT_TOOL=portal || true
+              "$RUNNER_TEMP/gnome-out/$k" GNOME_UNSAFE=1 SHOT_TOOL=gnome || true
             ls -lh "$RUNNER_TEMP/gnome-out/$k/"*.png || true
-            cat "$RUNNER_TEMP/gnome-out/$k/result.txt" || true
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: result-s7-s8-gnome-portal
+          name: result-s7-s8-gnome-vgem
           path: ${{ runner.temp }}/gnome-out
           retention-days: 3
 
@@ -60,20 +64,20 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Load vgem / vkms DRM render node
+      - name: Load vgem DRM render node
         run: |
           if ! sudo modprobe vgem 2>/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
             sudo modprobe vgem || sudo modprobe vkms
           fi
-      - name: Extract shipped 0.6.3 binary from deb
+      - name: Extract shipped 0.6.3 binary and libs from deb
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap-063.deb" "$CAP_063_DEB_URL"
           mkdir -p "$RUNNER_TEMP/deb-ext"
           dpkg-deb -x "$RUNNER_TEMP/cap-063.deb" "$RUNNER_TEMP/deb-ext"
-          find "$RUNNER_TEMP/deb-ext" -maxdepth 4
+          find "$RUNNER_TEMP/deb-ext" -name "libavcodec*" -o -name "Cap" -o -name "cap-gpui"
       - name: Arch Linux base image
         run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
       - name: Capture KDE Plasma 6 Wayland stills for shipped 0.6.3
@@ -83,15 +87,15 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/kde-063"
           BIN=$(find "$RUNNER_TEMP/deb-ext/usr/bin" -type f -executable | head -n 1)
-          LIBS=$(find "$RUNNER_TEMP/deb-ext/usr/lib" -maxdepth 2 -type d | head -n 1 || true)
+          LIBS=$(dirname "$(find "$RUNNER_TEMP/deb-ext" -name 'libavcodec*.so*' | head -n 1)")
           echo "0.6.3 BIN=$BIN LIBS=$LIBS"
-          sudo -E timeout 10m env DEV_BIN="$BIN" ${LIBS:+DEV_LIBS="$LIBS"} \
+          sudo -E timeout 10m env DEV_BIN="$BIN" DEV_LIBS="$LIBS" \
             bash scripts/linux-desktop-harness/run-desktop.sh kde "$BIN" \
             "$RUNNER_TEMP/kde-063/063" SHOT_TOOL=spectacle VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
           ls -lh "$RUNNER_TEMP/kde-063/063/"*.png || true
           cat "$RUNNER_TEMP/kde-063/063/result.txt" || true
       - uses: actions/upload-artifact@v4
         with:
-          name: result-s7-s8-kde-063
+          name: result-s7-s8-kde-063-v2
           path: ${{ runner.temp }}/kde-063
           retention-days: 3

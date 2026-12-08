@@ -20,7 +20,7 @@ shot_desktop() {
   local dest="$1"
   local tmp="/tmp/cap-shot-$$.png"
   rm -f "$tmp"
-  if [[ "${SHOT_TOOL:-portal}" == "spectacle" ]]; then
+  if [[ "${SHOT_TOOL:-gnome}" == "spectacle" ]]; then
     spectacle -b -n -f -o "$tmp" >>"$out/actions.log" 2>&1 || true
     sleep 0.5
     if [[ -s "$tmp" ]]; then cp "$tmp" "$dest"; fi
@@ -28,9 +28,10 @@ shot_desktop() {
     gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
       --method org.gnome.Shell.Eval 'Main.overview.hide()' >/dev/null 2>&1 || true
     sleep 2.0
-    timeout 30 python3 "$here/portal-shot.py" "$dest" >>"$out/actions.log" 2>&1 || true
+    bash "$here/shot.sh" "$dest" >>"$out/actions.log" 2>&1 || true
+    sleep 0.5
     if [[ ! -s "$dest" ]]; then
-      bash "$here/shot.sh" "$dest" >>"$out/actions.log" 2>&1 || true
+      timeout 25 python3 "$here/portal-shot.py" "$dest" >>"$out/actions.log" 2>&1 || true
     fi
   fi
 }
