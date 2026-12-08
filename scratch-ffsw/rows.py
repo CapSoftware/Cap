@@ -213,12 +213,17 @@ def locate_switch(still):
             start = None
     if start is not None:
         runs.append((start, pw - 1))
-    wide = [r for r in runs if 20 <= r[1] - r[0] <= 70]
     out = {"title": title[0], "title_box": title[1:], "description": desc[0] if desc else None, "row_mid_y": cy, "runs": runs[-6:]}
-    if not wide:
-        out["error"] = "no switch-wide run right of the title"
+    kept = [r for r in runs if r[1] - r[0] >= 4]
+    if not kept:
+        out["error"] = "no run right of the title"
         return out
-    run = wide[-1]
+    last = kept[-1]
+    group = [r for r in kept if last[1] - r[0] <= 70]
+    run = (min(r[0] for r in group), max(r[1] for r in group))
+    if not 8 <= run[1] - run[0] <= 70:
+        out["error"] = f"switch span {run} is not switch-sized"
+        return out
     out.update({"cx": (run[0] + run[1]) // 2, "cy": cy, "switch_x": run})
     return out
 
@@ -506,20 +511,8 @@ def row_stills(dirs, project):
 
 def row_click(dirs, project, kept):
     c = RESULTS["click"]
-    found = locate_switch(kept.get(("head", "light", "en")))
-    c["found_by_ocr"] = found
-    c["base_has_row"] = locate_switch(kept.get(("base", "light", "en"))).get("title")
-    if A.click_offset:
-        cx, cy = (int(v) for v in A.click_offset.split(","))
-        c["point"] = {"cx": cx, "cy": cy, "from": "given offset"}
-    elif found.get("cx"):
-        c["point"] = {"cx": found["cx"], "cy": found["cy"], "from": "OCR row box + switch-wide run on the head still"}
-    else:
-        c["outcome"] = "NOT RUN: the switch was not located; give --click-offset from the head still"
-        save()
-        return
-    cx, cy = c["point"]["cx"], c["point"]["cy"]
-    box = (cx - 14, cy - 8, cx + 14, cy + 8)
+    if kept.get(("base", "light", "en")):
+        c["base_has_row"] = locate_switch(kept.get(("base", "light", "en"))).get("title")
     root = profile("click", "light")
     c["state_before_launch"] = state_of(root, "click-0-before-launch")
     app, before = open_page("click-1", dirs["head"], root, project)
@@ -528,6 +521,21 @@ def row_click(dirs, project, kept):
         app.close()
         save()
         return
+    found = locate_switch(before)
+    c["found_by_ocr"] = found
+    if A.click_offset:
+        cx, cy = (int(v) for v in A.click_offset.split(","))
+        c["point"] = {"cx": cx, "cy": cy, "from": "given offset"}
+    elif found.get("cx"):
+        c["point"] = {"cx": found["cx"], "cy": found["cy"], "from": "OCR row box + the switch's run on the head still"}
+    else:
+        c["outcome"] = "NOT RUN: the switch was not located"
+        app.close()
+        save()
+        return
+    cx, cy = c["point"]["cx"], c["point"]["cy"]
+    x0, x1 = found.get("switch_x") or (cx - 14, cx + 14)
+    box = (x0, cy - 8, x1, cy + 8)
     c["still_before"] = public(before)
     c["switch_colour_before"] = mean_colour(before, box)
     c["state_before_click"] = state_of(root, "click-1-before-click")

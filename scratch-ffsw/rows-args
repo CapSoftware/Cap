@@ -1,1 +1,1 @@
---exports 0 --steps frames
+--exports 0 --steps click,defaults
