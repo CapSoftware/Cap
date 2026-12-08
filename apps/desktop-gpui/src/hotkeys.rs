@@ -928,12 +928,12 @@ async fn run_tray_stop(
     let tray = StopTray::open(generation, start_icon, stop_icon, wayland_stop_labels())
         .await
         .map_err(|error| {
-        if error.can_fallback() {
-            anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
-        } else {
-            anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
-        }
-    })?;
+            if error.can_fallback() {
+                anyhow::Error::new(StopTrayNeverRegistered(error.to_string()))
+            } else {
+                anyhow::anyhow!("Recording Stop tray registration cleanup is unconfirmed: {error}")
+            }
+        })?;
     let received = tray.events();
     let outcome = async {
         events.send(WaylandStopEvent::Ready(tr::dialog::capture::tray_stop_hint().into()))?;

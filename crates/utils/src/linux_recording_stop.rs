@@ -920,7 +920,10 @@ mod tests {
         assert_eq!(entry_label(&menu), "Start recording");
         assert_eq!(menu.get_layout(MENU_ROOT, -1, Vec::new()).unwrap().0, 1);
         assert_eq!(item.icon_pixmap(), vec![(1, 1, vec![255, 10, 20, 30])]);
-        assert_eq!(item.attention_icon_pixmap(), vec![(1, 1, vec![255, 200, 0, 0])]);
+        assert_eq!(
+            item.attention_icon_pixmap(),
+            vec![(1, 1, vec![255, 200, 0, 0])]
+        );
 
         // A refused activation changes nothing.
         assert!(item.start_or_stop(None).is_err());
@@ -934,7 +937,11 @@ mod tests {
         assert_eq!(menu.get_layout(MENU_ROOT, -1, Vec::new()).unwrap().0, 2);
 
         // The next one stops it; the control is already in that state.
-        assert!(!menu.handle_event(MENU_ENTRY, "clicked", Some(":1.42")).unwrap());
+        assert!(
+            !menu
+                .handle_event(MENU_ENTRY, "clicked", Some(":1.42"))
+                .unwrap()
+        );
         assert_eq!(receiver.len(), 2);
         assert_eq!(item.title(), "Stop Cap recording");
     }
@@ -943,9 +950,16 @@ mod tests {
     fn starting_from_the_menu_switches_the_control_too() {
         let (item, _receiver) = item();
         let menu = menu_for(&item);
-        assert!(!menu.handle_event(MENU_ENTRY, "hovered", Some(":1.42")).unwrap());
+        assert!(
+            !menu
+                .handle_event(MENU_ENTRY, "hovered", Some(":1.42"))
+                .unwrap()
+        );
         assert_eq!(item.status(), "Active");
-        assert!(menu.handle_event(MENU_ENTRY, "clicked", Some(":1.42")).unwrap());
+        assert!(
+            menu.handle_event(MENU_ENTRY, "clicked", Some(":1.42"))
+                .unwrap()
+        );
         assert_eq!(item.status(), "NeedsAttention");
         assert_eq!(entry_label(&menu), "Stop recording");
     }

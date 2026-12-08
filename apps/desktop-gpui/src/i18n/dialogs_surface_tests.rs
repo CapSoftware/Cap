@@ -249,7 +249,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Start or stop this Cap recording",
         ),
         (tr::dialog::capture::tray_start_entry(), "Start recording"),
-        (tr::dialog::capture::tray_start_title(), "Start Cap recording"),
+        (
+            tr::dialog::capture::tray_start_title(),
+            "Start Cap recording",
+        ),
         (tr::dialog::capture::tray_stop_entry(), "Stop recording"),
         (
             tr::dialog::capture::tray_stop_hint(),
