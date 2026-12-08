@@ -374,6 +374,22 @@ fn a_still_under_a_live_picker_is_grabbed_only_where_something_reads_it() {
     );
 }
 
+#[test]
+fn the_glass_is_drawn_only_on_a_gpu_on_linux() {
+    let specs = |software: bool, name: &str| gpui::GpuSpecs {
+        is_software_emulated: software,
+        device_name: name.into(),
+        driver_name: String::new(),
+        driver_info: String::new(),
+    };
+    let llvmpipe = specs(true, "llvmpipe (LLVM 22.1.2, 256 bits)");
+    let nvidia = specs(false, "Tesla T4");
+    let linux = cfg!(target_os = "linux");
+    assert_eq!(crate::overlay_backdrop::glass_drawn(Some(&llvmpipe)), !linux);
+    assert!(crate::overlay_backdrop::glass_drawn(Some(&nvidia)));
+    assert_eq!(crate::overlay_backdrop::glass_drawn(None), !linux);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_glass_reads_the_opening_still_and_grabs_one_only_on_x11() {

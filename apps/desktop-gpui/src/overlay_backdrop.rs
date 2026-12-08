@@ -57,6 +57,13 @@ pub fn enabled() -> bool {
     (SUPPORTED || STILL_ONLY) && !DISABLED.load(Ordering::Relaxed)
 }
 
+/// Linux draws the glass only on a GPU: on a software renderer (llvmpipe,
+/// lavapipe) the blur cost more than opening the picker. Unknown counts as
+/// software.
+pub fn glass_drawn(specs: Option<&gpui::GpuSpecs>) -> bool {
+    !STILL_ONLY || specs.is_some_and(|specs| !crate::onboarding_window::draws_on_cpu(specs))
+}
+
 /// Whether a picker may grab a still for its glass alone. Only where the
 /// grab is silent: X11 reads the screen itself. A Wayland grab goes through
 /// the desktop's screenshot service, which on GNOME flashes the screen, plays
