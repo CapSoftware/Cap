@@ -28,7 +28,29 @@ diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atla
      }
  
      /// The view of a streaming image's texture, or `None` once the stream has
-@@ -660,6 +670,32 @@
+@@ -480,21 +490,6 @@
+     }
+ }
+ 
+-impl ops::Index<AtlasTextureId> for WgpuAtlasStorage {
+-    type Output = WgpuAtlasTexture;
+-    fn index(&self, id: AtlasTextureId) -> &Self::Output {
+-        let textures = match id.kind {
+-            AtlasTextureKind::Monochrome => &self.monochrome_textures,
+-            AtlasTextureKind::Subpixel => &self.subpixel_textures,
+-            AtlasTextureKind::Polychrome => &self.polychrome_textures,
+-            AtlasTextureKind::Stream => unreachable!(),
+-        };
+-        textures[id.index as usize]
+-            .as_ref()
+-            .expect("texture must exist")
+-    }
+-}
+-
+ impl WgpuAtlasStream {
+     fn write(&mut self, queue: &wgpu::Queue, frame: &StreamFrame) {
+         let width = self.size.width.0 as u32;
+@@ -660,6 +655,70 @@
          Ok(())
      }
  
@@ -55,6 +77,44 @@ diff --git a/crates/gpui_wgpu/src/wgpu_atlas.rs b/crates/gpui_wgpu/src/wgpu_atla
 +        // texture. Before the fix, looking it up panicked.
 +        atlas.remove(&key);
 +        assert!(atlas.get_texture_info(tile.texture_id).is_none());
++        Ok(())
++    }
++
++    #[test]
++    fn a_freed_image_is_drawn_again_once_it_is_requested_again() -> anyhow::Result<()> {
++        let (device, queue) = test_device_and_queue()?;
++        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
++        let key = AtlasKey::Image(RenderImageParams {
++            image_id: ImageId(1),
++            frame_index: 0,
++        });
++        let size = Size {
++            width: DevicePixels(1),
++            height: DevicePixels(1),
++        };
++        let mut build = || Ok(Some((size, Cow::Owned(vec![0, 0, 255, 255]))));
++        let first = atlas
++            .get_or_insert_with(&key, &mut build)?
++            .expect("tile should be created");
++        atlas.before_frame();
++
++        // The image is dropped while a drawn scene still names its texture:
++        // that frame skips the sprite.
++        atlas.remove(&key);
++        assert!(atlas.get_texture_info(first.texture_id).is_none());
++
++        // The next frame paints the image again: it gets a texture of its
++        // own, uploaded before that frame draws, and nothing stays blank.
++        let again = atlas
++            .get_or_insert_with(&key, &mut build)?
++            .expect("tile should be created again");
++        atlas.before_frame();
++        assert!(atlas.get_texture_info(again.texture_id).is_some());
++        assert!(
++            atlas
++                .get_or_insert_with(&key, &mut || anyhow::bail!("the image is already in the atlas"))?
++                .is_some()
++        );
 +        Ok(())
 +    }
 +
