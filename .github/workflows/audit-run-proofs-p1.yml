@@ -1,0 +1,107 @@
+name: Audit Track Real-App Proofs (P1 — Due 15:00Z)
+on:
+  push:
+    branches: [shots064-probe/audit-run-proofs-p1]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  proof-mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: proof-5121
+            script: probe-5121.sh
+            base_run: "48071636470"
+            base_art: cap-mac-base-54e7
+            head_run: "48071636470"
+            head_art: cap-mac-pr-5121
+          - name: proof-5122-mac
+            script: probe-5122-mac.sh
+            base_run: "48071636470"
+            base_art: cap-mac-base-5111
+            head_run: "48071636470"
+            head_art: cap-mac-pr-5122
+          - name: proof-5123-l1
+            script: probe-5123.sh
+            base_run: "48071636470"
+            base_art: cap-mac-base-l1
+            head_run: "48071636470"
+            head_art: cap-mac-pr-5123-l1
+          - name: proof-5125
+            script: probe-5125.sh
+            base_run: "48071636470"
+            base_art: cap-mac-base-54e7
+            head_run: "48072779086"
+            head_art: cap-mac-pr-5125
+          - name: proof-5126
+            script: probe-5126.sh
+            base_run: "48071636470"
+            base_art: cap-mac-base-5120
+            head_run: "48071636470"
+            head_art: cap-mac-pr-5126
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Grant macOS ScreenCapture and Accessibility TCC
+        run: |
+          set -euo pipefail
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -u -t 2
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 2
+      - name: Download prebuilt base and head macOS binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bins/base/MacOS" "$RUNNER_TEMP/bins/head/MacOS"
+          gh run download ${{ matrix.base_run }} -n "${{ matrix.base_art }}" -D "$RUNNER_TEMP/bins/base"
+          gh run download ${{ matrix.head_run }} -n "${{ matrix.head_art }}" -D "$RUNNER_TEMP/bins/head"
+          mv "$RUNNER_TEMP/bins/base/cap-gpui" "$RUNNER_TEMP/bins/base/MacOS/cap-gpui"
+          mv "$RUNNER_TEMP/bins/head/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          chmod +x "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"
+          echo "BASE=$(cat "$RUNNER_TEMP/bins/base/sha.txt")"
+          echo "HEAD=$(cat "$RUNNER_TEMP/bins/head/sha.txt")"
+          db="/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+            for bin in "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$bin',1,2,4,1,'UNUSED',0,$now);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 1
+      - name: Run base vs head probe
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/out/base" "$RUNNER_TEMP/out/head"
+          echo "================ BASE ================"
+          bash "audit-proofs/${{ matrix.script }}" "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
+          base_rc=$?
+          echo "BASE_RC=$base_rc"
+          echo "================ HEAD ================"
+          bash "audit-proofs/${{ matrix.script }}" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" "$RUNNER_TEMP/out/head"
+          head_rc=$?
+          echo "HEAD_RC=$head_rc"
+          echo "base_rc=$base_rc head_rc=$head_rc" > "$RUNNER_TEMP/out/summary.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
