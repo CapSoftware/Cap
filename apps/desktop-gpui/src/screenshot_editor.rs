@@ -1290,12 +1290,19 @@ impl ScreenshotEditorWindow {
 
     /// The context's resize effect (`context.tsx:474-547`): a frame that has
     /// changed size by more than a pixel moves every annotation across from
-    /// the old content rect to the new one.
-    /// `true` when annotations moved.
+    /// the old content rect to the new one. A layout edit has already moved
+    /// them ([`Self::follow_layout`]), so a frame still drawn for an older
+    /// layout moves nothing. `true` when annotations moved.
     fn rescale_annotations_for(&mut self, frame_size: (f32, f32)) -> bool {
         let Some(image_size) = self.image_size else {
             return false;
         };
+        if self.previous_transform.is_some() {
+            let (laid_out, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &self.project);
+            if (laid_out.0 - frame_size.0).abs() > 1. || (laid_out.1 - frame_size.1).abs() > 1. {
+                return false;
+            }
+        }
         let Some(current) = rescale_into_frame(
             &mut self.project,
             image_size,
@@ -1309,34 +1316,32 @@ impl ScreenshotEditorWindow {
         moved
     }
 
-    /// The project every image written from the editor draws: annotations
-    /// sit where the renderer's frame for this project puts them. A layout
-    /// edit (background, padding, aspect, alignment, a preset) is published
-    /// at once, but the annotations follow only when its frame arrives
-    /// ([`Self::frame_arrived`]); a write asked for in between still draws
-    /// them over the same image pixels.
-    pub(crate) fn output_project(&self) -> ProjectConfiguration {
-        let mut project = self.project.clone();
-        if let (Some(image_size), Some(previous)) = (self.image_size, self.previous_transform.as_ref()) {
-            let (frame, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &project);
-            let _ = rescale_into_frame(&mut project, image_size, Some(previous), frame);
+    /// A layout edit (background, padding, aspect, alignment, a preset)
+    /// moves the annotations into the content rect of the frame it lays out
+    /// in the same step, so the project never pairs a new layout with
+    /// annotations placed for the old one: whatever renders it next, a write
+    /// or the preview, hides the same image pixels.
+    fn follow_layout(&mut self) {
+        let (Some(image_size), Some(previous)) = (self.image_size, self.previous_transform) else {
+            return;
+        };
+        let (frame, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &self.project);
+        if let Some(current) = rescale_into_frame(&mut self.project, image_size, Some(&previous), frame) {
+            self.previous_transform = Some((frame, current));
         }
-        project
     }
 
-    /// While a layout edit's frame is on its way, the content rect the
-    /// annotations still sit in (the one [`Self::output_project`] and the
-    /// frame move them out of); `None` once the frame matches the project.
+    /// Until a layout edit's frame arrives, the content rect the annotations
+    /// already sit in ([`Self::follow_layout`]); `None` once the frame shown
+    /// is the one they are placed for.
     pub(crate) fn content_rect_before_frame(&self) -> Option<annotations::Rect> {
-        let image_size = self.image_size?;
-        let (size, previous) = self.previous_transform.as_ref()?;
-        let (frame, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &self.project);
-        let pending = (frame.0 - size.0).abs() > 1. || (frame.1 - size.1).abs() > 1.;
+        let (size, transform) = self.previous_transform.as_ref()?;
+        let pending = (self.frame_size.0 - size.0).abs() > 1. || (self.frame_size.1 - size.1).abs() > 1.;
         pending.then(|| annotations::Rect {
-            x: previous.offset.0,
-            y: previous.offset.1,
-            width: previous.size.0,
-            height: previous.size.1,
+            x: transform.offset.0,
+            y: transform.offset.1,
+            width: transform.size.0,
+            height: transform.size.1,
         })
     }
 
@@ -1354,6 +1359,7 @@ impl ScreenshotEditorWindow {
         if !change(&mut self.project) {
             return;
         }
+        self.follow_layout();
         // Padding, crop and aspect all move the content rect underneath the
         // masks; the clamp rides along in the same history entry.
         self.clamp_masks();
@@ -1397,7 +1403,7 @@ impl ScreenshotEditorWindow {
 
     // -- History ---------------------------------------------------------------
 
-    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.reloading {
             return;
         }
@@ -1439,6 +1445,13 @@ impl ScreenshotEditorWindow {
             })
             .map(|annotation| annotation.id.clone());
         self.project = config;
+        // Every entry holds its annotations where its own layout puts them
+        // ([`Self::follow_layout`]): they stay, and the next frame moves
+        // nothing.
+        if let (Some(image_size), Some(_)) = (self.image_size, self.previous_transform) {
+            self.previous_transform =
+                Some(crate::screenshot_canvas::apply::frame_layout(image_size, &self.project));
+        }
         if restored.is_some() {
             self.selected_annotation = restored;
         }
@@ -2252,7 +2265,7 @@ impl ScreenshotEditorWindow {
         self.export_status = ExportStatus::Rendering;
         cx.notify();
 
-        let config = self.output_project();
+        let config = self.project.clone();
         let bundle = self.bundle.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();

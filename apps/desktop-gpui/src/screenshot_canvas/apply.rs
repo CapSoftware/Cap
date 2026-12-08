@@ -193,9 +193,7 @@ impl ScreenshotEditorWindow {
         let (Some(export_tx), Some(info)) = (self.export_tx.clone(), self.canvas.info.clone()) else {
             return;
         };
-        // Annotations where the frame for this project puts them, even
-        // before that frame has arrived.
-        let mut config = self.output_project();
+        let mut config = self.project.clone();
         let background = &mut config.background;
         background.source = cap_project::BackgroundSource::Color {
             value: [255, 255, 255],

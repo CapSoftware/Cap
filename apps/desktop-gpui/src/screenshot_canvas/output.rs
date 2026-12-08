@@ -648,7 +648,7 @@ impl ScreenshotEditorWindow {
         };
         self.canvas.output.busy = true;
         cx.notify();
-        let config = self.output_project();
+        let config = self.project.clone();
         cx.spawn_in(window, async move |this, cx| {
             let image = render_output(export_tx, config, cx).await;
             this.update_in(cx, |this, window, cx| {
@@ -733,7 +733,10 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> tokio::sync::oneshot::Receiver<bool> {
         let (done, written) = tokio::sync::oneshot::channel();
-        let edit = self.output_edit_key();
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
         // A write still on its way may be of another edit: only a settled
         // file counts as already written.
         let on_disk = !self.write_pending() && edit.is_some() && edit == self.written_edit;
@@ -798,13 +801,10 @@ impl ScreenshotEditorWindow {
         }
         self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
-        let project = self.output_project();
-        let edit = self.edit_key_of(&project);
-        // A layout edit whose frame has not arrived yet: the project file
-        // takes the annotations where this render draws them.
-        if edit != self.edit_key_of(&self.project) {
-            self.pending_save().borrow_mut().save_now(&project);
-        }
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
         // The project just written above is the one this render draws.
         let drawn_from = project_digest(&bundle);
         self.canvas.output.writing = true;
@@ -869,7 +869,7 @@ impl ScreenshotEditorWindow {
         // The project the editor shows goes to disk now, so a redraw of the
         // older edit draws what failed to save; when it cannot, no redraw
         // is drawn from the older project on disk.
-        let project = self.output_project();
+        let project = self.project.clone();
         let project_saved = self.pending_save().borrow_mut().save_now(&project);
         let marked = (edit.is_some() && edit == self.written_edit)
             || super::stale_edit::supersede(&self.bundle, project_saved);
@@ -1429,16 +1429,12 @@ impl ScreenshotEditorWindow {
     /// The edit on screen is the one whose write just failed.
     fn retrying_failed_edit(&self) -> bool {
         let failed = self.canvas.output.failed_edit;
-        failed.is_some() && failed == self.output_edit_key()
-    }
-
-    /// The edit an image written now draws ([`Self::output_project`]).
-    pub(crate) fn output_edit_key(&self) -> Option<u64> {
-        self.edit_key_of(&self.output_project())
-    }
-
-    fn edit_key_of(&self, project: &cap_project::ProjectConfiguration) -> Option<u64> {
-        edit_key(project, self.canvas.info.as_ref().map(|info| &info.edit))
+        failed.is_some()
+            && failed
+                == edit_key(
+                    &self.project,
+                    self.canvas.info.as_ref().map(|info| &info.edit),
+                )
     }
 
     /// A write of `edited.png` on its way or waiting to start.
@@ -1831,6 +1827,51 @@ mod tests {
         });
         let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
         assert_same_pixels(image_rect_of(&on_disk, &on_disk.annotations[0]), shown, "the reopened project");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A background picked, its frame shown, then undone: the undone project
+    /// keeps the mask on the same capture pixels, both in a write asked for
+    /// before the older layout's frame is back and once it is.
+    #[gpui::test]
+    fn undoing_a_layout_edit_keeps_the_mask_on_the_same_pixels(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        let before = fixture.editor.read_with(cx, |editor, _| {
+            image_rect_of(&editor.project, &editor.project.annotations[0])
+        });
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.pick_source(
+                cap_project::BackgroundSource::Color {
+                    value: [30, 120, 220],
+                    alpha: 255,
+                },
+                None,
+                window,
+                cx,
+            );
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+        });
+        cx.run_until_parked();
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.undo(window, cx);
+            assert_eq!(editor.project.background.padding, 0.);
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        let drawn = fixture.drawn.lock().unwrap().last().cloned().expect("the write rendered");
+        assert_same_pixels(image_rect_of(&drawn, &drawn.annotations[0]), before, "the write after undo");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+        });
+        let after = fixture.editor.read_with(cx, |editor, _| {
+            image_rect_of(&editor.project, &editor.project.annotations[0])
+        });
+        assert_same_pixels(after, before, "the undone project once its frame is back");
         crate::store::set_test_tauri_store_path(None);
     }
 
