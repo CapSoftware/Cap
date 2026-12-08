@@ -62,6 +62,12 @@ pub enum Step {
     /// Probe: picks a background and presses the editor's Save in the same
     /// step.
     BackgroundSave,
+    /// Probe: applies a preset aligned at (col, row) as the panel does: a
+    /// proportional padding of 100 gives the alignment room on a landscape
+    /// capture; (1, 1) is a centred preset with an even padding of 10.
+    Preset(u8, u8),
+    /// Probe: the same preset and the editor's Copy in one step.
+    PresetCopy(u8, u8),
     Wait(u64),
 }
 
@@ -87,6 +93,15 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "bgcopy" => Step::BackgroundCopy,
                 "bgdone" => Step::BackgroundDone,
                 "bgsave" => Step::BackgroundSave,
+                "preset" | "presetcopy" if value.len() == 2 => {
+                    let mut digits = value.chars().filter_map(|c| c.to_digit(10));
+                    let (col, row) = (digits.next()? as u8, digits.next()? as u8);
+                    if name == "preset" {
+                        Step::Preset(col, row)
+                    } else {
+                        Step::PresetCopy(col, row)
+                    }
+                }
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -187,6 +202,42 @@ impl ScreenshotEditorWindow {
         .detach();
     }
 
+    /// `apply_preset` without an inset change, through its public pieces.
+    fn probe_preset(&mut self, col: u8, row: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let alignment = super::background::Alignment { col, row };
+        let centred = alignment == super::background::Alignment::CENTER;
+        let preset = super::background::BackgroundPreset {
+            name: "Probe".into(),
+            source: cap_project::BackgroundSource::Color {
+                value: [40, 90, 200],
+                alpha: 255,
+            },
+            blur: 0.,
+            padding: if centred { 10. } else { 100. },
+            rounding: 0.,
+            shadow: 0.,
+            inset: self.canvas.info.as_ref().map_or(0, |info| info.inset),
+            alignment,
+            aspect_ratio: None,
+            padding_mode: if centred {
+                cap_project::PaddingMode::Even
+            } else {
+                cap_project::PaddingMode::Proportional
+            },
+        };
+        tracing::info!(col, row, "probe preset");
+        self.canvas.panel.alignment = alignment;
+        self.canvas.panel.align_state = None;
+        self.edit_project(
+            move |project| {
+                preset.apply(project);
+                true
+            },
+            window,
+            cx,
+        );
+    }
+
     fn run_harness_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         match step {
             Step::Background => {
@@ -267,6 +318,12 @@ impl ScreenshotEditorWindow {
                 self.run_harness_step(Step::Background, window, cx);
                 tracing::info!("probe editor save start");
                 self.export_image(crate::screenshot_editor::ExportDestination::File, window, cx);
+            }
+            Step::Preset(col, row) => self.probe_preset(col, row, window, cx),
+            Step::PresetCopy(col, row) => {
+                self.probe_preset(col, row, window, cx);
+                tracing::info!("probe preset copy start");
+                self.copy_output(window, cx);
             }
             Step::Wait(_) => {}
         }
