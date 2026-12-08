@@ -50,10 +50,16 @@ pub fn drawn_again(edited: &Path) -> bool {
 /// project cannot be read, which counts as yes: an edit that may hide
 /// something is never handed out on a guess.
 fn has_redaction(bundle: &Path) -> Option<bool> {
+    hides_anything(bundle, true)
+}
+
+/// [`has_redaction`], and with no edit drawn yet (`drawn` false) any mask,
+/// Black Out included: the capture itself shows what every mask covers.
+fn hides_anything(bundle: &Path, drawn: bool) -> Option<bool> {
     let config = ProjectConfiguration::load(bundle).ok()?;
     Some(config.annotations.iter().any(|annotation| {
         annotation.annotation_type == AnnotationType::Mask
-            && crate::screenshot_tools::kernel_redaction(annotation).is_some()
+            && (!drawn || crate::screenshot_tools::kernel_redaction(annotation).is_some())
     }))
 }
 
@@ -97,7 +103,7 @@ pub fn redacted_edit(bundle: &Path) -> Option<PathBuf> {
 }
 
 /// The edit's and the project's modification times.
-type Seen = (SystemTime, Option<SystemTime>);
+type Seen = (Option<SystemTime>, Option<SystemTime>);
 
 fn seen() -> &'static Mutex<HashMap<PathBuf, (Seen, bool)>> {
     static SEEN: OnceLock<Mutex<HashMap<PathBuf, (Seen, bool)>>> = OnceLock::new();
@@ -106,8 +112,9 @@ fn seen() -> &'static Mutex<HashMap<PathBuf, (Seen, bool)>> {
 
 /// The capture's edit predates the marker and covers a redaction (or its
 /// project was lost), so handing it out would hand out a redaction drawn the
-/// old way. Remembered per edit and project modification time: history asks
-/// while it draws.
+/// old way; or no edit was drawn yet while the project hides something (or
+/// cannot be read), so the capture itself would be handed out. Remembered per
+/// edit and project modification time: history asks while it draws.
 pub fn is_stale(bundle: &Path) -> bool {
     let edited = super::output::edited_path(bundle);
     let modified = |path: &Path| {
@@ -115,10 +122,10 @@ pub fn is_stale(bundle: &Path) -> bool {
             .and_then(|meta| meta.modified())
             .ok()
     };
-    let Some(edit_time) = modified(&edited) else {
-        return false;
-    };
-    let key = (edit_time, modified(&bundle.join("project-config.json")));
+    let key = (
+        modified(&edited),
+        modified(&bundle.join("project-config.json")),
+    );
     if let Some((at, stale)) = seen()
         .lock()
         .ok()
@@ -127,7 +134,15 @@ pub fn is_stale(bundle: &Path) -> bool {
     {
         return stale;
     }
-    let stale = !marked(&edited) && (lost_project(bundle) || has_redaction(bundle) != Some(false));
+    let stale = match key {
+        (Some(_), _) => {
+            !marked(&edited) && (lost_project(bundle) || has_redaction(bundle) != Some(false))
+        }
+        (None, project) => {
+            lost_project(bundle)
+                || (project.is_some() && hides_anything(bundle, false) != Some(false))
+        }
+    };
     if let Ok(mut seen) = seen().lock() {
         seen.insert(edited, (key, stale));
     }
@@ -196,7 +211,8 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
     // Drawn only from a project that reads: without it the render would be
     // the capture itself, redactions and all left out.
     let readable = bundle.to_path_buf();
-    if tokio::task::spawn_blocking(move || has_redaction(&readable))
+    let drawn = before[0].is_some();
+    if tokio::task::spawn_blocking(move || hides_anything(&readable, drawn))
         .await
         .map_err(|error| error.to_string())?
         != Some(true)
@@ -512,6 +528,38 @@ mod tests {
         assert!(
             is_stale(unreadable.path()),
             "a project read again after it was lost is never trusted"
+        );
+    }
+
+    /// No edit drawn yet: the capture itself would go out, so a project that
+    /// hides anything (Black Out too) or cannot be read waits for one.
+    #[test]
+    fn with_no_edit_a_project_that_hides_anything_is_stale() {
+        use cap_project::RedactStyle;
+        let no_edit = |redaction: Option<RedactStyle>| {
+            let dir = tempfile::tempdir().unwrap();
+            bundle_with(dir.path(), redaction, false);
+            std::fs::remove_file(super::super::output::edited_path(dir.path())).unwrap();
+            dir
+        };
+        for (redaction, stale) in [
+            (Some(RedactStyle::Pixelate), true),
+            (Some(RedactStyle::BlackOut), true),
+            (None, false),
+        ] {
+            let dir = no_edit(redaction);
+            assert_eq!(is_stale(dir.path()), stale, "{redaction:?}");
+        }
+        let unreadable = no_edit(None);
+        std::fs::write(unreadable.path().join("project-config.json"), b"{ not json").unwrap();
+        assert!(
+            is_stale(unreadable.path()),
+            "an unreadable project is never trusted"
+        );
+        let bare = tempfile::tempdir().unwrap();
+        assert!(
+            !is_stale(bare.path()),
+            "a capture with no project hides nothing"
         );
     }
 
