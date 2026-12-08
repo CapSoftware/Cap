@@ -1,0 +1,182 @@
+name: Audit 3-OS Test and Mutant Probe (All Tracks)
+on:
+  push:
+    branches: [shots064-probe/audit-test-all]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test-all:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: notes-linux
+            ref: 9573b797a835c5322e83e868a5ac85c254044e42
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-macos
+            ref: 9573b797a835c5322e83e868a5ac85c254044e42
+            target: aarch64-apple-darwin
+            runner: macos-15
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-windows
+            ref: 9573b797a835c5322e83e868a5ac85c254044e42
+            target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            filter: "generate_notes_returns_busy_when_already_running stop_generation_clears_running_and_forgets_unwritten switching_notes_mid_generation_clears_running_and_keeps_unwritten closing_pane_mid_generation_clears_running_and_preserves_auto_notes settle_and_load_enhanced_do_not_cancel_notes_load pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: ""
+          - name: notes-mutant-3
+            ref: 9573b797a835c5322e83e868a5ac85c254044e42
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "pressing_indicator_button_does_not_block_later_body_press_or_drag"
+            mutant: notes3
+          - name: shot-linux
+            ref: 3d9186db10a55bf50238ee022184bdf8dd672d01
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "escape_dismisses_menu_selection_and_tool_before_closing_and_flushing original_crop_ratio_uses_oriented_size_after_rotation keyboard_copy_commits_open_edits_before_exporting deactivating_the_window_clears_space_held"
+            mutant: ""
+          - name: shot-macos
+            ref: 3d9186db10a55bf50238ee022184bdf8dd672d01
+            target: aarch64-apple-darwin
+            runner: macos-15
+            filter: "escape_dismisses_menu_selection_and_tool_before_closing_and_flushing original_crop_ratio_uses_oriented_size_after_rotation keyboard_copy_commits_open_edits_before_exporting deactivating_the_window_clears_space_held"
+            mutant: ""
+          - name: shot-windows
+            ref: 3d9186db10a55bf50238ee022184bdf8dd672d01
+            target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            filter: "escape_dismisses_menu_selection_and_tool_before_closing_and_flushing original_crop_ratio_uses_oriented_size_after_rotation keyboard_copy_commits_open_edits_before_exporting deactivating_the_window_clears_space_held"
+            mutant: ""
+          - name: shot-mutant-5
+            ref: 3d9186db10a55bf50238ee022184bdf8dd672d01
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "escape_dismisses_menu_selection_and_tool_before_closing_and_flushing"
+            mutant: shot5
+          - name: shot-mutant-9a
+            ref: 3d9186db10a55bf50238ee022184bdf8dd672d01
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "original_crop_ratio_uses_oriented_size_after_rotation"
+            mutant: shot9a
+          - name: shot-mutant-13bd
+            ref: 3d9186db10a55bf50238ee022184bdf8dd672d01
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "keyboard_copy_commits_open_edits_before_exporting deactivating_the_window_clears_space_held"
+            mutant: shot13bd
+          - name: undo-linux
+            ref: 63bf724899f8005307d262eed6e74d002b256272
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "canvas_history_tracks_edits_with_identical_project_configs_and_branches undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged interleaved_annotations_and_canvas_edits_undo_and_redo_together crop_rotate_flip_branch_and_reload_guard_and_reopen_stay_in_sync canvas_history_enforces_hundred_entry_cap_and_tracks_combine"
+            mutant: ""
+          - name: undo-mutant
+            ref: 63bf724899f8005307d262eed6e74d002b256272
+            target: x86_64-unknown-linux-gnu
+            runner: blacksmith-8vcpu-ubuntu-2404
+            filter: "undo_and_redo_restore_canvas_geometry_when_project_config_is_unchanged"
+            mutant: undo
+          - name: ocr-windows
+            ref: 7a48df36cd1a27af0505f46569ef6f7c98136787
+            target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            filter: "frozen_crop_is_used_without_settle_or_live_grab"
+            mutant: ""
+          - name: ghost-windows
+            ref: 36fecc306053f3c45f35abba366a8314dce67365
+            target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            filter: "captions_offer_dismiss_stays_legible_on_hover_in_light_and_dark"
+            mutant: ""
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Apply mutant
+        if: matrix.mutant != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.mutant }}" in
+            notes3)
+              python3 -c 'p="apps/desktop-gpui/src/meetings_ui/live/indicator.rs"; s=open(p).read(); s=s.replace("std::mem::take(&mut self.button_pressed)","self.button_pressed"); s=s.replace("cx.stop_propagation();","this.button_pressed = true;"); open(p,"w").write(s)'
+              ;;
+            shot5)
+              python3 -c 'p="apps/desktop-gpui/src/screenshot_canvas/output.rs"; s=open(p).read(); a="if self.selected_annotation.take().is_some()"; assert a in s; idx=s.index(a); end=s.index("if self.canvas.background_open", idx); open(p,"w").write(s[:idx]+s[end:])'
+              ;;
+            shot9a)
+              python3 -c 'p="apps/desktop-gpui/src/screenshot_canvas/crop_mode.rs"; s=open(p).read(); a="mode.oriented_size()"; assert s.count(a)>=3; open(p,"w").write(s.replace(a,"mode.composed_size"))'
+              ;;
+            shot13bd)
+              python3 -c 'p="apps/desktop-gpui/src/screenshot_editor.rs"; s=open(p).read(); s=s.replace("self.commit_open_edits(window, cx);\n                    self.export_image","self.export_image"); s=s.replace("this.canvas.space_held = false;",""); open(p,"w").write(s)'
+              ;;
+            undo)
+              python3 -c 'p="apps/desktop-gpui/src/screenshot_canvas/apply.rs"; s=open(p).read(); a="if self.cursor == 0"; assert a in s; open(p,"w").write(s.replace(a,"if true || self.cursor == 0",1))'
+              ;;
+          esac
+          git diff --stat
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: ${{ matrix.target }}
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Run test
+        shell: bash
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
+            export PATH="$debug_path:$PATH"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.target }}/debug/Frameworks"
+            mkdir -p "$frameworks"
+            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          else
+            export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.target }} --bin cap-gpui -- ${{ matrix.filter }} > /tmp/t.txt 2>&1
+            rc=$?
+          fi
+          grep -n -C 2 -E "^error|panicked at" /tmp/t.txt | head -n 40
+          tail -n 40 /tmp/t.txt
+          if [ -n "${{ matrix.mutant }}" ]; then
+            echo "MUTANT exit=$rc"
+            [ $rc -ne 0 ] && grep -q "test result: FAILED" /tmp/t.txt
+          else
+            echo "FIX exit=$rc"
+            [ $rc -eq 0 ] && grep -q "test result: ok" /tmp/t.txt
+          fi
