@@ -16,6 +16,21 @@ pub fn primary_button(
     ready: bool,
     return_hint: bool,
 ) -> Stateful<Div> {
+    action_button(id, label, ready, return_hint, false)
+}
+
+/// [`primary_button`] that starts a recording: a record dot before the label.
+pub fn record_button(id: impl Into<ElementId>, label: &'static str, ready: bool) -> Stateful<Div> {
+    action_button(id, label, ready, true, true)
+}
+
+fn action_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    ready: bool,
+    return_hint: bool,
+    record_dot: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(36.))
@@ -33,6 +48,15 @@ pub fn primary_button(
             button.cursor_pointer().hover(|style| style.opacity(0.9))
         })
         .when(!ready, |button| button.opacity(0.4))
+        .when(record_dot, |button| {
+            button.child(
+                div()
+                    .size(px(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(Theme::dark().red_9),
+            )
+        })
         .child(label)
         .when(return_hint, |button| {
             button.child(

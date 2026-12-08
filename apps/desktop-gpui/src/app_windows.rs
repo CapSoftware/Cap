@@ -2146,6 +2146,37 @@ pub fn set_recording_mode(mode: Mode, cx: &mut App) {
     refresh_target_overlays(cx);
 }
 
+/// Quick Capture switched its area picker from `before` in place: the
+/// overlays take the new mode's level, and the camera follows the selection
+/// only while the picker records, as a re-armed picker would.
+pub fn area_picker_mode_changed(before: Mode, cx: &mut App) {
+    let after = TargetSelect::global(cx).read(cx).recording_mode;
+    if after == before {
+        return;
+    }
+    if rearm_changes_level(before, after) {
+        lower_target_overlays(false, cx);
+    }
+    if after == Mode::Screenshot {
+        revert_camera_park(cx);
+    } else {
+        arm_camera_park(TargetType::Area, cx);
+        let overlays: Vec<_> = cx
+            .global::<AppWindows>()
+            .overlays
+            .iter()
+            .map(|(_, handle)| *handle)
+            .collect();
+        for handle in overlays {
+            handle
+                .update(cx, |view, _, cx| view.follow_area_with_camera(cx))
+                .ok();
+        }
+    }
+    cx.spawn(async move |cx| raise_camera_above_overlays(cx))
+        .detach();
+}
+
 // -- Teleprompter -----------------------------------------------------------
 
 /// Open (or re-show) the teleprompter -- `openTeleprompter()` in
