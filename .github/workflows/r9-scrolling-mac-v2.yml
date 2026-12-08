@@ -1,0 +1,53 @@
+name: Richie R9 Scrolling Capture Real-App Proof (macOS)
+on:
+  push:
+    branches: [shots064-probe/r9-scrolling-mac-v2]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proof-r9-scrolling-mac:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt base and pr-e Mac binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for k in base-54e7 pr-e; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -R CapSoftware/Cap -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins/$k" 2>/dev/null || true
+          done
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run fixed probe-r9-scrolling.sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r9-scrolling.sh \
+            "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r9-scrolling-v2
+          path: ${{ runner.temp }}/out
+          retention-days: 3
