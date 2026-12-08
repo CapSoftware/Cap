@@ -329,17 +329,18 @@ pub fn redacted_edit(bundle: &Path) -> Option<PathBuf> {
 /// A file's modification time and size.
 type Stamp = Option<(SystemTime, u64)>;
 
-/// The project by content: `None` when there is none, `Some(None)` when it
-/// is there but does not read.
-type Content = Option<Option<String>>;
+/// The project by content (`None` when there is none, `Some(None)` when it
+/// is there but does not read), and the head of the edit, where its markers
+/// are.
+type Content = (Option<Option<String>>, Option<String>);
 
-/// The edit's and the project's stamps, and the project's content.
+/// The edit's and the project's stamps, and what they hold.
 type Seen = (Stamp, Stamp, Content);
 
 struct Verdict {
     seen: Seen,
-    /// The project was last written well before its content was checked, so
-    /// a write since carries a later time: its stamp alone tells it apart.
+    /// Both files were last written well before they were read, so a write
+    /// since carries a later time: their stamps alone tell it apart.
     settled: bool,
     stale: bool,
 }
@@ -359,20 +360,30 @@ fn stamp(path: &Path) -> Stamp {
         .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
 }
 
-fn content(project: &Path) -> Content {
+fn content(edited: &Path, project: &Path) -> Content {
+    use std::io::Read as _;
     #[cfg(test)]
     READS.with(|reads| reads.set(reads.get() + 1));
-    match std::fs::read(project) {
+    let project = match std::fs::read(project) {
         Ok(bytes) => Some(Some(super::output::digest(&bytes))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => Some(None),
-    }
+    };
+    let mut head = Vec::new();
+    let edit = std::fs::File::open(edited)
+        .and_then(|file| file.take(1 << 16).read_to_end(&mut head))
+        .ok()
+        .map(|_| super::output::digest(&head));
+    (project, edit)
 }
 
-/// Whether the project's content, read after `checked_at`, can only change
-/// with its stamp.
-fn settled(project: Stamp, checked_at: SystemTime) -> bool {
-    project.is_none_or(|(modified, _)| modified + TICK <= checked_at)
+/// Whether what the files held, read after `checked_at`, can only change
+/// with their stamps.
+fn settled((edit, project): (Stamp, Stamp), checked_at: SystemTime) -> bool {
+    [edit, project]
+        .into_iter()
+        .flatten()
+        .all(|(modified, _)| modified + TICK <= checked_at)
 }
 
 #[cfg(test)]
@@ -407,9 +418,9 @@ pub fn is_stale(bundle: &Path) -> bool {
         return stale;
     }
     let mut checked_at = SystemTime::now();
-    let mut key = (stamps.0, stamps.1, content(&project));
+    let mut key = (stamps.0, stamps.1, content(&edited, &project));
     if let Some(stale) = remembered(Some(&key.2)) {
-        if settled(key.1, checked_at)
+        if settled(stamps, checked_at)
             && let Ok(mut seen) = seen().lock()
             && let Some(verdict) = seen.get_mut(&edited)
         {
@@ -422,10 +433,10 @@ pub fn is_stale(bundle: &Path) -> bool {
     for _ in 0..3 {
         let stale = judge(bundle, &edited, &key);
         let at = SystemTime::now();
-        let after = (stamp(&edited), stamp(&project), content(&project));
+        let after = (stamp(&edited), stamp(&project), content(&edited, &project));
         if after == key {
             if let Ok(mut seen) = seen().lock() {
-                let settled = settled(key.1, checked_at);
+                let settled = settled((key.0, key.1), checked_at);
                 seen.insert(
                     edited,
                     Verdict {
@@ -442,7 +453,7 @@ pub fn is_stale(bundle: &Path) -> bool {
     true
 }
 
-fn judge(bundle: &Path, edited: &Path, (edit, _, project): &Seen) -> bool {
+fn judge(bundle: &Path, edited: &Path, (edit, _, (project, _)): &Seen) -> bool {
     #[cfg(test)]
     JUDGED.with(|judged| judged.set(judged.get() + 1));
     match (edit, project) {
@@ -1238,15 +1249,17 @@ mod tests {
         assert!(!is_stale(dir.path()));
     }
 
-    /// Sets the project's modification time to `tick`, as two writes in one
-    /// file system time tick would leave it.
+    /// Sets the project's and the edit's modification times to `tick`, as
+    /// writes in one file system time tick would leave them.
     fn same_tick(dir: &Path, tick: SystemTime) {
-        std::fs::File::options()
-            .write(true)
-            .open(dir.join("project-config.json"))
-            .unwrap()
-            .set_modified(tick)
-            .unwrap();
+        for path in [
+            dir.join("project-config.json"),
+            super::super::output::edited_path(dir),
+        ] {
+            if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+                file.set_modified(tick).unwrap();
+            }
+        }
     }
 
     fn masked(config: &mut ProjectConfiguration, x: f32) {
@@ -1316,6 +1329,29 @@ mod tests {
             (after.len(), after.modified().unwrap())
         );
         assert!(is_stale(edited.path()), "the mask moved in the same tick");
+    }
+
+    /// An edit written again within one tick at the same size is told apart
+    /// by its head: one drawn from another project is never shown as current.
+    #[test]
+    fn an_edit_rewritten_in_the_same_tick_is_checked_again() {
+        let tick = SystemTime::now();
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), true);
+        same_tick(dir.path(), tick);
+        let edited = super::super::output::edited_path(dir.path());
+        let before = std::fs::metadata(&edited).unwrap().len();
+        assert!(!is_stale(dir.path()), "drawn from the project there");
+
+        let rgb = vec![200u8; 4 * 4 * 3];
+        let png =
+            cap_gpui_kernels::png::encode(&rgb, 4, 4, image::ExtendedColorType::Rgb8).unwrap();
+        let other = "0".repeat(64);
+        std::fs::write(&edited, with_project(mark(png), Some(&other))).unwrap();
+        same_tick(dir.path(), tick);
+        assert_eq!(std::fs::metadata(&edited).unwrap().len(), before);
+        assert!(is_stale(dir.path()), "drawn from another project");
+        assert!(super::super::output::display_image(dir.path()).is_none());
     }
 
     /// Asked again with nothing changed, the verdict is remembered: a list
