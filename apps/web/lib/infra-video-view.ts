@@ -75,6 +75,7 @@ export type InfraVideoListItem = {
 	duration: number | null;
 	createdAt: Date;
 	state: InfraVideoState;
+	test: boolean;
 };
 
 export type InfraVideoSize = {
@@ -127,7 +128,7 @@ export function infraVideoState(video: StateInput): InfraVideoState {
 }
 
 const ABOUT_THE_FILE =
-	/^(This (file|video) |The uploaded file |Video is longer than )/;
+	/^(This (file|video) |The uploaded file |Video is longer than |Test videos can be )/;
 const ABOUT_CREDIT = /^Not enough credit /;
 const ABOUT_A_DISPUTE = /^A payment for this app /;
 
@@ -157,6 +158,7 @@ type ListRow = StateInput & {
 	externalUserId: string | null;
 	createdAt: Date;
 	reportedDuration?: number | null;
+	test?: boolean;
 };
 
 export function toInfraVideoListItem(row: ListRow): InfraVideoListItem {
@@ -168,6 +170,7 @@ export function toInfraVideoListItem(row: ListRow): InfraVideoListItem {
 			row.reportedDuration === undefined ? row.duration : row.reportedDuration,
 		createdAt: row.createdAt,
 		state: infraVideoState(row),
+		test: row.test === true,
 	};
 }
 

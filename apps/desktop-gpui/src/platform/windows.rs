@@ -515,6 +515,8 @@ pub fn kick_display_link(_window: &Window) {}
 
 pub fn take_key_only_on_click(_window: &Window) {}
 
+pub fn take_key_only_when_active(_window: &Window) {}
+
 pub fn hide_native(native: &NativeWindow) {
     unsafe {
         ShowWindowAsync(native.hwnd(), SW_HIDE);
