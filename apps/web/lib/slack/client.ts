@@ -268,6 +268,8 @@ export const findSlackUserIdByEmail = async ({
 	);
 };
 
+const MAX_MESSAGE_RETRY_WAIT_MS = 10_000;
+
 // chat.postMessage has no idempotency key, so only a rate-limited request,
 // which Slack did not process, is retried. Any other failure may already
 // have posted, and retrying it could send the message twice.
@@ -304,15 +306,14 @@ export const postSlackMessage = async ({
 		});
 		if (response.status === 429 && attempt < 2) {
 			const retryAfterSeconds = Number(response.headers.get("Retry-After"));
-			await sleepImpl(
-				Math.min(
-					Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-						? retryAfterSeconds * 1000
-						: 1000,
-					2000,
-				),
-			);
-			continue;
+			const retryAfterMs =
+				Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+					? retryAfterSeconds * 1000
+					: 1000;
+			if (retryAfterMs <= MAX_MESSAGE_RETRY_WAIT_MS) {
+				await sleepImpl(retryAfterMs);
+				continue;
+			}
 		}
 		const body = await parseSlackResponse(response);
 		if (response.ok && body.ok === true) return;

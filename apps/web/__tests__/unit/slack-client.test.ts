@@ -276,6 +276,23 @@ describe("Slack messages", () => {
 		expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1000);
 	});
 
+	it("gives up rather than retrying before Slack's rate limit clears", async () => {
+		const fetchImpl = vi.fn(async () =>
+			json({ ok: false, error: "ratelimited" }, 429, { "Retry-After": "30" }),
+		);
+		const sleepImpl = vi.fn(async () => undefined);
+
+		await expect(
+			postSlackMessage({
+				...message,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				sleepImpl,
+			}),
+		).rejects.toThrow("Slack message failed: ratelimited");
+		expect(fetchImpl).toHaveBeenCalledOnce();
+		expect(sleepImpl).not.toHaveBeenCalled();
+	});
+
 	it("finds the Slack user for an email, or nobody", async () => {
 		const found = vi.fn(async () => json({ ok: true, user: { id: "U123" } }));
 		await expect(
