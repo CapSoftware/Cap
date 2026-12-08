@@ -1036,6 +1036,9 @@ async fn run_portal_stop(
             }
         }
     }.await;
+    // The recording this Stop control served has ended; a later link copy
+    // must not raise Cap with its press's token.
+    crate::wayland_clipboard::forget_stop_activation();
     let closed = tokio::time::timeout(Duration::from_secs(3), session.close()).await;
     match closed {
         Ok(Ok(())) => {
