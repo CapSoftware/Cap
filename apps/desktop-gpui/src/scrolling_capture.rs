@@ -2025,6 +2025,14 @@ fn open(
     let bar = open_panel(controls.offset(display), true, true, level, cx, bar);
     match bar {
         Some(handle) => {
+            // Its own focus too: should the desktop give the bar the keyboard,
+            // Escape and Return still reach the session.
+            #[cfg(target_os = "linux")]
+            if wayland {
+                handle
+                    .update(cx, |bar, window, cx| window.focus(&bar.focus, cx))
+                    .ok();
+            }
             // Windows can still refuse exclusion for this one window: then
             // the region ends above the bar, as it did before.
             #[cfg(target_os = "windows")]
