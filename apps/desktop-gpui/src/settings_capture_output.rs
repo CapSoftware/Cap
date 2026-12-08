@@ -67,6 +67,20 @@ impl CaptureOutputState {
             None
         }
     }
+
+    pub(crate) fn clear_wallpaper_scroll(&mut self) {
+        self.scroll_to_wallpaper = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_wallpaper_scroll(&mut self) {
+        self.scroll_to_wallpaper = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wallpaper_scroll_requested(&self) -> bool {
+        self.scroll_to_wallpaper
+    }
 }
 
 /// The byte range of `link` inside `text`, which every locale keeps whole.
@@ -84,6 +98,7 @@ impl SettingsWindow {
             self.render_window_shots(cx).into_any_element(),
             div()
                 .id("capture-wallpaper-section")
+                .debug_selector(|| "capture-wallpaper-section".into())
                 .anchor_scroll(self.capture_output.wallpaper_anchor.clone())
                 .child(self.render_capture_wallpaper(cx))
                 .into_any_element(),
@@ -91,9 +106,9 @@ impl SettingsWindow {
     }
 
     /// Opens the Wallpaper section, from this page or from General.
-    fn open_wallpaper_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Screenshots {
-            self.set_page(Page::Screenshots, window, cx);
+    pub(crate) fn open_wallpaper_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General {
+            self.set_page(Page::General, window, cx);
         }
         self.capture_output.scroll_to_wallpaper = true;
         cx.notify();

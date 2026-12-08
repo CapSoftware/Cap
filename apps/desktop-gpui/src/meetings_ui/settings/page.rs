@@ -129,6 +129,23 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    fn open_notes_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .debug_selector(|| "meetings-open-notes".into())
+            .child(
+                self.button(
+                    "meetings-open-notes",
+                    (ui::ButtonVariant::Gray, Some("icons/notebook.svg")),
+                    tr::main::library::open_notes(),
+                    false,
+                    cx,
+                    |_, _, cx| cx.defer(|cx| crate::meetings_ui::documents::open(None, cx)),
+                )
+                .height(px(36.)),
+            )
+            .into_any_element()
+    }
+
     fn meetings_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::meetings_ui::setup::Step;
         let palette = Palette::new(&self.theme);
@@ -185,7 +202,7 @@ impl SettingsWindow {
                 .section(
                     tr::settings::meetings::overview::title(),
                     Some(tr::settings::meetings::overview::description()),
-                    None,
+                    Some(self.open_notes_button(cx)),
                     vec![self.rows(rows).into_any_element()],
                 )
                 .into_any_element();
@@ -284,7 +301,7 @@ impl SettingsWindow {
         self.section(
             tr::settings::meetings::overview::title(),
             Some(tr::settings::meetings::overview::description()),
-            None,
+            Some(self.open_notes_button(cx)),
             vec![self.rows(rows).into_any_element()],
         )
         .into_any_element()
