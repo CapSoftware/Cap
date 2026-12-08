@@ -4011,7 +4011,6 @@ impl Render for MainWindow {
             .child(self.render_body(cx))
             .children(self.render_header_tooltip())
             .children(self.render_mode_hover(cx))
-            .children(self.render_recording_options(cx))
             .when(
                 // The controls bar owns the live-recording UI; this overlay is
                 // the fallback for when the bar window failed to open.
@@ -4027,6 +4026,7 @@ impl Render for MainWindow {
                     .filter(|_| self.session.read(cx).phase == Phase::Idle),
                 |this, recording| this.child(self.render_recovery_toast(recording, cx)),
             )
+            .children(self.render_recording_options(cx))
             .when(app_windows::clean_capture_pending(cx), |this| {
                 this.child(self.render_clean_capture_preflight(cx))
             })
@@ -9538,17 +9538,19 @@ impl MainWindow {
             .child(cog)
     }
 
-    fn render_recording_options(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let options = self.recording_options?;
+    fn render_recording_options(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some(options) = self.recording_options else {
+            return Vec::new();
+        };
         // The row it belongs to folds away in screenshot mode, under a panel
         // and while recording.
         if self.effective_mode(cx) == Mode::Screenshot
             || self.panel.is_some()
             || self.session.read(cx).phase != Phase::Idle
         {
-            return None;
+            return Vec::new();
         }
-        crate::recording_options::popover(
+        let Some(popover) = crate::recording_options::popover(
             &self.theme,
             "main-recording-options",
             options,
@@ -9572,7 +9574,33 @@ impl MainWindow {
                 this.recording_options = None;
                 cx.notify();
             }),
-        )
+        ) else {
+            return Vec::new();
+        };
+        let theme = self.theme;
+        let scrim = div()
+            .id("main-recording-options-scrim")
+            .absolute()
+            .inset_0()
+            .when(cfg!(target_os = "windows"), |overlay| {
+                overlay.top(px(HEADER_HEIGHT))
+            })
+            .when(!cfg!(target_os = "windows"), |overlay| {
+                overlay.rounded(px(16.))
+            })
+            .occlude()
+            .bg(gpui::hsla(
+                0.,
+                0.,
+                0.,
+                if theme.is_dark() { 0.55 } else { 0.32 },
+            ))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.recording_options = None;
+                cx.notify();
+            }));
+        vec![scrim.into_any_element(), popover.into_any_element()]
     }
 
     /// The device row without its trailing control: icon, label, the glass
