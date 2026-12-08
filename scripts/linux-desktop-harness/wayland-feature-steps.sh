@@ -606,7 +606,25 @@ PY
     text_launch notess-copy CAP_GPUI_TEXT_CAPTURE_TOAST_RECORDABLE=1
     if wait_log "$final_notice" 40; then
       sleep 0.8
-      at=$(grep -a 'text capture toast controls' "$log" | tail -1 | grep -o 'copy_command=[0-9-]*,[0-9-]*' | cut -d= -f2)
+      # Where the desktop put the bubble: a Wayland client cannot place its own
+      # window, so the Copy label is found on screen, the rightmost run of the
+      # accent blue the bubble's buttons use.
+      timeout 30 python3 "$here/portal-shot.py" "$out/shots/notess-copy.png" 2>>"$out/actions.log"
+      at=$(python3 - "$out/shots/notess-copy.png" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+w, h = im.size
+px = im.load()
+hits = [(x, y) for y in range(0, h, 2) for x in range(0, w, 2)
+        if (lambda r, g, b: b > 200 and r < 90 and 90 < g < 190)(*px[x, y])]
+if hits:
+    right = max(x for x, _ in hits)
+    near = [(x, y) for x, y in hits if x > right - 40]
+    print(f"{sum(x for x, _ in near) // len(near)},{sum(y for _, y in near) // len(near)}")
+PY
+)
+      note "notess-copy: Copy label found at ${at:-nowhere}"
       if [[ -n $at ]]; then
         pointer "click-at ${at%,*} ${at#*,}"
         wait_log "tesseract install command copied" 10
