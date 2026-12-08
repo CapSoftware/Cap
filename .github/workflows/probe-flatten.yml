@@ -73,20 +73,20 @@ jobs:
             ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$frameworks/Spacedrive.framework"
           done
           app="$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui"
-          for mode in close undo; do
+          for mode in close undo plain plainundo; do
             bash "$RUNNER_TEMP/probe/run.sh" "$app" "$RUNNER_TEMP/out/head-$mode" "$mode"
             echo "==== head $mode"
-            cat "$RUNNER_TEMP/out/head-$mode/grep.txt" "$RUNNER_TEMP/out/head-$mode/red.txt" "$RUNNER_TEMP/out/head-$mode/bundle.txt" "$RUNNER_TEMP/out/head-$mode/bundle-json.txt" || true
+            cat "$RUNNER_TEMP/out/head-$mode/grep.txt" "$RUNNER_TEMP/out/head-$mode/red.txt" "$RUNNER_TEMP/out/head-$mode/bundle.txt" "$RUNNER_TEMP/out/head-$mode/bundle-json.txt" "$RUNNER_TEMP/out/head-$mode/md5.txt" || true
           done
           git fetch --no-tags origin shots064-probe/flatten-base
           git checkout --force FETCH_HEAD
           git rev-parse HEAD
           node scripts/sync-desktop-versions.mjs
           cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-          for mode in close undo; do
+          for mode in close undo plain plainundo; do
             bash "$RUNNER_TEMP/probe/run.sh" "$app" "$RUNNER_TEMP/out/base-$mode" "$mode"
             echo "==== base $mode"
-            cat "$RUNNER_TEMP/out/base-$mode/grep.txt" "$RUNNER_TEMP/out/base-$mode/red.txt" "$RUNNER_TEMP/out/base-$mode/bundle.txt" "$RUNNER_TEMP/out/base-$mode/bundle-json.txt" || true
+            cat "$RUNNER_TEMP/out/base-$mode/grep.txt" "$RUNNER_TEMP/out/base-$mode/red.txt" "$RUNNER_TEMP/out/base-$mode/bundle.txt" "$RUNNER_TEMP/out/base-$mode/bundle-json.txt" "$RUNNER_TEMP/out/base-$mode/md5.txt" || true
           done
 
       - name: Upload rows

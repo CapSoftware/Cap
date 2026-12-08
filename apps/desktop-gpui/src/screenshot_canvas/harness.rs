@@ -59,6 +59,8 @@ pub enum Step {
     State,
     /// Probe: Cmd+Z.
     Undo,
+    /// Probe: switch Flatten on inside Crop & Resize.
+    FlattenOn,
     Wait(u64),
 }
 
@@ -84,6 +86,7 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "flatteninset" => Step::FlattenInset,
                 "state" => Step::State,
                 "undo" => Step::Undo,
+                "flattenon" => Step::FlattenOn,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -279,6 +282,12 @@ impl ScreenshotEditorWindow {
                     ?inset,
                     "probe state"
                 );
+            }
+            Step::FlattenOn => {
+                if let Some(mode) = self.canvas.crop.as_mut() {
+                    mode.flatten = true;
+                }
+                tracing::info!(on = self.canvas.crop.is_some(), "probe flatten on");
             }
             Step::Undo => {
                 self.undo(window, cx);

@@ -25,6 +25,12 @@ cp "$HERE/project-empty.json" "$A/project-config.json"
 if [ "$MODE" = close ]; then
     STEPS="wait=10000,draw,flatteninset,wait=7000,state,wait=3000,escape"
     WANT=1
+elif [ "$MODE" = plain ]; then
+    STEPS="wait=10000,draw,crop,flattenon,commit,wait=7000,state,wait=3000,escape"
+    WANT=1
+elif [ "$MODE" = plainundo ]; then
+    STEPS="wait=10000,draw,crop,flattenon,commit,wait=7000,state,undo,wait=7000,state"
+    WANT=2
 else
     STEPS="wait=10000,draw,flatteninset,wait=7000,state,undo,wait=7000,state,undo,wait=7000,state"
     WANT=3
@@ -56,6 +62,7 @@ kill "$pid" 2>/dev/null
 sleep 2
 kill -9 "$pid" 2>/dev/null
 ls -la "$A" > "$OUT/bundle.txt" 2>&1
+(cd "$A" && md5 -r *.png) > "$OUT/md5.txt" 2>&1
 for f in "$A"/*.json; do echo "== $f"; cat "$f"; echo; done > "$OUT/bundle-json.txt" 2>&1
 {
     for f in "$OUT"/screen-*.png "$A"/*.png; do echo "== $f"; "$TOOLS/red" "$f"; done
