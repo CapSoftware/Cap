@@ -1293,6 +1293,120 @@ mod tests {
         project
     }
 
+    /// A Studio recording whose capture failed and that kept only its
+    /// microphone.
+    fn failed_recording_with_sound_only() -> tempfile::TempDir {
+        use cap_enc_ffmpeg::{ogg::OggFile, opus::OpusEncoder};
+        use cap_project::{Cursors, MultipleSegments, StudioRecordingMeta, StudioRecordingStatus};
+        use ffmpeg::{ChannelLayout, format::Sample, format::sample::Type};
+
+        ffmpeg::init().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let segment = project.path().join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        let mut sound = OggFile::init(
+            segment.join("audio-input.ogg"),
+            OpusEncoder::factory(cap_media_info::AudioInfo::new_raw(
+                Sample::F32(Type::Packed),
+                48_000,
+                1,
+            )),
+        )
+        .unwrap();
+        for block in 0..150i64 {
+            let mut frame =
+                ffmpeg::frame::Audio::new(Sample::F32(Type::Packed), 1024, ChannelLayout::MONO);
+            frame.set_rate(48_000);
+            frame.set_pts(Some(block * 1024));
+            for (index, value) in frame.data_mut(0)[..4096].chunks_exact_mut(4).enumerate() {
+                let position = (block * 1024) as f32 + index as f32;
+                let sample = (position * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.25;
+                value.copy_from_slice(&sample.to_ne_bytes());
+            }
+            sound
+                .queue_frame(
+                    frame,
+                    std::time::Duration::from_secs_f64(block as f64 * 1024.0 / 48_000.0),
+                )
+                .unwrap();
+        }
+        sound.finish().unwrap().unwrap();
+        RecordingMeta {
+            project_path: project.path().to_path_buf(),
+            platform: None,
+            pretty_name: "Failed with sound only".into(),
+            sharing: None,
+            inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::MultipleSegments {
+                inner: MultipleSegments {
+                    segments: Vec::new(),
+                    cursors: Cursors::default(),
+                    status: Some(StudioRecordingStatus::Failed {
+                        error: "display: capture failed".into(),
+                    }),
+                    cursor_shape_version: 0,
+                    audio_only: false,
+                    blank: false,
+                },
+            })),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        project
+    }
+
+    #[tokio::test]
+    async fn a_failed_recording_that_kept_only_sound_is_left_as_it_failed() {
+        fn kept(project: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+            let mut kept = vec![(
+                PathBuf::from("recording-meta.json"),
+                std::fs::read(project.join("recording-meta.json")).unwrap(),
+            )];
+            let mut pending = vec![project.join("content")];
+            while let Some(directory) = pending.pop() {
+                for entry in std::fs::read_dir(&directory).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        pending.push(path);
+                    } else {
+                        kept.push((
+                            path.strip_prefix(project).unwrap().to_path_buf(),
+                            std::fs::read(&path).unwrap(),
+                        ));
+                    }
+                }
+            }
+            kept.sort();
+            kept
+        }
+
+        let project = failed_recording_with_sound_only();
+        let failed = kept(project.path());
+
+        assert_eq!(
+            crate::record::salvage_failed_studio(project.path()),
+            Ok(false)
+        );
+        assert!(kept(project.path()) == failed);
+
+        let exports = tempfile::tempdir().unwrap();
+        let destination = exports.path().join("export.mp4");
+        let exported = Export::export_project(
+            project.path(),
+            Some(destination.clone()),
+            settings_from_flags(&ExportFlags::default()).unwrap(),
+            false,
+            false,
+            false,
+            &Arc::new(Mutex::new(stdout())),
+        )
+        .await;
+
+        assert!(exported.is_err(), "the export must still refuse");
+        assert!(!destination.exists());
+        assert!(kept(project.path()) == failed);
+    }
+
     #[tokio::test]
     async fn instant_export_preserves_a_hard_link_to_the_recording() {
         let project = playable_instant_project();
