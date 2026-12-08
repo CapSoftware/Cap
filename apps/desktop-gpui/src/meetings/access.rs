@@ -206,7 +206,7 @@ impl AiState {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 static DEBUG_ACCESS: std::sync::LazyLock<std::sync::Mutex<Option<(AiAccess, bool)>>> =
     std::sync::LazyLock::new(|| {
         std::sync::Mutex::new(
@@ -216,14 +216,14 @@ static DEBUG_ACCESS: std::sync::LazyLock<std::sync::Mutex<Option<(AiAccess, bool
         )
     });
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub fn debug_access() -> Option<(AiAccess, bool)> {
     *DEBUG_ACCESS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub fn set_debug_access(access: Option<(AiAccess, bool)>) {
     *DEBUG_ACCESS
         .lock()
@@ -232,7 +232,7 @@ pub fn set_debug_access(access: Option<(AiAccess, bool)>) {
 
 impl Meetings {
     pub fn ai_access(&self) -> AiAccess {
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, debug_assertions))]
         if let Some((access, _)) = debug_access() {
             return access;
         }
@@ -321,7 +321,9 @@ impl Meetings {
             return;
         }
         let task = self.generate_notes(doc_id, GenerateOptions::default(), cx);
-        self.auto_notes.insert(doc_id.to_string(), task);
+        if self.notes.get(doc_id).is_some_and(|s| s.running) {
+            self.auto_notes.insert(doc_id.to_string(), task);
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -330,12 +332,17 @@ impl Meetings {
     }
 
     pub(super) fn auto_notes_for(&mut self, doc_id: String, cx: &mut Context<Self>) {
+        if self.notes.get(&doc_id).is_some_and(|s| s.running) {
+            return;
+        }
         let access = self.ai_access();
         let settled = self.access_settled();
         match self.ai.decide(&doc_id, access, settled) {
             AutoDecision::Start => {
                 let task = self.generate_notes(&doc_id, GenerateOptions::default(), cx);
-                self.auto_notes.insert(doc_id, task);
+                if self.notes.get(&doc_id).is_some_and(|s| s.running) {
+                    self.auto_notes.insert(doc_id, task);
+                }
             }
             AutoDecision::Wait => self.fetch_capabilities(cx),
             AutoDecision::Skip => {}
