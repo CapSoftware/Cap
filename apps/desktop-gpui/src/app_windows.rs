@@ -5291,6 +5291,8 @@ struct VisibleCapture {
     shared: Option<scap_targets::DisplayId>,
     /// Windows put away for this recording, back when it ends.
     hidden: Vec<gpui::AnyWindowHandle>,
+    /// Wayland outputs and the displays they show.
+    outputs: OutputMap,
     /// The start as asked for, to run again with Cap hidden if the share
     /// turns out to be the controls' display.
     config: StartConfig,
@@ -5316,36 +5318,55 @@ fn capture_screens() -> Vec<crate::linux_controls_place::Screen<scap_targets::Di
         .collect()
 }
 
-/// The gpui displays (Wayland outputs) a window is on, as capture displays.
-/// `None` where the window cannot say.
+/// Each Wayland output with the capture display it shows. Built once per
+/// recording: listing displays opens a connection to the compositor.
+#[cfg(target_os = "linux")]
+type OutputMap = Vec<(gpui::DisplayId, scap_targets::DisplayId)>;
+
+#[cfg(target_os = "linux")]
+fn output_map(cx: &App) -> Option<OutputMap> {
+    scap_targets::Display::list()
+        .into_iter()
+        .map(|display| {
+            platform_display_for_capture(&display, cx).map(|output| (output.id(), display.id()))
+        })
+        .collect()
+}
+
+/// The capture displays a window is on (Wayland), from the outputs it has
+/// entered. `None` where the window cannot say, or is on an output Cap
+/// cannot vouch for.
 #[cfg(target_os = "linux")]
 fn window_capture_displays(
     window: gpui::AnyWindowHandle,
+    outputs: &OutputMap,
     cx: &mut App,
 ) -> Option<Vec<scap_targets::DisplayId>> {
     let entered = window
         .update(cx, |_, window, _| window.entered_displays())
         .ok()
         .flatten()?;
-    let mut displays = Vec::new();
-    for display in scap_targets::Display::list() {
-        if platform_display_for_capture(&display, cx)
-            .is_some_and(|platform| entered.contains(&platform.id()))
-        {
-            displays.push(display.id());
-        }
-    }
-    // An output that matches no capture display is somewhere Cap cannot
-    // vouch for.
-    (displays.len() == entered.len()).then_some(displays)
+    entered
+        .iter()
+        .map(|output| {
+            outputs
+                .iter()
+                .find(|(candidate, _)| candidate == output)
+                .map(|(_, display)| display.clone())
+        })
+        .collect()
 }
 
 /// The display the person is working on: the main window's.
 #[cfg(target_os = "linux")]
-fn display_in_use(wayland: bool, cx: &mut App) -> Option<scap_targets::DisplayId> {
+fn display_in_use(
+    wayland: bool,
+    outputs: &OutputMap,
+    cx: &mut App,
+) -> Option<scap_targets::DisplayId> {
     let main = cx.global::<AppWindows>().main;
     if wayland {
-        let displays = window_capture_displays(main.into(), cx)?;
+        let displays = window_capture_displays(main.into(), outputs, cx)?;
         let [only] = displays.as_slice() else {
             return None;
         };
@@ -5500,15 +5521,16 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     };
     let screens = capture_screens();
     // On Wayland every display has to be one Cap can name to the desktop.
-    if wayland
-        && scap_targets::Display::list()
-            .iter()
-            .any(|display| platform_display_for_capture(display, cx).is_none())
-    {
-        tracing::info!("a display has no matching Wayland output; Cap hides while it records");
-        return None;
-    }
-    let preferred = display_in_use(wayland, cx);
+    let outputs = if wayland {
+        let Some(outputs) = output_map(cx) else {
+            tracing::info!("a display has no matching Wayland output; Cap hides while it records");
+            return None;
+        };
+        outputs
+    } else {
+        Vec::new()
+    };
+    let preferred = display_in_use(wayland, &outputs, cx);
     let recorded = display.id();
     let Some(place) = controls_place(&Request {
         desktop,
@@ -5546,6 +5568,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         x11_recorded,
         shared: None,
         hidden: Vec::new(),
+        outputs,
         config: config.clone(),
     })
 }
@@ -5575,6 +5598,7 @@ fn hide_capture_neighbours(cx: &mut App) {
     };
     let recorded = visible.display.id();
     let x11_recorded = visible.x11_recorded;
+    let outputs = visible.outputs.clone();
     for window in capture_neighbours(cx) {
         let clear = match x11_recorded {
             Some(recorded) => window
@@ -5592,7 +5616,7 @@ fn hide_capture_neighbours(cx: &mut App) {
                         ),
                     )
                 }),
-            None => window_capture_displays(window, cx)
+            None => window_capture_displays(window, &outputs, cx)
                 .is_some_and(|on| !on.is_empty() && !on.contains(&recorded)),
         };
         if !clear {
@@ -5706,12 +5730,13 @@ pub(crate) fn visible_capture_before_arm(cx: &mut App) -> VisibleArm {
     let recorded = visible.display.id();
     let place = visible.place.clone();
     let config = visible.config.clone();
+    let outputs = visible.outputs.clone();
     let controls_on = match desktop {
         Desktop::LayerShell | Desktop::X11 => Some(vec![place.screen().clone()]),
         Desktop::Placed => cx
             .global::<AppWindows>()
             .controls
-            .and_then(|controls| window_capture_displays(controls.into(), cx)),
+            .and_then(|controls| window_capture_displays(controls.into(), &outputs, cx)),
     }
     .unwrap_or_default();
     tracing::info!(?share, ?shared, ?controls_on, "checking the screen share against Cap's controls");
@@ -5736,7 +5761,7 @@ pub(crate) fn visible_capture_before_arm(cx: &mut App) -> VisibleArm {
         if hidden.contains(&window) {
             continue;
         }
-        let clear = window_capture_displays(window, cx)
+        let clear = window_capture_displays(window, &outputs, cx)
             .is_some_and(|on| !on.is_empty() && !on.contains(&shared));
         if !clear && let Some(receipt) = put_away_for_capture(window, cx) {
             receipts.push(receipt);
@@ -5849,15 +5874,17 @@ fn watch_placed_controls(
                 if cx.global::<AppWindows>().controls != Some(handle) {
                     return false;
                 }
-                let Some(watched) = cx
-                    .global::<AppWindows>()
-                    .visible_capture
-                    .as_ref()
-                    .map(|visible| visible.shared.clone().unwrap_or_else(|| visible.display.id()))
+                let Some((watched, outputs)) =
+                    cx.global::<AppWindows>().visible_capture.as_ref().map(|visible| {
+                        (
+                            visible.shared.clone().unwrap_or_else(|| visible.display.id()),
+                            visible.outputs.clone(),
+                        )
+                    })
                 else {
                     return false;
                 };
-                let on = window_capture_displays(handle.into(), cx);
+                let on = window_capture_displays(handle.into(), &outputs, cx);
                 let session = RecordingSession::global(cx);
                 if on.is_some_and(|on| on.contains(&watched))
                     && session.read(cx).phase == (Phase::Recording { paused: false })

@@ -1027,10 +1027,13 @@ impl RecordingSession {
                         if this.countdown_remaining.is_some() {
                             this.primed = Some(active);
                             #[cfg(target_os = "linux")]
-                            let ready_now = this.arm_visible_capture(generation, cx);
+                            if this.arm_visible_capture(generation, cx)
+                                && let Some(ready) = &this.primed_ready
+                            {
+                                ready.send_replace(true);
+                            }
                             #[cfg(not(target_os = "linux"))]
-                            let ready_now = true;
-                            if ready_now && let Some(ready) = &this.primed_ready {
+                            if let Some(ready) = &this.primed_ready {
                                 ready.send_replace(true);
                             }
                         } else {
