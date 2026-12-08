@@ -771,15 +771,23 @@ pub fn write_new_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, S
 // Copy
 // ---------------------------------------------------------------------------
 
+/// No edit, a project as the capture wrote it (or none at all) and an
+/// untouched canvas: the capture's own file is the image. A project that
+/// cannot be read is never taken for an untouched one.
+fn copies_as_captured(bundle: &Path) -> bool {
+    let project = match ProjectConfiguration::load(bundle) {
+        Ok(project) => is_unstyled(&project),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    crate::screenshot_canvas::output::edited_image(bundle).is_none()
+        && project
+        && canvas_untouched(bundle)
+}
+
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
-    let plain = crate::screenshot_canvas::output::edited_image(&bundle).is_none()
-        && ProjectConfiguration::load(&bundle)
-            .ok()
-            .as_ref()
-            .is_none_or(is_unstyled)
-        && canvas_untouched(&bundle);
+    let plain = copies_as_captured(&bundle);
     let untouched = plain && leaves_pixels_alone(&settings, &info);
     // Unchanged from before these settings: the source image as it is.
     if untouched
@@ -934,6 +942,17 @@ pub fn migrate_settings() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_untouched_readable_capture_copies_as_captured() {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbaImage::new(4, 4).save(dir.path().join("original.png")).unwrap();
+        assert!(copies_as_captured(dir.path()), "no project");
+        capture_config().write(dir.path()).unwrap();
+        assert!(copies_as_captured(dir.path()), "the capture's own project");
+        std::fs::write(dir.path().join("project-config.json"), b"{ not json").unwrap();
+        assert!(!copies_as_captured(dir.path()), "an unreadable project");
+    }
 
     /// Copy and Save read a capture through here: after Done, the edited
     /// image is the source, so what it blurs or pixelates stays hidden.

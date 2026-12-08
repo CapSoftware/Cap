@@ -205,13 +205,19 @@ impl Card {
     }
 
     /// [`Card::content`] for handing to another app or window, or `None`
-    /// while an edit drawn before redactions followed the text is drawn again.
-    fn ready_content(&self) -> Option<&Path> {
+    /// while its edit is drawn again or for the first time. An edit drawn
+    /// since the card last heard of one is on disk, so that is what goes out.
+    fn ready_content(&self) -> Option<PathBuf> {
         if crate::screenshot_canvas::stale_edit::is_stale(&self.bundle) {
             crate::screenshot_canvas::stale_edit::request(&self.bundle);
             return None;
         }
-        Some(self.content())
+        Some(
+            self.edited
+                .clone()
+                .or_else(|| crate::screenshot_canvas::output::edited_image(&self.bundle))
+                .unwrap_or_else(|| self.png.clone()),
+        )
     }
 }
 
@@ -4031,11 +4037,7 @@ impl Stack {
         let Some(card) = self.card_rect(id, placed.bounds) else {
             return;
         };
-        let Some(png) = self
-            .card(id)
-            .and_then(|card| card.ready_content())
-            .map(Path::to_path_buf)
-        else {
+        let Some(png) = self.card(id).and_then(|card| card.ready_content()) else {
             return;
         };
         let side = self.prefs.side;
@@ -4317,7 +4319,7 @@ impl Stack {
         Some(
             self.saved_file(id)
                 .or_else(|| card.drag_file.clone().filter(|file| file.is_file()))
-                .unwrap_or_else(|| content.to_path_buf()),
+                .unwrap_or(content),
         )
     }
 
@@ -4358,11 +4360,7 @@ impl Stack {
         if self.wait_on_stack(id, cx, move |stack, cx| stack.pin(id, cx)) {
             return;
         }
-        if let Some(png) = self
-            .card(id)
-            .and_then(|card| card.ready_content())
-            .map(Path::to_path_buf)
-        {
+        if let Some(png) = self.card(id).and_then(|card| card.ready_content()) {
             crate::pinned_screenshots::pin_screenshot(png, cx);
         }
     }
@@ -4482,7 +4480,7 @@ impl Stack {
             }
         }
         let card = &*card;
-        let Some(content) = card.ready_content().map(Path::to_path_buf) else {
+        let Some(content) = card.ready_content() else {
             crate::screenshot_canvas::stale_edit::asked(&card.bundle);
             return None;
         };
@@ -5114,6 +5112,52 @@ mod editor_done_tests {
     /// A capture brought back after its edit was Done (Restore, Recent) is a
     /// card for the edit from the start: its preview, Copy, drag and Get link
     /// never see the pixels the edit hides.
+    /// A capture whose project hides something and has no edit drawn yet
+    /// hands out nothing until one is; then the card hands out that edit,
+    /// even though it never heard of it.
+    #[gpui::test]
+    fn a_card_hands_out_an_edit_drawn_behind_its_back(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = crate::screenshot_output::capture_config();
+        project.annotations.push(cap_project::Annotation {
+            id: "mask".into(),
+            annotation_type: cap_project::AnnotationType::Mask,
+            x: 0.,
+            y: 0.,
+            width: 2.,
+            height: 2.,
+            stroke_color: "#000000".into(),
+            stroke_width: 0.,
+            fill_color: "transparent".into(),
+            opacity: 1.,
+            rotation: 0.,
+            text: None,
+            mask_type: Some(cap_project::MaskType::Pixelate),
+            mask_level: Some(16.),
+            points: None,
+            style: None,
+        });
+        project.write(dir.path()).unwrap();
+        let original = dir.path().join("original.png");
+        image::RgbaImage::new(4, 4).save(&original).unwrap();
+        let stack = cx.update(|cx| {
+            let stack = cx.new(|_| Stack::default());
+            cx.set_global(StackGlobal(stack.clone()));
+            stack.update(cx, |stack, cx| stack.add(original.clone(), true, cx));
+            stack
+        });
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].ready_content(), None, "nothing goes out yet");
+        });
+
+        let image = image::RgbaImage::new(4, 4);
+        let edited_png =
+            crate::screenshot_canvas::output::write_redrawn_edit(&image, dir.path()).unwrap();
+        stack.read_with(cx, |stack, _| {
+            assert_eq!(stack.cards[0].ready_content(), Some(edited_png.clone()));
+        });
+    }
+
     #[gpui::test]
     fn a_card_brought_back_after_an_edit_stands_for_the_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
