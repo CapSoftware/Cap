@@ -1282,9 +1282,9 @@ impl ScreenshotEditorWindow {
             .rev()
             .find(|(published, _)| *published == revision)
             .map(|(_, layout)| *layout);
-        // A frame still drawn for an older layout is shown, but the
-        // annotations and the space pointer input maps into stay on the
-        // layout the project has ([`Self::follow_layout`]).
+        // A frame still drawn for an older layout replaces one already on
+        // screen, but the annotations and the space pointer input maps into
+        // stay on the layout the project has ([`Self::follow_layout`]).
         let current = match (drawn_for, self.image_size) {
             (Some(drawn), Some(image_size)) => {
                 same_layout(&drawn, &laid_out(image_size, &self.project))
