@@ -8,6 +8,8 @@ name: Meetings reliability (real app)
 # the call's voices must also be named after the call page's tiles, read through UI Automation.
 
 on:
+  push:
+    branches: [shots064-probe/meetings-linux-5125]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
