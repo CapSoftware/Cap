@@ -4280,6 +4280,10 @@ impl ScreenshotEditorWindow {
             .is_some_and(|edit| edit.id == id)
         {
             self.annotation_state.editing = None;
+            #[cfg(target_os = "linux")]
+            {
+                self.annotation_state.emoji_picker = None;
+            }
         }
         self.annotation_state.reorder = None;
         self.commit_annotations(window, cx);

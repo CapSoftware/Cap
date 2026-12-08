@@ -1,11 +1,12 @@
 The files in this folder are generated from Unicode CLDR 48 (cldr-json 48.0.0, annotations and annotationsDerived).
-The emoji list and English names in ../emoji_picker.rs come from Unicode emoji-test.txt 15.0. Both are used under the licence below.
+The emoji list and English names in ../emoji_picker.rs come from Unicode emoji-test.txt 15.0. Both are used under the licence below,
+as shipped in the cldr-annotations-full 48.0.0 package.
 
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
 
-Copyright © 2015-2024 Unicode, Inc.
+Copyright © 2004-2025 Unicode, Inc.
 
 NOTICE TO USER: Carefully read the following legal agreement. BY
 DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR

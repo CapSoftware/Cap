@@ -5,7 +5,9 @@
 //! Picking one types it at the caret and closes the picker, as the palette's
 //! popover does on macOS.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use gpui::{
@@ -40,7 +42,27 @@ pub(super) struct EmojiPicker {
     scroll: UniformListScrollHandle,
     /// The panel's window-space rect, for the press-outside test.
     bounds: BoundsCell,
+    /// The grid for the last query, recents and UI language. The editor draws
+    /// on every caret blink, and a search walks every name in the language.
+    rows: RefCell<Option<(RowsKey, Rc<Vec<Row>>)>>,
     _search_events: Subscription,
+}
+
+type RowsKey = (String, Vec<&'static str>, crate::i18n::Locale);
+
+impl EmojiPicker {
+    fn rows(&self, query: &str, recent: &[&'static str]) -> Rc<Vec<Row>> {
+        let key = (query.to_string(), recent.to_vec(), crate::i18n::current());
+        let mut cache = self.rows.borrow_mut();
+        if let Some((cached, rows)) = cache.as_ref()
+            && *cached == key
+        {
+            return Rc::clone(rows);
+        }
+        let fresh = Rc::new(rows(query, recent));
+        *cache = Some((key, Rc::clone(&fresh)));
+        fresh
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,6 +333,11 @@ impl ScreenshotEditorWindow {
             self.close_emoji_picker(window, cx);
             return;
         }
+        // A pick replaces the field's marked range, so an IME composition in
+        // progress would be lost; keep what was composed as typed text.
+        if let Some(input) = self.annotation_state.text_input.clone() {
+            input.update(cx, |input, cx| input.unmark_text(window, cx));
+        }
         let search = cx.new(|cx| {
             let mut search = ui::TextInputState::single_line(window, cx);
             search.set_placeholder(tr::screenshot_editor::emoji::search());
@@ -328,6 +355,7 @@ impl ScreenshotEditorWindow {
             search,
             scroll: UniformListScrollHandle::new(),
             bounds: BoundsCell::default(),
+            rows: RefCell::new(None),
             _search_events: search_events,
         });
         window.focus(&focus, cx);
@@ -451,11 +479,12 @@ impl ScreenshotEditorWindow {
         let theme = self.theme;
         let query = picker.search.read(cx).text().to_string();
         let searching = !query_words(&query).is_empty();
-        let rows = rows(&query, &recent());
+        let recent = recent();
+        let rows = picker.rows(&query, &recent);
         let active = (!searching)
             .then(|| category_at(&rows, top_row(&picker.scroll)))
             .flatten();
-        let has_recent = !recent().is_empty();
+        let has_recent = !recent.is_empty();
 
         let categories = div()
             .flex()
@@ -832,6 +861,22 @@ mod tests {
                 editor.commit_text_edit(window, cx);
                 assert_eq!(editor.project.annotations[0].text.as_deref(), Some("Hi👍"));
             });
+        }
+
+        #[gpui::test]
+        fn a_pick_keeps_text_still_being_composed(cx: &mut TestAppContext) {
+            let (editor, cx) = editing(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                let input = editor.annotation_state.text_input.clone().unwrap();
+                input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, "か", None, window, cx);
+                });
+            });
+            open_picker(&editor, cx);
+            cx.simulate_input("thumbs");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(text(&editor, cx), "Hiか👍");
         }
 
         #[gpui::test]
