@@ -5,6 +5,13 @@
 //! control is (`hotkeys::reserve_wayland_stop`). The desktop asks the user to
 //! approve them the first time and keeps the answer. Where there is no portal
 //! the X11 grabs stay the only ones, as before.
+//!
+//! GNOME keeps one approved set of shortcuts per app, and every approval
+//! replaces it with exactly the shortcuts that bind asked for. So Cap keeps one
+//! portal session open at a time: while a recording reserves its Stop
+//! shortcut, that session binds the screenshot shortcuts too
+//! ([`hold_for_recording`]), and afterwards the screenshot set is bound again
+//! on its own ([`release_from_recording`]), which GNOME grants without asking.
 
 use gpui::{App, Global};
 
@@ -24,10 +31,10 @@ pub enum State {
 
 /// `id` is the store key, which the portal also uses as the shortcut id.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Request {
-    id: &'static str,
-    description: &'static str,
-    trigger: Option<String>,
+pub(crate) struct Request {
+    pub(crate) id: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) trigger: Option<String>,
 }
 
 struct WaylandShortcuts {
@@ -35,6 +42,24 @@ struct WaylandShortcuts {
     state: Option<State>,
     requested: Vec<Request>,
     cancel: Option<flume::Sender<()>>,
+    worker: Option<tokio::task::JoinHandle<()>>,
+    recording: Option<RecordingLease>,
+}
+
+/// The screenshot shortcuts are bound by a recording's session.
+#[derive(Clone, Copy)]
+struct RecordingLease {
+    state_before: Option<State>,
+    approved: bool,
+}
+
+/// What a recording's Stop session binds besides Stop, and the idle session
+/// it must wait for: the desktop has to drop that session's shortcuts before
+/// the same ones are bound again.
+#[derive(Default)]
+pub(crate) struct RecordingHold {
+    pub(crate) screenshots: Vec<Request>,
+    pub(crate) idle_session: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Global for WaylandShortcuts {}
@@ -62,12 +87,120 @@ pub fn sync(cx: &mut App) {
     }
     let requested = requests(&store::hotkeys_raw());
     if let Some(shortcuts) = cx.try_global::<WaylandShortcuts>()
-        && shortcuts.requested == requested
-        && shortcuts.state != Some(State::Unavailable)
+        && (shortcuts.recording.is_some()
+            || (shortcuts.requested == requested && shortcuts.state != Some(State::Unavailable)))
     {
         return;
     }
     start(requested, cx);
+}
+
+/// Closes the idle session for a recording whose Stop session binds the
+/// screenshot shortcuts with Stop, so GNOME's one stored set keeps both.
+pub(crate) fn hold_for_recording(cx: &mut App) -> RecordingHold {
+    if !crate::app_windows::uses_wayland() {
+        return RecordingHold::default();
+    }
+    let screenshots = requests(&store::hotkeys_raw());
+    let (generation, state_before, idle_session) = if cx.has_global::<WaylandShortcuts>() {
+        let shortcuts = cx.global_mut::<WaylandShortcuts>();
+        if let Some(cancel) = shortcuts.cancel.take() {
+            let _ = cancel.send(());
+        }
+        let state_before = shortcuts
+            .recording
+            .map_or(shortcuts.state, |lease| lease.state_before);
+        (
+            shortcuts.generation + 1,
+            state_before,
+            shortcuts.worker.take(),
+        )
+    } else {
+        (1, None, None)
+    };
+    cx.set_global(WaylandShortcuts {
+        generation,
+        state: state_before,
+        requested: screenshots.clone(),
+        cancel: None,
+        worker: None,
+        recording: Some(RecordingLease {
+            state_before,
+            approved: false,
+        }),
+    });
+    RecordingHold {
+        screenshots,
+        idle_session,
+    }
+}
+
+/// The recording's session was approved, the screenshot shortcuts with it.
+pub(crate) fn recording_approved(cx: &mut App) {
+    if !cx.has_global::<WaylandShortcuts>() {
+        return;
+    }
+    let shortcuts = cx.global_mut::<WaylandShortcuts>();
+    if let Some(lease) = shortcuts.recording.as_mut() {
+        lease.approved = true;
+        if !shortcuts.requested.is_empty() {
+            shortcuts.state = Some(State::Ready);
+        }
+    }
+}
+
+/// The recording's session is closed: the screenshot shortcuts go back to a
+/// session of their own.
+pub(crate) fn release_from_recording(cx: &mut App) {
+    let Some(lease) = cx
+        .try_global::<WaylandShortcuts>()
+        .and_then(|shortcuts| shortcuts.recording)
+    else {
+        return;
+    };
+    let requested = requests(&store::hotkeys_raw());
+    if rebinds_after_recording(lease.state_before, lease.approved) {
+        cx.global_mut::<WaylandShortcuts>().recording = None;
+        start(requested, cx);
+        return;
+    }
+    let shortcuts = cx.global_mut::<WaylandShortcuts>();
+    shortcuts.generation += 1;
+    shortcuts.recording = None;
+    shortcuts.state = (!requested.is_empty()).then_some(State::Declined);
+    shortcuts.requested = requested;
+    cx.refresh_windows();
+}
+
+/// A set the user dismissed stays dismissed until "Approve shortcuts", as
+/// without a recording; any other set is bound again, and GNOME does not ask
+/// for shortcuts it already stores.
+fn rebinds_after_recording(state_before: Option<State>, approved: bool) -> bool {
+    approved || !matches!(state_before, Some(State::Declined | State::Pending))
+}
+
+/// A screenshot shortcut the recording's session reported pressed.
+pub(crate) fn activated_by_recording(id: &str, cx: &mut App) {
+    if cx
+        .try_global::<WaylandShortcuts>()
+        .is_some_and(|shortcuts| shortcuts.recording.is_some())
+    {
+        activate(id, cx);
+    }
+}
+
+fn activate(id: &str, cx: &mut App) {
+    // A combo being recorded on the Shortcuts page is that page's.
+    if crate::hotkeys::is_paused(cx) {
+        return;
+    }
+    match HotkeyAction::from_store_key(id) {
+        Some(action) => {
+            tracing::info!(%id, "screenshot shortcut from the desktop");
+            crate::hotkeys::dispatch_now(action, cx);
+        }
+        None => tracing::warn!(%id, "the desktop activated an unknown shortcut"),
+    }
 }
 
 /// Lets go of the desktop's shortcuts while the Shortcuts page records a
@@ -88,7 +221,11 @@ pub fn suspend(cx: &mut App) {
 
 /// The Shortcuts page's "Approve shortcuts" after the dialog was dismissed.
 pub fn ask_again(cx: &mut App) {
-    if !crate::app_windows::uses_wayland() {
+    if !crate::app_windows::uses_wayland()
+        || cx
+            .try_global::<WaylandShortcuts>()
+            .is_some_and(|shortcuts| shortcuts.recording.is_some())
+    {
         return;
     }
     start(requests(&store::hotkeys_raw()), cx);
@@ -109,6 +246,8 @@ fn start(requested: Vec<Request>, cx: &mut App) {
             state: None,
             requested,
             cancel: None,
+            worker: None,
+            recording: None,
         });
         return;
     }
@@ -118,12 +257,14 @@ fn start(requested: Vec<Request>, cx: &mut App) {
         count = requested.len(),
         "registering screenshot shortcuts with the desktop"
     );
-    gpui_tokio::Tokio::handle(cx).spawn(run(requested.clone(), cancelled, events));
+    let worker = gpui_tokio::Tokio::handle(cx).spawn(run(requested.clone(), cancelled, events));
     cx.set_global(WaylandShortcuts {
         generation,
         state: Some(State::Pending),
         requested,
         cancel: Some(cancel),
+        worker: Some(worker),
+        recording: None,
     });
     cx.refresh_windows();
     cx.spawn(async move |cx| {
@@ -144,17 +285,7 @@ fn handle(generation: u64, event: Event, cx: &mut App) {
     };
     let state = match event {
         Event::Activated(id) => {
-            // A combo being recorded on the Shortcuts page is that page's.
-            if crate::hotkeys::is_paused(cx) {
-                return;
-            }
-            match HotkeyAction::from_store_key(&id) {
-                Some(action) => {
-                    tracing::info!(%id, "screenshot shortcut from the desktop");
-                    crate::hotkeys::dispatch_now(action, cx);
-                }
-                None => tracing::warn!(%id, "the desktop activated an unknown shortcut"),
-            }
+            activate(&id, cx);
             return;
         }
         Event::Ready(granted) if granted >= requested => {
@@ -470,5 +601,46 @@ mod tests {
             "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true}
         });
         assert!(requests(stored.as_object().unwrap()).is_empty());
+    }
+
+    /// GNOME keeps only the shortcuts of the last bind it approved. The
+    /// recording's bind must carry every screenshot shortcut with Stop, so
+    /// the screenshot set bound again afterwards is already stored and the
+    /// next recording's Stop is too.
+    #[test]
+    fn a_recording_binds_stop_with_every_screenshot_shortcut() {
+        let stored = serde_json::json!({
+            "screenshotArea": {"code": "Digit4", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "screenshotDisplay": {"code": "Digit3", "meta": false, "ctrl": true, "alt": false, "shift": true},
+            "stopRecording": {"code": "KeyS", "meta": false, "ctrl": true, "alt": false, "shift": true}
+        });
+        let idle = requests(stored.as_object().unwrap());
+        let recording = crate::hotkeys::recording_bind(&idle);
+        let ids: Vec<_> = recording.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(
+            ids,
+            ["cap-recording-stop", "screenshotArea", "screenshotDisplay"]
+        );
+        assert_eq!(recording[0].2, Some("CTRL+SHIFT+F9"));
+        assert_eq!(recording[1].2, Some("CTRL+SHIFT+4"));
+        assert!(idle.iter().all(|request| ids.contains(&request.id)));
+    }
+
+    #[test]
+    fn with_no_screenshot_shortcut_a_recording_binds_only_stop() {
+        let recording = crate::hotkeys::recording_bind(&[]);
+        let ids: Vec<_> = recording.iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, ["cap-recording-stop"]);
+    }
+
+    #[test]
+    fn a_dismissed_set_is_not_asked_for_again_after_a_recording() {
+        assert!(rebinds_after_recording(Some(State::Ready), false));
+        assert!(rebinds_after_recording(None, false));
+        assert!(rebinds_after_recording(Some(State::Unavailable), false));
+        assert!(!rebinds_after_recording(Some(State::Declined), false));
+        assert!(!rebinds_after_recording(Some(State::Pending), false));
+        assert!(rebinds_after_recording(Some(State::Declined), true));
+        assert!(rebinds_after_recording(Some(State::Pending), true));
     }
 }
