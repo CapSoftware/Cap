@@ -595,6 +595,11 @@ pub struct Emitted {
     /// late emitter (a starved test runtime) from late processing.
     #[serde(default)]
     pub screen_sent: Vec<(u32, f64)>,
+    /// (slot, time the emitter had the frame ready, before handing it over).
+    /// Its lateness is the test runtime's own; the hand-over itself can also
+    /// wait on a full pipeline queue.
+    #[serde(default)]
+    pub screen_ready: Vec<(u32, f64)>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
@@ -634,6 +639,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     }
     let (fps, width, height, delay) = (video.fps, video.width, video.height, video.start_delay);
     let video_emit = tokio::spawn(async move {
+        let mut ready = Vec::new();
         let mut sent = Vec::new();
         for slot in slots {
             let t = delay + f64::from(slot) / f64::from(fps);
@@ -643,12 +649,13 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
                 inner: bgra_frame(FrameMarker::new(StreamKind::Screen, 0, slot), width, height),
                 timestamp: Timestamp::Instant(at),
             };
+            ready.push((slot, base.elapsed().as_secs_f64()));
             if tx.send_async(frame).await.is_err() {
                 break;
             }
             sent.push((slot, base.elapsed().as_secs_f64()));
         }
-        sent
+        (ready, sent)
     });
     let mut video_builder = OutputPipeline::builder(content.join("display"))
         .with_video::<ChannelVideoSource<FFmpegVideoFrame>>(ChannelVideoSourceConfig::new(info, rx))
@@ -780,7 +787,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
         tokio::time::sleep_until((base + Duration::from_secs_f64(arm_at)).into()).await;
         gate.arm();
     }
-    emitted.screen_sent = video_emit.await.context("video emit")?;
+    (emitted.screen_ready, emitted.screen_sent) = video_emit.await.context("video emit")?;
     let mut held = Vec::new();
     for emit in audio_emits {
         held.push(emit.await.context("audio emit")?);

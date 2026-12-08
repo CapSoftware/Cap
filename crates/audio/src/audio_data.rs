@@ -247,7 +247,6 @@ impl AudioData {
         })
     }
 
-    /// Decodes a small audio file held in memory, such as a bundled asset.
     pub fn from_memory(bytes: &[u8]) -> Result<Self, String> {
         let mut input = MemoryInput::open(bytes)?;
         let (samples, channels) = decode_all(input.input()?)?;
