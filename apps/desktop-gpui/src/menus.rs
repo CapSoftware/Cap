@@ -769,6 +769,10 @@ struct QuitCoordinator {
     /// failure stays in `error` while the recording carries on; only an error
     /// raised after the request means the stop itself failed.
     error_at_request: Option<String>,
+    /// A logout, shutdown or SIGTERM is waiting: nobody can answer a dialog,
+    /// so a stop that fails or runs out of time quits with its files kept.
+    #[cfg(target_os = "linux")]
+    session_end: bool,
 }
 
 fn quit_stop_failed(error: Option<&str>, error_at_request: Option<&str>) -> bool {
@@ -884,6 +888,18 @@ fn quit_now(source: QuitSource, cx: &mut App) {
         return;
     }
     cx.global_mut::<QuitCoordinator>().error_at_request = session.read(cx).error.clone();
+    #[cfg(target_os = "linux")]
+    let stop_timeout = {
+        let session_end = matches!(source, QuitSource::SessionEnd);
+        cx.global_mut::<QuitCoordinator>().session_end = session_end;
+        if session_end {
+            crate::linux_session_end::SESSION_END_STOP_TIMEOUT
+        } else {
+            QUIT_STOP_TIMEOUT
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let stop_timeout = QUIT_STOP_TIMEOUT;
 
     tracing::info!("quit requested during a recording; stopping it first");
     let observer = cx.observe(&session, move |_, cx| {
@@ -891,7 +907,7 @@ fn quit_now(source: QuitSource, cx: &mut App) {
     });
     cx.global_mut::<QuitCoordinator>().observer = Some(observer);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(QUIT_STOP_TIMEOUT).await;
+        cx.background_executor().timer(stop_timeout).await;
         cx.update(|cx| advance_pending_quit(generation, true, cx));
     })
     .detach();
@@ -953,6 +969,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         }
         QuitAction::Failed | QuitAction::TimedOut => {
             cx.global_mut::<QuitCoordinator>().observer = None;
+            #[cfg(target_os = "linux")]
+            if cx.global::<QuitCoordinator>().session_end {
+                tracing::warn!(
+                    ?action,
+                    "the session is ending; quitting with the recording files kept for recovery"
+                );
+                quit_with_unconfirmed_recording(cx);
+                return;
+            }
             let message = RecordingSession::global(cx).update(cx, |session, cx| {
                 let message = match session.error.as_deref() {
                     Some(error) => {

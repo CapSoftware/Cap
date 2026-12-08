@@ -7,7 +7,10 @@
 //! finished before the process ends.
 
 use std::{
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,11 +27,14 @@ use crate::{
 /// How long a SIGTERM waits for the app to take it. A hung app ends the way
 /// it did before Cap handled the signal.
 const UNANSWERED_TERMINATE: Duration = Duration::from_secs(3);
-/// systemd gives a stopping scope 90 seconds before SIGKILL.
-const EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a session end waits for the recording to stop and its files to
+/// finish, counted from the signal. Past it Cap quits and keeps the files for
+/// recovery. systemd sends SIGKILL 90 seconds after SIGTERM by default.
+pub(crate) const SESSION_END_STOP_TIMEOUT: Duration = Duration::from_secs(45);
 
 static CAPTURE_STOPS: AtomicUsize = AtomicUsize::new(0);
 static FINISHING_FOR_EXIT: AtomicBool = AtomicBool::new(false);
+static SESSION_ENDING: OnceLock<Instant> = OnceLock::new();
 
 enum Ending {
     Terminate(tokio::sync::oneshot::Sender<()>),
@@ -69,10 +75,12 @@ pub fn install(cx: &mut App) {
             cx.update(|cx| match ending {
                 Ending::Terminate(taken) => {
                     let _ = taken.send(());
+                    SESSION_ENDING.get_or_init(Instant::now);
                     tracing::info!("SIGTERM received");
                     menus::quit(menus::QuitSource::SessionEnd, cx);
                 }
                 Ending::Shutdown => {
+                    SESSION_ENDING.get_or_init(Instant::now);
                     tracing::info!("system shutting down");
                     menus::quit(menus::QuitSource::SessionEnd, cx);
                 }
@@ -118,14 +126,20 @@ fn finish_recording_before_exit(cx: &mut App) {
         session.update(cx, |session, cx| session.stop(cx));
     }
     let started = Instant::now();
-    while CAPTURE_STOPS.load(Ordering::Acquire) > 0 && started.elapsed() < EXIT_STOP_TIMEOUT {
+    let deadline = *SESSION_ENDING.get_or_init(|| started) + SESSION_END_STOP_TIMEOUT;
+    while CAPTURE_STOPS.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    tracing::info!(
-        finished = CAPTURE_STOPS.load(Ordering::Acquire) == 0,
-        waited_ms = started.elapsed().as_millis() as u64,
-        "recording files finished before exit"
-    );
+    let finished = CAPTURE_STOPS.load(Ordering::Acquire) == 0;
+    let waited_ms = started.elapsed().as_millis() as u64;
+    if finished {
+        tracing::info!(waited_ms, "recording files finished before exit");
+    } else {
+        tracing::warn!(
+            waited_ms,
+            "recording files not finished in time; kept for recovery"
+        );
+    }
 }
 
 async fn forward_terminate(endings: flume::Sender<Ending>) -> std::io::Result<()> {
@@ -207,4 +221,33 @@ async fn watch_logind(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_capture_stop_counts_until_it_finishes_or_is_dropped() {
+        let before = CAPTURE_STOPS.load(Ordering::Acquire);
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let stop = track_capture_stop(Box::pin(async move {
+            let _ = finished.await;
+            (true, Ok(PathBuf::from("done")))
+        }));
+        assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before + 1);
+        let task = tokio::spawn(stop);
+        finish.send(()).unwrap();
+        let (stopped, result) = task.await.unwrap();
+        assert!(stopped);
+        assert_eq!(result.unwrap(), PathBuf::from("done"));
+        assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before);
+
+        let abandoned = track_capture_stop(Box::pin(std::future::pending()));
+        assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before + 1);
+        drop(abandoned);
+        assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before);
+    }
 }
