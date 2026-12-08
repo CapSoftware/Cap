@@ -1,5 +1,5 @@
 use super::*;
-use cap_project::{BackgroundSource, ZoomSegment};
+use cap_project::{BackgroundSource, ZoomSegment, ZoomSide};
 
 const SCREEN: XY<u32> = XY { x: 160, y: 90 };
 const OUTPUT: XY<u32> = XY { x: 640, y: 360 };
@@ -63,8 +63,23 @@ fn segment(start: f64, end: f64, speed: Option<f64>) -> ZoomSegment {
     }))
     .expect("zoom segment");
     match speed {
-        Some(speed) => segment.transition_speed = speed,
+        Some(speed) => {
+            segment.in_speed = speed;
+            segment.out_speed = speed;
+        }
         None => segment.instant_animation = true,
+    }
+    segment
+}
+
+/// `None` cuts on that side.
+fn sided(start: f64, end: f64, into: Option<f64>, out: Option<f64>) -> ZoomSegment {
+    let mut segment = segment(start, end, Some(ZoomSegment::TRANSITION_SPEED_NORMAL));
+    for (side, speed) in [(ZoomSide::In, into), (ZoomSide::Out, out)] {
+        match speed {
+            Some(speed) => segment.set_transition_speed(side, speed),
+            None => segment.set_cut(side, true),
+        }
     }
     segment
 }
@@ -221,4 +236,57 @@ async fn zoom_speeds_render_in_order_and_meet_at_rest() {
         assert!(pair[0].1 > pair[1].1, "zoom-out order: {leaving:?}");
     }
     assert_eq!(leaving[3].1, rest_width, "instant zoom-out: {leaving:?}");
+}
+
+#[tokio::test]
+async fn each_side_of_a_zoom_renders_at_its_own_speed() {
+    let constants = constants().await;
+    let mut rig = Rig::new(&constants);
+    let start_frame = FPS;
+    let end_frame = 4 * FPS;
+    let slow = Some(ZoomSegment::TRANSITION_SPEED_SLOW);
+    let fast = Some(ZoomSegment::TRANSITION_SPEED_FAST);
+
+    let normal = project(vec![segment(1.0, 4.0, Some(1.0))]);
+    let cut_in_slow_out = project(vec![sided(1.0, 4.0, None, slow)]);
+    let fast_in_slow_out = project(vec![sided(1.0, 4.0, fast, slow)]);
+    let slow_in_cut_out = project(vec![sided(1.0, 4.0, slow, None)]);
+
+    let unzoomed = rig.render(&project(Vec::new()), start_frame).await;
+    let landed = rig.render(&normal, start_frame + 165).await;
+    let normal_entering = square_width(&rig.render(&normal, start_frame + 6).await);
+    let normal_leaving = square_width(&rig.render(&normal, end_frame + 6).await);
+
+    let cut = rig.render(&cut_in_slow_out, start_frame + 2).await;
+    assert!(
+        max_difference(&cut, &landed) <= 1,
+        "a cut in is not fully zoomed two frames on"
+    );
+    let entering = square_width(&rig.render(&fast_in_slow_out, start_frame + 6).await);
+    assert!(
+        entering > normal_entering,
+        "fast in {entering} vs normal {normal_entering}"
+    );
+    let entering = square_width(&rig.render(&slow_in_cut_out, start_frame + 6).await);
+    assert!(
+        entering < normal_entering,
+        "slow in {entering} vs normal {normal_entering}"
+    );
+
+    let slow_leaving = rig.render(&cut_in_slow_out, end_frame + 6).await;
+    assert!(
+        square_width(&slow_leaving) > normal_leaving,
+        "slow out {} vs normal {normal_leaving}",
+        square_width(&slow_leaving)
+    );
+    let also_slow_leaving = rig.render(&fast_in_slow_out, end_frame + 6).await;
+    assert!(
+        max_difference(&slow_leaving, &also_slow_leaving) <= 1,
+        "the way in changed a slow move out"
+    );
+    let cut = rig.render(&slow_in_cut_out, end_frame + 2).await;
+    assert!(
+        max_difference(&cut, &unzoomed) <= 1,
+        "a cut out is not back at the full frame two frames on"
+    );
 }

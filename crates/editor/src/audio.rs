@@ -5911,7 +5911,10 @@ mod tests {
                     glide_direction: Default::default(),
                     glide_speed: 1.0,
                     instant_animation: false,
-                    transition_speed: 1.0,
+                    in_speed: 1.0,
+                    out_speed: 1.0,
+                    instant_in: false,
+                    instant_out: false,
                     edge_snap_ratio: 0.1,
                 }]
             }),

@@ -134,7 +134,10 @@ fn auto_segment(start_ms: f64, end_ms: f64, amount: f64) -> ZoomSegment {
         glide_direction: GlideDirection::None,
         glide_speed: 0.5,
         instant_animation: false,
-        transition_speed: 1.0,
+        in_speed: 1.0,
+        out_speed: 1.0,
+        instant_in: false,
+        instant_out: false,
         edge_snap_ratio: 0.25,
     }
 }
