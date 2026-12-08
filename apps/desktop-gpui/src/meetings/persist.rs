@@ -695,8 +695,13 @@ pub fn settle_and_sweep_at_launch(
         tracing::info!(count = settled.len(), keep, "earlier meetings' audio follows Keep audio");
     }
     let pending = pending_repairs(library);
-    let mut needed = pending.clone();
-    needed.extend(holding_scratch(library));
+    // A list that could not be read says nothing about what is still
+    // needed: nothing is deleted on its word.
+    let Some(mut needed) = scratch_still_needed(library) else {
+        tracing::warn!("the notes could not be listed; scratch audio is left as it is");
+        return (settled, pending);
+    };
+    needed.extend(pending.iter().cloned());
     let removed = drop_stale_scratch_in(root, |id| {
         needed
             .iter()
@@ -708,26 +713,34 @@ pub fn settle_and_sweep_at_launch(
     (settled, pending)
 }
 
-fn holding_scratch(library: &Library) -> Vec<String> {
-    let Ok(listing) = library.list(&ListFilter {
-        kind: Some(DocKind::Meeting),
-        trash: TrashFilter::Include,
-        folder_id: None,
-    }) else {
-        return Vec::new();
-    };
-    listing
-        .docs
-        .into_iter()
-        .filter(|meta| {
-            flag(meta, SCRATCH_KEY)
-                && meta
-                    .meeting
-                    .as_ref()
-                    .is_some_and(|m| !parts_list(m, SCRATCH_PARTS_KEY).is_empty())
+/// The notes whose scratch audio a launch must not delete: the ones that
+/// still list it, the ones waiting for a repair, and any note whose record
+/// could not be read (what it needs is unknown). `None` when the notes
+/// could not be listed at all.
+fn scratch_still_needed(library: &Library) -> Option<Vec<String>> {
+    let listing = library
+        .list(&ListFilter {
+            kind: Some(DocKind::Meeting),
+            trash: TrashFilter::Include,
+            folder_id: None,
         })
-        .map(|meta| meta.id)
-        .collect()
+        .ok()?;
+    let mut needed: Vec<String> = listing.broken.into_iter().map(|entry| entry.name).collect();
+    needed.extend(
+        listing
+            .docs
+            .into_iter()
+            .filter(|meta| {
+                flag(meta, REPAIR_KEY)
+                    || (flag(meta, SCRATCH_KEY)
+                        && meta
+                            .meeting
+                            .as_ref()
+                            .is_some_and(|m| !parts_list(m, SCRATCH_PARTS_KEY).is_empty()))
+            })
+            .map(|meta| meta.id),
+    );
+    Some(needed)
 }
 
 /// Meetings whose ledger still holds audio to transcribe again.
