@@ -8,6 +8,9 @@ use gpui::App;
 use crate::capture_overlay::{CaptureOptions, CaptureSettings};
 use crate::screenshot_entry::{self, Hook, ShotAction};
 
+pub(crate) const AFTER_CAPTURE_SETTINGS_OPEN: fn(&mut App) =
+    crate::app_windows::open_after_capture_settings;
+
 pub fn init(cx: &mut App) {
     register_entry_points(cx);
     register_history(cx);
@@ -69,9 +72,7 @@ fn register_main_window(cx: &mut App) {
                 .map(|(_, step)| step)
                 .collect()
             },
-            open_after_capture_settings: |cx| {
-                crate::app_windows::open_settings(crate::settings_window::Page::Screenshots, cx)
-            },
+            open_after_capture_settings: AFTER_CAPTURE_SETTINGS_OPEN,
             freeze: crate::capture_overlay::freeze_supported().then_some(FreezeHook {
                 // The user's choice: a desktop without a compositor freezes
                 // anyway, which the toggle does not claim.

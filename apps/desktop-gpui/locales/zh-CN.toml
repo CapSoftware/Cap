@@ -357,6 +357,7 @@ import = "导入图片"
 load_more = "加载更多"
 open_folder = "打开文件夹"
 save_as = "导出…"
+screenshot_settings = "截图设置"
 title = "截图"
 
 [settings.quality]
