@@ -6055,7 +6055,7 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(50))
                         .await;
-                    if !cx.update(crate::hotkeys::wayland_stop_reserved) {
+                    if !cx.update(|cx| crate::hotkeys::wayland_stop_reserved(cx)) {
                         break;
                     }
                 }
