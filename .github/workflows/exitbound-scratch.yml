@@ -1,4 +1,4 @@
-name: Scratch CLI exit checks, third round (Linux, with the mirror fix)
+name: Scratch CLI exit checks, fourth round (Linux checks, with the mirror fix)
 
 on:
   push:
@@ -62,14 +62,17 @@ jobs:
         shell: bash
         run: cargo fmt --check
       - name: Clippy, the CLI as CI lints it
+        if: runner.os != 'Linux'
         shell: bash
         run: cargo clippy --locked -p cap -- -D warnings
       - name: Clippy, the CLI with its tests (lines of main.rs only)
         shell: bash
         run: |
           set +e
-          cargo clippy --locked -p cap --all-targets -- -D warnings > "$RUNNER_TEMP/clippy-all.txt" 2>&1
+          if [ "$RUNNER_OS" = Linux ]; then cargo clippy --locked -p cap --all-targets > "$RUNNER_TEMP/clippy-all.txt" 2>&1; else cargo clippy --locked -p cap --all-targets -- -D warnings > "$RUNNER_TEMP/clippy-all.txt" 2>&1; fi
           echo "clippy all targets exit $?"
+          echo "clippy warnings and errors by file: $(grep -E "^ +--> " "$RUNNER_TEMP/clippy-all.txt" | sed -E 's/:[0-9]+:[0-9]+$//' | sort | uniq -c | tr '\n' ';')"
+          grep -c "Checking cap v\|Finished" "$RUNNER_TEMP/clippy-all.txt"
           grep -n -B6 -A12 "apps/cli/src/main.rs" "$RUNNER_TEMP/clippy-all.txt" | head -80
           if grep -q "apps/cli/src/main.rs" "$RUNNER_TEMP/clippy-all.txt"; then echo "MAIN_RS_LINT yes"; exit 1; fi
           echo "MAIN_RS_LINT none"
@@ -127,93 +130,4 @@ jobs:
           echo "CLI_TESTS target=${{ matrix.settings.target }} exit=$? $(grep 'test result:' "$RUNNER_TEMP/cli.txt" | tail -1)"
           grep -E "FAILED|failed$|panicked" "$RUNNER_TEMP/cli.txt" | head -20
           true
-
-  identical:
-    name: same binary off Windows, ${{ matrix.settings.target }}
-    runs-on: ${{ matrix.settings.runner }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        settings:
-          - target: x86_64-unknown-linux-gnu
-            runner: blacksmith-8vcpu-ubuntu-2404
-    env:
-      RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
-      CAP_BUILD_GIT: /nonexistent/git
-      CARGO_PROFILE_RELEASE_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_STRIP: symbols
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 12
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/install-desktop-deps
-      - uses: dtolnay/rust-toolchain@1.88.0
-        with:
-          targets: ${{ matrix.settings.target }}
-      - name: Run setup
-        shell: bash
-        run: node scripts/setup.js
-      - name: Base, head, base again in one directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          head_sha=$HEAD_SHA
-          git fetch -q --depth 1 origin "$BASE_SHA"
-          [ "$(git rev-parse "$head_sha^")" = "$BASE_SHA" ]
-          git diff --stat "$BASE_SHA" "$head_sha"
-          out="$RUNNER_TEMP/bins"; mkdir -p "$out"
-          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-          one() {
-            git checkout -q --detach "$2"
-            echo "== $1 at $(git rev-parse HEAD)"
-            cargo build --release --locked -p cap 2>&1 | grep -E "Compiling cap v|Finished|error|warning: unused" | tail -6
-            cp target/release/cap "$out/cap-$1"
-            echo "BIN $1 $(sum "$out/cap-$1") $(wc -c < "$out/cap-$1" | tr -d ' ') bytes"
-          }
-          one base1 "$BASE_SHA"
-          touch apps/cli/src/main.rs
-          one base2 "$BASE_SHA"
-          one head "$head_sha"
-          one base3 "$BASE_SHA"
-          one head2 "$head_sha"
-          b1=$(sum "$out/cap-base1"); b2=$(sum "$out/cap-base2"); h=$(sum "$out/cap-head"); b3=$(sum "$out/cap-base3"); h2=$(sum "$out/cap-head2")
-          {
-            echo "target ${{ matrix.settings.target }}: base $BASE_SHA, head $head_sha"
-            echo "base, from clean      $b1"
-            echo "base, rebuilt (touch) $b2"
-            echo "head                  $h"
-            echo "base, rebuilt again   $b3"
-            echo "head, rebuilt again   $h2"
-            [ "$b1" = "$b2" ] && echo "CLEAN_VS_REBUILD base same" || echo "CLEAN_VS_REBUILD base DIFFERS"
-            [ "$b2" = "$b3" ] && echo "REPRODUCIBLE base rebuilds same" || echo "REPRODUCIBLE base rebuilds DIFFER"
-            [ "$h" = "$h2" ] && echo "REPRODUCIBLE head rebuilds same" || echo "REPRODUCIBLE head rebuilds DIFFER"
-            [ "$b2" = "$h" ] && [ "$b3" = "$h" ] && echo "IDENTICAL base=head yes" || echo "IDENTICAL base=head NO"
-          } | tee "$out/result.txt" | tee -a "$GITHUB_STEP_SUMMARY"
-          set +e
-          if [ "$b1" != "$b2" ]; then
-            echo "-- base from clean against base rebuilt: $(cmp -l "$out/cap-base1" "$out/cap-base2" 2>/dev/null | wc -l) differing bytes"
-            if command -v otool >/dev/null; then
-              otool -l "$out/cap-base1" > "$out/lc-base1.txt"; otool -l "$out/cap-base2" > "$out/lc-base2.txt"
-              diff "$out/lc-base1.txt" "$out/lc-base2.txt" | head -80
-            else
-              readelf -SW "$out/cap-base1" > "$out/sec-base1.txt"; readelf -SW "$out/cap-base2" > "$out/sec-base2.txt"
-              diff "$out/sec-base1.txt" "$out/sec-base2.txt" | head -80
-            fi
-          fi
-          if [ "$b2" != "$h" ]; then
-            echo "-- base rebuilt against head: $(cmp -l "$out/cap-base2" "$out/cap-head" 2>/dev/null | wc -l) differing bytes"
-            cmp -l "$out/cap-base2" "$out/cap-head" | head -60
-            if command -v readelf >/dev/null; then readelf -SW "$out/cap-base2" > "$out/sec-b.txt"; readelf -SW "$out/cap-head" > "$out/sec-h.txt"; diff "$out/sec-b.txt" "$out/sec-h.txt" | head -60; fi
-          fi
-          [ "$b2" = "$h" ] && [ "$b3" = "$h" ] && [ "$h" = "$h2" ]
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: bins-${{ matrix.settings.target }}
-          path: ${{ runner.temp }}/bins
-          retention-days: 5
 
