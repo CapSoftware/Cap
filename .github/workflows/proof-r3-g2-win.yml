@@ -1,0 +1,132 @@
+name: Proof R3 G2 Windows Quick Capture devices (#5260)
+on:
+  push:
+    branches: [shots064-probe/proof-r3-g2-win]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE_SHA: 9d60d4196f4ae8d6723c569fea2aa59471f0e0cb
+  HEAD_SHA: bb6862d87e851ca5d4b94d779d2707658ef809e6
+
+jobs:
+  build-g2-win:
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build base (#5253) and head (#5260) and stage for windows-2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/g2-stage"
+          mkdir -p "$stage/gpui-windows-shaders"
+          git fetch origin "$BASE_SHA" "$HEAD_SHA"
+          for pair in "base:$BASE_SHA" "head:$HEAD_SHA"; do
+            k="${pair%%:*}"; sha="${pair#*:}"
+            git checkout --force "$sha"
+            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+            node scripts/sync-desktop-versions.mjs
+            ./scripts/prepare-gpui-dependency.sh
+            {
+              echo "build_host=$(hostname)"
+              echo "HEAD=$(git rev-parse HEAD)"
+              echo "porcelain_before_build=[$(git status --porcelain | tr '\n' ' ')]"
+            } > "$stage/cap-$k.header.txt"
+            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+            echo "porcelain_after_build=[$(git status --porcelain | tr '\n' ' ')]" >> "$stage/cap-$k.header.txt"
+            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-$k.exe"
+            echo "sha256=$(sha256sum "$stage/cap-$k.exe" | cut -d' ' -f1)" >> "$stage/cap-$k.header.txt"
+            cat "$stage/cap-$k.header.txt"
+          done
+          zed="$(cd ../zed-cap && pwd -W)"
+          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          printf '%s' "$zed" > "$stage/build-zed.txt"
+          ls -la "$stage" "$stage/gpui-windows-shaders"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g2-win-bins
+          path: ${{ runner.temp }}/g2-stage
+          retention-days: 3
+
+  run-g2-win:
+    needs: build-g2-win
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: g2-win-bins
+          path: ${{ runner.temp }}/g2-stage
+      - name: Restore build paths and shaders on windows-2022
+        shell: pwsh
+        run: |
+          $app = "$env:RUNNER_TEMP\g2-stage"
+          $workspace = (Get-Content "$app\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
+          $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
+          New-Item -ItemType Directory -Force $shaders | Out-Null
+          Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
+      - name: Stage native DLLs (DXC, FFmpeg, ONNX, vcruntime)
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+        run: |
+          set -euo pipefail
+          node scripts/setup.js
+          for k in base head; do
+            mkdir -p "$RUNNER_TEMP/winbin-$k"
+            cp "$RUNNER_TEMP/g2-stage/cap-$k.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
+            cp "$RUNNER_TEMP/g2-stage/cap-$k.header.txt" "$RUNNER_TEMP/winbin-$k/"
+            cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-$k/"
+            cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+            cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
+          done
+      - name: Run G2 Windows rows on windows-2022
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-g2-win" | Out-Null
+          pwsh -NoProfile -File "scripts\proof-r3-g2\probe-g2-win.ps1" "$env:RUNNER_TEMP\winbin-base\cap-base.exe" "$env:RUNNER_TEMP\winbin-head\cap-head.exe" "$env:RUNNER_TEMP\out-g2-win"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-g2-win-small
+          path: |
+            ${{ runner.temp }}\out-g2-win\*.png
+            ${{ runner.temp }}\out-g2-win\*.txt
+            ${{ runner.temp }}\out-g2-win\*.md
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-g2-win-logs
+          path: ${{ runner.temp }}\out-g2-win\logs
+          retention-days: 5
