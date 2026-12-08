@@ -2265,6 +2265,94 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    /// An aspect change from `from` to `to` with its frame still on its way:
+    /// the preview fits the older frame inside the new frame's rect
+    /// (`ObjectFit::Contain`), and the redaction overlay sampled from it is
+    /// painted with the same fit, over the pixels it hides in that image.
+    fn a_pending_aspect_change_keeps_the_overlay_on_the_letterboxed_frame(
+        cx: &mut gpui::TestAppContext,
+        from: Option<cap_project::AspectRatio>,
+        to: cap_project::AspectRatio,
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                move |project| {
+                    project.aspect_ratio = from;
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        frame_in(&fixture, cx);
+        let (sampled, _) = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_rects());
+        assert_eq!(sampled.len(), 1, "the redaction has its overlay");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                move |project| {
+                    project.aspect_ratio = Some(to);
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            let shown = editor.frame.as_ref().expect("a frame is shown").size(0);
+            let (scale, offset) = crate::screenshot_annotations::contained_fit(shown, editor.frame_size)
+                .expect("the older frame is letterboxed inside the new one");
+            let image = (
+                offset.0,
+                offset.1,
+                f64::from(shown.width.0) * scale,
+                f64::from(shown.height.0) * scale,
+            );
+            let (retained, painted) = editor.mask_overlay_rects();
+            assert_eq!(retained, sampled, "the overlay sampled from the shown frame is kept");
+            let (sampled, painted) = (sampled[0], painted[0]);
+            let want = (
+                sampled.x * scale + offset.0,
+                sampled.y * scale + offset.1,
+                sampled.width * scale,
+                sampled.height * scale,
+            );
+            let got = (painted.x, painted.y, painted.width, painted.height);
+            assert_same_pixels(got, want, "the overlay over the letterboxed frame");
+            assert!(
+                got.0 >= image.0 - 1e-6
+                    && got.1 >= image.1 - 1e-6
+                    && got.0 + got.2 <= image.0 + image.2 + 1e-6
+                    && got.1 + got.3 <= image.1 + image.3 + 1e-6,
+                "the overlay {got:?} lies on the letterboxed image {image:?}"
+            );
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_pending_square_aspect_keeps_the_overlay_on_the_letterboxed_frame(cx: &mut gpui::TestAppContext) {
+        a_pending_aspect_change_keeps_the_overlay_on_the_letterboxed_frame(
+            cx,
+            None,
+            cap_project::AspectRatio::Square,
+        );
+    }
+
+    #[gpui::test]
+    fn a_pending_wide_to_tall_aspect_keeps_the_overlay_on_the_letterboxed_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        a_pending_aspect_change_keeps_the_overlay_on_the_letterboxed_frame(
+            cx,
+            Some(cap_project::AspectRatio::Wide),
+            cap_project::AspectRatio::Vertical,
+        );
+    }
+
     /// With no layout edit on its way, a write draws the project exactly as
     /// it is, at once.
     #[gpui::test]
