@@ -123,10 +123,11 @@ pub struct OutputState {
     /// Done or a close is saving the edit: if that write fails, the window
     /// still closes once the error has been shown.
     closing: bool,
-    /// The last write of `edited.png` failed. Closing then closes at once
-    /// instead of trying the same write again; the edit itself stays in the
-    /// capture's project and canvas files, and `original.png` is untouched.
-    save_failed: bool,
+    /// The edit whose write of `edited.png` last failed. Closing on that same
+    /// edit closes at once instead of trying the write again (the edit stays
+    /// in the capture's project and canvas files, and `original.png` is
+    /// untouched); a newer edit is written as usual.
+    failed_edit: Option<u64>,
     close_task: Option<gpui::Task<()>>,
 }
 
@@ -671,7 +672,7 @@ impl ScreenshotEditorWindow {
                     this.canvas.output.writing = false;
                     match written {
                         Ok(path) => {
-                            this.canvas.output.save_failed = false;
+                            this.canvas.output.failed_edit = None;
                             this.written_edit = edit;
                             // A new edit is saved: what the notice warned
                             // about is in the capture again.
@@ -692,7 +693,7 @@ impl ScreenshotEditorWindow {
                                 native.set(1.);
                             }
                             this.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
-                            this.edit_write_failed(window, cx);
+                            this.edit_write_failed(edit, window, cx);
                         }
                     }
                     this.drain_queued_writes(window, cx);
@@ -700,9 +701,9 @@ impl ScreenshotEditorWindow {
                 .ok();
             })
             .detach();
-        }, |this, window, cx| {
+        }, move |this, window, cx| {
             this.canvas.output.writing = false;
-            this.edit_write_failed(window, cx);
+            this.edit_write_failed(edit, window, cx);
         });
     }
 
@@ -710,9 +711,14 @@ impl ScreenshotEditorWindow {
     /// is already up; a close waiting on the write still happens once the
     /// toast has been seen, so a render that cannot succeed never keeps the
     /// window open.
-    fn edit_write_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_write_failed(
+        &mut self,
+        edit: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let output = &mut self.canvas.output;
-        output.save_failed = true;
+        output.failed_edit = edit;
         // A newer write is queued behind this one: it reports for itself.
         if !output.queued_writes.is_empty()
             || output.close_task.is_some()
@@ -1223,7 +1229,18 @@ impl ScreenshotEditorWindow {
         (self.canvas_has_changes() || self.write_pending())
             && self.export_tx.is_some()
             && !self.canvas.reloading
-            && !self.canvas.output.save_failed
+            && !self.retrying_failed_edit()
+    }
+
+    /// The edit on screen is the one whose write just failed.
+    fn retrying_failed_edit(&self) -> bool {
+        let failed = self.canvas.output.failed_edit;
+        failed.is_some()
+            && failed
+                == edit_key(
+                    &self.project,
+                    self.canvas.info.as_ref().map(|info| &info.edit),
+                )
     }
 
     /// A write of `edited.png` on its way or waiting to start.
@@ -1234,7 +1251,7 @@ impl ScreenshotEditorWindow {
     /// Whether closing goes through [`Self::close_saving_edits`] rather than
     /// closing at once.
     pub(crate) fn closing_saves_edits(&self) -> bool {
-        !self.canvas.output.save_failed
+        !self.retrying_failed_edit()
             && (self.can_save_edits_now() || (self.canvas.reloading && self.canvas_has_changes()))
     }
 }
@@ -1668,6 +1685,33 @@ mod tests {
             std::fs::read(fixture.bundle.join("original.png")).unwrap(),
             original
         );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A write that failed without closing: closing on that same edit does
+    /// not try it again, but an edit made after it is written on close.
+    #[gpui::test]
+    fn an_edit_after_a_failed_write_is_still_saved_on_close(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, true);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        fixture.editor.update_in(cx, |editor, _, _| {
+            assert!(
+                !editor.closing_saves_edits(),
+                "the failed edit is not retried"
+            );
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.history.record(&editor.project);
+            assert!(
+                editor.closing_saves_edits(),
+                "a newer edit is saved on close"
+            );
+        });
+        assert_eq!(cx.windows().len(), 1, "a failed write alone never closes");
         crate::store::set_test_tauri_store_path(None);
     }
 
