@@ -1,0 +1,117 @@
+name: gate070 Windows pointer fixtures check (hosted runner)
+
+# Proves the pointer rehearsal's fixture and export pieces end to end before they go on a rig: wake and assert
+# (with the Mouse Keys setting on, because a hosted runner has no mouse and nothing wakes its pointer), the two
+# fixture takes (one held click; no click), the three derived projects, the exports with the fixture asserts and
+# the luma compare, and the summary. One build stands in for both arms. Scratch workflow, lives only on its branch.
+
+on:
+  push:
+    branches: ["ci/gate070-winptr"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    name: Windows pointer fixtures check
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read gate070/win.env and lay out C:\rig
+        id: in
+        shell: bash
+        run: |
+          set -euo pipefail
+          for k in HEAD_RUN HEAD_ARTIFACT HEAD_LAYOUT EXE_REL; do
+            v="$(grep -E "^$k=[A-Za-z0-9._\\\\-]*$" gate070/win.env | tail -1 | cut -d= -f2-)"
+            [ -n "$v" ] || { echo "::error::$k missing in gate070/win.env"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+          mkdir -p /c/rig/x /c/rig/dl /c/rig/out /c/rig/bins /c/rig/ff /c/rig/tmp
+          cp gate070/*.py gate070/*.ps1 gate070/*.cmd /c/rig/x/
+      - name: Download the artifact zip the way the rig does
+        shell: pwsh
+        run: |
+          $run = "${{ steps.in.outputs.HEAD_RUN }}"; $name = "${{ steps.in.outputs.HEAD_ARTIFACT }}"
+          $id = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" -q ".artifacts[] | select(.name==`"$name`" and .expired==false) | .id" | Select-Object -First 1
+          if (-not $id) { throw "run $run has no live artifact $name" }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -o C:\rig\dl\cli-head.zip "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+          if ($LASTEXITCODE -ne 0) { throw "download failed $LASTEXITCODE" }
+      - name: stage070.ps1 (as on the rig), stand-in 0.6.3 folder, ffmpeg
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\rig\x\stage070.ps1 -Zip C:\rig\dl\cli-head.zip -Side head -Layout ${{ steps.in.outputs.HEAD_LAYOUT }} -ExeRel "${{ steps.in.outputs.EXE_REL }}" | Select-Object -Last 3
+          $exe = Join-Path C:\rig\bins\head "${{ steps.in.outputs.EXE_REL }}"
+          $folder = Split-Path $exe
+          New-Item -Force -ItemType Directory C:\rig\bins\063 | Out-Null
+          Copy-Item "$folder\*" C:\rig\bins\063\ -Recurse -Force
+          Copy-Item $exe C:\rig\bins\063\cap-cli.exe -Force
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Select-Object -Last 3 }
+          $dir = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg* -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $src = if ($dir) { $dir.DirectoryName } else { Split-Path (Get-Command ffmpeg).Source }
+          Copy-Item "$src\ffmpeg.exe", "$src\ffprobe.exe" C:\rig\ff\ -Force
+          "C:\rig\ff: $((Get-ChildItem C:\rig\ff | ForEach-Object Name) -join ', ')"
+          python -m pip install -q numpy
+      - name: Wake without a pointer (expected NOT AWAKE here), then with Mouse Keys on
+        shell: cmd
+        continue-on-error: true
+        run: |
+          python -I C:\rig\x\ptrin.py wake
+          echo wake exit %ERRORLEVEL% (3 expected on a machine without a mouse)
+          python -I C:\rig\x\ptrin.py mousekeys on
+          python -I C:\rig\x\ptrin.py wake
+          echo wake exit %ERRORLEVEL% (0 expected with Mouse Keys on)
+      - name: Fixtures, derived projects, exports with asserts and compare
+        shell: cmd
+        continue-on-error: true
+        run: |
+          set PATH=C:\rig\ff;%PATH%
+          set O=C:\rig\out\reh-pointer
+          set P=C:\rig\proj-rehptr
+          set V063=C:\rig\bins\063\cap-cli.exe
+          set HEAD=C:\rig\bins\head\${{ steps.in.outputs.EXE_REL }}
+          mkdir %O% & mkdir %P%
+          cd /d C:\rig\x
+          python -I C:\rig\x\mkptr.py record %V063% %P%\motion.cap one > %O%\fixtures.txt 2>&1
+          echo motion exit %ERRORLEVEL% >> %O%\fixtures.txt
+          python -I C:\rig\x\mkptr.py record %V063% %P%\noclick.cap none >> %O%\fixtures.txt 2>&1
+          echo noclick exit %ERRORLEVEL% >> %O%\fixtures.txt
+          python -I C:\rig\x\mkptr.py derive %P%\motion.cap %P%\old.cap >> %O%\fixtures.txt 2>&1
+          python -I C:\rig\x\mkptr.py derive %P%\motion.cap %P%\oldnb.cap --blur-off >> %O%\fixtures.txt 2>&1
+          python -I C:\rig\x\mkptr.py derive %P%\noclick.cap %P%\oldnbn.cap --blur-off >> %O%\fixtures.txt 2>&1
+          copy /Y %P%\motion.cap.fixture.json %O%\motion.fixture.json
+          copy /Y %P%\noclick.cap.fixture.json %O%\noclick.fixture.json
+          type %O%\fixtures.txt
+          python exptime7.py %O%\oldzoom --arm v063=%V063% --arm head=%HEAD% --proj old=%P%\old.cap --proj oldnb=%P%\oldnb.cap --proj oldnbn=%P%\oldnbn.cap --kinds p1080 --reps 1 --claim old=pointer+click+zoom --claim oldnb=pointer+oneclick+zoom --claim oldnbn=pointer+noclick+zoom
+          echo exptime7 exit %ERRORLEVEL%
+          python -I C:\rig\x\ptrin.py mousekeys off
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          mkdir -p res
+          cp -r /c/rig/out/reh-pointer res/
+          find res -type f \( -name '*.mp4' -o -name '*.m4s' \) -delete 2>/dev/null
+          find res -type d -name work -prune -exec rm -r {} + 2>/dev/null
+          python -I gate070/g070sum.py --title "hosted Windows runner, one build as both arms, pointer fixtures" res/reh-pointer > res/summary.md 2> res/summary.err
+          cat res/summary.md
+          tail -5 res/summary.err
+          { echo '```'; cat res/reh-pointer/fixtures.txt | cut -c1-900; echo '```'; cat res/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: winptr-results
+          path: res
+          retention-days: 14
