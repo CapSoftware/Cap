@@ -35,7 +35,8 @@ ap.add_argument("--title", default="")
 a = ap.parse_args()
 REFS = a.ref.split(",")
 HEAD = a.head
-UFPS_TOL, WATCH_CPU, WATCH_MEM, WATCH_STOP, EXPORT_BAR = 0.02, 0.10, 0.10, 0.20, 0.05
+UFPS_TOL, WATCH_CPU, WATCH_MEM, WATCH_STOP, EXPORT_BAR = 0.02, 0.05, 0.05, 0.05, 0.05
+EXPORT_ABS_S = 0.5  # over the bar but within this many seconds = WATCH (a fixed start-up on a short export)
 
 
 def g(d, *ks):
@@ -67,6 +68,26 @@ def fp(v):
     return "-" if v is None else f"{v * 100:+.1f}%"
 
 
+def av_takes(rs):
+    """Sound against picture per take: xbench's av.tracks[].sync_median_ms (audio minus video, ms), per track."""
+    out = {}
+    for r in rs:
+        for t in (r.get("av") or {}).get("tracks") or []:
+            if isinstance(t.get("sync_median_ms"), (int, float)):
+                out.setdefault(t.get("track"), []).append(t["sync_median_ms"])
+    return out
+
+
+def av_text(a, b):
+    parts = []
+    for track in sorted(set(a) | set(b)):
+        x, y = a.get(track, []), b.get(track, [])
+        fx = f"median {st.median(x):.1f} max {max(x):.1f} takes {x}" if x else "none"
+        fy = f"median {st.median(y):.1f} max {max(y):.1f} takes {y}" if y else "none"
+        parts.append(f"sound minus picture ms, {track}: 0.6.3 {fx} / head {fy}")
+    return "; ".join(parts)
+
+
 def pick_ref(names):
     for r in REFS:
         if r in names:
@@ -75,10 +96,12 @@ def pick_ref(names):
 
 
 found = {"runs": {}, "exp": {}, "r0": None, "exits": None, "judge": None, "stop": None}
+markers = set()
 for top in a.dirs:
     for dp, dn, fn in os.walk(top):
         dn.sort()
         row = os.path.basename(dp)
+        markers.update(x for x in fn if x in ("r0.done", "r1.done", "r1b.done", "r2.done", "r3.done", "r4.done", "r6.done", "all.done"))
         if "runs.jsonl" in fn:
             rows = [json.loads(l) for l in open(os.path.join(dp, "runs.jsonl"), encoding="utf-8", errors="replace") if l.strip()]
             if len(rows) > len(found["runs"].get(row, [])):
@@ -99,12 +122,17 @@ for top in a.dirs:
         if "table.md" in fn and row.startswith("sl"):
             found["stop"] = os.path.join(dp, "table.md")
 
+# On a box pull the row markers say what is finished: a row whose marker is not there yet is still running, and
+# an arm missing from it is not a failure yet.
+RUNNING = {"R1": bool(markers) and "r1.done" not in markers, "R2": bool(markers) and "r2.done" not in markers}
 out = []
 fails, watches, checks = [], [], []
+EXIT_FAULTS = {"0.6.3": [0, 0], "head": [0, 0]}
+EXIT_ROWS = []
 out.append("| row | case | n 0.6.3 / head | 0.6.3 | head | change | exit codes 0.6.3 / head | detail | result |")
 out.append("|---|---|---|---|---|---|---|---|---|")
 
-ORDER = ["s60", "s30", "still", "inst", "win", "av"]
+ORDER = ["s60", "s30", "still", "inst", "instmic", "win", "av"]
 for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER else 99, r)):
     groups = {}
     for r in found["runs"][row]:
@@ -113,6 +141,9 @@ for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER els
         ref = pick_ref(recs)
         case = f"{row} {scene} {fps}"
         if ref is None or HEAD not in recs:
+            if RUNNING["R1"]:
+                out.append(f"| R1 rec | {case} | - | - | - | - | - | arms so far: {', '.join(sorted(recs))} | RUNNING |")
+                continue
             out.append(f"| R1 rec | {case} | - | - | - | - | - | arms present: {', '.join(sorted(recs))} | MISSING ARM |")
             fails.append(f"R1 {case}: arm missing")
             continue
@@ -124,7 +155,7 @@ for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER els
                     "cpu": med([g(r, "resources", "cpu_s_per_s") for r in rs]),
                     "mem": med([g(r, "resources", "mem_steady_mb") for r in rs]),
                     "stop": med([g(r, "recorder_result", "finalize_ms") for r in rs]),
-                    "av": med([g(r, "analysis", "av", "offset_ms_median") for r in rs]),
+                    "av": av_takes(rs),
                     "rc": sorted({str(g(r, "recorder_result", "rc")) for r in rs}),
                     "val": sorted({str(g(r, "validate", "rc")) for r in rs if r.get("validate")})}
 
@@ -144,9 +175,13 @@ for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER els
             x = pct(B[key], A[key])
             if x is not None and x > bar:
                 watch.append(f"{label} {fp(x)}")
-        detail = (f"missed {f(A['missed'], 0)} / {f(B['missed'], 0)}; CPU s/s {f(A['cpu'], 3)} / {f(B['cpu'], 3)} ({fp(pct(B['cpu'], A['cpu']))}); "
+        def per_frame(X):
+            return X["cpu"] / X["ufps"] * 1000 if X.get("cpu") and X.get("ufps") else None
+        pfa, pfb = per_frame(A), per_frame(B)
+        detail = (f"CPU ms per unique frame {f(pfa, 2)} / {f(pfb, 2)} ({fp(pct(pfb, pfa))}); "
+                  f"missed {f(A['missed'], 0)} / {f(B['missed'], 0)}; CPU s/s {f(A['cpu'], 3)} / {f(B['cpu'], 3)} ({fp(pct(B['cpu'], A['cpu']))}); "
                   f"memory MB {f(A['mem'], 0)} / {f(B['mem'], 0)}; stop ms {f(A['stop'], 0)} / {f(B['stop'], 0)}"
-                  + (f"; A/V ms {f(A['av'], 1)} / {f(B['av'], 1)}" if A["av"] is not None or B["av"] is not None else ""))
+                  + (f"; {av_text(A['av'], B['av'])}" if A["av"] or B["av"] else ""))
         res = "FAIL: " + "; ".join(why) if why else ("WATCH: " + "; ".join(watch) if watch else "PASS")
         if why:
             fails.append(f"R1 {case}: {'; '.join(why)}")
@@ -165,6 +200,9 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         ref = pick_ref(arms)
         case = f"{row} {proj} {kind}"
         if ref is None or HEAD not in arms:
+            if RUNNING["R2"]:
+                out.append(f"| R2 exp | {case} | - | - | - | - | - | arms so far: {', '.join(sorted(arms))} | RUNNING |")
+                continue
             out.append(f"| R2 exp | {case} | - | - | - | - | - | arms present: {', '.join(sorted(arms))} | MISSING ARM |")
             fails.append(f"R2 {case}: arm missing")
             continue
@@ -175,6 +213,49 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         ratios = [r["s"] / amap[r["rep"]] - 1 for r in rb if r["rc"] == 0 and r["rep"] in amap]
         d = st.median(ratios) if ratios else None
         ca, cb = [str(r["rc"]) for r in ra], [str(r["rc"]) for r in rb]
+        if row == "r6":
+            # R6, the exit-fault count (no-GPU rig): per build, exits with 0xC0000005 over the runs, any other
+            # non-zero exit, and whether every output file was whole (frame count equal to the 0.6.3 reference in
+            # every run, the faulting runs included). Kept apart from the R2 rows and their exit totals.
+            AVX = (3221225477, -1073741819)
+
+            def frames_of(r):
+                return str((r.get("out") or {}).get("frames"))
+
+            good = [frames_of(r) for r in ra if r["rc"] == 0 and r.get("out")] or [frames_of(r) for r in ra if r.get("out")]
+            ref_frames = max(set(good), key=good.count) if good else "?"
+
+            def r6cell(rs):
+                fault = [r for r in rs if r["rc"] in AVX]
+                other = sorted({str(r["rc"]) for r in rs if r["rc"] != 0 and r["rc"] not in AVX})
+                whole = sum(1 for r in rs if frames_of(r) == ref_frames)
+                fw = sum(1 for r in fault if frames_of(r) == ref_frames)
+                text = (f"0xC0000005 exits {len(fault)} of {len(rs)}; other non-zero exits {('none' if not other else ', '.join(other))}; "
+                        f"files whole {whole} of {len(rs)}" + (f" (faulting runs whole {fw} of {len(fault)})" if fault else ""))
+                return text, len(fault), other, whole == len(rs)
+
+            ta, na, oa, wa_ = r6cell(ra)
+            tb, nb, ob, wb_ = r6cell(rb)
+            why6 = []
+            if not wb_:
+                why6.append("a head output file is not whole")
+            if not wa_:
+                why6.append("a 0.6.3 output file is not whole")
+            if ob:
+                why6.append("head exits " + ", ".join(ob))
+            res6 = "FAIL: " + "; ".join(why6) if why6 else f"COUNT: 0.6.3 {na} of {len(ra)}, head {nb} of {len(rb)}; every file whole"
+            if why6:
+                fails.append(f"R6 {case}: {'; '.join(why6)}")
+            else:
+                checks.append(f"R6 {case}: exit 0xC0000005 on 0.6.3 {na} of {len(ra)}, on head {nb} of {len(rb)}; every file whole ({ref_frames} frames)")
+            out.append(f"| R6 exit faults | {proj} {kind} | {len(ra)} / {len(rb)} | {ta} | {tb} | time {fp(d)} | {','.join(sorted(set(ca)))} / {','.join(sorted(set(cb)))} | "
+                       f"0.6.3 reference {ref_frames} frames; seconds median {f(sa, 2)} / {f(sb, 2)} (runs that exited 0) | {res6} |")
+            continue
+        AV = (3221225477, -1073741819)
+        fa, fb = sum(1 for r in ra if r["rc"] in AV), sum(1 for r in rb if r["rc"] in AV)
+        EXIT_FAULTS["0.6.3"][0] += fa; EXIT_FAULTS["0.6.3"][1] += len(ra)
+        EXIT_FAULTS["head"][0] += fb; EXIT_FAULTS["head"][1] += len(rb)
+        EXIT_ROWS.append((f"{proj} {kind}", fa, len(ra), fb, len(rb)))
 
         def shape(rs):
             o = [r.get("out") or {} for r in rs]
@@ -202,8 +283,12 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         damaged = proj.startswith("dmg")
         if set(cb) != {"0"} and set(ca) == {"0"}:
             why.append("head exit " + ",".join(sorted(set(cb))))
+        slow_watch = None
         if d is not None and d > EXPORT_BAR:
-            why.append(f"time {fp(d)} ({sb - sa:+.2f} s)")
+            if sb - sa > EXPORT_ABS_S:
+                why.append(f"time {fp(d)} ({sb - sa:+.2f} s)")
+            else:
+                slow_watch = f"time {fp(d)} but only {sb - sa:+.2f} s"
         own = proj == "new"
         if shape(ra) != shape(rb) and not damaged and not own:
             why.append("output size or frame count differs")
@@ -220,6 +305,9 @@ for row in sorted(found["exp"], key=lambda r: (EORDER.index(r) if r in EORDER el
         elif why:
             res = "FAIL: " + "; ".join(why)
             fails.append(f"R2 {case}: {'; '.join(why)}")
+        elif slow_watch:
+            res = "WATCH: " + slow_watch
+            watches.append(f"R2 {case}: {slow_watch}")
         else:
             res = "PASS"
         if own:
@@ -256,7 +344,9 @@ if found["exits"]:
                 return "fails"
             if j is None:
                 return "exit 0, not judged"
-            return "black" if j[1] < 2.0 else "picture"
+            # mean level of the 64x36 gray frames on a 0..255 scale: black exports read 0.2 to 6.4 depending on the
+            # ffmpeg that decodes them (video-range black), a real picture of the fixture reads about 230
+            return "black" if j[1] < 16.0 else "picture"
 
         wa, wb = word(A, ja), word(B, jb)
         if p == "full15":
@@ -294,6 +384,34 @@ if found["stop"]:
             x = pct(float(m.group(5)), float(m.group(3)))
             out.append(f"| R4 stop loop | {m.group(1)} {m.group(2)} | median, worst | {m.group(3)}, {m.group(4)} | {m.group(5)}, {m.group(6)} | {fp(x)} | - | medians of every stop | figure |")
 
+# Sound against picture, per take (xbench av.tracks: the beep against the frame it was played on; audio minus video)
+av_lines = []
+for row in sorted(found["runs"], key=lambda r: (ORDER.index(r) if r in ORDER else 99, r)):
+    takes = [r for r in found["runs"][row] if (r.get("av") or {}).get("tracks")]
+    if not takes:
+        continue
+    tracks = sorted({t.get("track") for r in takes for t in r["av"]["tracks"]})
+    for track in tracks:
+        av_lines.append(f"\n{row} ({takes[0].get('scene')} {takes[0].get('fps')}, {'Instant' if 'inst' in row else 'Studio'}), track {track}: sound minus picture, ms\n")
+        av_lines.append("| arm | take | median | spread | drift per minute | first to last | beeps matched |")
+        av_lines.append("|---|---|---|---|---|---|---|")
+        per = {}
+        for r in sorted(takes, key=lambda r: (r.get("recorder"), r.get("rep"))):
+            t = next((t for t in r["av"]["tracks"] if t.get("track") == track), None)
+            if not t:
+                continue
+            arm = "0.6.3" if r.get("recorder") in REFS else ("head" if r.get("recorder") == HEAD else r.get("recorder"))
+            m = t.get("sync_median_ms")
+            if isinstance(m, (int, float)):
+                per.setdefault(arm, []).append(m)
+            fl = t.get("first_last_ms") or ["-", "-"]
+            av_lines.append(f"| {arm} | {r.get('rep')} | {m if m is not None else '-'} | {t.get('sync_spread_ms', '-')} | {t.get('drift_ms_per_min', '-')} | {fl[0]} to {fl[1]} | {t.get('matched')} of {r['av'].get('beeps_played')} |")
+        x, y = per.get("0.6.3", []), per.get("head", [])
+        if x and y:
+            av_lines.append(f"\n{row} {track}: 0.6.3 median of takes {st.median(x):.1f} ms, worst take {max(x):.1f} ms (n={len(x)}); "
+                            f"head median of takes {st.median(y):.1f} ms, worst take {max(y):.1f} ms (n={len(y)}); "
+                            f"head minus 0.6.3: median {st.median(y) - st.median(x):+.1f} ms, worst take {max(y) - max(x):+.1f} ms")
+
 if a.title:
     print(f"## {a.title}\n")
 if found["r0"]:
@@ -302,15 +420,26 @@ if found["r0"]:
     print(open(found["r0"], encoding="utf-8", errors="replace").read().replace("﻿", "").rstrip())
     print("```\n")
 print("\n".join(out))
+if av_lines:
+    print("\n### Sound against picture, per take")
+    print("\n".join(av_lines))
 print()
 missing = [n for n, k in (("R0 r0.txt", "r0"), ("R3 past/exits.txt", "exits"), ("R4 stop loop table", "stop")) if not found[k]]
+if EXIT_ROWS:
+    print()
+    print("Exit 0xC0000005 per export row (exits / runs), 0.6.3 then head: "
+          + "; ".join(f"{n}: {a}/{b} | {c}/{d}" for n, a, b, c, d in EXIT_ROWS))
+    print(f"Exit 0xC0000005, all export rows: 0.6.3 {EXIT_FAULTS['0.6.3'][0]} of {EXIT_FAULTS['0.6.3'][1]}, "
+          f"head {EXIT_FAULTS['head'][0]} of {EXIT_FAULTS['head'][1]}")
 print(f"Rows read: R1 {len(found['runs'])} folders, R2 {len(found['exp'])} folders."
       + (f" Not found (not pulled yet, or not run on this machine): {', '.join(missing)}." if missing else ""))
 print(f"Rules: recordings FAIL on a head exit code or validate failure or unique fps more than {UFPS_TOL * 100:.0f}% under 0.6.3 "
       f"(WATCH: CPU or memory over +{WATCH_CPU * 100:.0f}%, stop over +{WATCH_STOP * 100:.0f}%); exports FAIL on a head exit code where 0.6.3 "
-      f"exits 0, or time over +{EXPORT_BAR * 100:.0f}% (median of paired reps); pictures are reported, not judged.")
+      f"exits 0, or time over +{EXPORT_BAR * 100:.0f}% AND more than {EXPORT_ABS_S} s (median of paired reps; over the percentage but within {EXPORT_ABS_S} s = WATCH); pictures are reported, not judged.")
 print()
-print(f"VERDICT: {'FAIL' if fails else 'PASS'} ({len(fails)} failing, {len(watches)} watch, {len(checks)} to read)")
+still = [r for r in ("R1", "R2") if RUNNING[r]]
+print(f"VERDICT: {'FAIL' if fails else 'PASS'} ({len(fails)} failing, {len(watches)} watch, {len(checks)} to read)"
+      + (f"; NOT FINAL, still running: {', '.join(still)}" if still else ""))
 for title, items in (("failing", fails), ("watch", watches), ("to read", checks)):
     for x in items:
         print(f"- {title}: {x}")
