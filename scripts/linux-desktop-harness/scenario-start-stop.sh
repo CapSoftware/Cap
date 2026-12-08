@@ -65,13 +65,6 @@ use_control() {
       fi
       ;;
     shortcut) python3 "$here/mutter-keys.py" Control_L+Shift_L+F9 >>"$out/actions.log" 2>&1 ;;
-    # Cap kept its controls on screen, outside the capture, and started at
-    # once: there is no Stop shortcut or tray icon. Stop the way another app
-    # does, with Cap's stop_recording link.
-    direct)
-      CAP_ARGS='cap-desktop://action?value=%22stop_recording%22' bash "$here/launch-cap.sh" stop-link >/dev/null
-      echo "stop_recording link sent" >>"$out/actions.log"
-      ;;
     approve)
       local scope="Add Keyboard Shortcuts" button="^Add$"
       [[ ${DESKTOP:-gnome} == kde ]] && scope="xdg-desktop-portal-kde" button="^OK$"

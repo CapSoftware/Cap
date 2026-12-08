@@ -106,20 +106,11 @@ launch() {
   local name=$1; shift
   local profile=$out/$name
   mkdir -p "$profile/recordings" "$profile/logs"
-  printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"didAskAboutUrlSchemeApi":true,"allowUrlSchemeApi":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}' >"$profile/store"
+  printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}' >"$profile/store"
   env LD_LIBRARY_PATH="$libs" CAP_GPUI_APP_DATA_DIR="$profile" CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
     CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_AUTO_NO_MIC=1 RUST_LOG=info "$@" \
     "$bin" >"$profile/cap.log" 2>&1 &
   echo $! >"$profile/pid"
-}
-
-# Stop the way another app does: Cap's stop_recording link, handed to the
-# running Cap by a second launch with the same profile.
-stop_link() {
-  local profile=$out/$1
-  env LD_LIBRARY_PATH="$libs" CAP_GPUI_APP_DATA_DIR="$profile" CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
-    CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 RUST_LOG=info \
-    "$bin" 'cap-desktop://action?value=%22stop_recording%22' >"$profile/stop-link.log" 2>&1
 }
 
 wait_log() {
@@ -145,27 +136,21 @@ record() {
   local name=$1 want_width=$2 want_height=$3 shortcut=$4; shift 4
   local log=$out/$name/cap.log
   launch "$name" "$@"
-  local direct=no
   if [[ $shortcut == yes ]]; then
     wait_log "$log" "auto-record start requested" 30
     # An area with room around it keeps Cap's controls on screen, outside
-    # the capture: the recording starts at once and has no Stop shortcut.
+    # the capture: the recording starts at once, and Ctrl+Shift+F9 only stops.
     if wait_log "$log" "recording started" 2; then
-      direct=yes
+      echo "$name: started without the shortcut" >>"$out/actions.log"
     else
       xdotool key ctrl+shift+F9
     fi
   fi
-  echo "$name: started directly=$direct" >>"$out/actions.log"
   local started=no finished=no
   wait_log "$log" "recording started" 20 && started=yes
   if [[ $started == yes && $shortcut == yes ]]; then
     sleep 4
-    if [[ $direct == yes ]]; then
-      stop_link "$name"
-    else
-      xdotool key ctrl+shift+F9
-    fi
+    xdotool key ctrl+shift+F9
   fi
   # Well before the 60 s automatic stop of the shortcut cases, so a Stop
   # shortcut that does not work fails here.

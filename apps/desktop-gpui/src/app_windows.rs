@@ -5178,6 +5178,18 @@ fn restore_clean_capture_ui(cx: &mut App) -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn handle_clean_capture_shortcut(state: global_hotkey::HotKeyState, cx: &mut App) {
+    if cx.global::<AppWindows>().clean_capture.is_none()
+        && cx.global::<AppWindows>().visible_capture.is_some()
+    {
+        if state == global_hotkey::HotKeyState::Pressed {
+            let session = RecordingSession::global(cx);
+            if session.read(cx).phase != Phase::Idle {
+                tracing::info!("Ctrl+Shift+F9 stops a recording with its controls on screen");
+                session.update(cx, |session, cx| session.stop(cx));
+            }
+        }
+        return;
+    }
     let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() else {
         return;
     };
@@ -5714,6 +5726,9 @@ fn end_visible_capture(cx: &mut App) {
         return;
     };
     let wayland = visible.x11_recorded.is_none();
+    if !wayland && cx.global::<AppWindows>().clean_capture.is_none() {
+        crate::hotkeys::release_clean_capture_stop(cx);
+    }
     for window in visible.hidden {
         let shown = window.update(cx, |_, window, cx| {
             if wayland {
@@ -6017,6 +6032,18 @@ pub fn begin_recording(mut config: StartConfig, cx: &mut App) {
                 return;
             }
             cx.global_mut::<AppWindows>().visible_capture = Some(visible);
+            // Ctrl+Shift+F9 still stops the recording on X11, as when Cap
+            // hides; the controls' Stop is one more way.
+            if !wayland {
+                let generation = cx
+                    .global::<AppWindows>()
+                    .clean_capture_generation
+                    .wrapping_add(1);
+                cx.global_mut::<AppWindows>().clean_capture_generation = generation;
+                if let Err(error) = crate::hotkeys::reserve_clean_capture_stop(generation, false, cx) {
+                    tracing::warn!(%error, "Ctrl+Shift+F9 is not reserved; the controls' Stop stops the recording");
+                }
+            }
             hide_capture_neighbours(cx);
             begin_recording_after_preflight(config, cx);
             if session.read(cx).phase == Phase::Idle {
