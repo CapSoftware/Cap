@@ -856,9 +856,21 @@ impl FfmpegDecoder {
             }
         };
 
+        // VA-API whose driver cannot decode this profile hands FFmpeg's
+        // software formats back through a decoder opened without frame
+        // threads; reopen it in software like hardware that failed.
+        #[cfg(target_os = "linux")]
+        let hardware_fell_back = is_hw && !frames.is_hardware_accelerated();
+        #[cfg(target_os = "linux")]
+        if hardware_fell_back {
+            info!("'{name}' hardware decode fell back to software formats; reopening in software");
+        }
+        #[cfg(not(target_os = "linux"))]
+        let hardware_fell_back = false;
+
         // Hardware that failed before its first picture decodes in software
         // from the start, so no request before that picture gets a later one.
-        if (first_frame_result.is_none() || opening_error) && is_hw {
+        if (first_frame_result.is_none() || opening_error || hardware_fell_back) && is_hw {
             let mut sw_this = match input.open(None, managed.as_ref()) {
                 Err(e) => {
                     if let Some(control) = &managed {
