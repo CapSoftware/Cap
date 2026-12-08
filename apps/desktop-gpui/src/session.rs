@@ -438,6 +438,8 @@ pub struct RecordingSession {
     pub storage_notice: Option<String>,
     /// The last recording stopped because what it captured went away.
     pub capture_source_lost: bool,
+    /// What went away was the recorded window, which closed.
+    pub recorded_window_closed: bool,
     /// Where the picture of the last recording stops changing, when screen
     /// capture lost its device and the recording carried on without it.
     pub screen_stopped_updating: Option<Duration>,
@@ -540,6 +542,7 @@ impl RecordingSession {
             storage_warning: false,
             storage_notice: None,
             capture_source_lost: false,
+            recorded_window_closed: false,
             screen_stopped_updating: None,
             recording_still_saving: false,
             #[cfg(windows)]
@@ -854,6 +857,8 @@ impl RecordingSession {
         self.storage_warning = false;
         self.storage_notice = None;
         self.capture_source_lost = false;
+        self.recorded_window_closed = false;
+        cap_recording::screen_capture::window_presence::take_window_closed_end();
         self.screen_stopped_updating = None;
         self.recording_still_saving = false;
         #[cfg(windows)]
@@ -1184,7 +1189,9 @@ impl RecordingSession {
         let task = gpui_tokio::Tokio::spawn(cx, done);
         self.failure_monitor = Some(cx.spawn(async move |this, cx| {
             let outcome = task.await;
-            let source_lost = capture_ended_cleanly(&outcome);
+            let window_closed =
+                cap_recording::screen_capture::window_presence::take_window_closed_end();
+            let source_lost = capture_ended_cleanly(&outcome, window_closed);
             let error = match outcome {
                 Ok(Ok(())) => "Recording ended unexpectedly.".to_string(),
                 Ok(Err(error)) => error.to_string(),
@@ -1197,8 +1204,12 @@ impl RecordingSession {
                     return;
                 }
                 if source_lost {
-                    tracing::warn!("capture source went away; stopping and saving the recording");
+                    tracing::warn!(
+                        window_closed,
+                        "capture source went away; stopping and saving the recording"
+                    );
                     this.capture_source_lost = true;
+                    this.recorded_window_closed = window_closed;
                     this.stop(cx);
                     cx.notify();
                     return;
@@ -1211,6 +1222,10 @@ impl RecordingSession {
             })
             .ok();
         }));
+    }
+
+    pub fn capture_end_notice(&self) -> Option<CaptureEndNotice> {
+        capture_end_notice(self.capture_source_lost, self.recorded_window_closed)
     }
 
     pub fn recording_time_left(&self) -> Option<Duration> {
@@ -1415,6 +1430,7 @@ impl RecordingSession {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        cap_recording::screen_capture::window_presence::take_window_closed_end();
         #[cfg(target_os = "linux")]
         if matches!(self.phase, Phase::Starting | Phase::Stopping)
             && let Some(attempt) = self.instant_attempt.clone()
@@ -2482,8 +2498,48 @@ fn sleep_action(
 /// so the recording is stopped and saved instead of failed.
 fn capture_ended_cleanly<E>(
     outcome: &Result<Result<(), cap_recording::PipelineDoneError>, E>,
+    window_closed: bool,
 ) -> bool {
-    cfg!(any(target_os = "macos", target_os = "linux")) && matches!(outcome, Ok(Ok(())))
+    (window_closed || cfg!(any(target_os = "macos", target_os = "linux")))
+        && matches!(outcome, Ok(Ok(())))
+}
+
+/// What the "Recording stopped" notice says ended the recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureEndNotice {
+    SourceLost,
+    WindowClosed,
+}
+
+fn capture_end_notice(source_lost: bool, window_closed: bool) -> Option<CaptureEndNotice> {
+    source_lost.then_some(if window_closed {
+        CaptureEndNotice::WindowClosed
+    } else {
+        CaptureEndNotice::SourceLost
+    })
+}
+
+/// Whether to show the end-of-recording notice now: once each time a
+/// recording comes to rest, however often the session is observed there.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct EndedNoticeOnce {
+    shown: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl EndedNoticeOnce {
+    pub(crate) fn due(&mut self, phase: Phase, last_phase: Phase) -> bool {
+        if phase != Phase::Idle {
+            self.shown = false;
+            return false;
+        }
+        if last_phase == Phase::Idle || self.shown {
+            return false;
+        }
+        self.shown = true;
+        true
+    }
 }
 
 fn recording_failure_is_current(phase: Phase, current: u64, completed: u64) -> bool {
@@ -3090,11 +3146,50 @@ mod recording_failure_tests {
     fn a_capture_that_ends_cleanly_before_stop_is_saved_not_failed() {
         let ended: Result<Result<(), cap_recording::PipelineDoneError>, ()> = Ok(Ok(()));
         assert_eq!(
-            capture_ended_cleanly(&ended),
+            capture_ended_cleanly(&ended, false),
             cfg!(any(target_os = "macos", target_os = "linux"))
         );
         let task_died: Result<Result<(), cap_recording::PipelineDoneError>, ()> = Err(());
-        assert!(!capture_ended_cleanly(&task_died));
+        assert!(!capture_ended_cleanly(&task_died, false));
+    }
+
+    #[test]
+    fn a_capture_ended_by_its_window_closing_is_saved_on_every_platform() {
+        let ended: Result<Result<(), cap_recording::PipelineDoneError>, ()> = Ok(Ok(()));
+        assert!(capture_ended_cleanly(&ended, true));
+        let task_died: Result<Result<(), cap_recording::PipelineDoneError>, ()> = Err(());
+        assert!(!capture_ended_cleanly(&task_died, true));
+    }
+
+    #[test]
+    fn the_end_of_recording_notice_is_shown_once_per_recording() {
+        let recording = Phase::Recording { paused: false };
+        let mut notice = EndedNoticeOnce::default();
+        assert!(!notice.due(Phase::Idle, Phase::Idle));
+        assert!(!notice.due(Phase::Starting, Phase::Idle));
+        assert!(!notice.due(recording, Phase::Starting));
+        assert!(!notice.due(Phase::Stopping, recording));
+        assert!(notice.due(Phase::Idle, Phase::Stopping));
+        assert!(!notice.due(Phase::Idle, Phase::Stopping));
+        assert!(!notice.due(Phase::Idle, Phase::Idle));
+
+        assert!(!notice.due(Phase::Starting, Phase::Idle));
+        assert!(notice.due(Phase::Idle, Phase::Starting));
+        assert!(!notice.due(Phase::Idle, Phase::Idle));
+    }
+
+    #[test]
+    fn the_notice_names_a_closed_window_only_when_that_ended_the_recording() {
+        assert_eq!(capture_end_notice(false, false), None);
+        assert_eq!(capture_end_notice(false, true), None);
+        assert_eq!(
+            capture_end_notice(true, false),
+            Some(CaptureEndNotice::SourceLost)
+        );
+        assert_eq!(
+            capture_end_notice(true, true),
+            Some(CaptureEndNotice::WindowClosed)
+        );
     }
 
     #[test]
