@@ -7,7 +7,12 @@ use crate::{OutputFormat, write_json};
 
 /// Version of the machine-readable JSON contracts the CLI emits. Bump on breaking changes so an
 /// agent can detect drift via `cap version`/`cap doctor`.
+#[cfg(not(target_os = "linux"))]
 pub const SCHEMA_VERSION: u32 = 2;
+/// Linux adds the desktop portal checks, so its contract moved on while the
+/// other platforms kept theirs unchanged.
+#[cfg(target_os = "linux")]
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[cfg(windows)]
 const BINARY_SUFFIX: &str = ".exe";
@@ -396,7 +401,6 @@ fn portal_version(
         .and_then(|(_, version)| *version)
 }
 
-/// What a missing portal costs on Wayland. X11 sessions use none of them.
 #[cfg(target_os = "linux")]
 fn portal_check(
     portal: cap_utils::linux_portals::Portal,
@@ -666,7 +670,6 @@ pub struct Doctor {
     pub schema_version: u32,
     pub version: VersionInfo,
     pub permissions: Permissions,
-    /// Linux only: the session type and the desktop portals Cap uses.
     #[cfg(target_os = "linux")]
     pub portals: LinuxPortals,
     #[serde(skip_serializing_if = "Option::is_none")]

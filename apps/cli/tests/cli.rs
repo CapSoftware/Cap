@@ -1578,6 +1578,7 @@ fn doctor_check_ids_are_the_pinned_vocabulary() {
 fn doctor_reports_each_linux_portal() {
     let output = run(&["doctor", "--json"]);
     let json = parse_json(&output);
+    assert_eq!(json["schemaVersion"], 3);
     let portals = &json["portals"];
     assert!(
         ["wayland", "x11", "unknown"].contains(&portals["session"].as_str().unwrap()),

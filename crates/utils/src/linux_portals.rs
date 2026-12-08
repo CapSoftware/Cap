@@ -1,6 +1,3 @@
-//! Which xdg-desktop-portal interfaces this desktop offers, and their
-//! versions. `cap doctor` reports them on Linux.
-
 use zbus::{Connection, fdo::PropertiesProxy, names::InterfaceName};
 
 const PORTAL_DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -78,8 +75,6 @@ impl SessionType {
     }
 }
 
-/// The `version` of each portal interface, `None` where the desktop does not
-/// offer it. An error means the portal service itself could not be reached.
 pub async fn portal_versions() -> Result<Vec<(Portal, Option<u32>)>, String> {
     let connection = Connection::session()
         .await
