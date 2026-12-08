@@ -4580,18 +4580,20 @@ impl EditorWindow {
                                 this.set_zoom_mode(index, want_manual, window, cx);
                             },
                         ))
-                        .child(self.zoom_mode_helper(manual, cx))
                         .children(manual.then(|| self.render_pad(PadKey::ZoomManual(index), cx))),
                 ),
             )
             .child(self.zoom_speed_field(vec![index], cx))
+            .child(self.zoom_mode_helper(manual, cx))
             .child(self.zoom_start_early_field(cx))
             .into_any_element()
     }
 
     fn zoom_speed_field(&self, indices: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
-        ui::Field::section(&theme, tr::editor::panel::zoom::speed())
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
             .child(self.zoom_speed_row(ZoomSide::In, indices.clone(), cx))
             .child(self.zoom_speed_row(ZoomSide::Out, indices, cx))
             .into_any_element()
@@ -4765,9 +4767,6 @@ impl EditorWindow {
                                             this.set_all_zoom_modes(want_manual, window, cx);
                                         },
                                     ))
-                                    .children(
-                                        (!mixed_mode).then(|| self.zoom_mode_helper(manual, cx)),
-                                    )
                                     .children((manual && !mixed_mode).then(|| {
                                         div()
                                             .flex()
@@ -4791,7 +4790,8 @@ impl EditorWindow {
                         }
                         field
                     })
-                    .child(self.zoom_speed_field(indices.to_vec(), cx)),
+                    .child(self.zoom_speed_field(indices.to_vec(), cx))
+                    .children((!mixed_mode).then(|| self.zoom_mode_helper(manual, cx))),
             )
             .child(self.zoom_start_early_field(cx))
             // The per-segment preview grid (`:6046-6068`) is a decoded frame per
