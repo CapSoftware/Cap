@@ -1014,7 +1014,7 @@ impl Overlay {
                 MediaKind::Recording => {
                     share_recording(&this, id, path, organization_id, &cancel, cx).await
                 }
-                MediaKind::Screenshot => share_screenshot(path, bundle, cx).await,
+                MediaKind::Screenshot => share_screenshot(bundle, cx).await,
             };
             let result = match result {
                 Ok(ShareOutcome::Link(link)) => {
@@ -1296,20 +1296,13 @@ async fn share_recording(
     }
 }
 
-/// The screenshot as captured, the Tauri overlay's `upload_screenshot` of the
-/// file itself. The link is saved on the bundle without a content hash, so a
-/// later share from the screenshot editor re-uploads its render under the
-/// same record and link.
-async fn share_screenshot(
-    png: PathBuf,
-    bundle: PathBuf,
-    cx: &mut AsyncApp,
-) -> Result<ShareOutcome, String> {
+/// The screenshot as a list's Save writes it. The link is saved on the bundle
+/// without a content hash, so a later share from the screenshot editor
+/// re-uploads its render under the same record and link.
+async fn share_screenshot(bundle: PathBuf, cx: &mut AsyncApp) -> Result<ShareOutcome, String> {
     let bytes = cx
-        .background_executor()
-        .spawn(async move { std::fs::read(&png) })
-        .await
-        .map_err(|error| format!("Could not read the screenshot: {error}"))?;
+        .update(|cx| crate::screenshot_editor::shared_list_screenshot(bundle.clone(), cx))
+        .await?;
     let upload = gpui_tokio::Tokio::spawn(cx, async move {
         crate::upload::upload_rendered_screenshot(bytes, "image/png", None, None).await
     });

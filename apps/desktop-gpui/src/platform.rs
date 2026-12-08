@@ -666,6 +666,29 @@ pub fn copy_image_to_clipboard(
     })
 }
 
+/// [`copy_image_to_clipboard`] for an image still being made: skipped when a
+/// newer clipboard image was asked for in the meantime.
+pub fn copy_image_bytes_to_clipboard(
+    bytes: gpui::Task<Result<Vec<u8>, String>>,
+    cx: &gpui::App,
+) -> gpui::Task<Result<(), String>> {
+    let id = CLIPBOARD_WRITES.request();
+    cx.spawn(async move |cx| {
+        let bytes = bytes.await?;
+        let image = cx
+            .background_executor()
+            .spawn(async move { prepare_clipboard_image(bytes) })
+            .await?;
+        cx.update(|cx| {
+            if !CLIPBOARD_WRITES.is_current(id) {
+                tracing::debug!("skipping a superseded clipboard image write");
+                return Ok(());
+            }
+            write_clipboard_image(image, cx)
+        })
+    })
+}
+
 #[cfg(any(not(target_os = "macos"), test))]
 fn confirmation_accepted(result: rfd::MessageDialogResult, accept: &str) -> bool {
     match result {
