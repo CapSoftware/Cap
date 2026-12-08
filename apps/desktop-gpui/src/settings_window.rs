@@ -390,6 +390,12 @@ const FREE_INSTANT_MODE_MAX_RESOLUTION: u32 = 1280;
 // the section would be a control that does nothing.
 const SHOWS_EXCLUDED_WINDOWS: bool = cfg!(not(target_os = "linux"));
 
+/// The General page's Excluded windows section, rendered only where a
+/// recording can honour it.
+fn excluded_windows_section<T>(render: impl FnOnce() -> T) -> Option<T> {
+    SHOWS_EXCLUDED_WINDOWS.then(render)
+}
+
 const RESOLUTION_NAMES: &[(u32, &str)] = &[
     (1280, "720p"),
     (1920, "1080p"),
@@ -3745,9 +3751,9 @@ impl SettingsWindow {
             self.render_storage(cx).into_any_element(),
             self.render_project_name(window, cx).into_any_element(),
         ]);
-        if SHOWS_EXCLUDED_WINDOWS {
-            sections.push(self.render_excluded_windows(cx).into_any_element());
-        }
+        sections.extend(excluded_windows_section(|| {
+            self.render_excluded_windows(cx).into_any_element()
+        }));
         sections.extend([
             self.render_updates(cx).into_any_element(),
             self.render_self_host(window, cx).into_any_element(),
@@ -6107,7 +6113,14 @@ mod tests {
 
     #[test]
     fn excluded_windows_shows_only_where_the_recorder_honours_it() {
-        assert_eq!(SHOWS_EXCLUDED_WINDOWS, !cfg!(target_os = "linux"));
+        let mut rendered = false;
+        let section = excluded_windows_section(|| rendered = true);
+        assert_eq!(section.is_some(), !cfg!(target_os = "linux"));
+        assert_eq!(
+            rendered,
+            !cfg!(target_os = "linux"),
+            "Linux never builds the section"
+        );
     }
 
     #[test]
