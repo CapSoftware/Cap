@@ -4558,37 +4558,53 @@ impl MainWindow {
             .bottom(px(12.))
             .left(px(12.))
             .right(px(12.))
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
-            .border_color(theme.red_4)
-            .bg(theme.red_2)
-            .p(px(10.))
-            .shadow_md()
+            .border_color(theme.body_border(6))
+            .bg(theme.gray_1)
+            .px(px(12.))
+            .py(px(10.))
+            .shadow_lg()
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
+                    .flex_col()
+                    .gap(px(10.))
                     .child(
                         div()
-                            .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.red_11)
-                                    .child(tr::main::recovery::title()),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .size(px(6.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(theme.red_9),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.gray_11)
+                                            .child(tr::main::recovery::title()),
+                                    ),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
+                                    .line_height(px(16.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.gray_12)
                                     .child(
@@ -4601,15 +4617,17 @@ impl MainWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .text_color(theme.gray_11)
+                                    .text_size(px(11.))
+                                    .line_height(px(15.))
+                                    .text_color(theme.gray_10)
                                     .child(segments),
                             )
                             .when_some(self.recovery_error.clone(), |this, error| {
                                 this.child(
                                     div()
                                         .mt(px(4.))
-                                        .text_size(px(10.))
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
                                         .text_color(theme.red_11)
                                         .child(error),
                                 )
@@ -4619,14 +4637,14 @@ impl MainWindow {
                         div()
                             .flex()
                             .flex_row()
-                            .flex_shrink_0()
+                            .items_center()
                             .gap(px(6.))
                             .child(
                                 ui::Button::plain(
                                     &theme,
                                     "recover-incomplete-recording",
                                     ui::ButtonVariant::Primary,
-                                    ui::ButtonSize::Xs,
+                                    ui::ButtonSize::Sm,
                                 )
                                 .label(if pending {
                                     "..."
@@ -4644,7 +4662,7 @@ impl MainWindow {
                                     &theme,
                                     "discard-incomplete-recording",
                                     ui::ButtonVariant::Gray,
-                                    ui::ButtonSize::Xs,
+                                    ui::ButtonSize::Sm,
                                 )
                                 .label(tr::main::recovery::discard())
                                 .disabled(pending)
