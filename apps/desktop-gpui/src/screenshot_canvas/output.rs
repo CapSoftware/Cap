@@ -119,6 +119,12 @@ pub struct OutputState {
     /// A Save As Project asked for while a render or canvas reload held the
     /// output; it starts once that ends.
     queued_project: Option<ProjectDest>,
+    /// Save As Project copies started and not yet written, failed or
+    /// cancelled.
+    projects_running: usize,
+    /// A close asked for while a project copy was queued or running: the
+    /// window closes once the copy ends.
+    close_after_project: bool,
     /// What waits for the running export or upload to end: a Get Link's
     /// upload, a save's close. In order; one that starts another export
     /// leaves the rest for when that one ends.
@@ -925,46 +931,75 @@ impl ScreenshotEditorWindow {
                          window: &mut Window,
                          cx: &mut Context<Self>| {
             cx.spawn_in(window, async move |this, cx| {
-                if redactions && !confirm_editable_redactions() {
-                    return;
-                }
-                let dest = match dest {
-                    ProjectDest::At(dest) => dest,
-                    ProjectDest::Ask(name) => {
-                        let Some(dest) = crate::platform::save_file_panel_async(
-                            &format!("{name}.cap"),
-                            &["cap"],
-                            cx,
-                        )
-                        .await
-                        else {
-                            return;
-                        };
-                        if dest.extension().is_some_and(|ext| ext == "cap") {
-                            dest
-                        } else {
-                            dest.with_extension("cap")
+                let copied = {
+                    let cx = &mut *cx;
+                    async move {
+                        if redactions && !confirm_editable_redactions() {
+                            return None;
                         }
+                        let dest = match dest {
+                            ProjectDest::At(dest) => dest,
+                            ProjectDest::Ask(name) => {
+                                let dest = crate::platform::save_file_panel_async(
+                                    &format!("{name}.cap"),
+                                    &["cap"],
+                                    cx,
+                                )
+                                .await?;
+                                if dest.extension().is_some_and(|ext| ext == "cap") {
+                                    dest
+                                } else {
+                                    dest.with_extension("cap")
+                                }
+                            }
+                            ProjectDest::Beside(name) => unique_path(
+                                &default_save_dir(),
+                                &name,
+                                SaveFormat::Project.extension(),
+                            ),
+                        };
+                        let copied = cx
+                            .background_executor()
+                            .spawn(async move { copy_bundle(&bundle, &dest, &project, &image) })
+                            .await;
+                        Some(copied)
                     }
-                    ProjectDest::Beside(name) => {
-                        unique_path(&default_save_dir(), &name, SaveFormat::Project.extension())
-                    }
+                    .await
                 };
-                let copied = cx
-                    .background_executor()
-                    .spawn(async move { copy_bundle(&bundle, &dest, &project, &image) })
-                    .await;
-                this.update_in(cx, |this, window, cx| match copied {
-                    Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(failed) => this.toast_copy_failed(failed, window, cx),
+                this.update_in(cx, |this, window, cx| {
+                    match copied {
+                        Some(Ok(())) => {
+                            this.toast_success(tr::screenshot_editor::toast::saved(), window, cx)
+                        }
+                        Some(Err(failed)) => this.toast_copy_failed(failed, window, cx),
+                        None => {}
+                    }
+                    this.project_copy_ended(window, cx);
                 })
                 .ok();
             })
             .detach();
         };
+        self.canvas.output.projects_running += 1;
         // Like a write of `edited.png`, the copy does not wait for a running
         // export or upload.
-        self.render_output_image(true, window, cx, then, |_, _, _| {});
+        self.render_output_image(true, window, cx, then, |this, window, cx| {
+            this.project_copy_ended(window, cx)
+        });
+    }
+
+    /// A Save As Project asked for and not yet ended.
+    fn project_copy_pending(&self) -> bool {
+        self.canvas.output.queued_project.is_some() || self.canvas.output.projects_running > 0
+    }
+
+    fn project_copy_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let output = &mut self.canvas.output;
+        output.projects_running = output.projects_running.saturating_sub(1);
+        if output.close_after_project && !self.project_copy_pending() {
+            self.canvas.output.close_after_project = false;
+            self.close_saving_edits(window, cx);
+        }
     }
 
     pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
@@ -1299,6 +1334,12 @@ impl ScreenshotEditorWindow {
     /// nothing changed, or while a render or export holds the output, it
     /// just closes; the project config is written on close either way.
     pub(crate) fn close_saving_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A Save As Project asked for is never dropped: the window closes
+        // once it ends (`project_copy_ended`).
+        if self.project_copy_pending() {
+            self.canvas.output.close_after_project = true;
+            return;
+        }
         if self.canvas.reloading && self.canvas_has_changes() {
             // The renderer is switching to the latest crop or inset; the save
             // waits for it (`renderer_restarted`), with the window hidden.
@@ -1333,7 +1374,9 @@ impl ScreenshotEditorWindow {
     /// Whether closing goes through [`Self::close_saving_edits`] rather than
     /// closing at once.
     pub(crate) fn closing_saves_edits(&self) -> bool {
-        self.can_save_edits_now() || (self.canvas.reloading && self.canvas_has_changes())
+        self.can_save_edits_now()
+            || (self.canvas.reloading && self.canvas_has_changes())
+            || self.project_copy_pending()
     }
 }
 
@@ -2038,6 +2081,31 @@ mod tests {
             .read_with(cx, |editor, _| editor.project.clone());
         let finished = image::open(edited_path(&dest)).unwrap().to_rgba8();
         assert_eq!(finished.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Closing while a Save As Project waits behind a render keeps the
+    /// window until the copy is written, then closes it.
+    #[gpui::test]
+    fn a_close_during_a_queued_project_copy_waits_for_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, target, window, cx);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "the window waits for the copy");
+        assert!(!dest.exists());
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2, "one render for the copy");
+        assert!(edited_path(&dest).is_file(), "the copy is written");
+        assert!(cx.windows().is_empty(), "then the window closes");
         crate::store::set_test_tauri_store_path(None);
     }
 
