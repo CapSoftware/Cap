@@ -4919,13 +4919,20 @@ pub fn hide_clean_capture_main(cx: &mut App) -> anyhow::Result<CleanVisibility> 
 #[cfg(target_os = "linux")]
 fn hide_retained_capture_windows(cx: &mut App) -> anyhow::Result<CleanVisibility> {
     let handles = cx.windows();
+    let main = cx.global::<AppWindows>().main.window_id();
     let mut visible = Vec::new();
     for handle in handles {
         // A window that cannot report its visibility (a pin or the card
-        // stack, layer-shell surfaces on KDE and wlroots) stays on screen,
-        // and in the recording, rather than stop the recording.
+        // stack, layer-shell surfaces on KDE and wlroots, or a window with a
+        // popup or dialog open on it) stays on screen, and in the recording,
+        // rather than stop the recording. The main window must not be in the
+        // recording, so it still stops it.
         let Some(was_visible) = handle.update(cx, |_, window, _| window.retained_visibility())?
         else {
+            anyhow::ensure!(
+                handle.window_id() != main,
+                "A Cap window cannot acknowledge clean capture visibility"
+            );
             tracing::info!("a Cap window that cannot be hidden stays on screen for the capture");
             continue;
         };
@@ -10561,6 +10568,33 @@ mod tests {
             windows.clean_capture = Some(pending_clean_capture(RecordingMode::Studio, true));
             cx.set_global(windows);
             assert!(hide_retained_capture_windows(cx).is_ok());
+            let lease = cx.global::<AppWindows>().clean_capture.as_ref().unwrap();
+            assert!(lease.retained_windows.is_empty());
+        });
+    }
+
+    /// The main window must leave the video: when it cannot report its
+    /// visibility, the clean capture still refuses.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn clean_capture_refuses_when_the_main_window_cannot_hide(cx: &mut gpui::TestAppContext) {
+        struct Main;
+        impl gpui::Render for Main {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::Empty
+            }
+        }
+        let main = cx.add_window(|_, _| Main);
+        cx.update(|cx| {
+            let mut windows = test_app_windows(Vec::new());
+            windows.main = WindowHandle::new(main.window_id());
+            windows.clean_capture = Some(pending_clean_capture(RecordingMode::Studio, true));
+            cx.set_global(windows);
+            assert!(hide_retained_capture_windows(cx).is_err());
             let lease = cx.global::<AppWindows>().clean_capture.as_ref().unwrap();
             assert!(lease.retained_windows.is_empty());
         });
