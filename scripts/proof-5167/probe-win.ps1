@@ -57,18 +57,13 @@ public static class WinLib5167Probe {
             var sb = new StringBuilder(256);
             GetWindowText(hWnd, sb, sb.Capacity);
             string title = sb.ToString();
-            if (title.Contains("Cap Library")) {
+            if (title.Contains("Library") && !title.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
                 exact = hWnd;
                 return false;
             }
-            int area = w * h;
-            if (area > bestArea) {
-                bestArea = area;
-                fallback = hWnd;
-            }
             return true;
         }, IntPtr.Zero);
-        return exact != IntPtr.Zero ? exact : fallback;
+        return exact;
     }
 
     public static string ResizeToClient(IntPtr hWnd, int targetClientW, int targetClientH, int posX, int posY) {

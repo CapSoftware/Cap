@@ -1,168 +1,26 @@
-name: Real-App Proof 5167 (Library Recording Mode Badge + Filter)
-
+name: Proof PR 5167 Windows Library Still (reuse win-5167-bin)
 on:
   push:
-    branches: [shots064-probe/proof-5167-library-filter]
-
+    branches: [shots064-probe/proof-5167-win-fix]
 permissions:
   contents: read
   actions: read
-
-concurrency:
-  group: ${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  mac-proof-5167:
-    runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: aarch64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Stage probe scripts
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/proof-scripts" "$RUNNER_TEMP/out-5167-mac"
-          cp -R scripts/proof-5167/* "$RUNNER_TEMP/proof-scripts/"
-          chmod +x "$RUNNER_TEMP/proof-scripts"/*.sh "$RUNNER_TEMP/proof-scripts"/*.py
-      - name: Ensure Pillow for fixtures and pixel diff
-        shell: bash
-        run: |
-          if python3 -c "import PIL" 2>/dev/null; then
-            echo "PYTHON_BIN=python3" >> "$GITHUB_ENV"
-          else
-            python3 -m venv "$RUNNER_TEMP/pyvenv"
-            "$RUNNER_TEMP/pyvenv/bin/pip" install --quiet pillow
-            echo "PYTHON_BIN=$RUNNER_TEMP/pyvenv/bin/python" >> "$GITHUB_ENV"
-          fi
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: aarch64-apple-darwin
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: aarch64-apple-darwin
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build base (c939bae17a) and head (c54066aca6) and run library_window tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin c939bae17a5a3112cdae01b441b3355e29360bee c54066aca64f9dde091f7f4bdd6685160737ee52 || true
-          for pair in "base:c939bae17a5a3112cdae01b441b3355e29360bee" "head:c54066aca64f9dde091f7f4bdd6685160737ee52"; do
-            k="${pair%%:*}"; sha="${pair#*:}"
-            git checkout --force "$sha"
-            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
-            node scripts/sync-desktop-versions.mjs
-            ./scripts/prepare-gpui-dependency.sh
-            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS" "$RUNNER_TEMP/bins/$k/Frameworks" "$RUNNER_TEMP/bins/$k/MacOS/Frameworks"
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
-            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
-            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bins/$k/Frameworks/Spacedrive.framework"
-            ln -sfn "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bins/$k/MacOS/Frameworks/Spacedrive.framework"
-          done
-          DYLD_FRAMEWORK_PATH="$GITHUB_WORKSPACE/target/Frameworks" \
-          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework/Libraries" \
-            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" library_window \
-            | tee "$RUNNER_TEMP/out-5167-mac/cargo-test-library_window-mac.txt"
-      - name: Seed TCC permissions
-        shell: bash
-        run: |
-          set -euo pipefail
-          caffeinate -u -t 2 || true
-          now=$(date +%s)
-          sys_db="/Library/Application Support/com.apple.TCC/TCC.db"
-          user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/bins/head/MacOS/cap-gpui"; do
-            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
-              sudo sqlite3 "$sys_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);" 2>/dev/null || true
-              if [ -f "$user_db" ]; then
-                sqlite3 "$user_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now);" 2>/dev/null || true
-              fi
-            done
-          done
-          sudo killall tccd 2>/dev/null || true
-          sleep 2
-      - name: Run macOS 5167 real-app proof
-        shell: bash
-        run: |
-          bash "$RUNNER_TEMP/proof-scripts/probe-mac.sh" \
-            "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" \
-            "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" \
-            "$RUNNER_TEMP/proof-scripts" \
-            "$RUNNER_TEMP/out-5167-mac"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: result-5167-mac
-          path: ${{ runner.temp }}/out-5167-mac
-          retention-days: 5
-
-  build-win-5167:
-    runs-on: blacksmith-8vcpu-windows-2025
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Preflight-check Windows probe script
-        shell: pwsh
-        run: |
-          pwsh -NoProfile -File "scripts\proof-5167\probe-win.ps1" -CheckOnly
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-pc-windows-msvc
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build head (c54066aca6), run library_window tests, and stage for windows-2022
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/win-5167-stage"
-          mkdir -p "$stage/gpui-windows-shaders"
-          git fetch origin c54066aca64f9dde091f7f4bdd6685160737ee52 || true
-          git checkout --force c54066aca64f9dde091f7f4bdd6685160737ee52
-          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
-          node scripts/sync-desktop-versions.mjs
-          ./scripts/prepare-gpui-dependency.sh
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-          cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$stage/cap-head.exe"
-          PATH="$PWD/target/ffmpeg/bin:$PWD/target/native-deps/onnxruntime/lib:$PWD/target/native-deps/dxc:$PWD/target/native-deps/vcruntime:$PWD/target/debug:$PATH" \
-            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" library_window \
-            | tee "$stage/cargo-test-library_window-win.txt"
-          zed="$(cd ../zed-cap && pwd -W)"
-          cp ../zed-cap/crates/gpui_windows/src/*.hlsl "$stage/gpui-windows-shaders/"
-          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
-          printf '%s' "$zed" > "$stage/build-zed.txt"
-          ls -la "$stage" "$stage/gpui-windows-shaders"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win-5167-bin
-          path: ${{ runner.temp }}/win-5167-stage
-          retention-days: 2
-
   run-win-5167:
-    needs: build-win-5167
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: win-5167-bin
-          path: ${{ runner.temp }}/win-5167-stage
+      - name: Preflight-check Windows PowerShell probe
+        shell: pwsh
+        run: pwsh -NoProfile -File "scripts\proof-5167\probe-win.ps1" -CheckOnly
+      - name: Download built win-5167-bin from run 48138549892
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\win-5167-stage" | Out-Null
+          gh run download 48138549892 -n win-5167-bin -D "$env:RUNNER_TEMP\win-5167-stage"
       - name: Restore build paths and shaders on windows-2022
         shell: pwsh
         run: |
@@ -176,8 +34,7 @@ jobs:
           $shaders = Join-Path (Get-Content "$app\build-zed.txt" -Raw).Trim() "crates\gpui_windows\src"
           New-Item -ItemType Directory -Force $shaders | Out-Null
           Copy-Item "$app\gpui-windows-shaders\*.hlsl" $shaders
-          Get-ChildItem $shaders
-      - name: Stage native DLLs (DXC, FFmpeg, ONNX, vcruntime)
+      - name: Stage native DLLs
         shell: bash
         env:
           RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
@@ -190,87 +47,15 @@ jobs:
           cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-head/" 2>/dev/null || true
           cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-head/" 2>/dev/null || true
           cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/winbin-head/" 2>/dev/null || true
-          ls -la "$RUNNER_TEMP/winbin-head/"
       - name: Run Windows 5167 real-app probe on windows-2022
         shell: pwsh
         run: |
           $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-5167-win" | Out-Null
-          if (Test-Path "$env:RUNNER_TEMP\win-5167-stage\cargo-test-library_window-win.txt") {
-            Copy-Item "$env:RUNNER_TEMP\win-5167-stage\cargo-test-library_window-win.txt" "$env:RUNNER_TEMP\out-5167-win\"
-          }
-          pwsh -NoProfile -File "scripts\proof-5167\probe-win.ps1" `
-            -HeadExe "$env:RUNNER_TEMP\winbin-head\cap-head.exe" `
-            -OutDir "$env:RUNNER_TEMP\out-5167-win"
+          pwsh -NoProfile -File "scripts\proof-5167\probe-win.ps1" -HeadExe "$env:RUNNER_TEMP\winbin-head\cap-head.exe" -OutDir "$env:RUNNER_TEMP\out-5167-win"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: result-5167-win
           path: ${{ runner.temp }}\out-5167-win
-          retention-days: 5
-
-  linux-proof-5167:
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 45
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      TARGET: x86_64-unknown-linux-gnu
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Stage probe scripts
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/proof-scripts" "$RUNNER_TEMP/out-5167-linux"
-          cp -R scripts/proof-5167/* "$RUNNER_TEMP/proof-scripts/"
-          chmod +x "$RUNNER_TEMP/proof-scripts"/*.sh "$RUNNER_TEMP/proof-scripts"/*.py
-      - uses: ./.github/actions/install-desktop-deps
-      - name: Install X11, ImageMagick, and Pillow tools
-        run: sudo bash .github/actions/install-desktop-deps/apt-install.sh xvfb openbox imagemagick xdotool wmctrl x11-xserver-utils python3-pil
-      - uses: dtolnay/rust-toolchain@1.95.0
-        with:
-          targets: x86_64-unknown-linux-gnu
-      - uses: ./.github/actions/setup-rust-cache
-        with:
-          target: x86_64-unknown-linux-gnu
-          prefix-key: v1-rust-gpui
-          save-cache: "false"
-          workspaces: apps/desktop-gpui -> target
-      - name: Build base (c939bae17a) and head (c54066aca6) and run library_window tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin c939bae17a5a3112cdae01b441b3355e29360bee c54066aca64f9dde091f7f4bdd6685160737ee52 || true
-          for pair in "base:c939bae17a5a3112cdae01b441b3355e29360bee" "head:c54066aca64f9dde091f7f4bdd6685160737ee52"; do
-            k="${pair%%:*}"; sha="${pair#*:}"
-            git checkout --force "$sha"
-            RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
-            node scripts/sync-desktop-versions.mjs
-            ./scripts/prepare-gpui-dependency.sh
-            cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
-            cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/cap-$k"
-            chmod +x "$RUNNER_TEMP/cap-$k"
-          done
-          LIBS="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug"
-          LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" library_window \
-            | tee "$RUNNER_TEMP/out-5167-linux/cargo-test-library_window-linux.txt"
-      - name: Run Linux 5167 real-app proof under Xvfb + openbox
-        shell: bash
-        run: |
-          set -euo pipefail
-          LIBS="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug"
-          xvfb-run -a --server-args="-screen 0 1280x800x24 -noreset" \
-            bash "$RUNNER_TEMP/proof-scripts/probe-linux.sh" \
-            "$RUNNER_TEMP/cap-base" \
-            "$RUNNER_TEMP/cap-head" \
-            "$LIBS" \
-            "$RUNNER_TEMP/proof-scripts" \
-            "$RUNNER_TEMP/out-5167-linux"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: result-5167-linux
-          path: ${{ runner.temp }}/out-5167-linux
           retention-days: 5
