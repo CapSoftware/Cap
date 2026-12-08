@@ -2090,7 +2090,7 @@ impl EditorWindow {
                             ui::Button::editor(
                                 &theme,
                                 "transcript-captions-offer-dismiss",
-                                ui::ButtonVariant::Ghost,
+                                captions_offer_dismiss_variant(),
                                 ui::ButtonSize::Sm,
                             )
                             .label(tr::editor::transcript::captions_offer_dismiss())
@@ -2798,4 +2798,8 @@ impl EditorWindow {
         })
         .detach();
     }
+}
+
+pub(super) fn captions_offer_dismiss_variant() -> ui::ButtonVariant {
+    ui::ButtonVariant::Gray
 }
