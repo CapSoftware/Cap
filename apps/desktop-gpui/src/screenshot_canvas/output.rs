@@ -811,13 +811,18 @@ impl ScreenshotEditorWindow {
     ) {
         // The edit on screen is not on disk: the older `edited.png` must not
         // stand for it once this window is gone.
+        // The project the editor shows goes to disk now, so a redraw of the
+        // older edit draws what failed to save; when it cannot, no redraw
+        // is drawn from the older project on disk.
+        let project = self.project.clone();
+        let project_saved = self.pending_save().borrow_mut().save_now(&project);
         let marked = (edit.is_some() && edit == self.written_edit)
-            || super::stale_edit::supersede(&self.bundle);
+            || super::stale_edit::supersede(&self.bundle, project_saved);
         let output = &mut self.canvas.output;
-        if !marked {
-            // The older edit could not be marked on disk: the window stays
-            // open with the newer edit on screen, and a close tries the save
-            // again instead of closing on it.
+        if !marked || !project_saved {
+            // The older edit could not be marked on disk, or the edit on
+            // screen is only on screen: the window stays open with it, and a
+            // close tries the save again instead of closing on it.
             output.failed_edit = None;
             output.closing = false;
             return;
@@ -1995,6 +2000,46 @@ mod tests {
 
         assert!(stale, "the older edit is not handed out");
         assert!(shown.is_none());
+        assert!(
+            !super::super::stale_edit::can_redraw(&fixture.bundle),
+            "nor drawn again from the older project"
+        );
+        assert_eq!(cx.windows().len(), 1, "the window stays open");
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.error_toasts() > 0, "the error shows");
+            assert!(editor.closing_saves_edits(), "a close tries the save again");
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// The image and the project both fail to save (the marker itself is
+    /// written): the older edit is not drawn again from the older project,
+    /// and the window stays open with the newer redaction on screen.
+    #[gpui::test]
+    fn a_failed_save_whose_project_did_not_save_keeps_the_window(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(2));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("first", 10.));
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        let project_file = fixture.bundle.join("project-config.json");
+        let _ = std::fs::remove_file(&project_file);
+        std::fs::create_dir(&project_file).unwrap();
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("second", 120.));
+            editor.history.record(&editor.project);
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+
+        assert!(super::super::stale_edit::is_stale(&fixture.bundle));
+        assert!(!super::super::stale_edit::can_redraw(&fixture.bundle));
         assert_eq!(cx.windows().len(), 1, "the window stays open");
         fixture.editor.read_with(cx, |editor, _| {
             assert!(editor.error_toasts() > 0, "the error shows");
