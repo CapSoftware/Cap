@@ -1041,7 +1041,7 @@ record_new = "Record a new clip"
 [main.device]
 camera = "Camera"
 fallback_camera = "Camera"
-heading = "Choose your camera and microphone"
+heading = "Choose your recording settings"
 microphone = "Microphone"
 no_camera = { text = "No camera", max_px = 180, size = 14 }
 no_cameras = "No cameras found"
@@ -1049,6 +1049,7 @@ no_matching_cameras = "No matching cameras"
 no_matching_microphones = "No matching microphones"
 no_microphone = { text = "No microphone", max_px = 180, size = 14 }
 no_microphones = "No microphones found"
+open_teleprompter = "Open teleprompter"
 
 [main.device.picture]
 label = { text = "Picture", max_px = 180, size = 14, context = "The camera row label when a still picture is used instead of a camera." }
@@ -1103,7 +1104,6 @@ notes = "Notes"
 recordings = "Recordings"
 screenshots = "Screenshots"
 settings = "Settings"
-teleprompter = "Teleprompter"
 
 [main.library]
 clips = { one = "{count} clip", other = "{count} clips", context = "Badge on a recording made of several clips; only shown for two or more." }
