@@ -106,7 +106,7 @@ pub(crate) struct CropMode {
     size_percent: bool,
     resize_before: Option<(u32, u32)>,
     /// Flatten Annotations was ticked for this crop.
-    flatten: bool,
+    pub(crate) flatten: bool,
     /// The W and H boxes stay empty until the crop is first changed.
     touched: bool,
     _subscriptions: Vec<gpui::Subscription>,
