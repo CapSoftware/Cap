@@ -803,7 +803,7 @@ fn instant_case(spec: cap_verify::pipeline::InstantSpec) -> Option<String> {
                 late * 1e3
             ),
             Rerecord::StartGate { late, gap_ms } => format!(
-                "{RERECORDED} ({STARVED_START}): start gate armed {:.2} ms late, sentinel wake gap {gap_ms:.0} ms before it armed; first recording: {first}",
+                "{RERECORDED} ({STARVED_START}): start gate armed {:.2} ms late, sentinel wake gap {gap_ms:.0} ms inside the delay; first recording: {first}",
                 late * 1e3
             ),
         });
@@ -1043,7 +1043,7 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rereco
     // What was stamped before the gate opened is neither in the file nor
     // expected, so a slow pipeline start-up shows here and only here. Past
     // the limit it is reported, and may be recorded once more only when the
-    // sentinel saw the machine stall before the gate armed.
+    // sentinel saw the machine stall inside the delay.
     let mut starved_start = None;
     if let Some((planned, armed)) = emitted.gate {
         let late = armed - planned;
@@ -1057,8 +1057,15 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rereco
             late * 1e3
         );
         if late > START_GATE_LATE_LIMIT {
-            if gap_ms >= cap_verify::sentinel::STARVATION_GAP_MS {
-                starved_start = Some((late, gap_ms));
+            // Only a stall inside the delay could have caused it: a starving
+            // wake gap must cover at least half of the time between the
+            // planned and the actual arm.
+            let explains = emitted.machine_gaps.iter().find(|(at, gap)| {
+                let overlap = (at + gap / 1e3).min(armed) - at.max(planned);
+                *gap >= cap_verify::sentinel::STARVATION_GAP_MS && overlap >= late / 2.0
+            });
+            if let Some(&(_, gap)) = explains {
+                starved_start = Some((late, gap));
             }
             case.count("start-gate", "late-ms", late * 1e3);
             case.problem(
