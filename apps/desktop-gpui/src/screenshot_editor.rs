@@ -1259,7 +1259,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         let next = (size.0.max(1) as f32, size.1.max(1) as f32);
-        self.rescale_annotations_for(next);
+        let moved = self.rescale_annotations_for(next);
         self.frame_size = next;
         self.mask_frame_revision = self
             .mask_frame_revision
@@ -1272,8 +1272,12 @@ impl ScreenshotEditorWindow {
         // The content rect moves with the frame, so every mask is re-clipped
         // into it (`AnnotationLayer.tsx:88-141`) before the overlays resample.
         // A new frame never deletes one: a saved redaction stays saved.
+        // The project file keeps the annotations where they now are, so a
+        // reopened capture draws them on the same pixels.
         if self.clamp_masks_keeping() {
             self.publish();
+            self.schedule_save(window, cx);
+        } else if moved {
             self.schedule_save(window, cx);
         }
         self.refresh_mask_overlays(window, cx);
@@ -1287,31 +1291,37 @@ impl ScreenshotEditorWindow {
     /// The context's resize effect (`context.tsx:474-547`): a frame that has
     /// changed size by more than a pixel moves every annotation across from
     /// the old content rect to the new one.
-    fn rescale_annotations_for(&mut self, frame_size: (f32, f32)) {
+    /// `true` when annotations moved.
+    fn rescale_annotations_for(&mut self, frame_size: (f32, f32)) -> bool {
         let Some(image_size) = self.image_size else {
-            return;
+            return false;
         };
-        let changed = self
-            .previous_transform
-            .as_ref()
-            .is_none_or(|(previous, _)| {
-                (frame_size.0 - previous.0).abs() > 1. || (frame_size.1 - previous.1).abs() > 1.
-            });
-        if !changed {
-            return;
-        }
-
-        let current = annotations::calculate_image_transform(
-            (frame_size.0 as f64, frame_size.1 as f64),
-            (image_size.0 as f64, image_size.1 as f64),
-            annotations::Padding::of(&self.project.background),
-            self.project.background.crop.as_ref(),
-            self.project.aspect_ratio.as_ref(),
-        );
-        if let Some((_, previous)) = self.previous_transform {
-            annotations::rescale_annotations(&mut self.project.annotations, &previous, &current);
-        }
+        let Some(current) = rescale_into_frame(
+            &mut self.project,
+            image_size,
+            self.previous_transform.as_ref(),
+            frame_size,
+        ) else {
+            return false;
+        };
+        let moved = self.previous_transform.is_some() && !self.project.annotations.is_empty();
         self.previous_transform = Some((frame_size, current));
+        moved
+    }
+
+    /// The project every image written from the editor draws: annotations
+    /// sit where the renderer's frame for this project puts them. A layout
+    /// edit (background, padding, aspect, alignment, a preset) is published
+    /// at once, but the annotations follow only when its frame arrives
+    /// ([`Self::frame_arrived`]); a write asked for in between still draws
+    /// them over the same image pixels.
+    pub(crate) fn output_project(&self) -> ProjectConfiguration {
+        let mut project = self.project.clone();
+        if let (Some(image_size), Some(previous)) = (self.image_size, self.previous_transform.as_ref()) {
+            let (frame, _) = crate::screenshot_canvas::apply::frame_layout(image_size, &project);
+            rescale_into_frame(&mut project, image_size, Some(previous), frame);
+        }
+        project
     }
 
     /// Every project edit funnels through here: mutate, record one history
@@ -2226,7 +2236,7 @@ impl ScreenshotEditorWindow {
         self.export_status = ExportStatus::Rendering;
         cx.notify();
 
-        let config = self.project.clone();
+        let config = self.output_project();
         let bundle = self.bundle.clone();
         cx.spawn_in(window, async move |this, cx| {
             let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
@@ -4681,6 +4691,35 @@ fn decode_preview_image(path: &Path) -> Option<Arc<RenderImage>> {
 // ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------
+
+/// The context's resize effect (`context.tsx:474-547`) for one project: a
+/// frame more than a pixel from the `previous` one moves every annotation
+/// from the old content rect to the one `project` has at `frame_size`.
+/// Returns that content rect's transform, or `None` when the frame has not
+/// changed size and nothing moves.
+fn rescale_into_frame(
+    project: &mut ProjectConfiguration,
+    image_size: (u32, u32),
+    previous: Option<&((f32, f32), annotations::ImageTransform)>,
+    frame_size: (f32, f32),
+) -> Option<annotations::ImageTransform> {
+    if previous.is_some_and(|(size, _)| {
+        (frame_size.0 - size.0).abs() <= 1. && (frame_size.1 - size.1).abs() <= 1.
+    }) {
+        return None;
+    }
+    let current = annotations::calculate_image_transform(
+        (frame_size.0 as f64, frame_size.1 as f64),
+        (image_size.0 as f64, image_size.1 as f64),
+        annotations::Padding::of(&project.background),
+        project.background.crop.as_ref(),
+        project.aspect_ratio.as_ref(),
+    );
+    if let Some((_, previous)) = previous {
+        annotations::rescale_annotations(&mut project.annotations, previous, &current);
+    }
+    Some(current)
+}
 
 /// Lets a config through to the still renderer only when something the
 /// renderer reads has changed. Annotations are left out of the comparison

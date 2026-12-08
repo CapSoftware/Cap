@@ -648,7 +648,7 @@ impl ScreenshotEditorWindow {
         };
         self.canvas.output.busy = true;
         cx.notify();
-        let config = self.project.clone();
+        let config = self.output_project();
         cx.spawn_in(window, async move |this, cx| {
             let image = render_output(export_tx, config, cx).await;
             this.update_in(cx, |this, window, cx| {
@@ -733,10 +733,7 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> tokio::sync::oneshot::Receiver<bool> {
         let (done, written) = tokio::sync::oneshot::channel();
-        let edit = edit_key(
-            &self.project,
-            self.canvas.info.as_ref().map(|info| &info.edit),
-        );
+        let edit = self.output_edit_key();
         // A write still on its way may be of another edit: only a settled
         // file counts as already written.
         let on_disk = !self.write_pending() && edit.is_some() && edit == self.written_edit;
@@ -801,10 +798,13 @@ impl ScreenshotEditorWindow {
         }
         self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
-        let edit = edit_key(
-            &self.project,
-            self.canvas.info.as_ref().map(|info| &info.edit),
-        );
+        let project = self.output_project();
+        let edit = self.edit_key_of(&project);
+        // A layout edit whose frame has not arrived yet: the project file
+        // takes the annotations where this render draws them.
+        if edit != self.edit_key_of(&self.project) {
+            self.pending_save().borrow_mut().save_now(&project);
+        }
         // The project just written above is the one this render draws.
         let drawn_from = project_digest(&bundle);
         self.canvas.output.writing = true;
@@ -869,7 +869,7 @@ impl ScreenshotEditorWindow {
         // The project the editor shows goes to disk now, so a redraw of the
         // older edit draws what failed to save; when it cannot, no redraw
         // is drawn from the older project on disk.
-        let project = self.project.clone();
+        let project = self.output_project();
         let project_saved = self.pending_save().borrow_mut().save_now(&project);
         let marked = (edit.is_some() && edit == self.written_edit)
             || super::stale_edit::supersede(&self.bundle, project_saved);
@@ -1429,12 +1429,16 @@ impl ScreenshotEditorWindow {
     /// The edit on screen is the one whose write just failed.
     fn retrying_failed_edit(&self) -> bool {
         let failed = self.canvas.output.failed_edit;
-        failed.is_some()
-            && failed
-                == edit_key(
-                    &self.project,
-                    self.canvas.info.as_ref().map(|info| &info.edit),
-                )
+        failed.is_some() && failed == self.output_edit_key()
+    }
+
+    /// The edit an image written now draws ([`Self::output_project`]).
+    pub(crate) fn output_edit_key(&self) -> Option<u64> {
+        self.edit_key_of(&self.output_project())
+    }
+
+    fn edit_key_of(&self, project: &cap_project::ProjectConfiguration) -> Option<u64> {
+        edit_key(project, self.canvas.info.as_ref().map(|info| &info.edit))
     }
 
     /// A write of `edited.png` on its way or waiting to start.
@@ -1539,6 +1543,8 @@ mod tests {
         bundle: PathBuf,
         original: RgbaImage,
         renders: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// The project each render was asked to draw, in order.
+        drawn: std::sync::Arc<std::sync::Mutex<Vec<cap_project::ProjectConfiguration>>>,
         release: flume::Sender<()>,
         _store: tempfile::TempDir,
         /// The bundle's directory: held here, not by the window, so a test
@@ -1605,14 +1611,17 @@ mod tests {
         let (export_tx, mut export_rx) = tokio::sync::mpsc::channel::<ExportRequest>(4);
         let (release, held) = flume::bounded::<()>(1);
         let renders = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let drawn = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let pixels = original.clone().into_raw();
         let counted = renders.clone();
+        let asked = drawn.clone();
         let executor = cx.executor();
         cx.executor()
             .spawn(async move {
                 // Each render answers on its own, so a held one never holds
                 // up the ones after it.
-                while let Some(ExportRequest::Render { reply, .. }) = export_rx.recv().await {
+                while let Some(ExportRequest::Render { reply, config }) = export_rx.recv().await {
+                    asked.lock().unwrap().push(config);
                     let number = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     let (held, pixels) = (held.clone(), pixels.clone());
                     executor
@@ -1652,6 +1661,7 @@ mod tests {
             bundle,
             original,
             renders,
+            drawn,
             release,
             _store: store,
             _project: project,
@@ -1678,6 +1688,183 @@ mod tests {
             points: None,
             style: None,
         }
+    }
+
+    /// Where `mask` lands on the capture's own pixels, for `project`'s
+    /// content rect: the same rect means the same pixels are hidden.
+    fn image_rect_of(
+        project: &cap_project::ProjectConfiguration,
+        mask: &cap_project::Annotation,
+    ) -> (f64, f64, f64, f64) {
+        let (_, transform) = super::super::apply::frame_layout((200, 100), project);
+        let scale = (200. / transform.size.0, 100. / transform.size.1);
+        (
+            (mask.x - transform.offset.0) * scale.0,
+            (mask.y - transform.offset.1) * scale.1,
+            mask.width * scale.0,
+            mask.height * scale.1,
+        )
+    }
+
+    fn assert_same_pixels(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), what: &str) {
+        let close = |x: f64, y: f64| (x - y).abs() < 0.01;
+        assert!(
+            close(a.0, b.0) && close(a.1, b.1) && close(a.2, b.2) && close(a.3, b.3),
+            "{what}: the mask covers {a:?} of the capture, but {b:?} once the frame arrives"
+        );
+    }
+
+    /// A shown frame for a fixture editor (its pixels are never read).
+    fn blank_frame(size: (f32, f32)) -> std::sync::Arc<gpui::RenderImage> {
+        let buffer = RgbaImage::new(size.0 as u32, size.1 as u32);
+        std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]))
+    }
+
+    /// The editor showing the fixture's capture with one redaction, its frame
+    /// in place (no layout edit on its way).
+    fn redacted_on_screen(fixture: &SaveFixture, cx: &mut gpui::VisualTestContext) {
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("secret", 40.));
+            let layout = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_size = layout.0;
+            editor.previous_transform = Some(layout);
+            editor.render_gate = crate::screenshot_editor::RenderInputGate::published(&mut editor.project);
+            editor.history = crate::editor_edits::ProjectHistory::new(editor.project.clone());
+            editor.schedule_save(window, cx);
+            editor.pending_save().borrow_mut().flush();
+        });
+    }
+
+    /// A background picked and, in the same tick, the edit handed out (the
+    /// card's flush), copied and saved, before the renderer's frame for the
+    /// new padding arrives. Every image drawn hides the same capture pixels
+    /// as once the frame is in, and nothing waits on that frame.
+    #[gpui::test]
+    fn a_write_before_a_layout_edit_s_frame_masks_the_same_pixels(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        let before = fixture.editor.read_with(cx, |editor, _| {
+            image_rect_of(&editor.project, &editor.project.annotations[0])
+        });
+
+        let heard = Rc::new(Cell::new(false));
+        let flushed = heard.clone();
+        let harness = fixture.bundle.join("export.png");
+        let written = fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.pick_source(
+                cap_project::BackgroundSource::Color {
+                    value: [30, 120, 220],
+                    alpha: 255,
+                },
+                None,
+                window,
+                cx,
+            );
+            assert!(editor.project.background.padding > 0., "a picked background pads the capture");
+            let written = editor.save_edits_in_place(window, cx);
+            editor.write_edit(false, window, cx, move |_, _, _, _| flushed.set(true));
+            editor.export_image(ExportDestination::Harness(harness.clone()), window, cx);
+            written
+        });
+        cx.run_until_parked();
+
+        // No frame has arrived: nothing waits for one.
+        assert!(heard.get(), "the hand-out write finished without the frame");
+        assert!(edited_path(&fixture.bundle).is_file());
+        let mut written = written;
+        assert_eq!(written.try_recv(), Ok(true), "the hand-out flush answered");
+        let drawn = fixture.drawn.lock().unwrap().clone();
+        assert!(drawn.len() >= 3, "{} renders", drawn.len());
+        let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
+
+        // The renderer's frame for the new padding arrives.
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+        });
+        let after = fixture.editor.read_with(cx, |editor, _| {
+            image_rect_of(&editor.project, &editor.project.annotations[0])
+        });
+        assert_same_pixels(after, before, "the frame keeps the mask on the capture");
+        for (index, project) in drawn.iter().enumerate() {
+            assert!(project.background.padding > 0.);
+            assert_same_pixels(
+                image_rect_of(project, &project.annotations[0]),
+                after,
+                &format!("render {}", index + 1),
+            );
+        }
+        assert_same_pixels(
+            image_rect_of(&on_disk, &on_disk.annotations[0]),
+            after,
+            "the project file written with the edit",
+        );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// The frame's move of the annotations reaches the project file, so a
+    /// reopened capture hides the same pixels.
+    #[gpui::test]
+    fn a_layout_edit_s_frame_saves_the_moved_mask(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.background.padding = 20.;
+                    true
+                },
+                window,
+                cx,
+            );
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            editor.pending_save().borrow_mut().flush();
+        });
+        let shown = fixture.editor.read_with(cx, |editor, _| {
+            image_rect_of(&editor.project, &editor.project.annotations[0])
+        });
+        let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
+        assert_same_pixels(image_rect_of(&on_disk, &on_disk.annotations[0]), shown, "the reopened project");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// With no layout edit on its way, a write draws the project exactly as
+    /// it is, at once.
+    #[gpui::test]
+    fn a_write_with_no_layout_edit_pending_is_not_held(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.annotations[0].x = 70.;
+                    true
+                },
+                window,
+                cx,
+            );
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+
+        assert_eq!(fixture.renders(), 1, "the write rendered straight away");
+        let project = fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.write_pending());
+            editor.project.clone()
+        });
+        let drawn = fixture.drawn.lock().unwrap().clone();
+        assert_eq!(
+            serde_json::to_value(&drawn[0]).unwrap(),
+            serde_json::to_value(&project).unwrap(),
+            "the render drew the project as it is"
+        );
+        let written = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
+        assert_eq!(written.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
     }
 
     /// Two saves of `edited.png` close together: the first is still
