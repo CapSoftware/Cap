@@ -338,6 +338,7 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    static TEST_STORE_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_STORE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_AFTER_AUTH_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const {
         std::cell::RefCell::new(None)
@@ -380,6 +381,8 @@ fn read_store(path: &std::path::Path) -> Option<Map<String, Value>> {
 }
 
 fn read_store_bytes(path: &Path) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    TEST_STORE_FILE_READS.with(|reads| reads.set(reads.get() + 1));
     match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
@@ -2680,6 +2683,10 @@ mod tests {
             .unwrap()
     }
 
+    fn store_file_reads() -> usize {
+        TEST_STORE_FILE_READS.with(std::cell::Cell::get)
+    }
+
     fn store_parses() -> usize {
         TEST_STORE_PARSES.with(std::cell::Cell::get)
     }
@@ -2693,13 +2700,13 @@ mod tests {
             ),
         );
         backdate(&store.path, seconds_ago(60));
-        let before = store_parses();
+        let before = store_file_reads();
         for _ in 0..100 {
             assert!(auth_snapshot().signed_in());
             assert_eq!(auth_snapshot().organizations.len(), 2);
             assert_eq!(auth_snapshot().organizations.len(), 2);
         }
-        assert_eq!(store_parses() - before, 1);
+        assert_eq!(store_file_reads() - before, 1);
 
         std::fs::write(
             &store.path,
@@ -2709,7 +2716,7 @@ mod tests {
         backdate(&store.path, seconds_ago(30));
         assert_eq!(auth_snapshot().token.as_deref(), Some("bbbb"));
         assert_eq!(auth_snapshot().token.as_deref(), Some("bbbb"));
-        assert_eq!(store_parses() - before, 2);
+        assert_eq!(store_file_reads() - before, 2);
     }
 
     #[test]
@@ -2723,14 +2730,16 @@ mod tests {
             "maxFps",
             Value::from(30)
         ));
-        let before = store_parses();
+        let reads_before = store_file_reads();
+        let parses_before = store_parses();
         for _ in 0..100 {
             assert_eq!(
                 store_section(GENERAL_SETTINGS).get("maxFps"),
                 Some(&Value::from(30))
             );
         }
-        assert_eq!(store_parses() - before, 1);
+        assert_eq!(store_file_reads() - reads_before, 100);
+        assert_eq!(store_parses() - parses_before, 1);
     }
 
     #[test]
