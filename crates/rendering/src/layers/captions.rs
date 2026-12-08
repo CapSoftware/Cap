@@ -1432,8 +1432,8 @@ fn calculate_caption_bounce(current_time: f64, start: f64, end: f64, fade_durati
 mod tests {
     use super::{
         CaptionFrameBox, CaptionPosition, caption_box_origin, caption_center,
-        caption_segment_effective_end, find_active_caption_segment, find_active_word_index,
-        word_byte_range,
+        caption_segment_effective_end, drawn_caption_id, find_active_caption_segment,
+        find_active_word_index, word_byte_range,
     };
     use cap_project::{CaptionTrackSegment, CaptionWord, XY};
 
