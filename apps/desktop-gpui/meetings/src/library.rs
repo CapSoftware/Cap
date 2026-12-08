@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fs::{self, File};
@@ -909,6 +910,10 @@ impl Library {
             },
             folder_id: None,
         })?;
+        let ascii_needle: Option<Vec<u8>> = needle
+            .iter()
+            .map(|c| u8::try_from(*c).ok().filter(u8::is_ascii))
+            .collect();
         let mut kept: BinaryHeap<Reverse<Ranked>> = BinaryHeap::new();
         for meta in listing.docs {
             let floor = (kept.len() >= options.limit)
@@ -917,7 +922,7 @@ impl Library {
             if floor.is_some_and(|floor| floor >= BEST_SCORE) {
                 break;
             }
-            if let Some(hit) = self.search_doc(&meta, &needle, floor) {
+            if let Some(hit) = self.search_doc(&meta, &needle, ascii_needle.as_deref(), floor) {
                 kept.push(Reverse(Ranked(hit)));
                 if kept.len() > options.limit {
                     kept.pop();
@@ -929,7 +934,13 @@ impl Library {
         Ok(hits)
     }
 
-    fn search_doc(&self, meta: &DocMeta, needle: &[char], floor: Option<u32>) -> Option<SearchHit> {
+    fn search_doc(
+        &self,
+        meta: &DocMeta,
+        needle: &[char],
+        ascii_needle: Option<&[u8]>,
+        floor: Option<u32>,
+    ) -> Option<SearchHit> {
         // Documents arrive newest first, so a hit that only ties the worst kept score loses on
         // recency and fields that cannot beat the floor are never read.
         let wanted = |score: u32| floor.is_none_or(|floor| score > floor);
@@ -971,21 +982,28 @@ impl Library {
         }
         if wanted(TRANSCRIPT_SCORE) && meta.kind == DocKind::Meeting {
             let path = self.transcript_path(&meta.id).ok()?;
-            let file = File::open(path).ok()?;
-            for chunk in BufReader::new(file).split(b'\n') {
-                let Ok(chunk) = chunk else {
-                    break;
-                };
-                let Ok(value) = serde_json::from_slice::<Value>(&chunk) else {
+            let mut reader = BufReader::new(File::open(path).ok()?);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if ascii_needle.is_some_and(|ascii| cannot_contain(&line, ascii)) {
+                    continue;
+                }
+                let Ok(entry) = serde_json::from_slice::<TranscriptLineText>(&line) else {
                     continue;
                 };
-                let text = value
-                    .pointer("/utterance/text")
-                    .or_else(|| value.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if let Some(range) = find_ci(text, needle) {
-                    return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, text, range));
+                let text = entry
+                    .utterance
+                    .and_then(|utterance| utterance.text)
+                    .or(entry.text)
+                    .map(|text| text.0)
+                    .unwrap_or_default();
+                if let Some(range) = find_ci(&text, needle) {
+                    return Some(hit(SearchField::Transcript, TRANSCRIPT_SCORE, &text, range));
                 }
             }
         }
@@ -1338,6 +1356,35 @@ fn sanitise_file_name(file_name: &str) -> Option<(String, String)> {
         return Some((format!("{stem}_"), ext));
     }
     Some((stem.to_string(), ext))
+}
+
+#[derive(Deserialize)]
+struct TranscriptLineText<'a> {
+    #[serde(borrow, default)]
+    utterance: Option<UtteranceText<'a>>,
+    #[serde(borrow, default)]
+    text: Option<BorrowedText<'a>>,
+}
+
+#[derive(Deserialize)]
+struct UtteranceText<'a> {
+    #[serde(borrow, default)]
+    text: Option<BorrowedText<'a>>,
+}
+
+#[derive(Deserialize)]
+struct BorrowedText<'a>(#[serde(borrow)] Cow<'a, str>);
+
+/// A raw transcript line that is plain ASCII with no JSON escapes holds its
+/// text byte for byte, and ASCII text only folds by case, so a line without
+/// the ASCII needle in any case cannot match and is never parsed.
+fn cannot_contain(line: &[u8], ascii_needle: &[u8]) -> bool {
+    line.is_ascii()
+        && !line.contains(&b'\\')
+        && !line.windows(ascii_needle.len()).any(|window| {
+            window[0].eq_ignore_ascii_case(&ascii_needle[0])
+                && window.eq_ignore_ascii_case(ascii_needle)
+        })
 }
 
 fn notes_text(json: &str) -> String {
