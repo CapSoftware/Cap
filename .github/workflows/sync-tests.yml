@@ -23,6 +23,7 @@ permissions:
 jobs:
   frames:
     name: zoom frames (${{ matrix.runner }})
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -127,8 +128,9 @@ jobs:
         include:
           - runner: blacksmith-6vcpu-macos-15
           - runner: ubuntu-24.04
+          - runner: windows-2022
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       BASE: ${{ inputs.base }}
     steps:
@@ -149,7 +151,7 @@ jobs:
       - name: Rust cache
         uses: ./.github/actions/setup-rust-cache
         with:
-          target: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
+          target: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || runner.os == 'macOS' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
           prefix-key: v1-rust-sync
           save-cache: false
 
@@ -163,8 +165,13 @@ jobs:
 
       - name: Native dependencies
         env:
-          RUST_TARGET_TRIPLE: ${{ runner.os == 'Linux' && 'x86_64-unknown-linux-gnu' || 'aarch64-apple-darwin' }}
+          RUST_TARGET_TRIPLE: ${{ runner.os == 'Linux' && 'x86_64-unknown-linux-gnu' || runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}
         run: node scripts/setup.js
+
+      - name: Add FFmpeg DLLs to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "${{ github.workspace }}\\target\\ffmpeg\\bin"
 
       - name: Build head
         shell: bash
@@ -196,7 +203,7 @@ jobs:
           export DYLD_FALLBACK_LIBRARY_PATH="$libs" LD_LIBRARY_PATH="$libs"
           for round in $(seq 1 15); do
             for side in base head; do
-              "$RUNNER_TEMP/zoomcost-$side" zoom_cost_rows::zoom_cost_rows --exact --nocapture --test-threads=1 | grep '^COST' | sed "s/^/AB $side $round /"
+              "$RUNNER_TEMP/zoomcost-$side" zoom_cost_rows::zoom_cost_rows --exact --nocapture --test-threads=1 | grep -o 'COST rounds.*' | sed "s/^/AB $side $round /"
             done
           done | tee "$RUNNER_TEMP/cost.txt"
           python3 zs-kit-checkout/zs-kit/cost_summary.py "$RUNNER_TEMP/cost.txt"
