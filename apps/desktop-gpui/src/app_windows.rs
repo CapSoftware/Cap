@@ -9241,12 +9241,15 @@ fn screenshot_landed(
     }
     crate::tray::refresh_previous(cx);
     crate::library_window::refresh(cx);
-    if let Some(settings) = cx.global::<AppWindows>().settings {
+    let Some(windows) = cx.try_global::<AppWindows>() else {
+        return;
+    };
+    let (settings, main) = (windows.settings, windows.main);
+    if let Some(settings) = settings {
         settings
             .update(cx, |view, window, cx| view.refresh_screenshots(window, cx))
             .ok();
     }
-    let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
         .ok();
 
@@ -9659,12 +9662,15 @@ pub(crate) fn finish_library_screenshot_delete(key: Option<PathBuf>, cx: &gpui::
 pub fn refresh_screenshot_surfaces(cx: &mut App) {
     crate::tray::refresh_previous(cx);
     crate::library_window::refresh(cx);
-    if let Some(settings) = cx.global::<AppWindows>().settings {
+    let Some(windows) = cx.try_global::<AppWindows>() else {
+        return;
+    };
+    let (settings, main) = (windows.settings, windows.main);
+    if let Some(settings) = settings {
         settings
             .update(cx, |view, window, cx| view.refresh_screenshots(window, cx))
             .ok();
     }
-    let main = cx.global::<AppWindows>().main;
     main.update(cx, |view, window, cx| view.refresh_open_library(window, cx))
         .ok();
 }
