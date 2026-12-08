@@ -602,8 +602,6 @@ impl ScreenshotEditorWindow {
         self.project.background.display_position = alignment.display_position(output, offset);
     }
 
-    /// The panel shows the alignment the project was placed with (undo,
-    /// redo).
     pub(crate) fn sync_alignment(&mut self) {
         self.canvas.panel.alignment =
             Alignment::from_position(self.project.background.display_position.as_ref());

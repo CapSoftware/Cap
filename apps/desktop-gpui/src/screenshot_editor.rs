@@ -980,6 +980,12 @@ pub struct ScreenshotEditorWindow {
     pub(crate) image_size: Option<(u32, u32)>,
     /// `prevState` in the resize effect (`context.tsx:465-472`).
     pub(crate) previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
+    /// The layout each recent revision sent to the renderer was laid out in,
+    /// so a frame is known by the layout it was drawn for.
+    published_layouts: Vec<(u64, ((f32, f32), annotations::ImageTransform))>,
+    /// The layout the shown frame was drawn for: where the capture sits in
+    /// its pixels.
+    pub(crate) shown_layout: Option<((f32, f32), annotations::ImageTransform)>,
     /// `isRenderReady`: the skeleton stands in until the first frame lands.
     pub(crate) ready: bool,
     pending_save: Rc<RefCell<PendingConfigSave>>,
@@ -1071,6 +1077,8 @@ impl ScreenshotEditorWindow {
             frame_size: (1., 1.),
             image_size: None,
             previous_transform: None,
+            published_layouts: Vec::new(),
+            shown_layout: None,
             ready: false,
             pending_save: Rc::new(RefCell::new(PendingConfigSave::default())),
             save_task: None,
@@ -1182,6 +1190,7 @@ impl ScreenshotEditorWindow {
         let layout = laid_out(image_size, &self.project);
         self.frame_size = layout.0;
         self.previous_transform = Some(layout);
+        self.published_layouts = vec![(0, layout)];
         self.config_tx = Some(config_tx);
         self.export_tx = Some(export_tx);
         self.pending_save.borrow_mut().path = Some(self.bundle.clone());
@@ -1229,6 +1238,8 @@ impl ScreenshotEditorWindow {
         self.config_tx = Some(config_tx);
         self.export_tx = Some(export_tx);
         self.render_gate = RenderInputGate::published(&mut self.project);
+        // The new renderer starts from the project as it is, at revision 0.
+        self.published_layouts = vec![(0, laid_out(image_size, &self.project))];
         self.schedule_save(window, cx);
         if std::mem::take(&mut self.canvas.flatten_after_restart) {
             self.flatten_annotations(window, cx);
@@ -1260,17 +1271,33 @@ impl ScreenshotEditorWindow {
         &mut self,
         image: Arc<RenderImage>,
         size: (u32, u32),
+        revision: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let next = (size.0.max(1) as f32, size.1.max(1) as f32);
+        let drawn_for = self
+            .published_layouts
+            .iter()
+            .rev()
+            .find(|(published, _)| *published == revision)
+            .map(|(_, layout)| *layout);
         // A frame still drawn for an older layout is shown, but the
         // annotations and the space pointer input maps into stay on the
         // layout the project has ([`Self::follow_layout`]).
-        let current = self.frame.is_none() || self.frame_fits_layout(next);
+        let current = self.frame.is_none()
+            || match (drawn_for, self.image_size) {
+                (Some(drawn), Some(image_size)) => {
+                    same_layout(&drawn, &laid_out(image_size, &self.project))
+                }
+                _ => self.frame_fits_layout(next),
+            };
         let moved = current && self.rescale_annotations_for(next);
         if current {
             self.frame_size = next;
+            self.shown_layout = self.previous_transform;
+        } else {
+            self.shown_layout = drawn_for;
         }
         self.mask_frame_revision = self
             .mask_frame_revision
@@ -1390,6 +1417,13 @@ impl ScreenshotEditorWindow {
             revision: self.revision,
             config: self.project.clone(),
         });
+        if let Some(image_size) = self.image_size {
+            if self.published_layouts.len() >= 32 {
+                self.published_layouts.remove(0);
+            }
+            self.published_layouts
+                .push((self.revision, laid_out(image_size, &self.project)));
+        }
     }
 
     pub(crate) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4786,6 +4820,14 @@ pub(crate) fn laid_out(
     (frame, content_transform(frame, image_size, project))
 }
 
+/// Two layouts that put the capture in the same place.
+pub(crate) fn same_layout(
+    a: &((f32, f32), annotations::ImageTransform),
+    b: &((f32, f32), annotations::ImageTransform),
+) -> bool {
+    (a.0.0 - b.0.0).abs() <= 1. && (a.0.1 - b.0.1).abs() <= 1. && same_rect(&a.1, &b.1)
+}
+
 fn same_rect(a: &annotations::ImageTransform, b: &annotations::ImageTransform) -> bool {
     let close = |x: f64, y: f64| (x - y).abs() <= 1e-9;
     close(a.offset.0, b.offset.0)
@@ -4987,7 +5029,7 @@ pub(crate) async fn run_renderer(
                 .update(cx, |view, window, cx| {
                     if view.canvas.renderer_generation == generation && view.frame.is_none() {
                         tracing::info!("screenshot editor showing the source while it renders");
-                        view.frame_arrived(image, (width, height), window, cx);
+                        view.frame_arrived(image, (width, height), 0, window, cx);
                     } else {
                         let _ = window.drop_image(image);
                     }
@@ -5025,7 +5067,7 @@ pub(crate) async fn run_renderer(
                 let _ = window.drop_image(image);
                 return false;
             }
-            view.frame_arrived(image, size, window, cx);
+            view.frame_arrived(image, size, revision, window, cx);
             true
         });
         if !matches!(current, Ok(true)) {
@@ -5883,7 +5925,8 @@ mod tests {
             let (frame, _) = crate::screenshot_canvas::apply::frame_layout((200, 100), &editor.project);
             let image = image::RgbaImage::new(frame.0 as u32, frame.1 as u32);
             let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image)]));
-            editor.frame_arrived(image, (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(image, (frame.0 as u32, frame.1 as u32), revision, window, cx);
             on_capture(&editor.project)
         });
         assert!(close(shown, before), "the first frame moves nothing: {shown:?} vs {before:?}");

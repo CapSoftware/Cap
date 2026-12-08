@@ -1646,9 +1646,9 @@ mod tests {
         bundle: PathBuf,
         original: RgbaImage,
         renders: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        /// The project each render was asked to draw, in order.
         drawn: std::sync::Arc<std::sync::Mutex<Vec<cap_project::ProjectConfiguration>>>,
         release: flume::Sender<()>,
+        _config: tokio::sync::watch::Receiver<crate::screenshot_editor::ConfigUpdate>,
         _store: tempfile::TempDir,
         /// The bundle's directory: held here, not by the window, so a test
         /// that closes the window can still read what was written into it.
@@ -1750,7 +1750,12 @@ mod tests {
             .detach();
 
         let path = bundle.clone();
+        let (config_tx, config_rx) = tokio::sync::watch::channel(crate::screenshot_editor::ConfigUpdate {
+            revision: 0,
+            config: cap_project::ProjectConfiguration::default(),
+        });
         editor.update(cx, |editor, _| {
+            editor.config_tx = Some(config_tx);
             editor.project.background.padding = 0.;
             editor.project.background.crop = None;
             editor.project.aspect_ratio = None;
@@ -1766,6 +1771,7 @@ mod tests {
             renders,
             drawn,
             release,
+            _config: config_rx,
             _store: store,
             _project: project,
         };
@@ -1916,7 +1922,8 @@ mod tests {
 
         fixture.editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
         });
         let after = fixture.editor.read_with(cx, |editor, _| {
             image_rect_of(&editor.project, &editor.project.annotations[0])
@@ -1954,7 +1961,8 @@ mod tests {
                 cx,
             );
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
             editor.pending_save().borrow_mut().flush();
         });
         let shown = fixture.editor.read_with(cx, |editor, _| {
@@ -1986,7 +1994,8 @@ mod tests {
                 cx,
             );
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
         });
         cx.run_until_parked();
 
@@ -2001,7 +2010,8 @@ mod tests {
 
         fixture.editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
         });
         let after = fixture.editor.read_with(cx, |editor, _| {
             image_rect_of(&editor.project, &editor.project.annotations[0])
@@ -2018,7 +2028,8 @@ mod tests {
         redacted_on_screen(&fixture, cx);
         fixture.editor.update_in(cx, |editor, window, cx| {
             let frame = editor.frame_size;
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
         });
         cx.run_until_parked();
         let shown = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_count());
@@ -2041,7 +2052,8 @@ mod tests {
 
         fixture.editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
         });
         cx.run_until_parked();
         let after = fixture.editor.read_with(cx, |editor, _| editor.mask_overlay_count());
@@ -2052,7 +2064,8 @@ mod tests {
     fn frame_in(fixture: &SaveFixture, cx: &mut gpui::VisualTestContext) {
         fixture.editor.update_in(cx, |editor, window, cx| {
             let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
-            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), window, cx);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
         });
         cx.run_until_parked();
     }
@@ -2351,6 +2364,94 @@ mod tests {
             Some(cap_project::AspectRatio::Wide),
             cap_project::AspectRatio::Vertical,
         );
+    }
+
+    fn mask_rect(editor: &ScreenshotEditorWindow) -> (f64, f64, f64, f64) {
+        let mask = &editor.project.annotations[0];
+        (mask.x, mask.y, mask.width, mask.height)
+    }
+
+    fn painted_overlay(editor: &ScreenshotEditorWindow) -> (f64, f64, f64, f64) {
+        let (_, painted) = editor.mask_overlay_rects();
+        assert_eq!(painted.len(), 1, "the redaction has its overlay");
+        (painted[0].x, painted[0].y, painted[0].width, painted[0].height)
+    }
+
+    /// A layout edit that keeps the frame's size (an alignment click): until
+    /// the renderer's frame for it arrives, the shown frame still has the
+    /// capture where it was, and the overlay stays over those pixels.
+    #[gpui::test]
+    fn a_same_size_layout_edit_keeps_the_overlay_over_the_shown_frame(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.background.padding_mode = cap_project::PaddingMode::Proportional;
+                    project.background.padding = 40.;
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        frame_in(&fixture, cx);
+        let (shown_mask, frame) = fixture.editor.read_with(cx, |editor, _| (mask_rect(editor), editor.frame_size));
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.panel.alignment = super::super::background::Alignment { col: 0, row: 1 };
+            editor.realign_background(window, cx);
+            assert_eq!(editor.frame_size, frame, "the frame keeps its size");
+            let moved = mask_rect(editor);
+            assert!((moved.0 - shown_mask.0).abs() > 2., "the mask moved with the capture: {moved:?}");
+        });
+        cx.run_until_parked();
+        let painted = fixture.editor.read_with(cx, |editor, _| painted_overlay(editor));
+        assert_on_pixels(painted, shown_mask, "the overlay over the shown frame");
+
+        frame_in(&fixture, cx);
+        let (painted, mask) = fixture.editor.read_with(cx, |editor, _| (painted_overlay(editor), mask_rect(editor)));
+        assert_on_pixels(painted, mask, "the overlay once the aligned frame is in");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// The renderer's frame for a new aspect arrives: until the overlay is
+    /// sampled again from it, the overlay sampled from the older frame is
+    /// painted over the capture's pixels where the new frame has them.
+    #[gpui::test]
+    fn a_new_frame_keeps_the_older_overlay_on_its_capture_pixels(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_on_screen(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.aspect_ratio = Some(cap_project::AspectRatio::Wide);
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        frame_in(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.aspect_ratio = Some(cap_project::AspectRatio::Square);
+                    true
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let (painted, mask) = fixture.editor.update_in(cx, |editor, window, cx| {
+            let (frame, _) = super::super::apply::frame_layout((200, 100), &editor.project);
+            let revision = editor.revision;
+            editor.frame_arrived(blank_frame(frame), (frame.0 as u32, frame.1 as u32), revision, window, cx);
+            (painted_overlay(editor), mask_rect(editor))
+        });
+        assert_on_pixels(painted, mask, "the older overlay over the new frame");
+        crate::store::set_test_tauri_store_path(None);
     }
 
     /// With no layout edit on its way, a write draws the project exactly as

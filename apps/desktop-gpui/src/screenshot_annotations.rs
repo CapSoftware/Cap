@@ -3039,14 +3039,11 @@ impl ScreenshotEditorWindow {
     /// stale overlay keeps painting until the new one lands, so a drag never
     /// blocks on a resample.
     pub(crate) fn refresh_mask_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A layout edit's frame is still on its way: the shown image is the
-        // older one, so the overlays it has keep painting until the frame
-        // they can be sampled from arrives (`frame_arrived` refreshes them).
-        if self.frame.as_ref().is_some_and(|frame| {
-            let shown = frame.size(0);
-            (shown.width.0 as f32 - self.frame_size.0).abs() > 1.
-                || (shown.height.0 as f32 - self.frame_size.1).abs() > 1.
-        }) {
+        // The shown frame was drawn for another layout than the project's
+        // (its frame is still on its way): the overlays it has keep painting
+        // over it until a frame drawn for this layout can be sampled
+        // (`frame_arrived` refreshes them).
+        if self.frame.is_some() && !self.shown_frame_is_current() {
             return;
         }
         let requests = self.mask_requests();
@@ -3121,10 +3118,28 @@ impl ScreenshotEditorWindow {
             .frame
             .as_ref()
             .and_then(|frame| contained_fit(frame.size(0), self.frame_size));
+        let shown = self.shown_layout.map(|(_, transform)| transform);
         self.annotation_state
             .masks
             .iter()
-            .filter_map(|entry| entry.value.clone())
+            .filter_map(|entry| {
+                let mut overlay = entry.value.clone()?;
+                // An overlay sampled from an earlier frame sits over the
+                // capture's pixels where that frame had them; the shown frame
+                // may have them elsewhere.
+                let [x, y, width, height] = entry.request.frame.content.map(f64::from_bits);
+                if let Some(shown) = shown
+                    && width > 0.
+                    && height > 0.
+                {
+                    let scale = (shown.size.0 / width, shown.size.1 / height);
+                    overlay.rect.x = shown.offset.0 + (overlay.rect.x - x) * scale.0;
+                    overlay.rect.y = shown.offset.1 + (overlay.rect.y - y) * scale.1;
+                    overlay.rect.width *= scale.0;
+                    overlay.rect.height *= scale.1;
+                }
+                Some(overlay)
+            })
             .map(|mut overlay| {
                 if let Some((scale, offset)) = fit {
                     overlay.rect.x = overlay.rect.x * scale + offset.0;
@@ -3135,6 +3150,14 @@ impl ScreenshotEditorWindow {
                 overlay
             })
             .collect()
+    }
+
+    /// Whether the shown frame was drawn for the layout the project has.
+    fn shown_frame_is_current(&self) -> bool {
+        match (self.shown_layout, self.previous_transform) {
+            (Some(shown), Some(current)) => crate::screenshot_editor::same_layout(&shown, &current),
+            _ => false,
+        }
     }
 
     #[cfg(test)]
@@ -5451,12 +5474,6 @@ fn checker_quarters(size: f32) -> Vec<AnyElement> {
 // Mask overlays
 // ---------------------------------------------------------------------------
 
-/// `renderMaskOverlays` + `blurRegion` (`Preview.tsx:537-687`): resample the
-/// frame's own pixels inside each mask and hand back one image per region.
-/// Runs on the background executor -- the regions are small, but a 50-block
-/// pixelate over a 4K screenshot is still not main-thread work. The filter
-/// treats every channel alike, so it runs on the atlas's BGRA as-is and the
-/// overlays come out already in atlas order.
 /// Where `ObjectFit::Contain` puts an image of `shown` pixels inside a box
 /// of `frame` units: its uniform scale and the centring offset. `None` when
 /// the image already fills the box.
@@ -5476,6 +5493,12 @@ pub(crate) fn contained_fit(
     ))
 }
 
+/// `renderMaskOverlays` + `blurRegion` (`Preview.tsx:537-687`): resample the
+/// frame's own pixels inside each mask and hand back one image per region.
+/// Runs on the background executor -- the regions are small, but a 50-block
+/// pixelate over a 4K screenshot is still not main-thread work. The filter
+/// treats every channel alike, so it runs on the atlas's BGRA as-is and the
+/// overlays come out already in atlas order.
 fn build_mask_overlays(
     bgra: &[u8],
     previous: &[MaskEntry<MaskOverlay>],
