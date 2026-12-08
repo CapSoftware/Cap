@@ -2325,6 +2325,12 @@ impl OverlayWindow {
         self.drag.is_some()
     }
 
+    /// The crosshair setting this picker uses, for the picker probe.
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe_set_crosshair(&mut self, mode: crate::capture_overlay::CrosshairMode) {
+        self.capture_settings.crosshair = mode;
+    }
+
     /// The pointer at `point` with `modifiers` held, the way a real move
     /// reports it, for the capture demo.
     #[cfg(debug_assertions)]
@@ -6840,6 +6846,13 @@ impl OverlayWindow {
         }
     }
 
+    /// Whether the crosshair draws for the keys the picker last saw.
+    pub(crate) fn crosshair_shown(&self) -> bool {
+        self.capture_settings
+            .crosshair
+            .shows(crate::capture_overlay::hold_key_held(&self.pointer_modifiers))
+    }
+
     fn render_capture_aids(&self, window: &Window, cx: &App) -> Vec<gpui::AnyElement> {
         let Some(pointer) = self.pointer.filter(|_| self.is_active_display(window, cx)) else {
             return Vec::new();
@@ -6847,8 +6860,7 @@ impl OverlayWindow {
         let settings = self.capture_settings;
         let display = self.display_size;
         let mut aids = Vec::new();
-        let crosshair = settings.crosshair.shows(self.pointer_modifiers.platform);
-        if crosshair {
+        if self.crosshair_shown() {
             aids.push(crate::capture_overlay::crosshair(pointer, display).into_any_element());
         }
         let drawn = match self.drag {

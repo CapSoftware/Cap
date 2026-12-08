@@ -4907,7 +4907,7 @@ disabled = "Désactivé"
 always = "Toujours"
 hold_command = "En maintenant ⌘"
 hold_windows = "En maintenant Win"
-hold_super = "En maintenant Super"
+hold_ctrl = "En maintenant Ctrl"
 
 [capture_overlay.timer]
 hint_title = "Minuteur"

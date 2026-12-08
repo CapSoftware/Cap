@@ -153,6 +153,30 @@ fn crosshair_modes_round_trip_and_show_when_they_should() {
 }
 
 #[test]
+fn the_crosshair_hold_key_is_command_or_win_and_ctrl_on_linux() {
+    let platform = gpui::Modifiers {
+        platform: true,
+        ..Default::default()
+    };
+    let control = gpui::Modifiers {
+        control: true,
+        ..Default::default()
+    };
+    assert!(!hold_key_held(&gpui::Modifiers::default()));
+    if cfg!(target_os = "linux") {
+        assert!(hold_key_held(&control));
+        assert!(!hold_key_held(&platform));
+        assert_eq!(
+            CrosshairMode::HoldPlatformKey.label(),
+            "While holding Ctrl"
+        );
+    } else {
+        assert!(hold_key_held(&platform));
+        assert!(!hold_key_held(&control));
+    }
+}
+
+#[test]
 fn the_timer_interval_stays_between_one_and_ninety_nine_seconds() {
     assert_eq!(clamp_timer(0), 1);
     assert_eq!(clamp_timer(1), 1);
