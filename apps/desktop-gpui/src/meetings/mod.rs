@@ -2886,13 +2886,50 @@ impl Meetings {
         }
     }
 
-    /// Whether the note is still where the closed lid's move to `to` left it:
-    /// not picked or moved since.
-    fn lid_move_stands(&self, doc_id: &str, to: &str, cx: &App) -> bool {
+    /// What `to`, which the closed lid chose, not opening means now: the
+    /// note may have been picked or moved since.
+    fn failed_lid_move(&self, doc_id: &str, to: &str, cx: &App) -> input_kind::FailedLidMove {
         let feed = crate::feeds::Feeds::global(cx).read(cx).microphone.clone();
-        self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
-            && self.settings.recording.microphone == Microphone::Auto
-            && feed.as_deref() == Some(to)
+        let on_it = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+            && feed.as_deref() == Some(to);
+        let picked_it = matches!(
+            &self.settings.recording.microphone,
+            Microphone::Named(name) if name == to
+        );
+        input_kind::failed_lid_move(
+            on_it,
+            self.settings.recording.microphone == Microphone::Auto,
+            picked_it,
+        )
+    }
+
+    /// `to`, which the closed lid chose and which was then picked by name,
+    /// did not open: as any pick that does not open, the note goes back to
+    /// what it was on, here `built_in`, and says so.
+    fn lid_pick_failed(
+        &mut self,
+        doc_id: &str,
+        to: &str,
+        built_in: String,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::warn!(
+            to,
+            "the picked microphone did not open; back to the built-in one"
+        );
+        self.point_feed_at(&built_in, cx);
+        if let Some(recording) = self.recording.as_mut() {
+            recording.mic_own = Some(built_in);
+            recording.mic_moved = None;
+            recording.lid_trial = None;
+        }
+        if input_kind::lid_closed() {
+            self.show_lid_line(cx);
+        }
+        cx.emit(MeetingEvent::MicNotSwitched {
+            doc_id: doc_id.to_string(),
+            name: to.to_string(),
+        });
     }
 
     /// `to`, which the closed lid chose, did not open: the note moves on to
@@ -2909,7 +2946,8 @@ impl Meetings {
         cx: &mut Context<Self>,
     ) {
         use futures_util::FutureExt as _;
-        if !self.lid_move_stands(doc_id, to, cx) {
+        let step = self.failed_lid_move(doc_id, to, cx);
+        if step == input_kind::FailedLidMove::Leave {
             return;
         }
         // The open that failed may have been replaced by a newer one of the
@@ -2926,6 +2964,10 @@ impl Meetings {
             }
             Some(Some(Ok(_))) => return,
             _ => {}
+        }
+        if step == input_kind::FailedLidMove::PickFailed {
+            self.lid_pick_failed(doc_id, to, built_in, cx);
+            return;
         }
         tracing::warn!(to, "the input the closed lid chose did not open");
         if !tried.iter().any(|name| name == to) {
@@ -2948,8 +2990,15 @@ impl Meetings {
                     .await
             };
             this.update(cx, |this, cx| {
-                if !this.lid_move_stands(&doc_id, &to, cx) {
-                    return;
+                match this.failed_lid_move(&doc_id, &to, cx) {
+                    input_kind::FailedLidMove::MoveOn => {}
+                    input_kind::FailedLidMove::PickFailed => {
+                        // Picked since, perhaps with a newer open of it: that
+                        // one decides, as when the failure was first heard.
+                        this.lid_open_failed(&doc_id, &to, built_in, tried, cx);
+                        return;
+                    }
+                    input_kind::FailedLidMove::Leave => return,
                 }
                 if input_kind::lid() == Some(false) {
                     if !this.lid_back_to_built_in(&built_in, cx)
