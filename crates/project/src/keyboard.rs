@@ -248,8 +248,8 @@ pub fn is_manual_shortcut_segment(segment: &KeyboardTrackSegment) -> bool {
 /// Whether the keys of `segment` are presses of one combination rather than
 /// characters typed one by one. A key made by hand is one only as a
 /// shortcut. A recorded one is a shortcut struck once or again, or one key
-/// struck again whose label is not that character repeated; letters typed
-/// with a modifier held are still one key per character.
+/// struck again whose label is not that character repeated; several letters
+/// typed with a modifier held are still one key per character.
 fn is_one_combination(segment: &KeyboardTrackSegment) -> bool {
     if is_manual_keyboard_segment(segment) {
         return is_manual_shortcut_text(&segment.display_text);
@@ -261,7 +261,12 @@ fn is_one_combination(segment: &KeyboardTrackSegment) -> bool {
             .all(|key| key.key == segment.keys[0].key);
     let key_per_character = segment.display_text.chars().count() == segment.keys.len();
     if segment.display_text.contains(['⌃', '⌥', '⌘']) {
-        return one_key || !key_per_character;
+        let struck = segment
+            .keys
+            .iter()
+            .filter(|key| !is_modifier_key(&key.key))
+            .count();
+        return one_key || !key_per_character || struck <= 1;
     }
     if !one_key {
         return false;
@@ -2989,6 +2994,34 @@ mod timing_tests {
         assert!(cut.ripple_delete(11.0, 12.0, 1.0));
         assert_eq!(cut.display_text, "⌥ac");
         assert_eq!(cut.keys.len(), 3);
+    }
+
+    /// One key struck under a modifier is a shortcut even when its presses
+    /// match its label one to one: it is not split from its modifier, and it
+    /// goes with its key.
+    #[test]
+    fn one_key_struck_under_a_modifier_stays_with_its_modifier() {
+        let option_k = || {
+            let mut segment = typed_segment();
+            segment.start = 10.0;
+            segment.end = 12.0;
+            segment.display_text = "⌥K".into();
+            segment.keys = [("LAlt", 0.0), ("K", 400.0)]
+                .into_iter()
+                .map(|(key, time_offset)| KeyPressDisplay {
+                    key: key.into(),
+                    time_offset,
+                })
+                .collect();
+            segment
+        };
+        assert!(option_k().split_at(10.3).is_none());
+        assert!(!option_k().ripple_delete(10.35, 10.45, 0.1));
+
+        let mut modifier_cut = option_k();
+        assert!(modifier_cut.ripple_delete(9.95, 10.05, 0.1));
+        assert_eq!(modifier_cut.display_text, "⌥K");
+        assert_eq!(modifier_cut.keys.len(), 1);
     }
 
     /// One shortcut struck at each of `times_ms`, as the recording groups it.
