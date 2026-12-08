@@ -905,8 +905,10 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
 
 /// Checks an Instant fixture's output and returns the missing screen slot a
 /// stalled test emitter explains, if any, when lost content is all it found.
-/// Longest the Instant start gate may arm after its planned time, in seconds.
-const START_GATE_LATE_LIMIT: f64 = 0.05;
+/// Longest the Instant start gate may arm after its planned time, in seconds:
+/// a few times the worst lateness measured on the release tag in CI, and half
+/// of the 50 ms after which a late arm starts to cost expected content.
+const START_GATE_LATE_LIMIT: f64 = 0.025;
 
 fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rerecord> {
     use cap_verify::{
