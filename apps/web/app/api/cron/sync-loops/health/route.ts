@@ -21,6 +21,7 @@ class Api extends HttpApi.make("LoopsHealthApi").add(
 					totalJobs: Schema.Number,
 					overdueJobs: Schema.Number,
 					failingJobs: Schema.Number,
+					identityConflicts: Schema.Number,
 				}),
 			)
 			.addError(HttpApiError.Unauthorized)

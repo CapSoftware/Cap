@@ -2,7 +2,14 @@ import { s3Buckets, users } from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
 import type { SQL } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	beforeEach,
+	describe,
+	expect,
+	it,
+	type MockInstance,
+	vi,
+} from "vitest";
 
 type Write = { table: unknown; values: Record<string, unknown>; where: SQL };
 
@@ -85,7 +92,7 @@ const writtenState = (write: Write | undefined) => {
 };
 
 describe("recordMediaInputPolicyStrike", () => {
-	let errorLog: ReturnType<typeof vi.spyOn>;
+	let errorLog: MockInstance<typeof console.error>;
 
 	beforeEach(() => {
 		state.isCap = "true";

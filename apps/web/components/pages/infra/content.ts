@@ -86,6 +86,7 @@ export const ANCHORS = {
 	video: "video",
 	speech: "speech",
 	player: "player",
+	pipeline: "pipeline",
 	pricing: "pricing",
 	pro: "pro",
 	faq: "faq",
@@ -234,6 +235,7 @@ export const VIDEO_STATUS_RESPONSE = `{
       { "name": "360p", "width": 640, "height": 360, "bitrate": 261000, "bytes": 4060000, "codecs": "avc1.64001e,mp4a.40.2" }
     ],
     "takenDown": false,
+    "test": false,
     "hlsUrl": "https://cap.so/api/developer/playback/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/master.m3u8",
     "mp4Url": "https://cap.so/api/developer/playback/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/video.mp4",
     "posterUrl": "https://cap.so/api/developer/playback/Zk3vQ9s2Lm8Rt1Xy7Bc4Df6G/poster.jpg",
@@ -344,6 +346,32 @@ export const VIDEO_OUTPUTS = [
 
 export const LADDER = ["4K", "1440p", "1080p", "720p", "360p"] as const;
 
+export const sourceUrl = (path: string) => `${LINKS.github}/blob/main/${path}`;
+
+export const CAP_PIPELINE: readonly {
+	name: string;
+	detail: string;
+	path?: string;
+}[] = [
+	{
+		name: "Encoding",
+		detail:
+			"Your uploads are encoded on the same NVIDIA GPU media servers as Cap's own recordings, with the same encoder.",
+		path: "apps/media-server/src/lib/nvenc-encoder.ts",
+	},
+	{
+		name: "Speech",
+		detail:
+			"Transcripts go to the same speech model as transcripts in Cap, with the same settings.",
+	},
+	{
+		name: "Delivery",
+		detail:
+			"Videos are stored and streamed from the same storage and CDN as Cap's own videos, through the same signed URLs.",
+		path: "apps/web/lib/developer-video-storage.ts",
+	},
+];
+
 export type Faq = { question: string; answer: string };
 
 const PREVIEW_FAQ: readonly Faq[] = PREVIEW_NOTE
@@ -369,6 +397,11 @@ export const infraFaqs: readonly Faq[] = [
 		answer: `With prepaid credits. Each app has its own balance, and auto top-up can add credit from a saved card when the balance runs low. There are no seats and no plans. Cap Pro includes ${usdWhole(PRICES.proMonthlyCredit)} of credit every month.`,
 	},
 	{
+		question: "Can I try it for free?",
+		answer:
+			"Yes. Every app has a free test key that works with no credit. Test videos are limited to 10 a day and two minutes each, play at up to 720p, and are deleted after 24 hours. Add credit, or get Cap Pro, when you are ready to go live.",
+	},
+	{
 		question: "Do I have to use the Cap player?",
 		answer:
 			"No. A ready video has an HLS URL and an MP4 URL that need no API key and work in any player. One can still be encoding when the video becomes ready, so play whichever is present. The hosted player is there when you want a link or an iframe embed with nothing to build.",
@@ -385,7 +418,7 @@ export const infraFaqs: readonly Faq[] = [
 	{
 		question: "How do API keys work?",
 		answer:
-			"Each app has a secret key that stays on your server. Your server creates an upload and gives the browser a short-lived upload token that works for that one video.",
+			"Each app has a live secret key and a free test key, and both stay on your server. Your server creates an upload and gives the browser a short-lived upload token that works for that one video.",
 	},
 	{
 		question: "Is Cap Infra compliant for sensitive video?",

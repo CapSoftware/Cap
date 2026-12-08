@@ -393,7 +393,8 @@ impl Session {
         description.set_mixdown(true);
         description.set_mono(true);
         description.set_private(true);
-        description.set_name(Some(ns::str!(c"Cap meeting audio")));
+        let name = ns::String::with_str(crate::CAPTURE_DEVICE_NAME);
+        description.set_name(Some(&*name));
 
         let mut tap = Obj::UNKNOWN;
         unsafe { create_tap(&description, &mut tap) }.result()?;
@@ -448,7 +449,7 @@ impl Session {
                 cf::Boolean::value_true().as_type_ref(),
                 cf::Boolean::value_false(),
                 cf::Boolean::value_true(),
-                cf::str!(c"Cap meeting audio"),
+                &cf::String::from_str(crate::CAPTURE_DEVICE_NAME),
                 &output_uid,
                 &cf::Uuid::new().to_cf_string(),
                 &cf::ArrayOf::from_slice(&[sub_device.as_ref()]),

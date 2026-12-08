@@ -1176,7 +1176,7 @@ fn directory_size(path: &Path) -> u64 {
 /// Finder, trash's default on macOS, scripts Finder through Apple Events and
 /// asks for Automation permission; NSFileManager needs none.
 #[cfg(target_os = "macos")]
-fn trash_context() -> trash::TrashContext {
+pub(crate) fn trash_context() -> trash::TrashContext {
     use trash::macos::{DeleteMethod, TrashContextExtMacos};
     let mut context = trash::TrashContext::default();
     context.set_delete_method(DeleteMethod::NsFileManager);
@@ -1184,7 +1184,7 @@ fn trash_context() -> trash::TrashContext {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn trash_context() -> trash::TrashContext {
+pub(crate) fn trash_context() -> trash::TrashContext {
     trash::TrashContext::default()
 }
 

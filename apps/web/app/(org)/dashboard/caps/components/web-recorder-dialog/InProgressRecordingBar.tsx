@@ -58,6 +58,7 @@ interface InProgressRecordingBarProps {
 	onRetryUpload?: () => Promise<void>;
 	onNewRecording?: () => Promise<void>;
 	shareUrl?: string | null;
+	onUpgrade?: () => void;
 }
 
 const DRAG_PADDING = 12;
@@ -76,6 +77,7 @@ export const InProgressRecordingBar = ({
 	onRetryUpload,
 	onNewRecording,
 	shareUrl,
+	onUpgrade,
 }: InProgressRecordingBarProps) => {
 	const [mounted, setMounted] = useState(false);
 	const [position, setPosition] = useState({ x: 0, y: 24 });
@@ -335,6 +337,15 @@ export const InProgressRecordingBar = ({
 						</button>
 
 						<div className="flex gap-3 items-center" data-no-drag>
+							{onUpgrade && (
+								<button
+									type="button"
+									onClick={onUpgrade}
+									className="rounded-md px-1.5 py-1 text-sm font-medium text-blue-11 hover:text-blue-12 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-9"
+								>
+									Record longer
+								</button>
+							)}
 							<InlineChunkProgress chunkUploads={chunkUploads} />
 							{shareUrl && (
 								<a

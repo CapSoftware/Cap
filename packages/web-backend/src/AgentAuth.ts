@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import * as Db from "@cap/database/schema";
 import { Agent } from "@cap/web-domain";
@@ -175,10 +176,11 @@ export const AgentHttpAuthMiddlewareLive = Layer.effect(
 							email: Db.users.email,
 							activeOrganizationId: Db.users.activeOrganizationId,
 							source: Db.authApiKeys.source,
+							keyId: Db.authApiKeys.id,
 						})
 						.from(Db.authApiKeys)
 						.innerJoin(Db.users, eq(Db.authApiKeys.userId, Db.users.id))
-						.where(eq(Db.authApiKeys.id, token))
+						.where(authApiKeyRowFor(token))
 						.limit(1),
 				);
 				if (!row || isBlockedAccountEmail(row.email))
@@ -194,7 +196,7 @@ export const AgentHttpAuthMiddlewareLive = Layer.effect(
 						"caps:comment",
 						"caps:write",
 					]),
-					tokenId: token,
+					tokenId: row.keyId,
 					tokenKind: "legacy",
 					expiresAt: null,
 				});

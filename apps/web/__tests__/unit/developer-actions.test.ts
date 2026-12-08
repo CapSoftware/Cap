@@ -102,6 +102,7 @@ vi.mock("@/lib/developer-app-limits", async (importOriginal) => ({
 
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: vi.fn(() => Promise.resolve("mocked-hash-value")),
+	keyHashCandidates: vi.fn(() => Promise.resolve(["mocked-hash-value"])),
 }));
 
 vi.mock("next/cache", () => ({

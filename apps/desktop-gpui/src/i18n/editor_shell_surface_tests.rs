@@ -20,6 +20,9 @@ pub(super) fn is_editor_shell_surface_key(key: &str) -> bool {
 }
 
 const FORMATTED: &[&str] = &[
+    "editor.window.frame_image.capture_name",
+    "editor.window.frame_image.failed",
+    "editor.window.frame_image.words_copied",
     "editor.tabs.keyboard.type_keys_summary",
     "editor.transcript.captions_save_failed",
     "editor.transcript.fillers.remove_all",
@@ -1132,32 +1135,18 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::audio_segment_changed(),
             "This audio segment changed. Select it and choose a replacement again.",
         ),
-        (tr::editor::window::blank_start::title(), "Start your video"),
+        (
+            tr::editor::window::blank_start::title(),
+            "This project is empty",
+        ),
         (
             tr::editor::window::blank_start::body(),
-            "Pick something to add, or drop files here.",
-        ),
-        (tr::editor::window::blank_start::clips(), "Add clips"),
-        (tr::editor::window::blank_start::keys(), "Add keystrokes"),
-        (
-            tr::editor::window::blank_start::keys_detail(),
-            "Show typing or shortcuts on screen",
+            "Drop a clip here, import one, or record something new.",
         ),
         (
-            tr::editor::window::blank_start::text_item_detail(),
-            "Titles and callouts",
+            tr::editor::window::blank_start::drop_here(),
+            "Drop to add it",
         ),
-        (
-            tr::editor::window::blank_start::music_detail(),
-            "From the library or a file",
-        ),
-        (
-            tr::editor::window::blank_start::image_detail(),
-            "Logos, screenshots, overlays",
-        ),
-        (tr::editor::window::blank_start::text_item(), "Add text"),
-        (tr::editor::window::blank_start::music(), "Add music"),
-        (tr::editor::window::blank_start::image(), "Add an image"),
         (
             tr::editor::window::blank_start::drop_failed(),
             "That sound file could not be added",
@@ -1779,6 +1768,28 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::audio::failed_message(),
             "Try again, or save it somewhere else.",
         ),
+        (tr::editor::window::frame_image::button(), "Still"),
+        (tr::editor::window::frame_image::copied(), "Frame copied"),
+        (tr::editor::window::frame_image::copy(), "Copy Frame"),
+        (
+            tr::editor::window::frame_image::copy_text(),
+            "Copy Text in Frame",
+        ),
+        (tr::editor::window::frame_image::edit(), "Edit Frame"),
+        (
+            tr::editor::window::frame_image::link_copied(),
+            "Copied the link",
+        ),
+        (
+            tr::editor::window::frame_image::no_text(),
+            "No text in this frame",
+        ),
+        (tr::editor::window::frame_image::pin(), "Pin Frame"),
+        (tr::editor::window::frame_image::reading(), "Reading text"),
+        (
+            tr::editor::window::frame_image::tooltip(),
+            "Use this frame as an image",
+        ),
     ];
     for (translated, literal) in pairs {
         assert_eq!(translated, literal);
@@ -1796,6 +1807,22 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     for key in FORMATTED {
         assert!(KEYS.contains(key), "{key}");
     }
+    assert_eq!(
+        tr::editor::window::frame_image::capture_name("Demo", "1:05"),
+        "Demo (1:05)"
+    );
+    assert_eq!(
+        tr::editor::window::frame_image::failed("disk full"),
+        "Could not get this frame: disk full"
+    );
+    assert_eq!(
+        tr::editor::window::frame_image::words_copied(1),
+        "Copied 1 word"
+    );
+    assert_eq!(
+        tr::editor::window::frame_image::words_copied(12),
+        "Copied 12 words"
+    );
     assert_eq!(tr::editor::clips::count(1), "1 clip");
     assert_eq!(tr::editor::clips::count(3), "3 clips");
     assert_eq!(tr::editor::markers::button(1), "1 marker");

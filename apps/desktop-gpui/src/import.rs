@@ -755,27 +755,81 @@ fn run_image_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
         }
     };
 
-    if let Err(error) = std::fs::create_dir_all(&project_path) {
-        sink.send(
-            ImportStage::Failed,
-            0.0,
-            &format!("Failed to create screenshot project directory: {error}"),
-        );
-        return;
-    }
-
-    let image_path = project_path.join("original.png");
-    if let Err(error) = write_png(&image_path, width, height, &rgba) {
+    if let Err(error) = write_screenshot_files(&project_path, &project_name, width, height, &rgba) {
         sink.send(ImportStage::Failed, 0.0, &error);
         return;
     }
+
+    sink.send(ImportStage::Complete, 1.0, tr::import::progress::complete());
+    tracing::info!(path = %project_path.display(), "image import complete");
+}
+
+pub(crate) fn write_image_bundle(
+    source_path: &Path,
+    image: image::RgbaImage,
+) -> Result<PathBuf, String> {
+    let screenshots_dir = crate::library::screenshots_dir();
+    let project_name = generate_project_name(source_path, "Imported Image");
+    let bundle_name = format!("{}.cap", sanitize_filename(&project_name.replace(':', ".")));
+    std::fs::create_dir_all(&screenshots_dir)
+        .map_err(|error| format!("Failed to create screenshots directory: {error}"))?;
+    // Two opens of same-named files can pick the same free name at once; the
+    // folder is claimed with an exclusive create so each writes, and on
+    // failure removes, only its own.
+    let mut claimed = None;
+    for _ in 0..16 {
+        let candidate = screenshots_dir.join(cap_utils::ensure_unique_filename(
+            &bundle_name,
+            &screenshots_dir,
+        )?);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                claimed = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Failed to create screenshot project directory: {error}"
+                ));
+            }
+        }
+    }
+    let project_path =
+        claimed.ok_or_else(|| "Failed to find a free name for the screenshot".to_string())?;
+    let (width, height) = image.dimensions();
+    let written =
+        write_screenshot_files(&project_path, &project_name, width, height, image.as_raw());
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&project_path);
+        return Err(error);
+    }
+    tracing::info!(path = %project_path.display(), "image opened into the library");
+    Ok(project_path)
+}
+
+fn write_screenshot_files(
+    project_path: &Path,
+    project_name: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    if let Err(error) = std::fs::create_dir_all(project_path) {
+        return Err(format!(
+            "Failed to create screenshot project directory: {error}"
+        ));
+    }
+
+    let image_path = project_path.join("original.png");
+    write_png(&image_path, width, height, rgba)?;
 
     // The bundle shape `list_screenshots` scans for: a `.cap` directory whose
     // meta parses, holding a PNG (`import.rs:1981-2009`).
     let meta = RecordingMeta {
         platform: Some(Platform::default()),
-        project_path: project_path.clone(),
-        pretty_name: project_name.clone(),
+        project_path: project_path.to_path_buf(),
+        pretty_name: project_name.to_string(),
         sharing: None,
         inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::SingleSegment {
             segment: SingleSegment {
@@ -793,24 +847,15 @@ fn run_image_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
         upload: None,
     };
     if let Err(error) = meta.save_for_project() {
-        sink.send(
-            ImportStage::Failed,
-            0.0,
-            &format!("Failed to save screenshot metadata: {error:?}"),
-        );
-        return;
+        return Err(format!("Failed to save screenshot metadata: {error:?}"));
     }
-    if let Err(error) = ProjectConfiguration::default().write(&project_path) {
-        sink.send(
-            ImportStage::Failed,
-            0.0,
-            &format!("Failed to save screenshot project config: {error}"),
-        );
-        return;
+    let mut config = ProjectConfiguration::default();
+    crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
+    if let Err(error) = config.write(project_path) {
+        return Err(format!("Failed to save screenshot project config: {error}"));
     }
 
-    sink.send(ImportStage::Complete, 1.0, tr::import::progress::complete());
-    tracing::info!(path = %project_path.display(), "image import complete");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

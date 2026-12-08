@@ -82,6 +82,7 @@ use crate::{
 mod blank_start;
 mod enhance;
 mod frame;
+mod frame_image_menu;
 mod loading;
 mod markers;
 mod scenes;
@@ -2062,6 +2063,7 @@ pub struct EditorWindow {
     blank_start_view: Entity<EditorSectionView>,
     blank_start: blank_start::BlankStart,
     blank_panel: blank_start::BlankPanel,
+    blank_drop: blank_start::BlankDrop,
     /// The ruler and the track rows. The playhead, the ghost line and the
     /// minimap draw in `timeline_overlay_view` above it, so a playhead tick
     /// or a ghost-line move leaves the rows cached.
@@ -2706,6 +2708,7 @@ enum ToolbarMenu {
     PreviewSpeed,
     CaptionDownload,
     AddClips,
+    FrameImage,
 }
 
 struct OpenToolbarMenu {
@@ -2723,7 +2726,10 @@ impl EditorWindow {
     pub fn new(project_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                this.wake_blank_start(cx);
+            } else {
+                this.blank_start_backgrounded();
                 if let Some(crop) = this.crop.as_mut()
                     && crop.keys.release()
                 {
@@ -2940,6 +2946,7 @@ impl EditorWindow {
             blank_start_view,
             blank_start: blank_start::BlankStart::default(),
             blank_panel: blank_start::BlankPanel::default(),
+            blank_drop: blank_start::BlankDrop::default(),
             timeline_view,
             timeline_overlay_view,
             timeline_rows_key: Cell::new(None),
@@ -5107,6 +5114,12 @@ impl EditorWindow {
         }
         let keystroke = &event.keystroke;
         let modifier = keystroke.modifiers.platform || keystroke.modifiers.control;
+
+        if let Some(action) = crate::frame_image::Action::for_keystroke(keystroke) {
+            cx.stop_propagation();
+            self.run_frame_image_action(action, window, cx);
+            return;
+        }
 
         // `if (e.code === "Backspace" || (e.code === "Delete" &&
         // hasNoModifiers))` (`TL/index.tsx:963`) -- note the asymmetry:
@@ -9117,6 +9130,9 @@ impl EditorWindow {
             Some(cap_project::AspectRatio::Square) => tr::editor::window::aspect::square(),
             Some(cap_project::AspectRatio::Classic) => tr::editor::window::aspect::classic(),
             Some(cap_project::AspectRatio::Tall) => tr::editor::window::aspect::tall(),
+            Some(cap_project::AspectRatio::FiveByFour) => "5:4",
+            Some(cap_project::AspectRatio::ThreeByTwo) => "3:2",
+            Some(cap_project::AspectRatio::FourByFive) => "4:5",
         }
     }
 
@@ -9169,6 +9185,7 @@ impl EditorWindow {
                 ui::MenuItem::new(tr::editor::clips::import_existing(), false),
                 ui::MenuItem::new(tr::editor::clips::import_mp4(), false),
             ],
+            ToolbarMenu::FrameImage => self.frame_image_menu_items(),
         }
     }
 
@@ -9322,6 +9339,7 @@ impl EditorWindow {
                 1 => self.pick_mp4(window, cx),
                 _ => {}
             },
+            ToolbarMenu::FrameImage => self.choose_frame_image_item(index, window, cx),
         }
         cx.notify();
         window.refresh();
@@ -9338,6 +9356,7 @@ impl EditorWindow {
                     ToolbarMenu::PreviewSpeed => px(96.),
                     ToolbarMenu::CaptionDownload => px(160.),
                     ToolbarMenu::AddClips => px(180.),
+                    ToolbarMenu::FrameImage => px(220.),
                 })
                 .on_select(cx.listener(move |this, index: &usize, window, cx| {
                     this.choose_toolbar_menu(kind, *index, window, cx);
@@ -12661,14 +12680,47 @@ impl EditorWindow {
                             } else {
                                 gpui::transparent_black()
                             })
-                            .child(
-                                ui::TextInput::bare(&theme, "editor-name", &self.name_input)
-                                    .fit_content()
-                                    .padding_x(px(1.))
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Hsla::from(theme.editor.text_1)),
-                            ),
+                            .map(|field| {
+                                if crate::streaming_mode::enabled() {
+                                    let name = self.name_input.read(cx).text().to_string();
+                                    field.child(
+                                        div()
+                                            .id("editor-name-hidden")
+                                            .px(px(1.))
+                                            .truncate()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Hsla::from(theme.editor.text_1))
+                                            .child(
+                                                crate::streaming_mode::title(
+                                                    crate::streaming_mode::TitleKind::Recording,
+                                                    &name,
+                                                )
+                                                .into_owned(),
+                                            )
+                                            .tooltip(move |_, cx| {
+                                                ui::Tooltip::new(
+                                                    &theme,
+                                                    tr::streaming_mode::rename_blocked(),
+                                                )
+                                                .view(cx)
+                                            }),
+                                    )
+                                } else {
+                                    field.child(
+                                        ui::TextInput::bare(
+                                            &theme,
+                                            "editor-name",
+                                            &self.name_input,
+                                        )
+                                        .fit_content()
+                                        .padding_x(px(1.))
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Hsla::from(theme.editor.text_1)),
+                                    )
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -13069,6 +13121,7 @@ impl EditorWindow {
             )
             .child(self.render_frame_button(narrow, cx))
             .child(self.render_shape_tool_button(narrow, cx))
+            .child(self.render_frame_image_button(narrow, cx))
     }
 
     /// The preview-resolution control: a segmented `Full | Half | Quarter`.
@@ -13176,6 +13229,12 @@ impl EditorWindow {
                     this.focus_root(window, cx);
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.open_frame_image_menu_at(event.position, window, cx);
+                }),
+            )
             .child(body)
             // `CanvasElementsOverlay` + `SnapGuidesOverlay`
             // (`Player.tsx:636-643`), both mounted inside the letterbox
@@ -13225,7 +13284,10 @@ impl EditorWindow {
                     .max_w(px(520.))
                     .text_size(px(12.))
                     .text_color(Hsla::from(theme.editor.text_3))
-                    .child(SharedString::from(self.project_path.display().to_string())),
+                    .child(SharedString::from(
+                        crate::streaming_mode::text(&self.project_path.display().to_string())
+                            .into_owned(),
+                    )),
             )
     }
 

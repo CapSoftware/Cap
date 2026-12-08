@@ -1,3 +1,4 @@
+import { authApiKeyRowFor, newAuthApiKey } from "@cap/database/auth/api-keys";
 import { resolveOrCreateActiveOrganization } from "@cap/database/organization-pointer";
 import * as Db from "@cap/database/schema";
 import { userIsPro } from "@cap/utils";
@@ -47,10 +48,10 @@ export class Extensions extends Effect.Service<Extensions>()("Extensions", {
 				// the limit; this way racers can transiently overshoot but every
 				// overshooting mint deletes its own key and fails, so the table
 				// settles at or below the cap.
-				const authApiKey = crypto.randomUUID();
+				const authApiKey = newAuthApiKey();
 				yield* db.use((db) =>
 					db.insert(Db.authApiKeys).values({
-						id: authApiKey,
+						id: authApiKey.id,
 						userId,
 						source: "extension",
 					}),
@@ -74,12 +75,12 @@ export class Extensions extends Effect.Service<Extensions>()("Extensions", {
 					yield* db.use((db) =>
 						db
 							.delete(Db.authApiKeys)
-							.where(Dz.eq(Db.authApiKeys.id, authApiKey)),
+							.where(Dz.eq(Db.authApiKeys.id, authApiKey.id)),
 					);
 					return yield* Effect.fail(new AuthKeyMintRateLimited());
 				}
 
-				return authApiKey;
+				return authApiKey.token;
 			}),
 
 			revokeAuthKey: Effect.fn("Extensions.revokeAuthKey")(function* (
@@ -91,7 +92,7 @@ export class Extensions extends Effect.Service<Extensions>()("Extensions", {
 						.delete(Db.authApiKeys)
 						.where(
 							Dz.and(
-								Dz.eq(Db.authApiKeys.id, authApiKey),
+								authApiKeyRowFor(authApiKey),
 								Dz.eq(Db.authApiKeys.userId, userId),
 							),
 						),

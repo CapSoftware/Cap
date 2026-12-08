@@ -895,13 +895,7 @@ impl EditorWindow {
                         .tooltip(&theme, tr::editor::clips::record_new())
                         .disabled(importing)
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            if !this.begin_editor_recording(cx) {
-                                return;
-                            }
-                            let project_path = this.project_path.clone();
-                            cx.defer(move |cx| {
-                                app_windows::open_editor_recording_main(project_path, cx);
-                            });
+                            this.record_new_clip(cx);
                         })),
                 )
                 .child(
@@ -1271,6 +1265,20 @@ impl EditorWindow {
                     ),
             )
             .into_any_element()
+    }
+
+    pub(crate) fn clip_import_running(&self) -> bool {
+        self.clips.importing
+    }
+
+    pub(crate) fn record_new_clip(&mut self, cx: &mut Context<Self>) {
+        if !self.begin_editor_recording(cx) {
+            return;
+        }
+        let project_path = self.project_path.clone();
+        cx.defer(move |cx| {
+            app_windows::open_editor_recording_main(project_path, cx);
+        });
     }
 
     fn begin_editor_recording(&mut self, cx: &mut Context<Self>) -> bool {
@@ -2135,6 +2143,7 @@ fn show_import_error(message: &str) {
             message: description.to_string(),
             accept: tr::common::ok().to_string(),
             cancel: None,
+            cancel_filled: false,
         })
         .is_some()
     {

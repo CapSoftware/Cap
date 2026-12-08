@@ -70,10 +70,9 @@ system_status = "System Status"
 discord = "Join Discord Community"
 
 [tray]
-import_media = "Import Media..."
-no_recent_items = "No recent items"
+import_media = "Import Media…"
+library = { text = "Library…", context = "Menu bar menu row: opens the library of recordings and screenshots." }
 open_main_window = "Open Main Window"
-previous = { text = "Previous", context = "Submenu listing the most recent recordings and screenshots." }
 recording_mode = "Recording Mode"
 quit = "Quit Cap"
 record_area = "Record Area"
@@ -84,22 +83,49 @@ screenshot_area = "Screenshot Area"
 screenshot_display = "Screenshot Display"
 screenshot_window = "Screenshot Window"
 select_mode = "Select Mode"
-settings = "Settings"
+settings = "Settings…"
+status_paused = { text = "Paused", context = "Tray icon hover text while a recording is paused, shown as Cap · Paused." }
+status_recording = { text = "Recording", context = "Tray icon hover text while a recording runs, shown as Cap · Recording." }
+streaming_mode = "Streaming Mode"
 take_screenshot = "Take a Screenshot"
-tooltip_recording = { text = "Cap - Stop Recording", context = "Windows tray tooltip while a recording runs; clicking the icon stops it." }
 upload_logs = "Upload Logs"
 version = { text = "Cap v{version}", context = "Disabled row showing the app version, for example Cap v0.6.1." }
-view_all_recordings = "View all recordings"
-view_all_screenshots = "View all screenshots"
+
+[streaming_mode]
+meeting = { text = "Meeting", context = "Stands in for a hidden meeting or calendar event title in streaming mode, followed by a short code, for example Meeting 7KQ2." }
+note = { text = "Note", context = "Stands in for a hidden note title in streaming mode, followed by a short code, for example Note 7KQ2." }
+person = { text = "Person", context = "Stands in for a hidden name in streaming mode, followed by a short code, for example Person 7KQ2." }
+recording = { text = "Recording", context = "Stands in for a hidden recording title in streaming mode, followed by a short code, for example Recording 7KQ2." }
+rename_blocked = "Turn off streaming mode to rename."
+screenshot = { text = "Screenshot", context = "Stands in for a hidden screenshot title in streaming mode, followed by a short code, for example Screenshot 7KQ2." }
 
 [tray.mode]
 instant = { text = "Instant", context = "Recording mode name." }
 screenshot = { text = "Screenshot", context = "Recording mode name." }
 studio = { text = "Studio", context = "Recording mode name." }
 
+[tray.recent]
+recording = "Recording"
+row = { text = "{kind} · {when}", context = "A Recent row in the menu bar menu: {kind} is Screenshot or Recording, {when} a clock time today, Yesterday or a number of days ago." }
+screenshot = "Screenshot"
+
+[tray.row]
+area = "Area"
+display = "Display"
+scrolling = "Scrolling"
+window = "Window"
+
+[tray.section]
+more = "More"
+pins = { text = "Pins", context = "Menu bar menu section header above Pin an Image and the other pinned screenshot rows." }
+recent = "Recent"
+record = "Record"
+screenshot = "Screenshot"
+
 [settings.nav]
 # The sidebar is 227px; the label gets what the 10px padding, 6px item padding,
 # 16px icon and 8px gap leave.
+annotate = { text = "Image editor", max_px = 171, size = 13 }
 automations = { text = "Automations", max_px = 171, size = 13 }
 changelog = { text = "Changelog", max_px = 171, size = 13 }
 cli = { text = "CLI", max_px = 171, size = 13 }
@@ -135,9 +161,19 @@ title = "App"
 description = "Keep Cap in the dock even when no windows are open."
 label = "Always show dock icon"
 
+[settings.general.app.menu_bar_icon]
+description = "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+description_windows = "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
+label = "Show menu bar icon"
+label_windows = "Show icon in the taskbar"
+
 [settings.general.app.notifications]
 description = "Show notifications for clipboard copies, saved files, and more. You may need to allow Cap in your system's notification settings."
 label = "System notifications"
+
+[settings.general.app.open_at_login]
+description = "Start Cap in the background when you log in, so your shortcuts work right away."
+label = "Open at login"
 
 [settings.general.recording]
 description = "Behavior while you record and after you stop."
@@ -263,6 +299,11 @@ title = "Privacy"
 [settings.general.privacy.telemetry]
 description = "Cap uses anonymous telemetry to improve reliability and fix bugs. We never collect recording contents, window titles, file paths, or personal information."
 label = "Share anonymous telemetry"
+
+[settings.general.privacy.streaming_mode]
+description = "Hides titles, emails, names and thumbnails in Cap while you share your screen. Your files and links do not change."
+label = "Streaming mode"
+
 [settings.prompt]
 ok = { text = "Ok", context = "The only button of an informational dialog." }
 
@@ -317,7 +358,7 @@ empty_matching = "No matching screenshots"
 import = "Import image"
 load_more = "Load more"
 open_folder = "Open folder"
-save_as = "Save as"
+save_as = "Export…"
 title = "Screenshots"
 
 [settings.quality]
@@ -421,7 +462,7 @@ recording_description = "Start a recording without opening Cap first."
 recording_hint = "Press the keys you want to use. Esc cancels, Delete removes it."
 recording_title = "Recording"
 replace = { text = "Replace", context = "Button: moves the keys just pressed from the other shortcut to this one." }
-saved = { text = "Saved. Press {keys} in any app to {effect}.", context = "{keys} is the shortcut, such as ⌘⇧4. {effect} is one of the settings.shortcuts.effect messages and completes the sentence." }
+saved = { text = "Saved. Press {keys} in any app to {effect}.", context = "{keys} is the shortcut, such as ⇧⌘4. {effect} is one of the settings.shortcuts.effect messages and completes the sentence." }
 saved_moved = { text = "Saved. Press {keys} in any app to {effect}. Removed from {shortcut}.", context = "Like settings.shortcuts.saved; {shortcut} is the label of the shortcut that used these keys before, such as Record an area." }
 screenshots_description = "Shortcuts work from any app. Click one to change it."
 screenshots_title = "Screenshots"
@@ -467,13 +508,6 @@ instant_open_link_hint = "In your browser"
 instant_show_cap = "Show Cap"
 instant_show_cap_hint = "Back to the recorder"
 saved_to_library = "Saved to library"
-screenshot_copy = "Copy"
-screenshot_copy_and_edit = "Copy and edit"
-screenshot_copy_and_edit_hint = "Both at once"
-screenshot_copy_hint = "Paste anywhere"
-screenshot_do_nothing = "Do nothing"
-screenshot_open_editor = "Open editor"
-screenshot_open_editor_hint = "Annotate first"
 studio_do_nothing = "Do nothing"
 studio_open_editor = "Open editor"
 studio_open_editor_hint = "Edit right away"
@@ -490,9 +524,9 @@ record_area = "Record an area"
 record_display = "Record a display"
 record_window = "Record a window"
 restart = "Restart recording"
-screenshot_area = "Screenshot an area"
-screenshot_display = "Screenshot the display"
-screenshot_window = "Screenshot a window"
+screenshot_area = "Screenshot area"
+screenshot_display = "Screenshot display"
+screenshot_window = "Screenshot window"
 start_instant = "Start Instant recording"
 start_selected = "Start in selected mode"
 start_studio = "Start Studio recording"
@@ -570,7 +604,7 @@ description = "Install the Cap command for terminals, agents, scripts, and local
 install = "Install CLI"
 installed = "Installed"
 installing = "Installing..."
-installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in a code font. Keep the non-breaking spaces around it." }
+installs_command = { text = "The desktop app installs a local\u00A0{command}\u00A0command that points back to the bundled CLI.", context = "{command} is the command name cap, shown in full-strength text. Keep the non-breaking spaces around it." }
 load_failed = { text = "Couldn't load CLI status: {error}", context = "{error} is a technical error message, usually in English." }
 not_installed = "Not installed"
 path_configured = "Added cap to your PATH. Restart your terminal to use it, or run this now:"
@@ -584,8 +618,6 @@ target = "Target"
 title = "Command Line"
 
 [settings.experimental]
-library_window = "Library window"
-library_window_description = "Open the Library button in its own window, with a sidebar, smart folders and a list or magazine layout."
 muxer = "Out-of-process muxer"
 muxer_description = "Run the fragmented-MP4 muxer in an isolated subprocess so muxer crashes can't take down your recording. Requires the bundled cap-muxer binary."
 reliability = "Reliability"
@@ -653,7 +685,7 @@ title = "Sign in required"
 [settings.changelog]
 fetch_failed = "Failed to fetch changelog"
 loading = "Loading changelog..."
-new = "NEW"
+new = "New"
 version = { text = "Version {version} - {date}", context = "{version} is a version number such as 0.6.2; {date} is a date such as 8/17/2026." }
 
 [settings.license]
@@ -784,7 +816,7 @@ match_any = "Match any"
 name = "Name"
 new = "New automation"
 no_presets = "No presets yet. Create one in the editor first."
-only_if = { text = "ONLY RUN IF", context = "A small all-caps group label above the conditions." }
+only_if = { text = "Only run if", context = "A small group label above the conditions." }
 open_in_browser = "Open in browser"
 retry_save = "Retry save"
 run_through_shell = "Run through shell"
@@ -793,9 +825,9 @@ start_from_scratch = "Start from scratch"
 summary_empty = { text = "{trigger} → no actions yet", context = "{trigger} is a settings.automations.trigger.*.phrase." }
 templates_description = "One click to add a ready-made automation. Tweak anything afterwards."
 templates_title = "Templates"
-then = { text = "THEN DO THIS", context = "A small all-caps group label above the actions." }
+then = { text = "Then do this", context = "A small group label above the actions." }
 title = "Automations"
-when = { text = "WHEN THIS HAPPENS", context = "A small all-caps group label above the trigger select." }
+when = { text = "When this happens", context = "A small group label above the trigger select." }
 
 [settings.automations.status]
 disabled_saved = "Disabled · Saved"
@@ -1017,8 +1049,6 @@ no_matching_cameras = "No matching cameras"
 no_matching_microphones = "No matching microphones"
 no_microphone = { text = "No Microphone", max_px = 180, size = 14 }
 no_microphones = "No microphones found"
-system_audio_off = { text = "No System Audio", max_px = 180, size = 14 }
-system_audio_on = { text = "Record System Audio", max_px = 180, size = 14 }
 
 [main.device.picture]
 label = { text = "Picture", max_px = 180, size = 14, context = "The camera row label when a still picture is used instead of a camera." }
@@ -1066,6 +1096,7 @@ devices_not_ready = "Recording devices are not ready. Open the recorder and try 
 title = "Something went wrong"
 
 [main.header]
+editor = "Editor"
 help = "Help & Tour"
 library = "Library"
 notes = "Notes"
@@ -1187,18 +1218,24 @@ title = "Low storage"
 
 [main.target]
 area = { text = "Area", max_px = 84, size = 12 }
+audio = { text = "Audio", max_px = 84, size = 12 }
 audio_only = { text = "Audio Only", max_px = 84, size = 12 }
+camera = { text = "Camera", max_px = 82, size = 12 }
 camera_only = { text = "Camera Only", max_px = 84, size = 12 }
+choose_camera = "Choose a camera"
 choose_display = "Choose a display"
 choose_window = "Choose a window"
-display = { text = "Display", max_px = 100, size = 12 }
+display = { text = "Display", max_px = 82, size = 12 }
 heading = "Choose a capture source"
 no_displays = "No displays found"
 no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
-solo_title = { text = "Camera or audio only", context = "Title of the panel choosing between camera-only and audio-only recording, and the tooltip on its chevron." }
-window = { text = "Window", max_px = 100, size = 12 }
+notes = { text = "Notes", max_px = 84, size = 12 }
+read_text = { text = "Copy Text", max_px = 100, size = 12 }
+scrolling = { text = "Scrolling", max_px = 100, size = 12 }
+timer = { text = "Timer", max_px = 100, size = 12 }
+window = { text = "Window", max_px = 82, size = 12 }
 
 [recordings_overlay]
 close = "Close"
@@ -1358,7 +1395,7 @@ description = "Global hotkeys for recording, screenshots, and switching modes"
 title = "Keyboard Shortcuts"
 
 [onboarding.demo]
-background = "BACKGROUND"
+background = "Background"
 copied = "Copied!"
 copied_to_clipboard = "Copied to clipboard"
 copy = "Copy"
@@ -1370,7 +1407,7 @@ link_ready = "Link ready to share!"
 save = "Save"
 start_recording = "Start Recording"
 stopped = "Stopped"
-style = "STYLE"
+style = "Style"
 
 [onboarding.demo.steps]
 beautify = "Beautify"
@@ -1457,9 +1494,10 @@ title = "Switch modes anytime"
 
 [onboarding.welcome]
 click_or_press = "Click here, or press"
+enter_key = "Enter"
 get_started = "Get Started"
-space_key = "Space"
 tagline = "The open source screen sharing app for everyone."
+title = "Welcome"
 
 [menu.update]
 badge_progress = "v{version} · {percent}%"
@@ -1660,7 +1698,6 @@ locked_body = "Click to unlock it, so it can be moved, resized or drawn again."
 choose_source = "Choose a microphone or turn on system audio"
 description = "Record your microphone and your computer's sound, without the screen or camera"
 meter_hint = "Say something to check your level"
-system_audio = "System audio"
 system_audio_only = "Recording system audio only"
 
 [overlay.camera_only]
@@ -1826,9 +1863,9 @@ system_settings = "Waiting for System Settings"
 loading_preview = "Loading preview..."
 zoom_in = "Zoom In"
 zoom_out = "Zoom Out"
+project_lost = "Cap couldn't read this capture's edits. Its redactions aren't shown, so add them again before sharing."
 
 [screenshot_editor.annotation]
-default_text = { text = "Text", context = "Initial content of a new text annotation drawn on a screenshot." }
 done = "Done"
 fill = "Fill"
 intensity = "Intensity"
@@ -1836,14 +1873,6 @@ mask_style = { text = "Style", context = "Picks how a mask hides content: blur o
 pixelate = "Pixelate"
 stroke = { text = "Stroke", context = "Outline colour of a shape annotation." }
 transparent = "Transparent"
-
-[screenshot_editor.aspect]
-auto = { text = "Auto", context = "Aspect ratio follows the image. Shown in an 80px button." }
-classic = "Classic ⋅4:3"
-square = "Square ⋅1:1"
-tall = "Tall ⋅3:4"
-vertical = "Vertical ⋅9:16"
-wide = "Wide ⋅16:9"
 
 [screenshot_editor.background]
 animated_gradient = "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it."
@@ -1859,7 +1888,7 @@ wallpaper = { text = "Wallpaper", context = "Background source tab; four tabs sh
 [screenshot_editor.corner]
 rounded = "Rounded"
 squircle = "Squircle"
-style = { text = "CORNER STYLE", context = "Small all-caps heading above the corner style picker." }
+style = { text = "Corner style", context = "Small heading above the corner style picker." }
 
 [screenshot_editor.crop]
 full = "Full"
@@ -1869,25 +1898,13 @@ position = "Position"
 [screenshot_editor.error]
 encode = { text = "Failed to encode screenshot export: {error}", context = "{error} is a technical error message, usually in English." }
 load_meta = { text = "Failed to load screenshot meta: {error}", context = "{error} is a technical error message, usually in English." }
-load_metadata = { text = "Failed to load screenshot metadata: {error}", context = "{error} is a technical error message, usually in English." }
 no_image = { text = "No PNG found in {path}", context = "{path} is a folder path." }
 not_screenshot = "Not a screenshot bundle"
 open_image = { text = "Failed to open image: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_failed = { text = "The GPU renderer failed to start: {error}", context = "{error} is a technical error message, usually in English." }
 renderer_not_running = "The screenshot renderer is not running"
 renderer_stopped = "The renderer stopped before the export finished"
-save_project = { text = "Error saving project: {error}", context = "{error} is a technical error message, usually in English." }
-serialize = { text = "Failed to serialize screenshot config: {error}", context = "{error} is a technical error message, usually in English." }
-sign_in_to_share = "Sign in to Cap in your browser, then share again"
 too_large = { text = "Image dimensions exceed maximum: {width}x{height}", context = "{width} and {height} are pixel sizes." }
-upgrade_required = "This feature requires an upgraded plan"
-upload_task = { text = "The upload task failed: {error}", context = "{error} is a technical error message, usually in English." }
-
-[screenshot_editor.header]
-aspect_ratio = "Aspect Ratio"
-copy = "Copy to Clipboard"
-crop_image = "Crop Image"
-more_actions = "More Actions"
 
 [screenshot_editor.layers]
 empty = "No layers yet"
@@ -1895,12 +1912,7 @@ empty_hint = "Use the tools above to add annotations"
 reorder_hint = "Drag to reorder • Top = front"
 title = "Layers"
 
-[screenshot_editor.menu]
-delete = "Delete"
-open_folder = "Open Folder"
-
 [screenshot_editor.share]
-create_link = "Create shareable link"
 preparing = "Preparing upload"
 rendering = "Rendering screenshot"
 uploading = "Uploading screenshot"
@@ -1921,7 +1933,7 @@ width = "Width"
 
 [screenshot_editor.toast]
 copied = "Screenshot copied to clipboard!"
-link_copied = "Share link copied to clipboard"
+link_copied = "Link copied to clipboard"
 saved = "Screenshot saved!"
 
 [screenshot_editor.tool]
@@ -1930,7 +1942,6 @@ circle = "Circle"
 draw = "Draw"
 mask = "Mask"
 rectangle = "Rectangle"
-select = "Select"
 text_label = "Text"
 
 [transcription.download]
@@ -2197,6 +2208,7 @@ outside_darkness = "Outside Darkness"
 pixel_size = "Pixel Size"
 pixelate = "Pixelate"
 sensitive = "Sensitive"
+solid = "Solid"
 title = "Mask {number}"
 
 [editor.panel.scene]
@@ -3349,19 +3361,11 @@ not_found = "Audio file not found: {path}"
 unsupported = { text = "Unsupported audio format: .{extension}", context = "{extension} is a file extension such as ogg." }
 
 [editor.window.blank_start]
-body = "Pick something to add, or drop files here."
-clips = "Add clips"
+body = { text = "Drop a clip here, import one, or record something new.", context = "Under the heading of a new, empty project. Import and Record are the buttons below it." }
 drop_failed = "That sound file could not be added"
+drop_here = { text = "Drop to add it", context = "Replaces the empty project heading while files are dragged over the editor window." }
 drop_unsupported = "Drop a video, image or sound file to add it"
-image = "Add an image"
-image_detail = "Logos, screenshots, overlays"
-keys = "Add keystrokes"
-keys_detail = "Show typing or shortcuts on screen"
-music = "Add music"
-music_detail = "From the library or a file"
-text_item = "Add text"
-text_item_detail = "Titles and callouts"
-title = { text = "Start your video", context = "Heading over the actions shown in a new, empty project." }
+title = { text = "This project is empty", context = "Heading of a new project with nothing in it yet." }
 
 [editor.window.busy]
 clip_import = "Wait for the clip import to finish before closing or deleting this recording."
@@ -3426,6 +3430,21 @@ title = "Title"
 url = "URL"
 window_title_placeholder = "Window title"
 windows_description = "Title bar with window controls"
+
+[editor.window.frame_image]
+button = { text = "Still", context = "Toolbar button in the video editor that opens the menu for turning the current video frame into an image." }
+capture_name = { text = "{name} ({time})", context = "Name of a screenshot made from a video frame. {name} is the recording's name, {time} is where the frame is, such as 1:05." }
+copied = "Frame copied"
+copy = { text = "Copy Frame", context = "Menu item: copies the current video frame to the clipboard as an image." }
+copy_text = { text = "Copy Text in Frame", context = "Menu item: reads the text in the current video frame and copies it." }
+edit = { text = "Edit Frame", context = "Menu item: saves the current video frame as a screenshot and opens it in the image editor." }
+failed = { text = "Could not get this frame: {error}", context = "{error} is a technical message that stays in English." }
+link_copied = "Copied the link"
+no_text = "No text in this frame"
+pin = { text = "Pin Frame", context = "Menu item: pins the current video frame above other windows." }
+reading = "Reading text"
+tooltip = "Use this frame as an image"
+words_copied = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown after the text in a video frame was copied." }
 
 [editor.window.header]
 delete_recording = "Delete recording"
@@ -3696,6 +3715,7 @@ paused = "Upload paused; the local recording is preserved"
 worker_failed = "The upload worker failed; the local recording is preserved"
 deleted_on_web = "This recording was deleted on the web; the local recording is preserved"
 empty = "The saved recording is empty"
+drive_full = "Your Google Drive is full. Free up space in Google Drive, then retry the upload."
 no_resumable_state = "This recording has no resumable upload state"
 verification_failed = { text = "Recording verification failed: {status}", context = "{status} is a technical status, usually in English." }
 
@@ -3739,6 +3759,7 @@ hidden = "Hidden. Cap is still recording."
 [meeting.health]
 mic_permission = "Microphone access is off"
 mic_no_device = "No microphone connected"
+lid_closed = "Lid closed: your Mac's microphone can't hear"
 mic_no_audio = "No sound from your microphone"
 mic_failed = "The microphone stopped"
 system_permission = "Computer audio access is off"
@@ -3768,7 +3789,7 @@ open_sentence = "Open your notes."
 
 [meeting.tray]
 new_note = "New note"
-start = "Start notes"
+start = "Start note"
 stop = { text = "Stop recording · {time}", context = "{time} is the elapsed time, such as 12:04." }
 open_notes = "Open Notes"
 next = { text = "{time} {title}", context = "Menu row for the next event. {time} is a time of day, {title} the event title." }
@@ -4123,9 +4144,9 @@ record_detail = "Cap listens and writes the summary"
 blank_detail = "A blank page, nothing recorded"
 more = "More ways to start"
 recording = { text = "Recording {elapsed}", context = "The start button while a meeting records: {elapsed} is how long it has been recording, like 2:47. A click opens that meeting." }
-replace_label = "Start new notes"
+replace_label = "Start a new note"
 replace_detail = "Stops the meeting being recorded first"
-replace_confirm = { text = "Stop this meeting and start new notes", context = "Shown after one click on Start new notes while a meeting records; a second click stops that meeting and starts new notes." }
+replace_confirm = { text = "Stop this meeting and start a new note", context = "Shown after one click on Start a new note while a meeting records; a second click stops that meeting and starts a new note." }
 
 [documents.sidebar]
 recent = "Recent"
@@ -4312,7 +4333,7 @@ names_offer_allow = "Allow"
 names_offer = "Cap can name the speakers from Zoom, Teams and Meet when it may read their windows."
 maybe = { text = "{name}?", context = "A suggested name for a speaker, shown beside Person 2 in a transcript. Click to use it." }
 same_as = "Same person as"
-you = "You"
+you = { text = "Me", context = "Speaker label for the user's own lines in a meeting transcript and its export, when they have not set a name." }
 captured = { text = "Everything Cap captured", context = "Heading above a meeting transcript shown in place of AI notes." }
 others = "Others"
 empty = "No transcript yet."
@@ -4364,6 +4385,7 @@ allow = "Allow"
 allowed = "Allowed. Resume to include the call audio."
 still_denied = "Audio capture is still off. You can turn it on in System Settings."
 no_microphone = "No microphone is connected."
+lid_closed = "Your Mac's lid is closed, so its built-in microphone can't hear you. Connect a microphone or open the lid."
 mic_permission = "Cap doesn't have access to your microphone."
 mic_silent = "Your microphone is silent. Check that it isn't muted."
 tap_unsupported = "This computer can't capture call audio, so only your microphone is recorded."
@@ -4438,17 +4460,19 @@ no_calendar = "Connect a calendar to see your meetings here."
 meeting_mode_off = "Turn on meeting detection to see what's coming up."
 calendar_settings = "Calendar settings"
 empty_title = "Your notes will appear here"
-empty_body = "Press Start notes when a meeting begins. Cap listens and writes it up when you stop."
+empty_body = "Press Start note when a meeting begins. Cap listens and writes it up when you stop."
 just_you = "Just you"
 people = { one = "{count} person", other = "{count} people", context = "Notes list, a meeting note with no call app and no names: how many people the transcript heard (two or more)." }
 note = "Note"
-start_notes = { text = "Start notes", context = "Primary button on the notes home: starts recording a new meeting note right away." }
+start_notes = { text = "Start note", context = "Primary button on the notes home: starts recording a new meeting note right away." }
 
 [documents.panel]
 hide = "Hide transcript"
 listening_hint = "Say something and it appears here."
 empty_hint = "The transcript appears here once someone speaks."
 mic_auto = "Automatic microphone"
+mic_next_note = "Changes apply from the next note"
+mic_not_switched = { text = "{name} didn't open. This note keeps its microphone.", context = "{name} is the microphone the person picked while a note was recording." }
 consent = "Audio stays on this computer. Let people know you're taking notes."
 
 [documents.note]
@@ -4525,9 +4549,6 @@ welcome_title = "You're on Cap Pro"
 [meeting.row]
 recording = { text = "Recording · {title} · {time}", context = "Main window row while a meeting is recorded. {title} is the note title, {time} the elapsed time such as 12:04." }
 untitled = "Meeting"
-starts_in = { text = "{title} · in {minutes} min", context = "Main window row for a meeting about to start. {minutes} is a whole number." }
-now = { text = "{title} · now", context = "Main window row for a meeting or call happening now." }
-record = "Record"
 stop = "Stop"
 
 [settings.dictionary]
@@ -4580,6 +4601,8 @@ file_read_only = "Smart folders were changed by a newer Cap, so they are read on
 file_unreadable = "Your smart folders could not be read. A copy was kept next to them."
 folder = "Folder"
 folders = "Folders"
+import_image = "Import image…"
+import_video = "Import video…"
 kind_meeting = "Meeting"
 kind_note = "Note"
 kind_recording = "Recording"
@@ -4617,6 +4640,8 @@ op_starts_with = "starts with"
 pinned = "Pinned"
 recordings = "Recordings"
 remove_rule = "Remove rule"
+save_as = "Save as…"
+save_audio = "Save audio…"
 save_failed = "This smart folder could not be saved. Try again."
 save_read_only = "Smart folders are read only here, so this one was not saved."
 screenshots = "Screenshots"
@@ -4636,3 +4661,925 @@ yes = "yes"
 [documents.transcript_toggle]
 hide = "Hide transcript"
 show = "Show transcript"
+
+[main.after_shot]
+copy = "Copy to clipboard"
+edit = "Edit"
+editor = "Open in editor"
+heading = "After a screenshot"
+set_up = "Set up"
+shortcuts = "Keyboard shortcuts"
+
+[shot_entry.menu]
+all_in_one = { text = "Quick Capture", context = "Menu bar menu row: opens the capture mode that lets you pick an area, window or display." }
+capture_area = "Screenshot Area"
+capture_fullscreen = "Screenshot Display"
+capture_history = "Recent Captures…"
+capture_previous_area = "Same Area Again"
+capture_text = "Copy Text from Screen"
+capture_window = "Screenshot Window"
+hide_desktop_icons = "Hide Desktop Icons"
+open = { text = "Edit an Image…", context = "Menu bar menu row: choose an image and open it in the screenshot editor." }
+pin_to_screen = { text = "Pin an Image…", context = "Menu bar menu row: choose an image and keep it floating above other windows." }
+scrolling_capture = "Scrolling Screenshot"
+self_timer = "Screenshot with Timer"
+show_desktop_icons = "Show Desktop Icons"
+
+[shot_entry.label]
+all_in_one = "Quick capture"
+area_annotate = "Screenshot an area and edit it"
+area_copy = "Screenshot an area to the clipboard"
+area_pin = "Screenshot an area and pin it"
+area_save = "Screenshot an area and save it"
+copy_text = "Copy text from screen"
+desktop_icons = "Show or hide desktop icons"
+history = "Recent captures"
+open_file = "Edit an image"
+open_clipboard = "Edit the clipboard image"
+annotate_last = "Edit the last screenshot"
+pin_image = "Pin an image"
+previous_area = "Same area again"
+restore_last = "Bring back the last capture"
+scrolling = "Scrolling screenshot"
+self_timer = "Screenshot with timer"
+
+[shot_entry.effect]
+all_in_one = { text = "pick an area, window or display, then screenshot or record it", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+area_annotate = "select an area and open it in the editor"
+area_copy = "select an area and copy it to your clipboard"
+area_pin = "select an area and pin it above your windows"
+area_save = "select an area and save it to your library without opening anything"
+copy_text = "select an area and copy the text in it"
+desktop_icons = "hide your desktop icons, or show them again"
+history = "see your recent captures"
+open_file = "choose an image and open it in the editor"
+open_clipboard = "open the image on the clipboard in the editor"
+annotate_last = "open your last screenshot in the editor"
+pin_image = "choose an image and pin it above your windows"
+previous_area = "capture the area you selected last time"
+restore_last = "bring back the last capture you closed"
+scrolling = "capture a page longer than your screen"
+self_timer = "capture your screen after a short countdown"
+
+[shot_entry.sentence]
+all_in_one = "Pick an area, window or display, then screenshot or record it."
+area_annotate = "Select an area and open it in the editor."
+area_copy = "Select an area and copy it to your clipboard."
+area_pin = "Select an area and pin it above your windows."
+area_save = "Select an area and save it to your library without opening anything."
+copy_text = "Select an area and copy the text in it."
+desktop_icons = "Hide your desktop icons, or show them again."
+history = "See your recent captures."
+open_file = "Choose an image and open it in the editor."
+open_clipboard = "Open the image on the clipboard in the editor."
+annotate_last = "Open your last screenshot in the editor."
+pin_image = "Choose an image and pin it above your windows."
+previous_area = "Capture the area you selected last time."
+restore_last = "Bring back the last capture you closed."
+scrolling = "Capture a page longer than your screen."
+self_timer = "Capture your screen after a short countdown."
+
+[shot_entry.sections]
+annotate = "Image editor"
+general = "General"
+ocr = "Copy text from screen"
+pin = "Pins"
+scrolling = "Scrolling screenshot"
+
+[shot_entry.shortcuts]
+give_back = "Give ⇧⌘3 and ⇧⌘4 back to macOS…"
+give_back_confirm = "Give Back"
+give_back_failed_message = "Cap couldn't save its shortcuts, so nothing changed. Try again."
+give_back_failed_title = "Cap still has these keys"
+give_back_message = "Cap stops using ⇧⌘3, ⇧⌘4 and ⇧⌘5. In the window that opens, turn the macOS screenshot shortcuts back on."
+give_back_title = "Give the screenshot keys back to macOS?"
+no_results = "No shortcuts match."
+not_disabled = "macOS still uses ⇧⌘3 and ⇧⌘4. Turn its screenshot shortcuts off to use them in Cap."
+options_title = "Options"
+reserved = "macOS uses this shortcut"
+restore_cancel = "Cancel"
+restore_confirm = "Restore"
+restore_defaults = "Restore defaults"
+restore_message = "Every shortcut on this page goes back to how Cap ships. Shortcuts you set are removed."
+restore_title = "Restore default shortcuts?"
+search = "Search shortcuts"
+show_how = "Show me how"
+use_system_defaults = { text = "Use ⇧⌘3 and ⇧⌘4…", context = "Button: binds ⇧⌘4 to Capture Area and ⇧⌘3 to Capture Fullscreen." }
+
+[shot_entry.defaults]
+all_in_one_accept = "Use ⇧⌘5"
+all_in_one_cancel = "Not Now"
+all_in_one_message = "⇧⌘5 opens Quick Capture instead of the macOS screenshot bar."
+all_in_one_title = "Use ⇧⌘5 for Quick Capture?"
+done = "Done"
+intro_accept = "Use Cap"
+intro_cancel = "Not Now"
+intro_message = "⇧⌘3 and ⇧⌘4 will open Cap instead of the macOS tools."
+intro_title = "Use Cap for screenshots?"
+later = "Later"
+not_disabled_title = "macOS shortcuts are still on"
+ok = "OK"
+
+[shot_entry.card]
+allow = "Allow"
+allowed = "Allowed"
+open_settings = "Open Settings"
+screen = "Screen Recording access (screenshots and video)"
+shortcuts = "Turn off the macOS screenshot shortcuts"
+
+[shot_entry.onboarding]
+description = "Use ⇧⌘3 and ⇧⌘4 for Cap screenshots instead of the macOS ones."
+done = "⇧⌘4 now picks an area and ⇧⌘3 takes the whole display."
+print_screen_description = "Print Screen opens Cap's area picker instead of the Snipping Tool."
+print_screen_done = "Print Screen now picks an area with Cap."
+set_up = { text = "Set up", context = "Button on the onboarding card that sets Cap as the screenshot tool." }
+title = "Use Cap for screenshots?"
+
+[url_api.notice]
+first_images = { text = "Cap opened the first {number} images", context = "Shown when more images were sent from the Services menu than Cap opens at once. {number} is always more than one." }
+image = { text = "Another app opened an image in Cap", context = "Short notice after a cap-desktop:// link from another app opened an image file in Cap." }
+open_failed = { text = "Couldn't open that image: {error}", context = "Short notice when an image opened from outside Cap cannot be opened. {error} is a technical reason, usually in English." }
+opening = { text = "Another app asked Cap to open “{name}”", context = "Short notice shown just before Cap reads a file another app named in a cap-desktop:// link; macOS may then ask whether Cap can use that folder. {name} is the file name." }
+screenshot = { text = "Another app took a screenshot with Cap", context = "Short notice after a cap-desktop:// link from another app took a screenshot." }
+settings = { text = "Settings", context = "Button on that notice: opens the setting that lets other apps control Cap." }
+
+[url_api.prompt]
+allow = "Allow"
+deny = "Don't Allow"
+message = { text = "Another app asked Cap to run:\n\n“{command}”\n\nAllow other apps to control Cap and capture your screen?", context = "{command} is the link another app opened, shown as it arrived." }
+title = "Let another app control Cap?"
+
+[url_api.settings]
+description = "Lets other apps start captures and recordings with cap-desktop:// links."
+label = "Allow other apps to control Cap"
+title = "Automation"
+
+[screenshot_output.output]
+background = "Background"
+background_description = "Adds a background to every screenshot. Hold ⇧ while you capture to skip it."
+border = "Add a 1 px border"
+format = "Format"
+more_options = "More options"
+none = "None"
+quality = "Quality"
+quality_value = "{value}%"
+scale = "Save Retina screenshots at 1x"
+srgb = "Convert colors to sRGB"
+title = "Files"
+
+[screenshot_output.export]
+choose = "Choose…"
+description = "Where Save puts your screenshots."
+desktop = "Desktop"
+location = "Save to"
+
+[screenshot_output.file_name]
+ask = "Name each screenshot as you take it"
+customize = "Customize…"
+format = "File name"
+hint = "Type text and drag in the parts you want."
+preview_label = "Preview:"
+remove_illegal = "Drop characters other apps can't read"
+restore = "Restore defaults"
+retina_suffix = "Add @2x to Retina file names"
+retina_suffix_description = "Helps other apps show Retina screenshots at the right size."
+start_number = "Auto-increment starts at"
+use_utc = "Use UTC time"
+
+[screenshot_output.token]
+am_pm = "AM/PM"
+app_name = "App name"
+day = "Day"
+hour = "Hour"
+increment = "Auto-increment"
+minutes = "Minutes"
+month = "Month (numeric)"
+month_name = "Month (name)"
+random = "Random characters"
+seconds = "Seconds"
+weekday = "Day of week"
+window_title = "Window title"
+with_colon = "{label}:"
+year = "Year"
+
+[screenshot_output.clipboard]
+description = "Change this if pasting into some apps or clipboard managers goes wrong."
+file = "File only"
+file_and_image = "Image and file (default)"
+image = "Image only"
+label = "Copy as"
+
+[screenshot_output.sounds]
+classic = "Shutter"
+eight_bit = "Retro"
+play = "Play sounds"
+pop = "Pop"
+shutter = "Capture sound"
+subtle = "Soft"
+system_default = "System default"
+title = "Sounds"
+
+[screenshot_output.preset]
+black = "Black"
+gradient = "Gradient {number}"
+white = "White"
+
+[screenshot_output.name_prompt]
+discard = "Discard"
+label = "Name"
+title = "Name screenshot"
+
+[screenshot_output.after_capture]
+copy = "copy it"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"
+
+[capture_overlay.action]
+previous_area = "Same Area Again"
+self_timer = "Timer"
+
+[capture_overlay.crosshair]
+disabled = "Off"
+always = "Always"
+hold_command = "While holding ⌘"
+hold_windows = "While holding Win"
+hold_super = "While holding Super"
+
+[capture_overlay.timer]
+hint_title = "Timer"
+hint_body = "Select, and Cap waits a few seconds before it captures."
+keys = "Space capture now · Esc cancel"
+display_disconnected = "Display disconnected. Screenshot cancelled."
+
+[capture_overlay.settings]
+capture_title = "While you select"
+crosshair_title = "Crosshair"
+timer_label = "Timer length"
+timer_value = { text = "{seconds} seconds", context = "{seconds} is a whole number of seconds, 1 to 99." }
+cursor_label = "Include the pointer"
+cursor_description = "In display and timer screenshots."
+freeze_label = "Freeze the screen while you select"
+freeze_description = "Keeps menus and hover states still while you pick an area."
+coordinates_label = "Show position and size"
+crosshair_label = "Crosshair lines"
+magnifier_label = "Magnifier"
+
+[screenshot_card]
+annotate_tooltip = "Edit"
+close_tooltip = "Close"
+copy = "Copy"
+copy_tooltip = "Copy"
+more = { text = "More", context = "Tooltip on the ⋯ at the end of the action strip under a hovered screenshot card: opens the card's menu." }
+save = "Save"
+save_tooltip = "Save"
+show_tooltip = "Show screenshots"
+upload_tooltip = "Get link"
+uploaded = "Uploaded"
+uploading = "Uploading…"
+nothing_to_restore = "Nothing to bring back"
+nothing_to_restore_body = "Cap couldn't find a recently closed capture to restore."
+sign_in_to_upload = "Sign in to upload screenshots"
+editor_busy = "Finish what the editor is doing, then try again."
+link_update_failed = "Couldn't update the shared link. Cap will retry."
+change_failed = "Couldn't change the image"
+moved_to_trash = "Moved to Trash"
+moved_to_recycle_bin = "Moved to the Recycle Bin"
+trash_failed = "Couldn't move it to the Trash"
+no_recycle_bin = "This drive has no Recycle Bin, so nothing was deleted."
+undo = "Undo"
+link_earlier = "Link shows an earlier version"
+update_link = "Update link"
+
+[screenshot_card.menu]
+close = "Close"
+hide = "Hide for Now"
+open_editor = "Edit"
+pin = "Pin"
+quick_look = "Quick Look"
+save_as = "Export…"
+show_in_explorer = "Show in Explorer"
+show_in_finder = "Show in Finder"
+show_in_folder = "Show in Folder"
+upload = "Get Link"
+upload_pro = { text = "Get Link · Pro", context = "Row in the screenshot card's menu on a plan without links: Get Link, marked as part of Cap Pro." }
+extract_text = "Copy Text"
+turn = "Turn and Flip"
+turn_left = "Turn Left"
+turn_right = "Turn Right"
+flip_horizontal = "Flip Horizontally"
+flip_vertical = "Flip Vertically"
+resize = "Resize"
+resize_other = "Other Size…"
+open_with = "Open With"
+open_with_choose = "Open With…"
+share = "Share…"
+email = "Email"
+print = "Print…"
+move_to_trash = "Move to Trash"
+move_to_recycle_bin = "Delete"
+upload_with_options = "Get Link with Options…"
+
+[screenshot_card.link_options]
+title = "New link"
+name = "Name"
+name_placeholder = "Screenshot name"
+organization = "Organization"
+default_organization = "Your default"
+cancel = "Cancel"
+
+[screenshot_card.after_capture]
+open = "Change"
+at_least_one = "Pick at least one."
+copy = "Copy to clipboard"
+open_editor = "Open the editor"
+pin = "Pin it"
+save = "Save"
+save_description = "Saves the screenshot to your export location."
+show_card = "Show a card"
+show_card_description = "A small preview in the corner. Drag it into any app, or hover for more."
+title = "After you capture"
+upload = "Get link"
+upload_description = "Needs Cap Pro."
+clipboard = "Clipboard"
+clipboard_description = "Two of these use the clipboard. Pick which one wins."
+clipboard_link = "Link"
+clipboard_image = "Image"
+
+[screenshot_card.settings]
+ask_where = "Ask where to save"
+auto_close = "Close on its own"
+auto_close_action = "Then"
+close = "Close"
+close_after_drag = "Close when dragged out"
+close_after_drag_description = "Hold ⌥ while dragging to keep it."
+close_after_drag_description_alt = "Hold Alt while dragging to keep it."
+close_after_upload = "Close once the link is copied"
+follow_active_screen = "Follow the pointer to other displays"
+interval = "After"
+minutes = { one = "{count} minute", other = "{count} minutes" }
+position = "Corner"
+position_left = "Left"
+position_right = "Right"
+save_and_close = "Save and close"
+save_button = "Save button"
+save_button_description = "⌥-click to pick a folder."
+save_to_export_location = "Save to your folder"
+seconds = { one = "{count} second", other = "{count} seconds" }
+card_size = "Card size"
+save_button_description_alt = "Alt-click to pick a folder."
+save_button_description_ask = "⌥-click to save straight to your folder."
+save_button_description_ask_alt = "Alt-click to save straight to your folder."
+appearance_title = "Card look"
+behavior_title = "Card behavior"
+
+[screenshot_card.close_all]
+
+
+[screenshot_card.actions]
+group = "Capture cards"
+hide_overlays = "Hide Cards"
+show_overlays = "Show Cards"
+toggle_label = "Show or hide cards"
+save_all = "Save All Cards"
+close_all = "Close All Cards"
+toggle_setting = "Show or hide cards"
+save_all_setting = "Save all cards"
+close_all_setting = "Close all cards"
+toggle_effect = { text = "hide or show the screenshot cards", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+toggle_sentence = "Hide or show the screenshot cards."
+save_all_effect = { text = "save every screenshot card to your export location", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+save_all_sentence = "Save every screenshot card to your export location."
+close_all_effect = { text = "close every screenshot card", context = "Completes settings.shortcuts.saved after \"to\", like the other settings.shortcuts.effect messages." }
+close_all_sentence = "Close every screenshot card."
+
+
+[screenshot_card.tips]
+first_title = "Your first screenshot"
+first_body = "Drag it into any app, or hover for more."
+got_it = "Got it"
+keys_preview = { text = "preview", context = "After the Space key chip in the row of keys beside a hovered screenshot card: what Space does." }
+keys_copy = { text = "copy", context = "After the ⌘C chip in the row of keys beside a hovered screenshot card: what the keys do." }
+keys_save = { text = "save", context = "After the ⌘S chip in the row of keys beside a hovered screenshot card: what the keys do." }
+keys_swipe = { text = "swipe down to hide", context = "Last item in the row of keys beside a hovered screenshot card (macOS trackpad)." }
+
+[capture_output]
+background = "Background"
+choose_image = "Choose…"
+color = "Plain color"
+desktop = "Your wallpaper"
+follow_spaces = "Match the wallpaper on each Space"
+hide_while_capturing = "Hide desktop icons in screenshots"
+hide_while_capturing_description = "Uses the wallpaper below to cover them."
+image = "An image"
+no_image = "No image chosen yet, so the desktop wallpaper is used."
+padding = "Padding"
+reset = "Reset"
+shadow = "Window shadow"
+transparent = "Transparent"
+wallpaper = "Wallpaper"
+wallpaper_description = "Covers desktop icons and sits behind window screenshots."
+wallpaper_link = "wallpaper"
+wallpaper_title = "Wallpaper"
+window_description = "Hold Shift for a transparent background."
+window_description_mac = "Hold ⇧ for a transparent background."
+window_title = "Window screenshots"
+with_wallpaper = "With wallpaper"
+
+[text_capture]
+overlay_pill = "Copy Text"
+
+[text_capture.link]
+copy = "Copy"
+open = "Open"
+title = "Found a link"
+
+[text_capture.settings]
+ask_before_opening_links = "Ask before opening links"
+ask_before_opening_links_description = "A link in a QR code offers Open and Copy. When off, the link is copied right away."
+automatic_language = "Detect language"
+description = "How Copy Text from Screen reads a selection. Recognition runs on this device."
+detect_links = "Detect links"
+detect_links_description = "When the text is a single link, copy it as a link."
+keep_line_breaks = "Keep line breaks"
+keep_line_breaks_description = "Copy each line as it appears. When off, lines join into paragraphs."
+language = "Language"
+title = "Copy text from screen"
+
+[text_capture.shortcuts]
+with_line_breaks = "Copy text, keep lines"
+with_line_breaks_effect = "copy the text in an area, keeping its line breaks"
+with_line_breaks_sentence = "Copy the text in an area, keeping its line breaks."
+without_line_breaks = "Copy text as paragraphs"
+without_line_breaks_effect = "copy the text in an area as joined paragraphs"
+without_line_breaks_sentence = "Copy the text in an area as joined paragraphs."
+
+[text_capture.toast]
+copied_link = "Copied a link"
+copied_words = { one = "Copied {count} word", other = "Copied {count} words", context = "Shown next to the area after Copy Text from Screen copies its text." }
+failed = "No text found there"
+initializing = "Getting text recognition ready. This happens after an install or macOS update."
+keep_lines = { text = "Keep lines", context = "Switch on the Copy Text from Screen result: copy the text with its line breaks." }
+paragraphs = { text = "Paragraphs", context = "Switch on the Copy Text from Screen result: copy the text joined into paragraphs." }
+reading = { text = "Reading text…", context = "Shown next to the area while Copy Text from Screen is still reading it." }
+undo = { text = "Undo", context = "Puts back what was on the clipboard before Copy Text from Screen." }
+unreadable = { text = "Couldn't read that area", context = "Copy Text from Screen could not capture or read the area, as opposed to finding no text in it." }
+
+[pinned_screenshots]
+drag_me = { text = "Drag me", context = "Handle on a pinned screenshot that drags the image into another app." }
+error_no_screenshot = "Take a screenshot first, then pin it."
+error_save = "Cap couldn't save this screenshot."
+error_title = "Couldn't pin the screenshot"
+error_unreadable = "Cap couldn't open this image."
+zoom_badge = { text = "{percent}%", context = "A pinned screenshot's zoom or opacity as a whole percentage, for example 100%." }
+tooltip_lock = "Click-through"
+
+[pinned_screenshots.menu]
+close = "Close"
+copy = "Copy"
+extract_text = "Copy Text"
+lock = "Click-through"
+open_annotation_tool = "Edit"
+save = "Export…"
+border = "Border"
+opacity = "Opacity"
+rounded_corners = "Rounded Corners"
+shadow = "Shadow"
+zoom = "Zoom"
+
+[pinned_screenshots.settings]
+border = "Border"
+description = "How screenshots you pin to the screen look."
+rounded_corners = "Rounded corners"
+shadow = "Shadow"
+title = "Pins"
+
+[pinned_screenshots.shortcuts]
+close_all = "Close all pins"
+close_all_effect = "close every pinned screenshot"
+close_all_sentence = "Close every pinned screenshot."
+pin_last = "Pin last screenshot"
+pin_last_effect = "pin your last screenshot to the screen"
+pin_last_sentence = "Pin your last screenshot to the screen."
+toggle = "Show or hide pins"
+toggle_effect = "show or hide your pinned screenshots"
+toggle_sentence = "Show or hide your pinned screenshots."
+
+[pinned_screenshots.tray]
+close_all = "Close All Pins"
+hide_pins = "Hide Pins"
+pin_last = "Pin Last Screenshot"
+show_pins = "Show Pins"
+unlock_pins = "Turn Off Click-through"
+
+[capture_history]
+all = "All"
+clear_all = "Clear All"
+clear_body = "Your screenshots and recordings stay in your library."
+clear_history = "Clear Recent…"
+clear_title = "Clear recent captures?"
+copy = "Copy"
+days_ago = { one = "{count} day ago", other = "{count} days ago" }
+disabled = "Recent Captures is off. Turn it on in Settings."
+dont_ask = { text = "Don't ask again", max_px = 202, size = 12 }
+get_link = "Get Link"
+hours_ago = { one = "{count} hour ago", other = "{count} hours ago" }
+just_now = "Just now"
+keep_history = "Keep Captures For"
+minutes_ago = { one = "{count} minute ago", other = "{count} minutes ago" }
+nothing_to_restore = "Nothing yet. New captures show up here."
+open_editor = "Edit"
+pin = "Pin"
+preview = "Preview"
+recordings = "Recordings"
+remove = "Remove from Recent"
+remove_body = { text = "It stays in your library.", max_px = 222, size = 12 }
+remove_confirm = { text = "Remove", max_px = 100, size = 13 }
+remove_title = { text = "Remove from Recent?", context = "Title of the confirm before hiding one capture from Recent Captures. The capture's name shows on the next line.", max_px = 222, size = 13 }
+restore = "Bring Back"
+screenshots = "Screenshots"
+shortcut_effect = { text = "open your recent screenshots and recordings", context = "Completes settings.shortcuts.saved: Press the keys in any app to ..." }
+shortcut_label = "Open recent captures"
+shortcut_sentence = "Open your recent screenshots and recordings."
+space_key = "Space"
+tray_item = "Recent Captures…"
+yesterday = "Yesterday"
+
+[settings.capture_history]
+title = "Recent captures"
+keep_label = "Keep captures for"
+keep_description = "Find them under Recent Captures in the menu bar."
+keep_description_tray = "Find them under Recent Captures in the tray menu."
+keep_never = "Off"
+keep_one_day = "1 day"
+keep_three_days = "3 days"
+keep_one_week = "1 week"
+keep_one_month = "1 month"
+other_title = "Other"
+reset_warnings = "Show every “Don't ask again” question again"
+reset_warnings_done = { text = "Done", context = "Shown with a check beside the reset button for two seconds after the questions are back." }
+reset_warnings_button = { text = "Show again", context = "Button on the row that brings back every question hidden with Don't ask again." }
+reset_warnings_description = { text = "Bring back every question you chose not to see again.", context = "Description under the row that brings back hidden questions." }
+reset_warnings_label = { text = "“Don't ask again” questions", context = "Row label. Use the same wording as the Don't ask again checkbox." }
+
+[scrolling_capture]
+menu = "Scrolling Screenshot"
+move_cursor_here = "Move the pointer here, then scroll"
+slow_down = "Slow down a little"
+scroll_back = "Scroll back up a little"
+very_large = "Getting very long"
+full = "Maximum size reached. Click Done to save it."
+needs_permission = "Auto-scroll needs Accessibility access"
+cancel = "Cancel"
+done = "Done"
+bar_hint = "Scroll slowly. Keep only the moving part inside."
+auto_scroll = "Auto-Scroll"
+auto_scroll_stop = "Stop Auto-Scroll"
+start_capture = "Start"
+grab_failed = "Cap can't capture this area right now. Click Done to keep what was captured."
+
+[all_in_one]
+capture = "Capture"
+help = "Drag for an area · click a window · R records · Esc"
+help_selected = "⏎ capture · drag the edges to adjust · Esc"
+
+[all_in_one.mode]
+area = "Area"
+fullscreen = "Display"
+record = "Record"
+scrolling = "Scrolling"
+text_capture = { text = "Copy Text", context = "Quick Capture mode button, 64px wide: Copy Text from Screen. Keep it short.", max_px = 64, size = 11.5 }
+timer = "Timer"
+window = "Window"
+
+[all_in_one.hint]
+area = "Area"
+fullscreen = "Whole display"
+toggle_fullscreen = "Fill the display"
+with_key = { text = "{action} ({key})", context = "Tooltip on a capture mode button: the action, then its keys, for example Area (A) or Window (Space/W)." }
+not_available = "Not available yet"
+record = "Record"
+scrolling = "Scrolling screenshot"
+text_capture = "Copy text from screen"
+timer = "Timer"
+window = "Window"
+
+[all_in_one.ratio]
+freeform = { text = "Freeform", context = "Aspect ratio menu item with no ratio locked." }
+square = "Square"
+title = "Aspect ratio"
+
+[all_in_one.settings]
+description = "One shortcut opens an area selection with every capture mode next to it."
+remember = "Start from the last area"
+remember_description = "Open with last time's area already selected."
+title = "Quick Capture"
+
+[screenshot_tools.arrow]
+curved = "Curved"
+double = "Double"
+fancy = "Tapered"
+standard = "Standard"
+
+[screenshot_tools.color]
+add_to_my_colors = "Save Color"
+black = "Black"
+blue = "Blue"
+custom = "Custom…"
+delete = "Delete"
+eyedropper = "Pick a color from the screen"
+green = "Green"
+limit_message = "You can save 10 colors. Delete one to add another."
+limit_title = "Saved colors are full"
+orange = "Orange"
+pink = "Pink"
+purple = "Purple"
+red = "Red"
+teal = "Teal"
+update_with_current = "Replace with Current Color"
+white = "White"
+yellow = "Yellow"
+
+[screenshot_tools.control]
+arrow_style = "Arrow style"
+counter_style = "Counter style"
+dim = "Dim"
+intensity = "Intensity"
+lock_canvas = "Lock canvas"
+more_colors = { text = "More colors", context = "Tooltip on the + after the color swatches in the screenshot editor: opens custom and saved colors." }
+none = "Pick a tool or select a shape to change how it looks."
+points = { text = "{size} pt", context = "A text size in the screenshot editor, for example 30 pt. {size} is a whole number." }
+redact_style = "Redaction style"
+size_label = "Size"
+spotlight_shape = "Spotlight shape"
+text_style = "Text style"
+thickness = "Thickness"
+
+[screenshot_tools.counter]
+size_label = "Size:"
+starting_number = "Start at"
+
+[screenshot_tools.keys]
+arrow = "Arrow Tool"
+counter = "Counter Tool"
+decrease_size = "Decrease Tool Size"
+description = "Keys for the screenshot editor. Click one to change it."
+draw = "Draw Tool"
+ellipse = "Ellipse Tool"
+filled_rectangle = "Filled Rectangle Tool"
+highlighter = "Highlighter Tool"
+increase_size = "Increase Tool Size"
+line = "Line Tool"
+move_tool = "Move Tool"
+rectangle = "Rectangle Tool"
+redact = "Redact Tool"
+spotlight = "Spotlight Tool"
+text_tool = "Text Tool"
+title = "Image editor tools"
+
+[screenshot_tools.redact]
+black_out = "Black Out"
+pixelate = "Pixelate"
+secure_blur = "Secure blur"
+smooth_blur = "Soft blur"
+
+[screenshot_tools.settings]
+accessibility = "Accessibility"
+draw_shadow = "Shadow on shapes"
+inverse_arrow = "Draw arrows tip first"
+inverse_arrow_description = "Hold ⌥ while drawing to flip it."
+inverse_arrow_description_alt = "Hold Alt while drawing to flip it."
+show_color_names = "Show color names"
+smooth_drawing = "Smooth drawing"
+tools = "Tools"
+
+[screenshot_tools.spotlight]
+ellipse = "Ellipse"
+rectangle = "Rectangle"
+rounded_rectangle = "Rounded Rectangle"
+
+[screenshot_tools.text_styles]
+boxed = "Box"
+mono = "Mono"
+mono_box = "Mono Box"
+outlined = "Outlined"
+rounded = "Rounded"
+rounded_box = "Rounded Box"
+sample = "Text"
+standard = "Standard"
+
+[screenshot_tools.tool]
+arrow = "Arrow"
+counter = "Counter"
+draw = "Draw"
+ellipse = "Ellipse"
+filled_rectangle = "Filled Rectangle"
+highlighter = "Highlighter"
+line = "Line"
+move_tool = "Move"
+rectangle = "Rectangle"
+redact = "Redact"
+spotlight = "Spotlight"
+text_tool = "Text"
+with_key = { text = "{action} ({key})", context = "Tooltip on a screenshot editor tool: the tool name, then its key, for example Rectangle (R)." }
+
+
+[screenshot_canvas.add]
+choose_file = "From a File…"
+move_bottom = "Move Below"
+move_image = "Move Added Image"
+move_left = "Move to the Left"
+move_right = "Move to the Right"
+move_top = "Move Above"
+place_bottom = "Add Below"
+place_left = "Add on the Left"
+place_right = "Add on the Right"
+place_top = "Add Above"
+take_screenshot = "New Screenshot"
+
+[screenshot_canvas.background]
+add_preset = "Save as Preset…"
+add_preset_tooltip = "Save as preset"
+alignment = "Alignment"
+auto_balance = "Auto-balance"
+blurred = "Blurred"
+corners = "Corners"
+default_preset = "Use for New Screenshots"
+delete = "Delete"
+delete_preset = "Delete preset"
+delete_preset_detail = "This can't be undone."
+delete_preset_title = { text = "Delete “{name}”?", context = "{name} is the name of a background preset." }
+inset = "Inset"
+none = "None"
+preset_default_name = "My preset"
+preset_name_prompt = "Name this preset"
+presets = "Presets…"
+ratio = "Ratio"
+save_preset = "Update Preset"
+show_less = "Show less"
+show_more = "Show more"
+
+[screenshot_canvas.bottom]
+copy = "Copy"
+drag_me = "Drag"
+pin = "Pin"
+save = "Save"
+share = "Share"
+upload = "Get Link"
+
+[screenshot_canvas.crop]
+crop = "Crop"
+custom_ratio = "Custom Ratio"
+fill = "Fill color"
+flatten = "Merge Edits into Image"
+flatten_hint = "(merged into the image)"
+flip_horizontal = "Flip Horizontal"
+freeform = "Freeform"
+height = "Height:"
+image_size = { text = "{width} × {height} px", context = "{width} and {height} are pixel sizes." }
+image_size_label = "Image size:"
+keeps_ratio = "Width and height keep the image's proportions."
+original_ratio = "Original Ratio"
+percent = "percent"
+pixels = "pixels"
+resize = "Resize"
+revert = "Back to Original"
+rotate = "Rotate"
+snap_hint = "Hold Ctrl to disable snapping."
+snap_hint_mac = "Hold Command ⌘ to disable snapping."
+snap_to_edges = "Snap to edges"
+square = "Square"
+width = "Width:"
+
+[screenshot_canvas.fill]
+auto = "Auto"
+black = "Black"
+custom = "Custom Color…"
+gray = "Gray"
+transparent = "Transparent"
+white = "White"
+
+[screenshot_canvas.header]
+add_screenshot = "Add image"
+background = "Add background (B)"
+crop_resize = "Crop & Resize (K)"
+
+[screenshot_canvas.redraw]
+failed = "Cap couldn't redraw this screenshot's redactions, so nothing was copied, saved or shared. Open it in the editor to redo them."
+failed_title = "Couldn't prepare the screenshot"
+
+[screenshot_canvas.save]
+done_tooltip = "Done (Ctrl+S)"
+done_tooltip_mac = "Done (⌘S)"
+failed = "Couldn't save. Try again."
+format_help = "Cap files stay editable. Images don't."
+format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
+format_label = "Format:"
+previous_kept = { text = "Couldn't save. Your previous Cap file is at {path}", context = "{path} is the full path of a hidden folder where the Cap file the save would have replaced was left." }
+project = "Cap file (editable)"
+redactions_detail = "Export as an image to share it with the redactions locked in."
+redactions_title = "Redactions can be undone in a Cap file"
+save_as = "Export…"
+save_as_tooltip = "Export (Ctrl+Shift+S)"
+save_as_tooltip_mac = "Export (⇧⌘S)"
+
+[screenshot_canvas.settings]
+always_on_top = "Always on top"
+auto_expand = "Grow the canvas to fit"
+auto_expand_help = "Annotations past the edge make the canvas bigger."
+dock_icon = "Show Dock icon"
+remember_background = "Reopen the background panel"
+title = "Window"
+
+[screenshot_canvas.zoom]
+fit = "Fit"
+
+[login_item]
+failed_message = "Your system didn't allow it. Check Cap in your login or startup items, then try again in Settings, General."
+failed_title = "Cap can't open at login"
+offer_accept = "Open at Login"
+offer_cancel = "Not Now"
+offer_message = "Your screenshot keys only work while Cap is running. Cap can start in the background each time you log in. You can change this in Settings, General."
+offer_title = "Open Cap at login?"
+with_keys = "Also open Cap at login, so the keys work after a restart"
+
+[print_screen]
+accept = "Use Print Screen"
+cancel = "Not now"
+failed_message = "Cap could not change the Windows setting. Turn off \"Use the Print screen key to open screen capture\" in Settings, Accessibility, Keyboard, then try again."
+failed_title = "Print Screen still opens the Snipping Tool"
+give_back = "Give Print Screen back to Windows..."
+give_back_confirm = "Give Back"
+give_back_message = "Cap stops using Print Screen and puts the Windows setting back to its default."
+give_back_settings_message = "Cap let go of Print Screen, but couldn't change the Windows setting. Turn it back on in Windows Settings."
+give_back_settings_title = "Windows didn't take Print Screen back"
+give_back_title = "Give Print Screen back to Windows?"
+in_use_message = "Another app already uses Print Screen. Cap left your shortcuts and the Windows setting as they were."
+in_use_title = "Print Screen is in use"
+message = "Windows opens the Snipping Tool when you press Print Screen. Cap can turn that off and use Print Screen for the Screenshot area shortcut. You can turn it back on in Windows Settings."
+open_settings = "Open Settings"
+title = "Use Print Screen for Cap screenshots?"
+use_print_screen = { text = "Use Print Screen for screenshots...", context = "Button: turns off the Windows Snipping Tool binding and binds Print Screen to the Screenshot area shortcut." }
+
+[capture_overlay.picker]
+idle = "Drag for an area · click a window"
+
+[capture_overlay.hints]
+keys_mac = "Hold ⌃ to copy · ⇧ no background · arrows nudge 1 pt"
+keys = "Hold Ctrl to copy · Shift no background · arrows nudge 1 pt"
+
+[capture_overlay.mode]
+timer_label = { text = "Timer", context = "Small badge on the screenshot picker's bar while a timer screenshot is being picked." }
+text_label = { text = "Copy Text", context = "Small badge on the screenshot picker's bar while Copy Text from Screen picks its area." }
+timer_help = { text = "Drag for an area · click a window · captured after {seconds} s", context = "{seconds} is the timer length, a whole number from 1 to 99. The countdown starts once an area or window is picked." }
+text_help = "Drag over text or click a window to copy its text"
+text_keys = "Arrows nudge 1 pt · Esc cancels"
+
+[capture_overlay.magnifier]
+hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }
+
+[main.after_capture]
+change = "Change"
+copy = "copy it"
+freeze = "Freeze screen"
+keep = "keep it in Recent"
+list = { text = "{a}, {b}", context = "Joins two steps of a list, such as \"show a card, copy it\"." }
+open = "Open"
+open_editor = "open it in the editor"
+pair = { text = "{a} and {b}", context = "Joins the last two steps, such as \"copy it and save it\"." }
+pin = "pin it"
+recent = "Recent captures"
+save = "save it"
+show_card = "show a card"
+summary = { text = "After a screenshot: {steps}", context = "{steps} is a phrase such as \"show a card and copy it\"." }
+upload = "get a link"
+
+[wayland_shortcuts]
+approve = "Approve shortcuts"
+declined = "Screenshot shortcuts were not approved, so they may not work in every app."
+pending = "Approve Cap's screenshot shortcuts when your desktop asks."
+ready = "Screenshot shortcuts work in every app. Change them in your desktop's keyboard settings."
+unavailable = "This desktop does not let apps add global shortcuts, so screenshot shortcuts may not work in every app."
+
+[pro_link]
+badge = { text = "Pro", context = "Small marker beside Get Link in the screenshot editor on a plan without links." }
+message = { text = "Get link uploads the screenshot and copies a link anyone can open. Copy, Save, Edit and Pin stay free.", context = "Body of the dialog shown when Get link is clicked on a plan without links. No prices." }
+not_now = "Not Now"
+title = { text = "Get link is part of Cap Pro", context = "Title of the dialog shown when Get link is clicked on a plan without links. No prices." }
+tooltip = "Get link · Pro"
+upgrade = { text = "Upgrade", context = "Dialog button that opens the plans page." }
+
+[screenshot_output.notch_crop]
+label = "Leave out the notch strip"
+description = "Display screenshots of an app in full screen skip the black strip beside the camera notch."
+
+[recording_options]
+settings = { text = "Recording settings", context = "Tooltip and accessible name of the gear button beside the system audio switch; opens a small list of recording settings." }
+system_audio = "System audio"
+more = { text = "More settings", context = "Last row of the recording settings popover beside the system audio switch; opens Settings at the Recording section." }

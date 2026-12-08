@@ -6,6 +6,7 @@ import SharedCapsPage from "@/app/(org)/dashboard/spaces/[spaceId]/page";
 
 const mocks = vi.hoisted(() => ({ query: vi.fn() }));
 
+vi.mock("server-only", () => ({}));
 vi.mock("@cap/database", async () => {
 	const { drizzle } = await import("drizzle-orm/mysql-proxy");
 	const client = drizzle(mocks.query);

@@ -2244,7 +2244,7 @@ fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(),
 }
 
 /// `import_current_desktop_background` (`recording.rs:181-224`).
-fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
     let source = crate::platform::desktop_picture_path()
         .ok_or_else(|| "Current desktop background path not found".to_string())?;
     import_desktop_background_from_source(project_path, &source)

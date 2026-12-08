@@ -477,6 +477,62 @@
 			"when": 1795524690496,
 			"tag": "0067_meeting_audio_usage",
 			"breakpoints": true
+		},
+		{
+			"idx": 68,
+			"version": "5",
+			"when": 1796395013820,
+			"tag": "0068_users_email_domain",
+			"breakpoints": true
+		},
+		{
+			"idx": 69,
+			"version": "5",
+			"when": 1796395616220,
+			"tag": "0069_workspace_discovery",
+			"breakpoints": true
+		},
+		{
+			"idx": 70,
+			"version": "5",
+			"when": 1796401911270,
+			"tag": "0070_checkout_recovery_emails",
+			"breakpoints": true
+		},
+		{
+			"idx": 71,
+			"version": "5",
+			"when": 1796431216223,
+			"tag": "0071_organization_seat_requests",
+			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "5",
+			"when": 1796472535979,
+			"tag": "0072_loops_payer_period",
+			"breakpoints": true
+		},
+		{
+			"idx": 73,
+			"version": "5",
+			"when": 1796479835767,
+			"tag": "0073_payment_recoveries",
+			"breakpoints": true
+		},
+		{
+			"idx": 74,
+			"version": "5",
+			"when": 1796480780461,
+			"tag": "0074_subscription_retention",
+			"breakpoints": true
+		},
+		{
+			"idx": 75,
+			"version": "5",
+			"when": 1796664402857,
+			"tag": "0075_infra_test_keys",
+			"breakpoints": true
 		}
 	]
 }

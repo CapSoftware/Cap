@@ -150,6 +150,7 @@ async fn main() {
                         MaskRenderMode::Pixelate => 0,
                         MaskRenderMode::Highlight => 1,
                         MaskRenderMode::Blur => 2,
+                        MaskRenderMode::Solid => 3,
                     },
                 ]
             })

@@ -57,6 +57,12 @@ async function getOwnerSubscription(
 		throw new Error("No matching Cap Pro subscription found");
 	}
 
+	if (subscription.pause_collection) {
+		throw new Error(
+			"Seats can't change while your plan is paused. Email hello@cap.so and we'll sort it out.",
+		);
+	}
+
 	const subscriptionItem = subscription.items.data[0];
 	if (!subscriptionItem) {
 		throw new Error("No subscription item found");
