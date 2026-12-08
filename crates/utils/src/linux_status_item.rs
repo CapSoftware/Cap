@@ -58,12 +58,6 @@ impl StatusIcon {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuToggle {
-    Checkmark(bool),
-    Radio(bool),
-}
-
 /// One row of the menu. `id` is the app's own, stable across rebuilds, so a
 /// click on a menu the host opened before a rebuild still means the same
 /// action. Ids must be positive and unique; 0 is the root.
@@ -76,7 +70,6 @@ pub enum MenuRow {
         id: i32,
         label: String,
         enabled: bool,
-        toggle: Option<MenuToggle>,
         /// PNG bytes, drawn beside the label.
         icon_png: Option<Vec<u8>>,
         /// Key names as dbusmenu spells them, e.g. `["Control", "Shift", "F9"]`.
@@ -309,7 +302,6 @@ fn row_properties(row: &MenuRow) -> MenuProperties {
         MenuRow::Item {
             label,
             enabled,
-            toggle,
             icon_png,
             shortcut,
             children,
@@ -318,14 +310,6 @@ fn row_properties(row: &MenuRow) -> MenuProperties {
             put("label", Value::from(menu_label(label)));
             put("enabled", Value::from(*enabled));
             put("visible", Value::from(true));
-            if let Some(toggle) = toggle {
-                let (kind, on) = match toggle {
-                    MenuToggle::Checkmark(on) => ("checkmark", *on),
-                    MenuToggle::Radio(on) => ("radio", *on),
-                };
-                put("toggle-type", Value::from(kind));
-                put("toggle-state", Value::from(i32::from(on)));
-            }
             if let Some(png) = icon_png {
                 put("icon-data", Value::from(png.clone()));
             }
@@ -369,7 +353,11 @@ fn filter_properties(mut properties: MenuProperties, names: &[String]) -> MenuPr
 
 type Layout = (i32, MenuProperties, Vec<OwnedValue>);
 
-fn layout_children(rows: &[MenuRow], depth: i32, names: &[String]) -> zbus::fdo::Result<Vec<OwnedValue>> {
+fn layout_children(
+    rows: &[MenuRow],
+    depth: i32,
+    names: &[String],
+) -> zbus::fdo::Result<Vec<OwnedValue>> {
     if depth == 0 {
         return Ok(Vec::new());
     }
@@ -396,9 +384,8 @@ fn layout(
     let (properties, children) = if parent_id == MENU_ROOT {
         (root_properties(), rows)
     } else {
-        let row = find(rows, parent_id).ok_or_else(|| {
-            zbus::fdo::Error::InvalidArgs(format!("No menu row {parent_id}"))
-        })?;
+        let row = find(rows, parent_id)
+            .ok_or_else(|| zbus::fdo::Error::InvalidArgs(format!("No menu row {parent_id}")))?;
         (row_properties(row), row.children())
     };
     // A negative depth means the whole tree below the parent.
@@ -456,7 +443,12 @@ impl Menu {
         let shared = lock(&self.shared);
         Ok((
             shared.revision,
-            layout(&shared.state.menu, parent_id, recursion_depth, &property_names)?,
+            layout(
+                &shared.state.menu,
+                parent_id,
+                recursion_depth,
+                &property_names,
+            )?,
         ))
     }
 
@@ -573,8 +565,7 @@ impl Changes {
         Self {
             title: old.title != new.title,
             icon: old.icon != new.icon,
-            tooltip: old.tooltip_title != new.tooltip_title
-                || old.tooltip_body != new.tooltip_body,
+            tooltip: old.tooltip_title != new.tooltip_title || old.tooltip_body != new.tooltip_body,
             status: old.status != new.status,
             menu: old.menu != new.menu || old.item_is_menu != new.item_is_menu,
         }
@@ -641,7 +632,12 @@ impl StatusItem {
         self.announce(changes, revision.0, revision.1).await
     }
 
-    async fn announce(&self, changes: Changes, revision: u32, status: ItemStatus) -> Result<(), String> {
+    async fn announce(
+        &self,
+        changes: Changes,
+        revision: u32,
+        status: ItemStatus,
+    ) -> Result<(), String> {
         let emit = |interface: &'static str, path: &'static str, name: &'static str| {
             let connection = self.connection.clone();
             async move {
@@ -758,7 +754,10 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
         }
     };
     let hosts = match watcher_proxy(&connection).await {
-        Ok(watcher) => watcher.receive_signal("StatusNotifierHostRegistered").await.ok(),
+        Ok(watcher) => watcher
+            .receive_signal("StatusNotifierHostRegistered")
+            .await
+            .ok(),
         Err(_) => None,
     };
     futures::pin_mut!(owners);
@@ -825,7 +824,6 @@ mod tests {
             id,
             label: label.into(),
             enabled: true,
-            toggle: None,
             icon_png: None,
             shortcut: None,
             children: Vec::new(),
@@ -884,7 +882,6 @@ mod tests {
                 id: 3,
                 label: "Select mode".into(),
                 enabled: true,
-                toggle: None,
                 icon_png: None,
                 shortcut: None,
                 children: vec![item(4, "Studio"), item(5, "Instant")],
@@ -910,12 +907,11 @@ mod tests {
     }
 
     #[test]
-    fn rows_carry_toggles_icons_shortcuts_and_literal_underscores() {
+    fn rows_carry_icons_shortcuts_and_literal_underscores() {
         let row = MenuRow::Item {
             id: 9,
             label: "my_file".into(),
             enabled: false,
-            toggle: Some(MenuToggle::Checkmark(true)),
             icon_png: Some(vec![137, 80]),
             shortcut: Some(vec!["Control".into(), "Shift".into(), "F9".into()]),
             children: Vec::new(),
@@ -923,11 +919,6 @@ mod tests {
         let properties = row_properties(&row);
         assert_eq!(label_of(&properties), "my__file");
         assert!(!bool::try_from(properties["enabled"].try_clone().unwrap()).unwrap());
-        assert_eq!(
-            String::try_from(properties["toggle-type"].try_clone().unwrap()).unwrap(),
-            "checkmark"
-        );
-        assert_eq!(i32::try_from(properties["toggle-state"].try_clone().unwrap()).unwrap(), 1);
         assert_eq!(properties["icon-data"].value_signature().to_string(), "ay");
         assert_eq!(properties["shortcut"].value_signature().to_string(), "aas");
         assert!(!properties.contains_key("children-display"));
@@ -946,7 +937,6 @@ mod tests {
                 id: 2,
                 label: "Cap v0.7.0".into(),
                 enabled: false,
-                toggle: None,
                 icon_png: None,
                 shortcut: None,
                 children: Vec::new(),
@@ -955,7 +945,6 @@ mod tests {
                 id: 3,
                 label: "Select mode".into(),
                 enabled: true,
-                toggle: None,
                 icon_png: None,
                 shortcut: None,
                 children: vec![item(4, "Studio")],
@@ -974,8 +963,14 @@ mod tests {
         assert_eq!(
             receiver.drain().collect::<Vec<_>>(),
             [
-                StatusItemEvent::Clicked { id: 1, host: ":1.42".into() },
-                StatusItemEvent::Clicked { id: 4, host: ":1.42".into() },
+                StatusItemEvent::Clicked {
+                    id: 1,
+                    host: ":1.42".into()
+                },
+                StatusItemEvent::Clicked {
+                    id: 4,
+                    host: ":1.42".into()
+                },
             ]
         );
     }
@@ -1003,7 +998,10 @@ mod tests {
         after.tooltip_body = "Recording".into();
         assert_eq!(
             Changes::between(&before, &after),
-            Changes { tooltip: true, ..Changes::default() }
+            Changes {
+                tooltip: true,
+                ..Changes::default()
+            }
         );
         after.menu = vec![item(1, "b")];
         after.status = ItemStatus::NeedsAttention;

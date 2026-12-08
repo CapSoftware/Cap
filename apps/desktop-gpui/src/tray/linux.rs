@@ -12,8 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use cap_utils::linux_status_item::{
-    Activation, ItemStatus, MenuRow, MenuToggle, StatusIcon, StatusItem, StatusItemEvent,
-    StatusItemState,
+    Activation, ItemStatus, MenuRow, StatusIcon, StatusItem, StatusItemEvent, StatusItemState,
 };
 use gpui::{App, Global};
 
@@ -35,7 +34,8 @@ enum Action {
 }
 
 static ICONS: LazyLock<[Vec<StatusIcon>; 3]> = LazyLock::new(|| {
-    [IconState::Idle, IconState::Recording, IconState::Paused].map(|state| status_icons(icon_png(state)))
+    [IconState::Idle, IconState::Recording, IconState::Paused]
+        .map(|state| status_icons(icon_png(state)))
 });
 
 fn icons(state: IconState) -> Vec<StatusIcon> {
@@ -268,8 +268,7 @@ fn handle_event(event: StatusItemEvent, cx: &mut App) {
                 Some(Action::Tray(item)) => handle_item(item, cx),
                 Some(Action::TogglePause) => {
                     tracing::info!("tray pause toggled");
-                    RecordingSession::global(cx)
-                        .update(cx, |session, cx| session.toggle_pause(cx));
+                    RecordingSession::global(cx).update(cx, |session, cx| session.toggle_pause(cx));
                 }
                 None => tracing::warn!(id, "tray click with no row behind it"),
             }
@@ -365,7 +364,6 @@ fn snapshot(cx: &mut App) -> StatusItemState {
             id,
             label: title.into(),
             enabled,
-            toggle: None,
             icon_png: None,
             shortcut: accelerator.map(shortcut_keys),
             children: Vec::new(),
@@ -477,8 +475,8 @@ fn pause_row(paused: bool, cx: &App) -> Option<(&'static str, bool, Option<Accel
     } else {
         tr::tray::pause_recording()
     };
-    let accelerator = hotkeys::accelerator(hotkeys::HotkeyAction::TogglePauseRecording, cx)
-        .map(Into::into);
+    let accelerator =
+        hotkeys::accelerator(hotkeys::HotkeyAction::TogglePauseRecording, cx).map(Into::into);
     Some((title, !session.pause_unavailable(), accelerator))
 }
 
@@ -495,12 +493,7 @@ fn rows(
         .collect()
 }
 
-fn row(
-    entry: &Entry,
-    place: &str,
-    tray: &mut Tray,
-    actions: &mut HashMap<i32, Action>,
-) -> MenuRow {
+fn row(entry: &Entry, place: &str, tray: &mut Tray, actions: &mut HashMap<i32, Action>) -> MenuRow {
     match entry {
         Entry::Separator => MenuRow::Separator {
             id: tray.id_for(format!("separator{place}")),
@@ -510,7 +503,6 @@ fn row(
             id: tray.id_for(format!("header{place}:{title}")),
             label: title.clone(),
             enabled: false,
-            toggle: None,
             icon_png: None,
             shortcut: None,
             children: Vec::new(),
@@ -524,7 +516,6 @@ fn row(
             id: tray.id_for(format!("submenu{place}:{title}")),
             label: title.clone(),
             enabled: *enabled,
-            toggle: None,
             icon_png: icon.clone(),
             shortcut: None,
             children: rows(items, place, tray, actions),
@@ -543,11 +534,15 @@ fn row(
                 None => tray.id_for(format!("text{place}:{title}")),
             };
             let enabled = *enabled && item.is_some();
-            // The mode rows keep their "✓ " text, as on Windows: GNOME's
-            // AppIndicator draws a radio toggle as nothing at all.
-            let toggle = (*item == Some(TrayItem::StreamingMode))
-                .then(|| MenuToggle::Checkmark(crate::streaming_mode::enabled()));
-            let label = title.clone();
+            // State is text, as the mode rows are on Windows: GNOME's
+            // AppIndicator draws dbusmenu's radio and checkmark toggles as
+            // nothing at all.
+            let label =
+                if *item == Some(TrayItem::StreamingMode) && crate::streaming_mode::enabled() {
+                    format!("\u{2713} {title}")
+                } else {
+                    title.clone()
+                };
             if enabled && let Some(item) = item {
                 actions.insert(id, Action::Tray(item.clone()));
             }
@@ -555,7 +550,6 @@ fn row(
                 id,
                 label,
                 enabled,
-                toggle,
                 icon_png: icon.clone(),
                 shortcut: accelerator.map(shortcut_keys),
                 children: Vec::new(),
@@ -717,7 +711,9 @@ mod tests {
         entries
             .iter()
             .flat_map(|entry| match entry {
-                Entry::Item { item: Some(item), .. } => vec![item.clone()],
+                Entry::Item {
+                    item: Some(item), ..
+                } => vec![item.clone()],
                 Entry::Submenu { items, .. } => actions(items),
                 _ => Vec::new(),
             })
@@ -729,7 +725,11 @@ mod tests {
         let entries = full_menu();
         let folded = fold_sections(entries.clone());
         assert_eq!(actions(&folded), actions(&entries));
-        assert!(!folded.iter().any(|entry| matches!(entry, Entry::SectionHeader { .. })));
+        assert!(
+            !folded
+                .iter()
+                .any(|entry| matches!(entry, Entry::SectionHeader { .. }))
+        );
         let rows = folded
             .iter()
             .filter(|entry| !matches!(entry, Entry::Separator))
@@ -739,19 +739,27 @@ mod tests {
         assert!(rows <= 20, "{rows} top-level rows");
         assert!(matches!(
             folded.last(),
-            Some(Entry::Item { item: Some(TrayItem::Quit), .. })
+            Some(Entry::Item {
+                item: Some(TrayItem::Quit),
+                ..
+            })
         ));
         // Library stays a row of its own after the Recent section.
         assert!(folded.iter().any(|entry| matches!(
             entry,
-            Entry::Item { item: Some(TrayItem::ViewAllRecordings), .. }
+            Entry::Item {
+                item: Some(TrayItem::ViewAllRecordings),
+                ..
+            }
         )));
     }
 
     #[test]
     fn a_heading_with_no_rows_is_dropped() {
         let folded = fold_sections(vec![
-            Entry::SectionHeader { title: "Recent".into() },
+            Entry::SectionHeader {
+                title: "Recent".into(),
+            },
             Entry::Separator,
         ]);
         assert_eq!(folded, vec![Entry::Separator]);
