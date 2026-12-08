@@ -57,9 +57,11 @@ def item_id(bus, item):
 
 
 def controls(bus):
-    """Every item but Cap's app item, then Cap's app item."""
+    """Every live item but Cap's app item, then Cap's app item. An item that
+    no longer answers (the watcher can list one for a moment after it left)
+    is skipped."""
     found = [(item, item_id(bus, item)) for item in items(bus)]
-    return [item for item, ident in found if ident != "cap"] + [
+    return [item for item, ident in found if ident and ident != "cap"] + [
         item for item, ident in found if ident == "cap"
     ]
 
@@ -76,7 +78,7 @@ def first_item(bus, seconds):
 def main() -> int:
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
     if sys.argv[1] == "--count":
-        print(sum(1 for item in items(bus) if item_id(bus, item) != "cap"))
+        print(sum(1 for item in items(bus) if item_id(bus, item) not in ("", "cap")))
         return 0
     out = sys.argv[1]
     log = open(f"{out}/actions.log", "a")
