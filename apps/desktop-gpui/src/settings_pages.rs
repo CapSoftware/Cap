@@ -317,8 +317,10 @@ pub(crate) struct PagesState {
     feedback: FeedbackStatus,
     /// Best-effort local stand-in for `commands.getSystemDiagnostics`.
     os_version: Option<Option<String>>,
+    /// Filled in when the session answers, so a slow portal never holds
+    /// the page back.
     #[cfg(target_os = "linux")]
-    capture_supported: bool,
+    capture_supported: Option<bool>,
     /// "Upload Logs" under Debug Information.
     logs_upload: UploadStatus,
 
@@ -438,7 +440,7 @@ impl PagesState {
             feedback: FeedbackStatus::Idle,
             os_version: None,
             #[cfg(target_os = "linux")]
-            capture_supported: false,
+            capture_supported: None,
             logs_upload: UploadStatus::Idle,
             diagnostic: DiagnosticStatus::Idle,
             diagnostic_mode: diagnostics::SyncMode::Both,
@@ -521,6 +523,8 @@ impl SettingsWindow {
                 let input = self.pages.feedback_input.clone();
                 input.update(cx, |input, cx| input.set_text("", cx));
                 self.feedback_load_os_version(window, cx);
+                #[cfg(target_os = "linux")]
+                self.feedback_load_capture_support(window, cx);
             }
             Page::Changelog => self.changelog_fetch(window, cx),
             Page::Meetings => self.meetings_page_shown(window, cx),
@@ -3367,20 +3371,31 @@ impl SettingsWindow {
                 .background_executor()
                 .spawn(async { diagnostics::resolve_selftest_binary() })
                 .await;
-            #[cfg(target_os = "linux")]
-            let capture_supported = match cx.update(|_window, cx| {
-                gpui_tokio::Tokio::spawn(cx, linux_screen_capture_supported())
-            }) {
-                Ok(task) => task.await.unwrap_or(false),
-                Err(_) => false,
-            };
             this.update_in(cx, |this, window, cx| {
-                #[cfg(target_os = "linux")]
-                {
-                    this.pages.capture_supported = capture_supported;
-                }
                 this.pages.os_version = Some(version);
                 this.pages.selftest_binary = Some(selftest);
+                cx.notify();
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn feedback_load_capture_support(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.capture_supported.is_some() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(task) = cx.update(|_window, cx| {
+                gpui_tokio::Tokio::spawn(cx, linux_screen_capture_supported())
+            }) else {
+                return;
+            };
+            let supported = task.await.unwrap_or(false);
+            this.update_in(cx, |this, window, cx| {
+                this.pages.capture_supported = Some(supported);
                 cx.notify();
                 window.refresh();
             })
@@ -4218,7 +4233,7 @@ impl SettingsWindow {
                 // ScreenCaptureKit / Windows Graphics Capture are both a given
                 // on the OS versions this app runs on.
                 #[cfg(not(target_os = "linux"))]
-                let capture_supported = cfg!(any(target_os = "macos", target_os = "windows"));
+                let capture_supported = Some(cfg!(any(target_os = "macos", target_os = "windows")));
                 #[cfg(target_os = "linux")]
                 let capture_supported = self.pages.capture_supported;
                 div()
@@ -4228,46 +4243,48 @@ impl SettingsWindow {
                     .children(version.clone().map(|version| {
                         info_block(tr::settings::feedback::operating_system(), version)
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.settings_muted())
-                                    .child(tr::settings::feedback::capture_support()),
-                            )
-                            .child(
-                                div().flex().flex_row().child(
+                    .when_some(capture_supported, |this, capture_supported| {
+                        this.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
                                     div()
-                                        .px(px(8.))
-                                        .py(px(4.))
-                                        .rounded(px(4.))
-                                        .text_size(px(12.))
-                                        .bg(Theme::with_alpha(
-                                            if capture_supported {
-                                                gpui::rgb(0x22c55e)
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.settings_muted())
+                                        .child(tr::settings::feedback::capture_support()),
+                                )
+                                .child(
+                                    div().flex().flex_row().child(
+                                        div()
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded(px(4.))
+                                            .text_size(px(12.))
+                                            .bg(Theme::with_alpha(
+                                                if capture_supported {
+                                                    gpui::rgb(0x22c55e)
+                                                } else {
+                                                    theme.red_9
+                                                },
+                                                0.2,
+                                            ))
+                                            .text_color(Hsla::from(if capture_supported {
+                                                gpui::rgb(0x4ade80)
                                             } else {
                                                 theme.red_9
-                                            },
-                                            0.2,
-                                        ))
-                                        .text_color(Hsla::from(if capture_supported {
-                                            gpui::rgb(0x4ade80)
-                                        } else {
-                                            theme.red_9
-                                        }))
-                                        .child(if capture_supported {
-                                            tr::settings::feedback::capture_supported()
-                                        } else {
-                                            tr::settings::feedback::capture_unsupported()
-                                        }),
+                                            }))
+                                            .child(if capture_supported {
+                                                tr::settings::feedback::capture_supported()
+                                            } else {
+                                                tr::settings::feedback::capture_unsupported()
+                                            }),
+                                    ),
                                 ),
-                            ),
-                    )
+                        )
+                    })
                     .child(info_block(
                         tr::settings::feedback::app_version(),
                         format!("v{}", env!("CARGO_PKG_VERSION")),
