@@ -280,7 +280,7 @@ fn register_history(cx: &mut App) {
 }
 
 fn register_all_in_one(cx: &mut App) {
-    use crate::all_in_one::{HudMode, register_hook};
+    use crate::all_in_one::{HudMode, register_hook, register_text_hook};
     if crate::capture_overlay::self_timer_supported() {
         register_hook(HudMode::Timer, start_timer, cx);
     }
@@ -288,12 +288,12 @@ fn register_all_in_one(cx: &mut App) {
         register_hook(HudMode::Scrolling, crate::scrolling_capture::begin, cx);
     }
     if crate::text_capture::SUPPORTED {
-        register_hook(
-            HudMode::Text,
-            |target, cx| {
+        register_text_hook(
+            |target, frozen, cx| {
                 crate::text_capture::capture(
                     target,
                     crate::text_capture::LineBreaks::FromSettings,
+                    frozen,
                     cx,
                 )
             },
