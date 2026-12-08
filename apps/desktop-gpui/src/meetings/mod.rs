@@ -2993,7 +2993,9 @@ impl Meetings {
                 match this.failed_lid_move(&doc_id, &to, cx) {
                     input_kind::FailedLidMove::MoveOn => {}
                     input_kind::FailedLidMove::PickFailed => {
-                        this.lid_pick_failed(&doc_id, &to, built_in, cx);
+                        // Picked since, perhaps with a newer open of it: that
+                        // one decides, as when the failure was first heard.
+                        this.lid_open_failed(&doc_id, &to, built_in, tried, cx);
                         return;
                     }
                     input_kind::FailedLidMove::Leave => return,

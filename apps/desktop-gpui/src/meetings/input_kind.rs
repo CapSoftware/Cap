@@ -950,6 +950,7 @@ mod tests {
     #[test]
     fn the_lids_input_picked_by_name_and_not_opening_is_a_failed_pick() {
         assert_eq!(failed_lid_move(true, true, false), FailedLidMove::MoveOn);
+        assert_eq!(failed_lid_move(true, true, true), FailedLidMove::MoveOn);
         assert_eq!(
             failed_lid_move(true, false, true),
             FailedLidMove::PickFailed,
@@ -960,8 +961,13 @@ mod tests {
             FailedLidMove::Leave,
             "another microphone was picked"
         );
-        assert_eq!(failed_lid_move(false, true, false), FailedLidMove::Leave);
-        assert_eq!(failed_lid_move(false, false, true), FailedLidMove::Leave);
+        for (automatic, picked_it) in [(true, false), (true, true), (false, true), (false, false)] {
+            assert_eq!(
+                failed_lid_move(false, automatic, picked_it),
+                FailedLidMove::Leave,
+                "the note ended or the feed is elsewhere"
+            );
+        }
     }
 
     #[test]
