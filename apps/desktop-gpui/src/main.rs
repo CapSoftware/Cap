@@ -175,6 +175,8 @@ mod wayland_shortcuts;
 mod window_arrange;
 mod window_shot;
 #[cfg(target_os = "linux")]
+mod wayland_drag;
+#[cfg(target_os = "linux")]
 mod x11_drag;
 #[cfg(target_os = "linux")]
 mod x11_query;

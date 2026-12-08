@@ -166,6 +166,8 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-x11-geometry.patch");
 	writeFileSync(path.join(upstream, "layer.rs"), "layer margins\n");
 	patch("zed-wayland-placement.patch");
+	writeFileSync(path.join(upstream, "drag.rs"), "files dragged out\n");
+	patch("zed-wayland-drag.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");
 	writeFileSync(
 		script,
