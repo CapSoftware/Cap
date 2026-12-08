@@ -290,7 +290,7 @@ impl EditorWindow {
                 .hover(|this| this.bg(Hsla::from(theme.editor.ctl_hover)))
                 .child(
                     svg()
-                        .path("icons/presets.svg")
+                        .path("icons/sliders-horizontal.svg")
                         .size(px(14.))
                         .flex_none()
                         .text_color(Hsla::from(theme.editor.text_2)),

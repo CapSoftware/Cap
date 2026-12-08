@@ -142,7 +142,6 @@ const ICONS: &[(&str, &[u8])] = assets!("icons":
     "play.svg",
     "play-circle.svg",
     "plus.svg",
-    "presets.svg",
     "prev.svg",
     "rectangle-horizontal.svg",
     "redo.svg",
