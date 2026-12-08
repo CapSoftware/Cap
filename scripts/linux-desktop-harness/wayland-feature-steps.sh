@@ -535,6 +535,54 @@ json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
 fi
 
+# Scratch-only step: one surface ROUNDS times, one launch each, crashes counted
+# by both forms. SURFACE: copy | pin | editor | camera | notes.
+if want surfaceloop; then
+  surface=${SURFACE:-copy}
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  case $surface in
+    pin) after='{"showCard": false, "copy": false, "save": true, "upload": false, "openEditor": false, "pin": true}'; seen='pin window' ;;
+    editor) after='{"showCard": false, "copy": false, "save": true, "upload": false, "openEditor": true, "pin": false}'; seen='screenshot editor revealed' ;;
+    camera) after='{"showCard": true, "copy": true, "save": false, "upload": false, "openEditor": false, "pin": false}'; seen='auto-selecting camera' ;;
+    notes) after=''; seen='opening the notes window\|CAP_GPUI_AUTO_MEETING: recording' ;;
+    *) after='{"showCard": true, "copy": true, "save": false, "upload": false, "openEditor": false, "pin": false}'; seen='screenshot cards shown' ;;
+  esac
+  if [[ -n $after ]]; then
+    python3 - "$profile/store" "$after" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store["screenshot_after_capture"] = json.loads(sys.argv[2])
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+  fi
+  crashes=0 captured=0 shown=0 rounds=${ROUNDS:-40}
+  for round in $(seq "$rounds"); do
+    name=$surface-$round
+    if [[ $surface == notes ]]; then
+      launch "$name" CAP_GPUI_AUTO_MEETING=6 CAP_GPUI_AUTO_MEETING_LINGER=4
+      sleep 14
+    else
+      extra=()
+      [[ $surface == camera ]] && extra=(CAP_GPUI_AUTO_CAMERA=1)
+      pointer "move-to 100 600"
+      launch "$name" "${extra[@]}" CAP_GPUI_AUTO_HOTKEY=wait,wait,screenshotArea
+      if wait_log "overlays opened" 30; then
+        sleep 1
+        pointer "drag 120 160 520 460"
+        wait_log "screenshot captured" 30 && captured=$((captured + 1))
+        sleep 4
+      fi
+    fi
+    grep -aq "$seen" "$log" && shown=$((shown + 1))
+    if grep -aq 'panic thread=\|panicked at' "$log"; then
+      crashes=$((crashes + 1))
+      note "surfaceloop $name crash: $(grep -a 'panic thread=\|panicked at' "$log" | head -1 | cut -c1-200)"
+    fi
+    stop
+  done
+  result surfaceloop "surface=$surface rounds=$rounds captured=$captured shown=$shown crashes=$crashes"
+fi
+
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 
 if want text; then
