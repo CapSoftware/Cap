@@ -116,8 +116,8 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
-    /// Save As Project requests made while a render or canvas reload held
-    /// the output; each starts in turn once the output is free.
+    /// Save As Project requests made while a render, canvas reload or another
+    /// copy was on its way; each starts once the one before it has ended.
     queued_projects: std::collections::VecDeque<ProjectDest>,
     /// Save As Project copies started and not yet written, failed or
     /// cancelled.
@@ -662,12 +662,14 @@ impl ScreenshotEditorWindow {
 
     /// The writes asked for while the output was taken, as one write of the
     /// edit as it is now; each asker's follow-up runs once it is on disk.
-    /// A Save As Project that waited starts first, one at a time.
+    /// A Save As Project that waited starts first, once no other copy runs.
     pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.output.busy || self.canvas.reloading {
             return;
         }
-        if let Some(dest) = self.canvas.output.queued_projects.pop_front() {
+        if self.canvas.output.projects_running == 0
+            && let Some(dest) = self.canvas.output.queued_projects.pop_front()
+        {
             self.save_project(dest, window, cx);
         }
         let output = &self.canvas.output;
@@ -919,7 +921,10 @@ impl ScreenshotEditorWindow {
             self.toast_error(tr::screenshot_editor::error::renderer_not_running(), window, cx);
             return;
         }
-        if self.canvas.output.busy || self.canvas.reloading {
+        if self.canvas.output.busy
+            || self.canvas.reloading
+            || self.canvas.output.projects_running > 0
+        {
             self.canvas.output.queued_projects.push_back(dest);
             return;
         }
@@ -1005,7 +1010,9 @@ impl ScreenshotEditorWindow {
         if output.close_after_project && !self.project_copy_pending() {
             self.canvas.output.close_after_project = false;
             self.close_saving_edits(window, cx);
+            return;
         }
+        self.drain_queued_writes(window, cx);
     }
 
     pub(crate) fn save_as(&mut self, format: SaveFormat, window: &mut Window, cx: &mut Context<Self>) {
@@ -2182,6 +2189,50 @@ mod tests {
         assert!(edited_path(&second).is_file(), "and the second");
         let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
         assert!(modified(&edited_path(&first)) <= modified(&edited_path(&second)));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Two Save As Project requests for one place, queued behind a render:
+    /// the second starts only once the first copy has ended, both complete,
+    /// and nothing of either is left beside the copy.
+    #[gpui::test]
+    fn queued_project_copies_run_one_at_a_time(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (fixture, cx) = save_fixture(cx, true);
+        let most = Rc::new(Cell::new(0));
+        let seen = most.clone();
+        let _observer = cx.update(|_, cx| {
+            cx.observe(&fixture.editor, move |editor, cx| {
+                let running = editor.read(cx).canvas.output.projects_running;
+                seen.set(seen.get().max(running));
+            })
+        });
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let targets = (dest.clone(), dest.clone());
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, targets.0, window, cx);
+            editor.save_to(SaveFormat::Project, targets.1, window, cx);
+        });
+        cx.run_until_parked();
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 3, "one render for each copy");
+        assert_eq!(most.get(), 1, "never two copies at once");
+        assert!(edited_path(&dest).is_file());
+        assert!(cap_project::ProjectConfiguration::load(&dest).is_ok());
+        let left: Vec<_> = std::fs::read_dir(dest_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["Copy.cap"]);
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.project_copy_pending());
+        });
         crate::store::set_test_tauri_store_path(None);
     }
 
