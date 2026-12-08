@@ -2518,21 +2518,28 @@ impl CameraWindow {
     fn chrome_shown(&self) -> bool {
         chrome_shown(
             self.chrome_visible,
-            self.window_hovered,
+            self.pointer_in_window(),
             self.resizing.is_some(),
         )
+    }
+
+    /// Inline, the bubble is drawn by every picker overlay at once, each
+    /// full-screen, so a leave there arrives as a mouse move and the window
+    /// gate would only see whichever overlay drew last.
+    fn pointer_in_window(&self) -> bool {
+        self.inline || self.window_hovered
     }
 
     /// A leave only refreshes the window, and a notify during that draw never
     /// reaches the cached toolbar, so the change lands after the frame.
     #[cfg(target_os = "windows")]
     fn sync_window_hover(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if window.is_window_hovered() == self.window_hovered {
+        if self.inline || window.is_window_hovered() == self.window_hovered {
             return;
         }
         cx.defer_in(window, |this, window, cx| {
             let hovered = window.is_window_hovered();
-            if this.window_hovered != hovered {
+            if !this.inline && this.window_hovered != hovered {
                 this.window_hovered = hovered;
                 if !hovered {
                     this.hints.dismiss();
@@ -3028,7 +3035,7 @@ impl CameraWindow {
                 .resizing
                 .as_ref()
                 .is_some_and(|drag| drag.corner == corner)
-                || (self.window_hovered && self.hovered_handle == Some(corner));
+                || (self.pointer_in_window() && self.hovered_handle == Some(corner));
 
             // 14px white L-bracket 6px in from the corner, with a thicker
             // 50% black bracket underneath that pokes out 1px on every edge
