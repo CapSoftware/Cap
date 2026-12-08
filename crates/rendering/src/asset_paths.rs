@@ -125,7 +125,7 @@ pub fn missing_catalogue_wallpapers(project: &cap_project::ProjectConfiguration)
 pub fn drawn_background_sources(
     project: &cap_project::ProjectConfiguration,
 ) -> Vec<&cap_project::BackgroundSource> {
-    let mut sections: Vec<&cap_project::StyleSegment> = project
+    let sections: Vec<&cap_project::StyleSegment> = project
         .timeline
         .iter()
         .flat_map(|timeline| &timeline.style_segments)
