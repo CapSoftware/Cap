@@ -373,21 +373,112 @@ fn write_heic(_image: &RgbaImage, _path: &Path, _meta: &ImageMeta) -> Result<(),
     Err("HEIC is only available on macOS".into())
 }
 
-pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), String> {
+/// A project copy that failed. `kept_at`: where the project it was
+/// replacing was left when it could not be put back.
+#[derive(Debug)]
+pub struct CopyFailed {
+    error: String,
+    kept_at: Option<PathBuf>,
+}
+
+impl From<String> for CopyFailed {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            kept_at: None,
+        }
+    }
+}
+
+/// Built beside `dest` and moved into place whole, so a copy that fails
+/// leaves what was at `dest` as it was.
+pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), CopyFailed> {
     if dest.starts_with(bundle) {
-        return Err("Cannot save a project inside itself".into());
+        return Err(String::from("Cannot save a project inside itself").into());
     }
-    if dest.exists() {
-        std::fs::remove_dir_all(dest).map_err(|error| error.to_string())?;
+    let staging = sibling(dest, "saving");
+    // A folder left by an earlier process with the same id is never merged into.
+    let _ = std::fs::remove_dir_all(&staging);
+    let built = std::fs::create_dir(&staging)
+        .and_then(|()| copy_dir(bundle, &staging))
+        .map_err(|error| error.to_string())
+        .and_then(|()| relink_background(bundle, &staging, dest))
+        .map_err(CopyFailed::from)
+        .and_then(|()| replace_with(&staging, dest, rename));
+    if built.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    copy_dir(bundle, dest).map_err(|error| error.to_string())?;
-    relink_background(bundle, dest)
+    built
+}
+
+/// A hidden name beside `dest`, unique to this process and call. It stays
+/// within the 255-byte name limit however long `dest`'s name is.
+fn sibling(dest: &Path, purpose: &str) -> PathBuf {
+    const NAME_MAX: usize = 255;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let suffix = format!(".{purpose}-{}-{next}", std::process::id());
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let mut end = name.len().min(NAME_MAX.saturating_sub(1 + suffix.len()));
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    dest.with_file_name(format!(".{}{suffix}", &name[..end]))
+}
+
+/// Moves `staging` to `dest`. Whatever was at `dest` is set aside first and
+/// put back if the move fails; if it cannot be, the error says where it is.
+fn replace_with(
+    staging: &Path,
+    dest: &Path,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), CopyFailed> {
+    if std::fs::symlink_metadata(dest).is_err() {
+        return rename(staging, dest).map_err(|error| error.to_string().into());
+    }
+    let aside = sibling(dest, "replaced");
+    rename(dest, &aside).map_err(|error| CopyFailed::from(error.to_string()))?;
+    if let Err(error) = rename(staging, dest) {
+        return Err(match rename(&aside, dest) {
+            Ok(()) => error.to_string().into(),
+            Err(restore) => CopyFailed {
+                error: format!("{error}; putting the previous project back failed: {restore}"),
+                kept_at: Some(aside),
+            },
+        });
+    }
+    let _ = if aside.is_dir() {
+        std::fs::remove_dir_all(&aside)
+    } else {
+        std::fs::remove_file(&aside)
+    };
+    Ok(())
+}
+
+/// On Windows a folder just written can be held for a moment by a virus
+/// scanner or the indexer, which refuses the rename; a few short retries.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < 5 =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50 * attempt));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// A background image inside the bundle (the Blurred tool's own screenshot)
-/// must point at the copy, or deleting the original breaks it.
-fn relink_background(bundle: &Path, dest: &Path) -> Result<(), String> {
-    let Ok(mut config) = cap_project::ProjectConfiguration::load(dest) else {
+/// must point at the copy, or deleting the original breaks it. `staging` is
+/// where the copy is until it moves to `dest`.
+fn relink_background(bundle: &Path, staging: &Path, dest: &Path) -> Result<(), String> {
+    let Ok(mut config) = cap_project::ProjectConfiguration::load(staging) else {
         return Ok(());
     };
     let cap_project::BackgroundSource::Image { path: Some(path) } = &config.background.source else {
@@ -399,7 +490,7 @@ fn relink_background(bundle: &Path, dest: &Path) -> Result<(), String> {
     config.background.source = cap_project::BackgroundSource::Image {
         path: Some(dest.join(inner).to_string_lossy().into_owned()),
     };
-    config.write(dest).map_err(|error| error.to_string())
+    config.write(staging).map_err(|error| error.to_string())
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -823,7 +914,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match copied {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_save_failed(error, window, cx),
+                    Err(failed) => this.toast_copy_failed(failed, window, cx),
                 })
                 .ok();
             })
@@ -871,7 +962,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match copied {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_save_failed(error, window, cx),
+                    Err(failed) => this.toast_copy_failed(failed, window, cx),
                 })
                 .ok();
             })
@@ -912,7 +1003,7 @@ impl ScreenshotEditorWindow {
                     .await;
                 this.update_in(cx, |this, window, cx| match copied {
                     Ok(()) => this.toast_success(tr::screenshot_editor::toast::saved(), window, cx),
-                    Err(error) => this.toast_save_failed(error, window, cx),
+                    Err(failed) => this.toast_copy_failed(failed, window, cx),
                 })
                 .ok();
             })
@@ -955,6 +1046,24 @@ impl ScreenshotEditorWindow {
     fn toast_save_failed(&mut self, error: String, window: &mut Window, cx: &mut Context<Self>) {
         tracing::error!(%error, "saving the screenshot failed");
         self.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
+    }
+
+    fn toast_copy_failed(
+        &mut self,
+        failed: CopyFailed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kept_at) = failed.kept_at else {
+            self.toast_save_failed(failed.error, window, cx);
+            return;
+        };
+        tracing::error!(error = %failed.error, kept_at = %kept_at.display(), "saving the project copy failed");
+        self.toast_error(
+            tr::screenshot_canvas::save::previous_kept(kept_at.display()),
+            window,
+            cx,
+        );
     }
 
     /// Copy, then close with the reference's fade (motion row 54). The fade
@@ -1056,7 +1165,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "print", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "print")
                     })
                     .await;
                 let ns = this
@@ -1091,7 +1200,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "share", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "share")
                     })
                     .await;
                 this.update_in(cx, |this, window, cx| match written {
@@ -1132,7 +1241,7 @@ impl ScreenshotEditorWindow {
                 let written = cx
                     .background_executor()
                     .spawn(async move {
-                        write_temp_png(&image, &name, "drag", &file_meta(&bundle))
+                        write_temp_png(&image, &bundle, &name, "drag")
                     })
                     .await;
                 this.update(cx, |this, cx| {
@@ -1300,20 +1409,30 @@ async fn save_with_panel(
         .map(|()| true)
 }
 
+/// Each capture writes into its own folder, so two captures with the same
+/// name never share a file; the file keeps the capture's name, which is what
+/// a drop or a share shows.
 fn write_temp_png(
     image: &RgbaImage,
+    bundle: &Path,
     name: &str,
     purpose: &str,
-    meta: &ImageMeta,
 ) -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join("cap-screenshot-output").join(purpose);
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    let dir = std::env::temp_dir()
+        .join("cap-screenshot-output")
+        .join(purpose)
+        .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let meta = file_meta(bundle);
     let safe: String = name
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
         .collect();
     let path = dir.join(format!("{safe}.png"));
-    write_image(image, SaveFormat::Png, &path, meta)?;
+    write_image(image, SaveFormat::Png, &path, &meta)?;
     Ok(path)
 }
 
@@ -1898,6 +2017,113 @@ mod tests {
         }
     }
 
+    /// A copy over a saved project that fails part way leaves that project
+    /// as it was, and nothing of the attempt beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_project_copy_keeps_the_project_it_would_replace() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("original.png"), b"new").unwrap();
+        let unreadable = bundle.join("unreadable.png");
+        std::fs::write(&unreadable, b"x").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&unreadable).is_ok() {
+            // Running as root: nothing here can fail to read.
+            return;
+        }
+        let dest = dir.path().join("Saved.cap");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("original.png"), b"old").unwrap();
+
+        assert!(copy_bundle(&bundle, &dest).is_err());
+        assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        copy_bundle(&bundle, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"new");
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 2, "only the capture and its copy");
+    }
+
+    /// The folders built beside a copy stay within the 255-byte name limit
+    /// however long the project's name is, and stay unique.
+    #[test]
+    fn a_project_copy_with_a_name_at_the_length_limit_saves() {
+        let wide = Path::new("/tmp").join(format!("{}.cap", "é".repeat(125)));
+        for purpose in ["saving", "replaced"] {
+            let name = sibling(&wide, purpose);
+            let name = name.file_name().unwrap().to_str().unwrap();
+            assert!(name.len() <= 255, "{name}");
+            assert!(name.starts_with(".éé") && name.contains(purpose), "{name}");
+        }
+        assert_ne!(sibling(&wide, "saving"), sibling(&wide, "saving"));
+
+        // Windows paths stop at 260 characters, before a name this long fits.
+        if cfg!(windows) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("original.png"), b"png").unwrap();
+        let dest = dir.path().join(format!("{}.cap", "a".repeat(251)));
+        copy_bundle(&bundle, &dest).unwrap();
+        copy_bundle(&bundle, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"png");
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 2, "only the capture and its copy");
+    }
+
+    /// The copy cannot move into place: the project it replaces goes back,
+    /// and when that is refused too the error says where it was left.
+    #[test]
+    fn a_previous_project_that_cannot_be_put_back_is_named() {
+        let refused =
+            || -> std::io::Result<()> { Err(std::io::ErrorKind::PermissionDenied.into()) };
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let dest = dir.path().join("Saved.cap");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("original.png"), b"old").unwrap();
+
+        let failed = replace_with(&staging, &dest, |from, to| {
+            if from == staging {
+                refused()
+            } else {
+                std::fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+        assert!(failed.kept_at.is_none());
+        assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"old");
+
+        let failed = replace_with(&staging, &dest, |from, to| {
+            if to == dest {
+                refused()
+            } else {
+                std::fs::rename(from, to)
+            }
+        })
+        .unwrap_err();
+        let kept_at = failed
+            .kept_at
+            .expect("the error names where the project is");
+        assert_eq!(kept_at.parent(), dest.parent());
+        assert_eq!(std::fs::read(kept_at.join("original.png")).unwrap(), b"old");
+        assert!(!dest.exists());
+    }
+
     #[test]
     fn the_copy_fade_follows_the_reference_spring() {
         assert_eq!(close_fade_progress(0.), 0.);
@@ -1918,6 +2144,27 @@ mod tests {
         assert_eq!(first.file_name().unwrap(), "Shot.png");
         std::fs::write(&first, b"").unwrap();
         assert_eq!(unique_path(dir.path(), "Shot", "png").file_name().unwrap(), "Shot 2.png");
+    }
+
+    #[test]
+    fn same_named_captures_never_share_a_temporary_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (
+            dir.path().join("a").join("Shot.cap"),
+            dir.path().join("b").join("Shot.cap"),
+        );
+        let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]));
+        let first_file = write_temp_png(&red, &first, "Shot", "drag").unwrap();
+        let second_file = write_temp_png(&blue, &second, "Shot", "drag").unwrap();
+        assert_ne!(first_file, second_file);
+        assert_eq!(
+            first_file.file_name().unwrap(),
+            "Shot.png",
+            "the drop keeps the capture's name"
+        );
+        assert_eq!(image::open(&first_file).unwrap().to_rgba8(), red);
+        assert_eq!(image::open(&second_file).unwrap().to_rgba8(), blue);
     }
 
     #[test]

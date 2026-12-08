@@ -913,6 +913,17 @@ pub(crate) struct PreviewGeometry {
     pub(crate) content: (f32, f32),
 }
 
+/// Whether a pinch over the editor's notice goes on to the image: only with
+/// the preview up (crop mode draws its own canvas there, which does not
+/// zoom) and only where the notice sits over the preview, not a side panel.
+fn notice_pinch_reaches_image(
+    crop_mode: bool,
+    preview: Option<Bounds<Pixels>>,
+    position: Point<Pixels>,
+) -> bool {
+    !crop_mode && preview.is_some_and(|area| area.contains(&position))
+}
+
 /// `handleWheel`'s pan arm (`Preview.tsx:317-320`), in gpui's sign convention.
 /// The webview's `deltaY` is AppKit's `scrollingDeltaY` negated, so the
 /// source's `pan - delta` is `pan + delta` here: an AppKit-positive delta --
@@ -1484,9 +1495,20 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .child(
                     div()
-                        // Presses on it never reach the preview under it.
+                        // Presses on it never reach the preview under it;
+                        // scrolls do, and it hands its pinches on, so the
+                        // image still pans and zooms under the pointer.
                         .id("screenshot-editor-notice")
-                        .occlude()
+                        .block_mouse_except_scroll()
+                        .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
+                            if notice_pinch_reaches_image(
+                                this.canvas.crop.is_some(),
+                                this.preview_area.get(),
+                                event.position,
+                            ) {
+                                this.preview_pinch(event, window, cx);
+                            }
+                        }))
                         .w(px(360.))
                         .flex()
                         .flex_row()
@@ -4918,6 +4940,31 @@ mod tests {
         assert_eq!(export_resolution((3026, 1965), 1.5, 8192), (4540, 2948));
     }
 
+    /// A pinch over the notice zooms the image only in the normal editor and
+    /// only where the notice sits over the preview: crop mode's canvas does
+    /// not zoom, and a side panel is not the image.
+    #[test]
+    fn a_notice_pinch_reaches_the_image_only_over_the_preview_outside_crop() {
+        let preview = Some(Bounds {
+            origin: gpui::point(px(250.), px(110.)),
+            size: gpui::size(px(550.), px(400.)),
+        });
+        let over = gpui::point(px(400.), px(140.));
+        assert!(notice_pinch_reaches_image(false, preview, over));
+        assert!(
+            !notice_pinch_reaches_image(true, preview, over),
+            "crop mode"
+        );
+        assert!(
+            !notice_pinch_reaches_image(false, preview, gpui::point(px(230.), px(140.))),
+            "over the side panel"
+        );
+        assert!(
+            !notice_pinch_reaches_image(false, None, over),
+            "no preview drawn"
+        );
+    }
+
     #[test]
     fn only_an_unstyled_still_shows_its_source_before_the_first_render() {
         // What a new capture saves (`screenshot.rs`): defaults, a clear
@@ -6007,6 +6054,62 @@ mod tests {
                 });
                 drop(project);
             }
+        }
+
+        /// The notice over the image keeps presses off the image, so a
+        /// click on it or its close button never draws or pans there, while
+        /// scrolls and pinches over it still pan and zoom the image.
+        #[gpui::test]
+        fn the_notice_passes_scrolls_and_pinches_but_not_presses(cx: &mut gpui::TestAppContext) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().to_path_buf();
+            let (editor, cx) = cx.add_window_view(move |window, cx| {
+                ScreenshotEditorWindow::new(bundle.clone(), window, cx)
+            });
+            editor.update_in(cx, |editor, _, cx| {
+                editor.ready = true;
+                editor.show_notice("notice", cx);
+            });
+            draw(cx);
+            // The notice hangs 12 pt below the top of the stage, centred.
+            let stage = editor
+                .read_with(cx, |editor, _| editor.preview_area.get())
+                .expect("the preview was drawn");
+            let over = point(stage.center().x, stage.origin.y + px(24.));
+
+            let pan = editor.read_with(cx, |editor, _| editor.pan);
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: over,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_ne!(editor.pan, pan, "a scroll over the notice pans");
+            });
+
+            let zoom = editor.read_with(cx, |editor, _| editor.zoom);
+            cx.simulate_event(gpui::PinchEvent {
+                position: over,
+                delta: 0.2,
+                modifiers: Modifiers::default(),
+                phase: gpui::TouchPhase::Moved,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_ne!(editor.zoom, zoom, "a pinch over the notice zooms");
+            });
+
+            draw(cx);
+            cx.simulate_mouse_down(over, MouseButton::Left, Modifiers::default());
+            editor.read_with(cx, |editor, _| {
+                assert!(
+                    editor.panning.is_none(),
+                    "a press on the notice stays on it"
+                );
+                assert!(editor.notice.is_some());
+            });
+            cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
+            drop(project);
         }
     }
 }
