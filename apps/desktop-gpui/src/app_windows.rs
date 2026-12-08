@@ -5031,6 +5031,7 @@ fn begin_retained_capture_restore(cx: &mut App) {
     let generation = lease.generation;
     let windows = lease.retained_windows.clone();
     let rendering = lease.preview_was_rendering;
+    crate::hotkeys::clean_capture_stop_ended(generation, cx);
     if let Some(rendering) = rendering {
         crate::feeds::Feeds::global(cx)
             .read(cx)
