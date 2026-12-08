@@ -3599,6 +3599,7 @@ mod tests {
         // Studio captions: no meetings settings at all, then a saved
         // dictionary holding only Cap's own entries, change nothing.
         let dir = tempfile::tempdir().unwrap();
+        let _store = CaptionStore::at(dir.path().join("store"));
         assert_eq!(spelled(&caption_corrector_in(dir.path())), as_heard);
         let settings_file = dir.path().join(crate::meetings::persist::SETTINGS_FILE);
         std::fs::write(
@@ -3617,6 +3618,80 @@ mod tests {
         assert_eq!(
             spelled(&caption_corrector_in(dir.path())),
             ["Kapp", "and", "Capp", "tried", "Kap", "on", "Kubernetes."]
+        );
+    }
+
+    /// Points this thread's settings store at `path` until dropped, so a
+    /// test never reads caption words another test saved.
+    struct CaptionStore;
+
+    impl CaptionStore {
+        fn at(path: PathBuf) -> Self {
+            store::set_test_tauri_store_path(Some(path));
+            Self
+        }
+    }
+
+    impl Drop for CaptionStore {
+        fn drop(&mut self) {
+            store::set_test_tauri_store_path(None);
+        }
+    }
+
+    #[test]
+    fn caption_words_saved_before_the_dictionary_spell_captions() {
+        let heard = vec![
+            heard_word("Welcome", 0.1, 0.4),
+            heard_word("to", 0.5, 0.6),
+            heard_word("Peacewise", 0.7, 1.2),
+            heard_word("and", 1.3, 1.4),
+            heard_word("Cubernetes.", 1.5, 2.0),
+        ];
+        let spelled = |dir: &Path| -> Vec<String> {
+            let mut groups = vec![heard.clone()];
+            spell_caption_groups(&caption_corrector_in(dir), &mut groups);
+            groups[0].iter().map(|w| w.text.clone()).collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let _store = CaptionStore::at(dir.path().join("store"));
+
+        // Cap's example list was never anyone's choice.
+        std::fs::write(
+            dir.path().join("store"),
+            r#"{ "general_settings": { "transcriptionHints": ["Cap", "TypeScript", "My Brand Name", "mywebsite.com"] } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            spelled(dir.path()),
+            ["Welcome", "to", "Peacewise", "and", "Cubernetes."]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        std::fs::write(
+            dir.path().join("store"),
+            r#"{ "general_settings": { "transcriptionHints": ["PeaceWise", "Kubernetes"] } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            spelled(dir.path()),
+            ["Welcome", "to", "PeaceWise", "and", "Kubernetes."]
+        );
+
+        // Once the dictionary is saved it is the only list, as the
+        // Dictionary page shows it.
+        let mut settings = cap_meetings::settings::MeetingSettings::default();
+        let mut entries = settings.transcription.entries().to_vec();
+        entries.push(cap_meetings::dictionary::Entry::new("Kubernetes"));
+        settings.transcription.dictionary = Some(entries);
+        std::fs::write(
+            dir.path().join(crate::meetings::persist::SETTINGS_FILE),
+            serde_json::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            spelled(dir.path()),
+            ["Welcome", "to", "Peacewise", "and", "Kubernetes."]
         );
     }
 
