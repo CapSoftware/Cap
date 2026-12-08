@@ -2190,13 +2190,18 @@ impl OverlayWindow {
             && let Some(opening) = crate::capture_overlay::opening_backdrop(&self.display_id, cx)
         {
             let size = self.display_size;
-            self.backdrop.set_image(
-                Some(opening),
-                gpui::Bounds::new(
-                    gpui::point(px(0.), px(0.)),
-                    gpui::size(px(size.0), px(size.1)),
-                ),
+            let bounds = gpui::Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(size.0), px(size.1)),
             );
+            if crate::overlay_backdrop::STILL_ONLY {
+                // Linux's magnifier, and on GNOME with more than one display
+                // the picker itself, paint the same still: the glass only
+                // borrows it.
+                self.backdrop.lend_image(opening, bounds);
+            } else {
+                self.backdrop.set_image(Some(opening), bounds);
+            }
             self.backdrop_at = Some(Instant::now());
             self.backdrop_crop = self.crop;
             return;
