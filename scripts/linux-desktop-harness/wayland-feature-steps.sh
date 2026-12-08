@@ -535,6 +535,41 @@ json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
 fi
 
+# Scratch-only step: the after-capture Copy flow ROUNDS times, one
+# launch each, counting crashes from Cap's crash hook.
+if want copyloop && [[ $input == yes ]]; then
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store["screenshot_after_capture"] = {"showCard": True, "copy": True, "save": False,
+                                     "upload": False, "openEditor": False, "pin": False}
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+  crashes=0 images=0 captured=0 rounds=${ROUNDS:-40}
+  for round in $(seq "$rounds"); do
+    clip_placeholder
+    pointer "move-to 100 600"
+    launch "loop-$round" CAP_GPUI_AUTO_HOTKEY=wait,screenshotArea
+    if wait_log "overlays opened" 30; then
+      sleep 1
+      pointer "drag 120 160 520 460"
+      if wait_log "screenshot captured" 30; then
+        captured=$((captured + 1))
+        sleep 3
+        types=$(clip_types)
+        [[ $types == *image/png* ]] && images=$((images + 1))
+      fi
+    fi
+    if grep -aq 'panic thread=\|panicked at' "$log"; then
+      crashes=$((crashes + 1))
+      note "loop $round crash: $(grep -a 'panic thread=\|panicked at' "$log" | head -1 | cut -c1-200)"
+    fi
+    stop
+  done
+  result copyloop "rounds=$rounds captured=$captured images=$images crashes=$crashes"
+fi
+
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 
 if want text; then
