@@ -321,6 +321,8 @@ pub(crate) struct PagesState {
     /// the page back.
     #[cfg(target_os = "linux")]
     capture_supported: Option<bool>,
+    #[cfg(target_os = "linux")]
+    capture_probing: bool,
     /// "Upload Logs" under Debug Information.
     logs_upload: UploadStatus,
 
@@ -441,6 +443,8 @@ impl PagesState {
             os_version: None,
             #[cfg(target_os = "linux")]
             capture_supported: None,
+            #[cfg(target_os = "linux")]
+            capture_probing: false,
             logs_upload: UploadStatus::Idle,
             diagnostic: DiagnosticStatus::Idle,
             diagnostic_mode: diagnostics::SyncMode::Both,
@@ -3384,18 +3388,20 @@ impl SettingsWindow {
 
     #[cfg(target_os = "linux")]
     fn feedback_load_capture_support(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.capture_supported.is_some() {
+        if self.pages.capture_supported.is_some() || self.pages.capture_probing {
             return;
         }
+        self.pages.capture_probing = true;
         cx.spawn_in(window, async move |this, cx| {
             let Ok(task) = cx.update(|_window, cx| {
                 gpui_tokio::Tokio::spawn(cx, linux_screen_capture_supported())
             }) else {
                 return;
             };
-            let supported = task.await.unwrap_or(false);
+            let supported = task.await.ok().flatten();
             this.update_in(cx, |this, window, cx| {
-                this.pages.capture_supported = Some(supported);
+                this.pages.capture_probing = false;
+                this.pages.capture_supported = supported;
                 cx.notify();
                 window.refresh();
             })
@@ -4334,20 +4340,28 @@ impl SettingsWindow {
 }
 
 /// Linux capture depends on the session: X11 capture needs the X server, and
-/// Wayland capture needs a ScreenCast portal that can share a screen.
+/// Wayland capture needs a ScreenCast portal that can share a screen. `None`
+/// when the portal did not answer in time, so the page asks again the next
+/// time it opens instead of keeping a wrong answer.
 #[cfg(target_os = "linux")]
-async fn linux_screen_capture_supported() -> bool {
+async fn linux_screen_capture_supported() -> Option<bool> {
     if !cap_recording::screenshot::uses_wayland_portal() {
-        return x11rb::connect(None).is_ok();
+        return Some(x11rb::connect(None).is_ok());
     }
-    let sources = tokio::time::timeout(Duration::from_secs(5), async {
-        let portal = ashpd::desktop::screencast::Screencast::new().await.ok()?;
-        portal.available_source_types().await.ok()
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        let portal = ashpd::desktop::screencast::Screencast::new().await?;
+        portal.available_source_types().await
     })
     .await
-    .ok()
-    .flatten();
-    portal_can_share_a_screen(sources)
+    .ok();
+    wayland_capture_answer(answer)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_capture_answer<E>(
+    answer: Option<Result<ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType>, E>>,
+) -> Option<bool> {
+    answer.map(|result| portal_can_share_a_screen(result.ok()))
 }
 
 #[cfg(target_os = "linux")]
@@ -9039,6 +9053,16 @@ mod tests {
         assert!(portal_can_share_a_screen(Some(
             SourceType::Monitor | SourceType::Window | SourceType::Virtual
         )));
+        assert_eq!(
+            wayland_capture_answer::<()>(None),
+            None,
+            "a portal that did not answer in time is asked again later"
+        );
+        assert_eq!(wayland_capture_answer(Some(Err(()))), Some(false));
+        assert_eq!(
+            wayland_capture_answer::<()>(Some(Ok(SourceType::Monitor.into()))),
+            Some(true)
+        );
     }
 
     #[test]
