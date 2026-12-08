@@ -357,6 +357,7 @@ import = "画像を読み込む"
 load_more = "さらに読み込む"
 open_folder = "フォルダを開く"
 save_as = "書き出す…"
+screenshot_settings = "スクリーンショット設定"
 title = "スクリーンショット"
 
 [settings.quality]

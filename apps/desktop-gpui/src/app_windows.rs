@@ -1636,6 +1636,17 @@ pub fn open_recording_settings(cx: &mut App) {
     });
 }
 
+pub fn open_after_capture_settings(cx: &mut App) {
+    open_settings(Page::General, cx);
+    cx.defer(move |cx| {
+        if let Some(settings) = cx.global::<AppWindows>().settings {
+            settings
+                .update(cx, |view, window, cx| view.open_after_capture(window, cx))
+                .ok();
+        }
+    });
+}
+
 pub fn open_settings(page: Page, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if defer_window_until_capture_safe(cx) {

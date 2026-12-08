@@ -357,6 +357,7 @@ import = "Importar imagen"
 load_more = "Cargar más"
 open_folder = "Abrir carpeta"
 save_as = "Exportar…"
+screenshot_settings = "Ajustes de capturas"
 title = "Capturas de pantalla"
 
 [settings.quality]
