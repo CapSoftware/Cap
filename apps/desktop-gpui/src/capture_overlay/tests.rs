@@ -901,12 +901,12 @@ fn the_text_picker_says_it_copies_text_and_drops_screenshot_keys() {
         assert!(!keys.contains('⌃') && !keys.contains("Ctrl"));
         assert!(!keys.contains("background"));
     }
-    assert_eq!(text.badge(), Some(("icons/scan-text.svg", "Copy Text")));
+    assert_eq!(text.badge(), Some(("icons/scan-text.svg", "Copy text")));
 }
 
 #[test]
 fn capture_strings_read_as_written_in_english() {
-    assert_eq!(tr::capture_overlay::action::previous_area(), "Same Area Again");
+    assert_eq!(tr::capture_overlay::action::previous_area(), "Same area again");
     assert_eq!(tr::capture_overlay::action::self_timer(), "Timer");
     assert_eq!(tr::capture_overlay::crosshair::hold_command(), "While holding ⌘");
     assert_eq!(tr::capture_overlay::crosshair::always(), "Always");
