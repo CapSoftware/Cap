@@ -167,6 +167,78 @@ def ocr(path):
         return [f"OCR-ERROR {str(error)[:160]}"]
 
 
+def ocr_boxes(path):
+    if not A.ocr or not path or not Path(path).exists():
+        return []
+    try:
+        run = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", A.ocr, "-Path", str(path), "-Boxes"],
+                             capture_output=True, text=True, timeout=90, encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return []
+    boxes = []
+    for line in run.stdout.splitlines():
+        parts = line.rstrip("\r").split("\t")
+        if len(parts) == 5:
+            try:
+                boxes.append((parts[0].strip(), *(int(v) for v in parts[1:])))
+            except ValueError:
+                pass
+    return boxes
+
+
+def locate_switch(still):
+    """The Force FFmpeg row's switch in a window still: the row from the OCR text boxes, the switch as the right-most
+    switch-wide run of non-background pixels on the row's middle line."""
+    if not still or not still.get("raw") or not still.get("file"):
+        return {"error": "no still"}
+    boxes = ocr_boxes(STILLS / still["file"])
+    title = next((b for b in boxes if re.search(r"FFmpeg", b[0])), None)
+    if not title:
+        return {"error": "no FFmpeg line read", "lines": [b[0] for b in boxes][-12:]}
+    below = [b for b in boxes if b[2] >= title[4] - 2 and b[2] <= title[4] + 30 and abs(b[1] - title[1]) < 30]
+    desc = below[0] if below else None
+    y0, y1 = title[2], (desc[4] if desc else title[4])
+    cy = (y0 + y1) // 2
+    raw, pw = still["raw"], still["pw"]
+    bg = px(raw, pw, max(0, title[1] - 8), cy)
+    runs, start = [], None
+    for x in range(title[3] + 20, pw):
+        r, g, b = px(raw, pw, x, cy)
+        far = abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 40
+        if far and start is None:
+            start = x
+        elif not far and start is not None:
+            runs.append((start, x - 1))
+            start = None
+    if start is not None:
+        runs.append((start, pw - 1))
+    wide = [r for r in runs if 20 <= r[1] - r[0] <= 70]
+    out = {"title": title[0], "title_box": title[1:], "description": desc[0] if desc else None, "row_mid_y": cy, "runs": runs[-6:]}
+    if not wide:
+        out["error"] = "no switch-wide run right of the title"
+        return out
+    run = wide[-1]
+    out.update({"cx": (run[0] + run[1]) // 2, "cy": cy, "switch_x": run})
+    return out
+
+
+def reveal_advanced(app):
+    """Maximise the editor and scroll the export settings column to its end, where Advanced's rows are."""
+    w = app.editor()
+    if not w:
+        return
+    user32.ShowWindow(wintypes.HWND(w["hwnd"]), 3)
+    time.sleep(2.0)
+    w = app.editor() or w
+    raise_window(w["hwnd"])
+    user32.SetCursorPos(int(w["x"] + w["w"] - 200), int(w["y"] + w["h"] // 2))
+    time.sleep(0.3)
+    for _ in range(15):
+        user32.mouse_event(0x0800, 0, 0, -120, 0)
+        time.sleep(0.08)
+    time.sleep(1.5)
+
+
 def base_env(root):
     env = dict(os.environ)
     env.update({
@@ -400,6 +472,7 @@ def open_page(name, bin_dir, root, project, locale="en"):
         RESULTS["notes"].append(f"{name}: no editor window within {A.timeout:.0f} s (exit code {app.proc.poll()})")
         return app, None
     time.sleep(A.settle)
+    reveal_advanced(app)
     return app, app.still(name)
 
 
@@ -416,8 +489,9 @@ def row_stills(dirs, project):
                          "state_before_launch": before, "state_after_open": state_of(root, f"{name}-after")}
                 if still and still["file"]:
                     words = ocr(STILLS / still["file"])
-                    entry["ocr_lines_with_decoder"] = [l for l in (words or []) if re.search(r"FFmpeg|decoder|Decoder|Hardware|hardware", l)]
+                    entry["ocr_lines_with_decoder"] = [l for l in (words or []) if re.search(r"FFmpeg|[Dd]ecoder|[Hh]ardware", l)]
                     entry["ocr_line_count"] = len(words or [])
+                    entry["ocr_last_lines"] = (words or [])[-10:]
                 entry["errors"] = app.lines(r" ERROR |panicked", 6)
                 entry["adapter"] = app.lines(r"Using (hardware GPU|software) adapter|adapter_name", 2)
                 app.close()
@@ -431,13 +505,14 @@ def row_stills(dirs, project):
 
 def row_click(dirs, project, kept):
     c = RESULTS["click"]
-    found = find_switch(kept.get(("base", "light", "en")), kept.get(("head", "light", "en")))
-    c["found_by_difference"] = found
+    found = locate_switch(kept.get(("head", "light", "en")))
+    c["found_by_ocr"] = found
+    c["base_has_row"] = locate_switch(kept.get(("base", "light", "en"))).get("title")
     if A.click_offset:
         cx, cy = (int(v) for v in A.click_offset.split(","))
         c["point"] = {"cx": cx, "cy": cy, "from": "given offset"}
-    elif found.get("switch"):
-        c["point"] = {"cx": found["switch"]["cx"], "cy": found["switch"]["cy"], "from": "difference of the base and head stills"}
+    elif found.get("cx"):
+        c["point"] = {"cx": found["cx"], "cy": found["cy"], "from": "OCR row box + switch-wide run on the head still"}
     else:
         c["outcome"] = "NOT RUN: the switch was not located; give --click-offset from the head still"
         save()
@@ -500,8 +575,12 @@ def row_defaults(dirs, project, point):
         before = state_of(root, f"{name}-before")
         app, still = open_page(name, dirs["head"], root, project)
         entry = {"name": name, "state_before_launch": before, "state_after_open": state_of(root, f"{name}-after"), "still": public(still)}
-        if point and still:
-            entry["switch_colour"] = mean_colour(still, (point["cx"] - 14, point["cy"] - 8, point["cx"] + 14, point["cy"] + 8))
+        here = locate_switch(still)
+        entry["located"] = {k: here.get(k) for k in ("title", "description", "cx", "cy", "error")}
+        if here.get("cx"):
+            entry["switch_colour"] = mean_colour(still, (here["cx"] - 14, here["cy"] - 8, here["cx"] + 14, here["cy"] + 8))
+            entry["switch_left_vs_right"] = [mean_colour(still, (here["switch_x"][0] + 2, here["cy"] - 3, here["switch_x"][0] + 8, here["cy"] + 3)),
+                                             mean_colour(still, (here["switch_x"][1] - 8, here["cy"] - 3, here["switch_x"][1] - 2, here["cy"] + 3))]
         app.close()
         RESULTS["defaults"].append(entry)
         save()
@@ -636,11 +715,11 @@ def summary():
     s += ["", "## A stills", "", "| still | window | decoder lines read by OCR | saved state after open |", "|---|---|---|---|"]
     for e in RESULTS["stills"]:
         w = (e.get("still") or {}).get("window") or {}
-        s.append(f"| {e['name']} | {w.get('w')}x{w.get('h')} | {'; '.join(e.get('ocr_lines_with_decoder') or []) or 'none'} | "
+        s.append(f"| {e['name']} | {w.get('w')}x{w.get('h')} | {'; '.join(e.get('ocr_lines_with_decoder') or []) or 'none (last lines: ' + ' / '.join(e.get('ocr_last_lines') or []) + ')'} | "
                  f"{e['state_after_open'].get('file')}, field {e['state_after_open'].get('force_ffmpeg_decoder')} |")
     c = RESULTS["click"]
-    s += ["", "## B click", "", f"- outcome: {c.get('outcome')}", f"- point: {c.get('point')}",
-          f"- found by difference: {json.dumps(c.get('found_by_difference'))[:900]}"]
+    s += ["", "## B click", "", f"- outcome: {c.get('outcome')}", f"- point: {c.get('point')}", f"- base shows a FFmpeg row: {c.get('base_has_row')}",
+          f"- found by OCR: {json.dumps(c.get('found_by_ocr'))[:900]}"]
     for k in ("state_before_launch", "state_before_click", "state_after_click", "state_between_runs", "state_after_restart", "state_after_second_click"):
         s.append(f"- {k}: {c.get(k)}")
     for k in ("switch_colour_before", "switch_colour_after_click", "switch_colour_after_restart", "switch_colour_after_second_click"):
@@ -648,7 +727,8 @@ def summary():
     s += ["", "## E defaults", ""]
     for e in RESULTS["defaults"]:
         s.append(f"- {e['name']}: before launch {e['state_before_launch'].get('file')} field {e['state_before_launch'].get('force_ffmpeg_decoder')}; "
-                 f"after open {e['state_after_open'].get('file')} field {e['state_after_open'].get('force_ffmpeg_decoder')}; switch colour {e.get('switch_colour')}")
+                 f"after open {e['state_after_open'].get('file')} field {e['state_after_open'].get('force_ffmpeg_decoder')}; switch colour {e.get('switch_colour')}; "
+                 f"left/right of the switch {e.get('switch_left_vs_right')}; located {e.get('located')}")
     s += ["", "## D exports (runner's software adapter)", ""]
     for e in RESULTS["exports"]:
         s.append(f"- {e['name']}: preference {e['preference']}, {e['outcome']}, {e['seconds_request_to_completed']} s, output {json.dumps(e.get('output'))[:260]}")

@@ -1,6 +1,6 @@
 # r2ocr.ps1 -Path <png>: the text Windows' own OCR reads in a still, one line per text line. Words only; the still
 # stays on the rig. Prints OCR-UNAVAILABLE and exits 3 when the box has no OCR language.
-param([string]$Path)
+param([string]$Path, [switch]$Boxes)
 $ErrorActionPreference = "Stop"
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -18,7 +18,18 @@ try {
   $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
   if (-not $engine) { "OCR-UNAVAILABLE"; exit 3 }
   $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-  $result.Lines | ForEach-Object { $_.Text }
+  if ($Boxes) {
+    $result.Lines | ForEach-Object {
+      $r = $_.Words | ForEach-Object { $_.BoundingRect }
+      $x0 = ($r | Measure-Object -Property X -Minimum).Minimum
+      $y0 = ($r | Measure-Object -Property Y -Minimum).Minimum
+      $x1 = ($r | ForEach-Object { $_.X + $_.Width } | Measure-Object -Maximum).Maximum
+      $y1 = ($r | ForEach-Object { $_.Y + $_.Height } | Measure-Object -Maximum).Maximum
+      "{0}`t{1}`t{2}`t{3}`t{4}" -f $_.Text, [int]$x0, [int]$y0, [int]$x1, [int]$y1
+    }
+  } else {
+    $result.Lines | ForEach-Object { $_.Text }
+  }
 } catch {
   "OCR-FAILED " + $_.Exception.Message
   exit 4
