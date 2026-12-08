@@ -143,8 +143,6 @@ pub const TEXT_LAYOUTS: [(TextLayout, fn() -> &'static str); 2] = [
     ),
 ];
 
-/// A zoom segment's transition speed as the panel offers it. Instant reuses
-/// `instant_animation`; the rest set `transition_speed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomSpeed {
     Slow,
@@ -181,7 +179,6 @@ impl ZoomSpeed {
         }
     }
 
-    /// Writes this speed to `segment`, returning whether anything changed.
     /// Choosing Instant keeps the segment's eased speed for when it goes back.
     pub fn apply(self, segment: &mut ZoomSegment) -> bool {
         if Self::of(segment) == Some(self) {
@@ -4582,8 +4579,6 @@ impl EditorWindow {
             .into_any_element()
     }
 
-    /// One Slow / Normal / Fast / Instant control for every segment in
-    /// `indices`, with the Mixed badge when they disagree.
     fn zoom_speed_field(&self, indices: Vec<usize>, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let speeds: Vec<Option<ZoomSpeed>> = self
@@ -10113,8 +10108,6 @@ impl EditorWindow {
     }
 }
 
-/// The "Mixed" badge the multi-segment zoom panel shows on a field whose
-/// selected segments disagree.
 fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
     div()
         .px(px(6.))
