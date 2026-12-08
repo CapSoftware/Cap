@@ -2044,29 +2044,32 @@ impl ScrollSession {
         else {
             return false;
         };
-        let mut hovered = false;
+        let region = self.region.local;
+        // Over the bar, or over the dim away from the region. A desktop can
+        // report the backdrop hovered at a point inside the region (before
+        // its input region applies); that is not the person leaving it.
+        let mut over_cap = false;
         let mut left_at = None;
         for handle in windows {
             let backdrop = handle.downcast::<Backdrop>().is_some();
-            if let Ok((over, at)) = handle.update(cx, |_, window, _| {
+            if let Ok((hovered, at)) = handle.update(cx, |_, window, _| {
                 let at = window.mouse_position();
                 (window.is_window_hovered(), (f64::from(at.x), f64::from(at.y)))
             }) {
-                hovered |= over;
+                over_cap |= hovered && (!backdrop || !region.contains(at.0, at.1));
                 if backdrop {
                     left_at = Some(at);
                 }
             }
         }
-        let inside =
-            !hovered && left_at.is_some_and(|at| entered_region(self.region.local, at));
+        let inside = !over_cap && left_at.is_some_and(|at| entered_region(region, at));
         WAYLAND_POINTER_INSIDE.store(inside, Ordering::Release);
         if !self.auto {
             return false;
         }
         if inside {
             self.wayland_auto.reached_region = true;
-        } else if hovered && self.wayland_auto.reached_region {
+        } else if over_cap && self.wayland_auto.reached_region {
             self.stop_wayland_auto("stopped: the pointer left the region");
             return true;
         }
