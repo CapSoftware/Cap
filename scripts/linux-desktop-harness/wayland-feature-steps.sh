@@ -554,13 +554,31 @@ if want windowclick && [[ $input == yes ]]; then
       pointer "click-at 1500 300"
       if wait_log "window screenshot through the desktop's window picker" 15; then
         result "${name}_chooser" opened
-        if [[ $kde == yes ]]; then
-          timeout 60 python3 "$here/atspi-press.py" "$chooser" "^Harness target$" 20 >>"$out/actions.log" 2>&1
-        else
-          timeout 60 python3 "$here/atspi-select.py" "$chooser" "^Harness target$" 20 select >>"$out/actions.log" 2>&1
-        fi
-        sleep 1
-        timeout 60 python3 "$here/atspi-press.py" "$chooser" "^(Share|OK)$" 5 >>"$out/actions.log" 2>&1
+        # The row is picked as the window step picks it: through the list's
+        # selection, then with the keyboard on the focused row.
+        picked_by=none
+        for how in select focus; do
+          case $how in
+            select)
+              if [[ $kde == yes ]]; then
+                timeout 60 python3 "$here/atspi-press.py" "$chooser" "^Harness target$" 20 >>"$out/actions.log" 2>&1
+              else
+                timeout 60 python3 "$here/atspi-select.py" "$chooser" "^Harness target$" 20 select >>"$out/actions.log" 2>&1
+              fi
+              ;;
+            focus)
+              timeout 60 python3 "$here/atspi-select.py" "$chooser" "^Harness target$" 5 focus >>"$out/actions.log" 2>&1
+              [[ $kde == no ]] && timeout 20 python3 "$here/mutter-keys.py" space >>"$out/actions.log" 2>&1
+              ;;
+          esac
+          sleep 1
+          timeout 60 python3 "$here/atspi-press.py" "$chooser" "^(Share|OK)$" 5 >>"$out/actions.log" 2>&1
+          if wait_log "window picked for a screenshot" 5; then
+            picked_by=$how
+            break
+          fi
+        done
+        result "${name}_picked_by" "$picked_by"
         if wait_log "screenshot captured" 30 "$before"; then
           result "${name}_window" "$(python3 -c 'import sys; from PIL import Image; print("%dx%d" % Image.open(sys.argv[1]).size)' "$(captured_png)")"
         else
