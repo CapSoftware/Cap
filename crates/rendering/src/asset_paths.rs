@@ -135,8 +135,13 @@ pub fn drawn_background_sources(
         let duration = timeline.duration();
         let mut spans: Vec<(f64, f64)> = sections
             .iter()
-            .filter(|segment| segment.start.is_finite() && segment.end > segment.start)
-            .map(|segment| (segment.start.max(0.0), segment.end))
+            .filter(|segment| {
+                segment.start.is_finite()
+                    && segment.start >= 0.0
+                    && segment.end.is_finite()
+                    && segment.end > segment.start
+            })
+            .map(|segment| (segment.start, segment.end))
             .collect();
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut reached = 0.0_f64;

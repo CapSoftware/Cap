@@ -1702,6 +1702,22 @@ impl EditorWindow {
         let Some(instance) = &self.instance else {
             return;
         };
+        let Some((mut config, time)) = self.crop_preview_config() else {
+            return;
+        };
+        self.preview_placeholder
+            .set(crate::asset_library::apply_preview_placeholder(&mut config));
+        instance.project_config.0.send(config).ok();
+        crate::editor_window::request_frame(
+            instance,
+            (time * f64::from(EDITOR_PREVIEW_FPS)).floor() as u32,
+            self.preview_resolution(),
+        );
+    }
+
+    /// The config and time [`Self::publish_crop_preview`] sends, before the
+    /// preview's wallpaper placeholder.
+    pub(crate) fn crop_preview_config(&self) -> Option<(cap_project::ProjectConfiguration, f64)> {
         let mut config = self.project.clone();
         let mut time = self.preview_or_playhead();
         if let Some(state) = &self.crop {
@@ -1712,7 +1728,7 @@ impl EditorWindow {
             };
             if let Some(target) = &state.style_target {
                 if !target.apply(&mut config, crop) {
-                    return;
+                    return None;
                 }
                 time = target.time;
             } else {
@@ -1722,14 +1738,7 @@ impl EditorWindow {
                 }
             }
         }
-        self.preview_placeholder
-            .set(crate::asset_library::apply_preview_placeholder(&mut config));
-        instance.project_config.0.send(config).ok();
-        crate::editor_window::request_frame(
-            instance,
-            (time * f64::from(EDITOR_PREVIEW_FPS)).floor() as u32,
-            self.preview_resolution(),
-        );
+        Some((config, time))
     }
 
     /// After any change to the crop rect: repaint, and re-render the preview

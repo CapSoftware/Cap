@@ -4255,13 +4255,18 @@ impl EditorWindow {
         // for lands, whether or not the others have, or the catalogue learns
         // of one it did not list, so its download can start.
         let stood_in = self.preview_placeholder.get();
-        if stood_in.should_republish(crate::asset_library::preview_placeholder_now(&self.project)) {
-            // An open crop dialog previews its unsaved rect; keep it.
-            if self.crop.is_some() {
+        // An open crop dialog previews its unsaved rect, so it is compared
+        // with and republished from that config, not the saved project.
+        if self.crop.is_some() {
+            if let Some((config, _)) = self.crop_preview_config()
+                && stood_in.should_republish(crate::asset_library::preview_placeholder_now(&config))
+            {
                 self.publish_crop_preview();
-            } else {
-                self.publish_project();
             }
+        } else if stood_in
+            .should_republish(crate::asset_library::preview_placeholder_now(&self.project))
+        {
+            self.publish_project();
         }
         let wallpapers_shown = self.sidebar.tab == crate::editor_sidebar::SidebarTab::Background
             && self.sidebar.source_tab == crate::editor_sidebar::SourceTab::Wallpaper;
