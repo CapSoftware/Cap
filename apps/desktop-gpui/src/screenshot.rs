@@ -52,7 +52,7 @@ pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions
         return;
     }
     if let Some(line_breaks) = crate::text_capture::take_pending() {
-        crate::text_capture::capture(target, line_breaks, cx);
+        crate::text_capture::capture(target, line_breaks, options.frozen, cx);
         return;
     }
     tracing::info!(kind = target.kind_str(), "taking a screenshot");
