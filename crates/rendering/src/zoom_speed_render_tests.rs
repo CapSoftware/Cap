@@ -225,33 +225,3 @@ async fn zoom_speeds_render_in_order_and_meet_at_rest() {
     }
     assert_eq!(leaving[3].1, rest_width, "instant zoom-out: {leaving:?}");
 }
-
-#[tokio::test]
-async fn instant_zoom_cuts_on_frame_boundaries_without_blend_or_blur() {
-    let constants = constants().await;
-    let mut rig = Rig::new(&constants);
-    // Bounds between 8 ms simulation steps and between 60 fps frames.
-    let (start, end) = (1.005, 2.013);
-    let mut instant = project(vec![segment(start, end, None)]);
-    instant.screen_motion_blur = 1.0;
-    let mut unzoomed_project = project(Vec::new());
-    unzoomed_project.screen_motion_blur = 1.0;
-
-    let unzoomed = rig.render(&unzoomed_project, 75).await;
-    let zoomed = rig.render(&instant, 90).await;
-    assert!(square_width(&zoomed) > square_width(&unzoomed) * 3 / 2);
-
-    // Frames 60 and 120 sit just before each bound, 61 and 121 just after.
-    for (frame, expected, label) in [
-        (60, &unzoomed, "last frame before the cut in"),
-        (61, &zoomed, "first frame after the cut in"),
-        (62, &zoomed, "second frame after the cut in"),
-        (120, &zoomed, "last frame before the cut out"),
-        (121, &unzoomed, "first frame after the cut out"),
-        (122, &unzoomed, "second frame after the cut out"),
-    ] {
-        let rendered = rig.render(&instant, frame).await;
-        let difference = max_difference(&rendered, expected);
-        assert!(difference <= 1, "{label}: differs by {difference}");
-    }
-}

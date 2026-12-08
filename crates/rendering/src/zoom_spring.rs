@@ -1085,11 +1085,6 @@ struct PrecomputeState {
     last_speed: f32,
 }
 
-enum CutSide {
-    Before,
-    After,
-}
-
 struct StepTargets {
     amount: f32,
     center: XY<f32>,
@@ -1561,32 +1556,7 @@ impl ZoomTransformTimeline {
 
         let a = self.samples[idx];
         let b = self.samples[next];
-        if a.snapped && b.snapped && frac > 0.0 {
-            return self.sample_between_snapped_steps(timeline_secs, idx, next, frac);
-        }
-        Self::blend(a, b, frac)
-    }
 
-    /// Out of line so `sample` makes no call on the eased path every frame
-    /// takes.
-    #[inline(never)]
-    fn sample_between_snapped_steps(
-        &self,
-        timeline_secs: f32,
-        idx: usize,
-        next: usize,
-        frac: f32,
-    ) -> InterpolatedZoom {
-        let (a, b) = (self.samples[idx], self.samples[next]);
-        match self.instant_cut_side(f64::from(timeline_secs).max(0.0), idx, next) {
-            Some(CutSide::Before) => Self::blend(a, a, frac),
-            Some(CutSide::After) => Self::blend(b, b, frac),
-            None => Self::blend(a, b, frac),
-        }
-    }
-
-    #[inline(always)]
-    fn blend(a: TimelineSample, b: TimelineSample, frac: f32) -> InterpolatedZoom {
         let amount = a.amount + (b.amount - a.amount) * frac;
         let center_x = a.center.x + (b.center.x - a.center.x) * frac;
         let center_y = a.center.y + (b.center.y - a.center.y) * frac;
@@ -1598,30 +1568,6 @@ impl ZoomTransformTimeline {
                 f64::from(amount),
                 XY::new(f64::from(center_x), f64::from(center_y)),
             ),
-        }
-    }
-
-    /// Both neighbouring steps snapped, so every channel sits exactly on its
-    /// target and any change of segment between them is an instant cut.
-    /// Blending across it would show a half-zoomed frame, so a frame between
-    /// the two steps takes the side of the cut its own time is on.
-    fn instant_cut_side(&self, timeline_secs: f64, idx: usize, next: usize) -> Option<CutSide> {
-        let step_secs = |step: usize| step as f64 * STEP_MS / 1000.0;
-        let before = self.active_segment(step_secs(idx));
-        if before == self.active_segment(step_secs(next)) {
-            return None;
-        }
-        Some(if self.active_segment(timeline_secs) == before {
-            CutSide::Before
-        } else {
-            CutSide::After
-        })
-    }
-
-    fn active_segment(&self, timeline_secs: f64) -> Option<usize> {
-        match self.follow {
-            FollowRule::BoxMiddle => self.segment_index.active_at(timeline_secs),
-            FollowRule::TimeWeighted => self.segment_index.active_from(timeline_secs),
         }
     }
 
@@ -1745,7 +1691,11 @@ impl ZoomTransformTimeline {
         lead_in_secs: f64,
     ) -> StepTargets {
         let snap = self.segment_index.snaps_at(timeline_secs);
-        let active = self.active_segment(timeline_secs).or_else(|| {
+        let active = match self.follow {
+            FollowRule::BoxMiddle => self.segment_index.active_at(timeline_secs),
+            FollowRule::TimeWeighted => self.segment_index.active_from(timeline_secs),
+        };
+        let active = active.or_else(|| {
             // An early zoom aims at the upcoming segment's framing; instant
             // segments keep their cut. The lead-in stretches with a slower
             // segment's spring, so the zoom still lands as the segment opens.
@@ -4958,48 +4908,6 @@ mod tests {
     }
 
     #[test]
-    fn instant_cuts_land_exactly_on_the_frame_after_each_bound() {
-        let cursor = CursorEvents::default();
-        // Bounds between 8 ms steps, so a frame can fall between the last
-        // unzoomed step and the first zoomed one.
-        for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
-            for (start, end) in [(1.005, 2.013), (1.0, 2.0), (1.0041, 1.0199)] {
-                let mut segment = manual_segment(start, end, 2.5, 0.3, 0.6);
-                segment.instant_animation = true;
-                let timeline = timeline_with_rule(
-                    &[segment],
-                    &cursor,
-                    ScreenMovementSpring::NEW_PROJECT,
-                    4.0,
-                    rule,
-                );
-                let active = |t: f64| match rule {
-                    FollowRule::BoxMiddle => t > start && t <= end,
-                    FollowRule::TimeWeighted => t >= start && t < end,
-                };
-                for fps in [24.0, 30.0, 60.0, 120.0, 1000.0] {
-                    let mut frame = 0.0;
-                    while frame / fps < 3.0 {
-                        let t = frame / fps;
-                        let zoom = timeline.sample(t as f32);
-                        let amount = zoom.display_amount();
-                        let expected = if active(f64::from(t as f32)) {
-                            2.5
-                        } else {
-                            1.0
-                        };
-                        assert!(
-                            (amount - expected).abs() < 1e-5,
-                            "{rule:?} [{start}, {end}] at {t}: {amount}"
-                        );
-                        frame += 1.0;
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn instant_segments_ignore_speed_and_zoom_speed_ignores_glide() {
         let cursor = CursorEvents::default();
         let mut instant = manual_segment(1.0, 2.0, 2.5, 0.5, 0.5);
@@ -5057,9 +4965,9 @@ mod tests {
         assert_samples_identical(&build(&single), &build(&cut));
     }
 
-    /// `sample` exactly as it was before instant cuts were made cut-aware: a
-    /// plain lerp between the two neighbouring steps.
-    fn sample_before_cut_fix(
+    /// The blend `sample` has always made between the two neighbouring steps,
+    /// written out again so a change to it shows.
+    fn blend_of_neighbouring_steps(
         timeline: &ZoomTransformTimeline,
         timeline_secs: f32,
     ) -> InterpolatedZoom {
@@ -5108,99 +5016,34 @@ mod tests {
     }
 
     #[test]
-    fn timelines_without_instant_zooms_sample_exactly_as_before_the_cut_fix() {
+    fn every_frame_is_the_blend_of_its_two_neighbouring_steps() {
         let cursor = benchmark_cursor(16.0);
-        let segments = vec![
-            auto_segment(0.5, 3.0, 2.0),
-            manual_segment(3.0, 4.2, 1.6, 0.3, 0.7),
-            auto_segment(6.0, 6.3, 2.5),
-            manual_segment(9.005, 10.503, 2.2, 0.8, 0.2),
-            speed_segment(10.503, 12.0, 1.8, 0.5),
-            speed_segment(13.0, 14.0, 2.0, 2.0),
-        ];
-        for spring in [
-            ScreenMovementSpring::default(),
-            early(ScreenMovementSpring::NEW_PROJECT),
-        ] {
-            for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
-                let timeline = timeline_with_rule(&segments, &cursor, spring, 16.0, rule);
-                for t in frame_times(16.0) {
-                    assert_eq!(
-                        zoom_bits(&timeline.sample(t)),
-                        zoom_bits(&sample_before_cut_fix(&timeline, t)),
-                        "{rule:?} at {t}"
-                    );
+        for instant in [false, true] {
+            let mut fourth = manual_segment(9.005, 10.503, 2.2, 0.8, 0.2);
+            fourth.instant_animation = instant;
+            let segments = vec![
+                auto_segment(0.5, 3.0, 2.0),
+                manual_segment(3.0, 4.2, 1.6, 0.3, 0.7),
+                auto_segment(6.0, 6.3, 2.5),
+                fourth,
+                speed_segment(10.503, 12.0, 1.8, 0.5),
+                speed_segment(13.0, 14.0, 2.0, 2.0),
+            ];
+            for spring in [
+                ScreenMovementSpring::default(),
+                early(ScreenMovementSpring::NEW_PROJECT),
+            ] {
+                for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+                    let timeline = timeline_with_rule(&segments, &cursor, spring, 16.0, rule);
+                    for t in frame_times(16.0) {
+                        assert_eq!(
+                            zoom_bits(&timeline.sample(t)),
+                            zoom_bits(&blend_of_neighbouring_steps(&timeline, t)),
+                            "instant {instant} {rule:?} at {t}"
+                        );
+                    }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn the_cut_fix_only_changes_frames_between_the_steps_around_an_instant_bound() {
-        let cursor = benchmark_cursor(16.0);
-        let mut first = manual_segment(2.035, 4.0375, 2.0, 0.3, 0.6);
-        first.instant_animation = true;
-        let mut second = auto_segment(9.0041, 10.5119, 2.4);
-        second.instant_animation = true;
-        // An eased zoom straight after an instant one, and one far from both.
-        let segments = vec![
-            first.clone(),
-            manual_segment(4.0375, 5.5, 1.5, 0.6, 0.6),
-            second.clone(),
-            auto_segment(12.0, 14.0, 1.8),
-        ];
-        let bounds = [first.start, first.end, second.start, second.end];
-        let step = STEP_MS / 1000.0;
-        for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
-            let timeline = timeline_with_rule(
-                &segments,
-                &cursor,
-                ScreenMovementSpring::NEW_PROJECT,
-                16.0,
-                rule,
-            );
-            let mut changed = 0;
-            for t in frame_times(16.0) {
-                let now = timeline.sample(t);
-                let before = sample_before_cut_fix(&timeline, t);
-                if zoom_bits(&now) == zoom_bits(&before) {
-                    continue;
-                }
-                changed += 1;
-                let secs = f64::from(t);
-                let idx = (secs * 1000.0 / STEP_MS) as usize;
-                let (lo, hi) = (idx as f64 * step, (idx + 1) as f64 * step);
-                assert!(
-                    bounds.iter().any(|&bound| lo < bound && bound <= hi),
-                    "{rule:?}: frame {t} changed away from any instant bound"
-                );
-                // The changed frame is one of the two neighbouring steps,
-                // whole, on the side of the cut its own time is on.
-                let side = |step_index: usize| {
-                    let s = timeline.samples[step_index];
-                    let zoom = InterpolatedZoom {
-                        t: f64::from(s.activity).clamp(0.0, 1.0),
-                        bounds: SegmentBounds::from_amount_center(
-                            f64::from(s.amount),
-                            XY::new(f64::from(s.center.x), f64::from(s.center.y)),
-                        ),
-                    };
-                    zoom_bits(&zoom)
-                };
-                let expected = if timeline.active_segment(secs) == timeline.active_segment(lo) {
-                    side(idx)
-                } else {
-                    side(idx + 1)
-                };
-                assert_eq!(zoom_bits(&now), expected, "{rule:?} at {t}");
-                // ...and the old frame was a blend of both.
-                assert_ne!(zoom_bits(&before), side(idx));
-                assert_ne!(zoom_bits(&before), side(idx + 1));
-            }
-            assert!(
-                changed > 0,
-                "{rule:?}: the fixture never lands a frame mid-cut"
-            );
         }
     }
 }
