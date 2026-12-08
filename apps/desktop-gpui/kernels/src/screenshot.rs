@@ -761,9 +761,7 @@ pub fn ink_height(
 
 pub const REDACT_NOISE: i32 = 28;
 /// Blocks up to this many pixels get the full noise; larger ones get less, in
-/// proportion. One glyph moves a block's average by its share of the block's
-/// area, which falls with the square of the block, so the noise still hides
-/// that change by a growing margin while large flat blocks stay calm.
+/// proportion, so large blocks stay calm.
 pub const REDACT_NOISE_FULL_BLOCK: u32 = 12;
 const REDACT_NOISE_MIN: i32 = 2;
 

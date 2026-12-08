@@ -52,6 +52,17 @@ fn marked(edited: &Path) -> bool {
     head_text(edited, KEYWORD).as_deref() == Some(VERSION)
 }
 
+/// The edit is stale only because an earlier version of the marker is on it:
+/// drawn from the project there now, which still reads. These are drawn
+/// again when handed out or shown, not all at once by the launch pass.
+fn older_version_only(bundle: &Path) -> bool {
+    let edited = super::output::edited_path(bundle);
+    head_text(&edited, KEYWORD).is_some_and(|version| version != VERSION)
+        && !lost_project(bundle)
+        && head_text(&edited, DRAWN_FROM).is_some()
+        && head_text(&edited, DRAWN_FROM) == super::output::project_digest(bundle)
+}
+
 /// The edit was drawn again from its project at launch or on first use,
 /// not made by a person: a link saved before it is not updated by itself.
 pub fn drawn_again(edited: &Path) -> bool {
@@ -418,7 +429,8 @@ pub fn refused(bundle: &Path, error: &str) {
     }
 }
 
-/// Starts the worker and queues every saved capture whose edit is stale.
+/// Starts the worker and queues every saved capture whose edit is stale,
+/// except those only marked by an earlier version.
 pub fn init(cx: &mut App) {
     let (queued, mut receive) = tokio::sync::mpsc::unbounded_channel::<Job>();
     if queue().set(queued).is_err() {
@@ -435,7 +447,7 @@ pub fn init(cx: &mut App) {
                     entries
                         .flatten()
                         .map(|entry| entry.path())
-                        .filter(|bundle| is_stale(bundle))
+                        .filter(|bundle| is_stale(bundle) && !older_version_only(bundle))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
@@ -588,6 +600,28 @@ mod tests {
         assert!(
             is_stale(older.path()),
             "an edit marked by an older version is drawn again"
+        );
+        assert!(
+            !older_version_only(older.path()),
+            "an edit that does not say what it was drawn from is drawn at launch"
+        );
+
+        let current = tempfile::tempdir().unwrap();
+        bundle_with(current.path(), Some(RedactStyle::Pixelate), true);
+        let edited = super::super::output::edited_path(current.path());
+        let png = std::fs::read(&edited).unwrap();
+        std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
+        assert!(is_stale(current.path()));
+        assert!(
+            older_version_only(current.path()),
+            "drawn from the project there, so it waits for a hand-out"
+        );
+        let mut changed = ProjectConfiguration::load(current.path()).unwrap();
+        changed.annotations[0].x = 1.;
+        changed.write(current.path()).unwrap();
+        assert!(
+            !older_version_only(current.path()),
+            "the project changed after the edit"
         );
 
         let unreadable = tempfile::tempdir().unwrap();
