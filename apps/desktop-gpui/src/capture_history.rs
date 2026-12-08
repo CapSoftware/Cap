@@ -684,7 +684,26 @@ fn recording_duration(item: &HistoryItem) -> Option<f64> {
     }
 }
 
-fn copy(item: &HistoryItem, cx: &mut App) {
+/// Copies `item` once its edit can be handed out: an editor open on it
+/// writes what it shows first, and an older edit is drawn again. The copy
+/// takes its place in line at the click, so one that waits never lands over
+/// a copy made after it.
+fn copy_when_ready(
+    item: HistoryItem,
+    cx: &mut App,
+    copy: impl FnOnce(&HistoryItem, u64, &mut App) + 'static,
+) {
+    let claimed = crate::screenshot_output::clipboard::begin_copy();
+    let bundle = item.bundle.clone();
+    crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, move |cx| {
+        copy(&item, claimed, cx)
+    });
+}
+
+fn copy(item: &HistoryItem, claimed: u64, cx: &mut App) {
+    if !crate::screenshot_output::clipboard::is_latest(claimed) {
+        return;
+    }
     match item.kind {
         Kind::Screenshot => {
             let Some(file) = item.file() else {
@@ -930,6 +949,15 @@ fn drag_out_name(bundle: &Path, file: &Path) -> String {
 /// A screenshot's named copy, made ahead of a drag: a drag hands over a file
 /// under the capture's own name, like a card's, not the library's
 /// `original.png` or `edited.png`. Blocking: copies the image.
+/// Whether an editor open on `bundle` has what it shows on disk (true with
+/// none open). When it has not, it starts writing it now.
+fn open_edits_written(bundle: &Path, cx: &mut App) -> bool {
+    match crate::app_windows::save_open_screenshot_edits(bundle, cx) {
+        None => true,
+        Some(mut written) => matches!(written.try_recv(), Ok(true)),
+    }
+}
+
 fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
     named_drag_copy(&item.bundle, &item.file()?)
 }
@@ -1850,13 +1878,7 @@ impl HistoryView {
             }
             Action::Copy => {
                 if let Some(item) = item {
-                    cx.defer(move |cx| {
-                        // An older edit is drawn again first.
-                        let bundle = item.bundle.clone();
-                        crate::screenshot_canvas::stale_edit::when_ready(&bundle, cx, move |cx| {
-                            copy(&item, cx)
-                        });
-                    });
+                    cx.defer(move |cx| copy_when_ready(item, cx, copy));
                 }
             }
             // Like Bring Back, the band stays open; the link work shows on
@@ -2121,7 +2143,16 @@ impl HistoryView {
         }
         press.dragged = true;
         let slot = press.slot;
-        let Some(file) = self.item_at(slot).and_then(|item| self.drag_file(&item)) else {
+        let Some(item) = self.item_at(slot) else {
+            return;
+        };
+        // A drag cannot wait: an editor open on the capture with a change it
+        // has not written yet hands out nothing now and writes it, for the
+        // next drag.
+        if item.kind == Kind::Screenshot && !open_edits_written(&item.bundle, cx) {
+            return;
+        }
+        let Some(file) = self.drag_file(&item) else {
             return;
         };
         if platform::begin_file_drag(window, &file) {
@@ -3926,6 +3957,57 @@ mod tests {
         });
         assert_eq!(*handed.borrow(), vec![bundle]);
         assert!(cx.read_from_clipboard().is_none());
+    }
+
+    /// A copy held back by an editor open on its capture and then a copy of
+    /// another: the later click goes out at once, the held one runs once the
+    /// editor has written, behind it in line.
+    #[gpui::test]
+    fn a_copy_waiting_for_an_open_editor_yields_to_a_later_copy(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = |name: &str| {
+            let bundle = dir.path().join(format!("{name}.cap"));
+            std::fs::create_dir_all(&bundle).unwrap();
+            crate::screenshot_output::capture_config()
+                .write(&bundle)
+                .unwrap();
+            let original = bundle.join("original.png");
+            std::fs::write(&original, b"original").unwrap();
+            HistoryItem {
+                kind: Kind::Screenshot,
+                bundle,
+                path: original,
+                created_millis: NOW,
+                thumbnail: None,
+                name: name.into(),
+            }
+        };
+        let (held, later) = (shot("Held"), shot("Later"));
+        crate::screenshot_canvas::stale_edit::editor_open(&held.bundle, true);
+        let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        for item in [held.clone(), later] {
+            let ran = ran.clone();
+            cx.update(|cx| {
+                copy_when_ready(item, cx, move |item, claimed, _| {
+                    ran.borrow_mut().push((item.name.clone(), claimed));
+                })
+            });
+        }
+        assert_eq!(ran.borrow().len(), 1, "the later copy goes out at once");
+        cx.run_until_parked();
+        crate::screenshot_canvas::stale_edit::editor_open(&held.bundle, false);
+        let ran = ran.borrow();
+        let [(first, later_claim), (second, held_claim)] = ran.as_slice() else {
+            panic!("both copies run: {ran:?}");
+        };
+        assert_eq!((first.as_str(), second.as_str()), ("Later", "Held"));
+        assert!(held_claim < later_claim);
+        assert!(!crate::screenshot_output::clipboard::is_latest(*held_claim));
+    }
+
+    #[gpui::test]
+    fn a_drag_goes_out_with_no_editor_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert!(open_edits_written(Path::new("/nowhere/Shot.cap"), cx)));
     }
 
     #[test]
