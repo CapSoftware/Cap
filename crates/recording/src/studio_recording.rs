@@ -176,7 +176,9 @@ fn persist_segment_input_events(
     keyboard_path: Option<&Path>,
     failure: &mut Option<anyhow::Error>,
 ) -> (Cursors, u32) {
-    if let Some(path) = cursor_path {
+    if let Some(path) = cursor_path
+        && !(path.is_file() && response.clicks.is_empty() && response.moves.is_empty())
+    {
         let result = serde_json::to_string_pretty(&CursorEvents {
             clicks: response.clicks,
             moves: response.moves,
@@ -5198,6 +5200,30 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_preserves_incrementally_flushed_cursor_file_when_drained() {
+        let temp = tempfile::tempdir().unwrap();
+        let cursor = temp.path().join("cursor.json");
+        let flushed = CursorEvents {
+            clicks: Vec::new(),
+            moves: vec![cap_project::CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "0".into(),
+                time_ms: 42.0,
+                x: 0.5,
+                y: 0.5,
+            }],
+        };
+        std::fs::write(&cursor, serde_json::to_vec(&flushed).unwrap()).unwrap();
+        let mut response = sidecar_response();
+        response.keyboard_presses.clear();
+        let mut failure = None;
+        persist_segment_input_events(response, Some(&cursor), None, &mut failure);
+        assert!(failure.is_none());
+        let saved = CursorEvents::load_from_file(&cursor).unwrap();
+        assert_eq!(saved.moves, flushed.moves);
+    }
+
+    #[test]
     fn media_failure_requires_every_producer_stop_to_be_confirmed() {
         let error = classify_pipeline_stop_errors(
             &["microphone: stop timed out".into()],
@@ -6228,13 +6254,10 @@ mod tests {
             .await
             .expect("a real display segment");
         let epoch = pipeline.epoch().instant();
-        let recorder = pipeline
-            .cursor
-            .as_ref()
-            .expect("the segment records input")
-            .actor
-            .rx
-            .clone();
+        let cursor = pipeline.cursor.as_ref().expect("the segment records input");
+        let recorder = cursor.actor.rx.clone();
+        let cursor_file = cursor.output_path.clone();
+        let keyboard_file = cursor.keyboard_output_path.clone();
 
         tokio::time::sleep(Duration::from_millis(800)).await;
         let shown = crate::cursor::test_input::cursor_shown();
@@ -6250,18 +6273,25 @@ mod tests {
             .unwrap();
         let ended = request.elapsed();
         let sent = input.map(crate::cursor::test_input::Injector::stop);
+        // A fragmented segment saves its input incrementally and drains what
+        // it saved out of the response.
+        let recorded = crate::cursor::recorded_input(
+            &response,
+            cursor_file.as_deref(),
+            keyboard_file.as_deref(),
+        );
 
         let limit = request.checked_add(Duration::from_millis(16)).unwrap();
         let limit_ms = limit.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
-        crate::cursor::test_input::assert_response_recorded_by(&response, limit_ms);
+        crate::cursor::test_input::assert_response_recorded_by(&recorded, limit_ms);
         eprintln!(
             "segment input recorder: ended {ended:?} after the request at {:.1} ms; {}; injected \
              {sent:?}; cursor shown {shown}",
             request.saturating_duration_since(epoch).as_secs_f64() * 1000.0,
-            crate::cursor::test_input::summary(&response),
+            crate::cursor::test_input::summary(&recorded),
         );
         if let Some(sent) = sent {
-            crate::cursor::test_input::assert_injected_input_recorded(&response, shown, sent);
+            crate::cursor::test_input::assert_injected_input_recorded(&recorded, shown, sent);
         }
         pipeline.stop().await.ok();
     }
