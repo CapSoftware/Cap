@@ -292,7 +292,6 @@ pub struct FFmpegDecoder {
     _hardware_session: Option<cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession>,
 }
 
-/// The crash-guard name of a Linux hardware decode session.
 #[cfg(target_os = "linux")]
 fn linux_hardware_decode_session(device: AVHWDeviceType) -> Option<&'static str> {
     match device {

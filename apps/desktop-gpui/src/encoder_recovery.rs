@@ -28,7 +28,7 @@ pub fn configure(previous: Option<&UncleanEnd>) {
     cap_enc_ffmpeg::hardware_crash::set_hardware_encoder_observer(|name, active| {
         if active {
             crash_capture::enter_hardware_encoder(name);
-            #[cfg(all(debug_assertions, target_os = "linux"))]
+            #[cfg(all(any(debug_assertions, test), target_os = "linux"))]
             test_crash::fault_if_requested(name);
         } else {
             crash_capture::exit_hardware_encoder(name);
@@ -205,13 +205,13 @@ fn classify_linux_module(module: &str) -> Option<Fault> {
         .map(|(_, fault)| *fault)
 }
 
-/// Debug builds only, for rigs whose GPU does not crash on demand (or that
-/// have none): `CAP_GPUI_TEST_HW_CRASH=<session>` faults inside the real
-/// library the moment that hardware session goes live, the way a driver
+/// Debug and test builds only, for rigs whose GPU does not crash on demand
+/// (or that have none): `CAP_GPUI_TEST_HW_CRASH=<session>` faults inside the
+/// real library the moment that hardware session goes live, the way a driver
 /// fault would. `h264_vaapi` and `vaapi_decode` fault in libva,
 /// `h264_nvenc` in libnvidia-encode, `cuda_decode` in libcuda.
 /// `<session>:cap` faults in Cap's own code instead, which must not blame it.
-#[cfg(all(debug_assertions, target_os = "linux"))]
+#[cfg(all(any(debug_assertions, test), target_os = "linux"))]
 mod test_crash {
     use std::ffi::{CStr, c_int, c_uint, c_void};
 
