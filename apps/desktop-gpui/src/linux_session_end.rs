@@ -2,9 +2,9 @@
 //! and Cap stops and saves a running recording before it does. On Linux the
 //! same request arrives as SIGTERM, or as logind's `PrepareForShutdown`; both
 //! take the same quit path, and a shutdown waits for it while a recording
-//! runs. At logout the compositor usually goes first, which ends gpui's event
-//! loop at once, so a recording still running then is stopped and its files
-//! finished before the process ends.
+//! runs. When gpui's event loop ends without a quit being asked for (the
+//! compositor went away), a recording still running is stopped and the app
+//! waits, within the same bound, for the stop to end before it exits.
 
 use std::{
     sync::{
@@ -31,11 +31,16 @@ const UNANSWERED_TERMINATE: Duration = Duration::from_secs(3);
 /// finish, counted from the signal. Past it Cap quits and keeps the files for
 /// recovery. systemd sends SIGKILL 90 seconds after SIGTERM by default.
 pub(crate) const SESSION_END_STOP_TIMEOUT: Duration = Duration::from_secs(45);
+/// A quit the person chose, "Quit anyway" included, already gave up on the
+/// stop: the exit waits only this long for one still finishing.
+const CHOSEN_QUIT_STOP_WAIT: Duration = Duration::from_secs(1);
 
 static CAPTURE_STOPS: AtomicUsize = AtomicUsize::new(0);
 static FINISHING_FOR_EXIT: AtomicBool = AtomicBool::new(false);
 static SESSION_ENDING: OnceLock<Instant> = OnceLock::new();
 static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+static STOPS_STARTED: AtomicUsize = AtomicUsize::new(0);
+static STOPS_FAILED: AtomicUsize = AtomicUsize::new(0);
 
 enum Ending {
     Terminate(tokio::sync::oneshot::Sender<()>),
@@ -117,30 +122,30 @@ pub(crate) fn track_capture_stop(stop: CaptureStopFuture) -> CaptureStopFuture {
         return stop;
     };
     CAPTURE_STOPS.fetch_add(1, Ordering::AcqRel);
+    STOPS_STARTED.fetch_add(1, Ordering::AcqRel);
     let tracked = Tracked;
-    let (done, stopped) = tokio::sync::oneshot::channel();
-    drop(runtime.spawn(async move {
+    let task = runtime.spawn(async move {
         let result = stop.await;
         match &result.1 {
             Ok(dir) => {
                 tracing::info!(stopped = result.0, dir = %dir.display(), "capture stop finished")
             }
             Err(error) => {
+                STOPS_FAILED.fetch_add(1, Ordering::AcqRel);
                 tracing::warn!(stopped = result.0, %error, "capture stop ended with an error")
             }
         }
         drop(tracked);
-        let _ = done.send(result);
-    }));
+        result
+    });
+    // A panic in the stop reaches the session's waiter as a JoinError, as it
+    // did when the stop ran on the waiter's own task.
     Box::pin(async move {
-        stopped.await.unwrap_or_else(|_| {
-            (
-                false,
-                Err(anyhow::anyhow!(
-                    "the capture stop task ended without a result"
-                )),
-            )
-        })
+        match task.await {
+            Ok(result) => result,
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(error) => panic!("the capture stop task was cancelled: {error}"),
+        }
     })
 }
 
@@ -150,26 +155,44 @@ fn finish_recording_before_exit(cx: &mut App) {
     if phase == Phase::Idle && CAPTURE_STOPS.load(Ordering::Acquire) == 0 {
         return;
     }
+    // With no quit under way the event loop ended by itself: the compositor
+    // went away. A quit that was asked for already ran its own stop.
+    let unasked = menus::recording_start_allowed(cx);
+    let started = Instant::now();
+    let deadline = match SESSION_ENDING.get() {
+        Some(signal) => *signal + SESSION_END_STOP_TIMEOUT,
+        None if unasked => started + SESSION_END_STOP_TIMEOUT,
+        None => started + CHOSEN_QUIT_STOP_WAIT,
+    };
     FINISHING_FOR_EXIT.store(true, Ordering::Release);
-    if matches!(phase, Phase::Recording { .. }) {
+    let started_before = STOPS_STARTED.load(Ordering::Acquire);
+    let failed_before = STOPS_FAILED.load(Ordering::Acquire);
+    let mut stop_not_started = false;
+    if unasked && matches!(phase, Phase::Recording { .. }) {
         tracing::warn!("the app is ending during a recording; stopping it first");
         session.update(cx, |session, cx| session.stop(cx));
+        stop_not_started = STOPS_STARTED.load(Ordering::Acquire) == started_before;
     }
-    let started = Instant::now();
-    let deadline = *SESSION_ENDING.get_or_init(|| started) + SESSION_END_STOP_TIMEOUT;
     while CAPTURE_STOPS.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let finished = CAPTURE_STOPS.load(Ordering::Acquire) == 0;
     let waited_ms = started.elapsed().as_millis() as u64;
-    if finished {
-        tracing::info!(waited_ms, "recording files finished before exit");
-    } else {
+    if CAPTURE_STOPS.load(Ordering::Acquire) > 0 {
         tracing::warn!(
             waited_ms,
-            "recording files not finished in time; kept for recovery"
+            "the recording stop did not end in time; files kept for recovery"
         );
+    } else if STOPS_FAILED.load(Ordering::Acquire) != failed_before {
+        tracing::warn!(
+            waited_ms,
+            "the recording stop failed; files kept for recovery"
+        );
+    } else if stop_not_started {
+        tracing::warn!("the recording stop could not start before exit; files kept for recovery");
+    } else {
+        tracing::info!(waited_ms, "no recording stop left running at exit");
     }
+    FINISHING_FOR_EXIT.store(false, Ordering::Release);
 }
 
 async fn forward_terminate(endings: flume::Sender<Ending>) -> std::io::Result<()> {
@@ -182,14 +205,11 @@ async fn forward_terminate(endings: flume::Sender<Ending>) -> std::io::Result<()
             continue;
         }
         let (taken, answer) = tokio::sync::oneshot::channel();
-        if endings.send(Ending::Terminate(taken)).is_err() {
-            continue;
-        }
-        if tokio::time::timeout(UNANSWERED_TERMINATE, answer)
-            .await
-            .is_err()
-            && !FINISHING_FOR_EXIT.load(Ordering::Acquire)
-        {
+        let unanswered = endings.send(Ending::Terminate(taken)).is_err()
+            || tokio::time::timeout(UNANSWERED_TERMINATE, answer)
+                .await
+                .is_err();
+        if unanswered && !FINISHING_FOR_EXIT.load(Ordering::Acquire) {
             tracing::warn!("the app did not take SIGTERM; ending it");
             unsafe {
                 libc::signal(libc::SIGTERM, libc::SIG_DFL);
@@ -260,7 +280,7 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_capture_stop_runs_to_the_end_even_when_its_waiter_is_dropped() {
+    async fn a_capture_stop_runs_to_the_end_and_reports_its_panic() {
         let _ = RUNTIME.set(tokio::runtime::Handle::current());
         let before = CAPTURE_STOPS.load(Ordering::Acquire);
 
@@ -297,6 +317,16 @@ mod tests {
         while CAPTURE_STOPS.load(Ordering::Acquire) != before && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before);
+
+        let waiter = track_capture_stop(Box::pin(async {
+            panic!("capture stop failed");
+        }));
+        let joined = tokio::spawn(waiter).await;
+        assert!(
+            joined.is_err_and(|error| error.is_panic()),
+            "a panicking stop reaches its waiter as a panic"
+        );
         assert_eq!(CAPTURE_STOPS.load(Ordering::Acquire), before);
     }
 }
