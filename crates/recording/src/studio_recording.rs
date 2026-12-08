@@ -3892,8 +3892,7 @@ struct SegmentPipelineFactory {
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
-    /// The Wayland screen-cast session the first segment opened, read again by
-    /// every segment after a pause so resuming never asks to share again.
+    /// Kept so resuming on Wayland never asks to share the screen again.
     #[cfg(target_os = "linux")]
     wayland_portal: sources::screen_capture::WaylandPortalReuse,
 }
