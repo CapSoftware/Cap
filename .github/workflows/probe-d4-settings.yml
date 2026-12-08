@@ -61,7 +61,10 @@ jobs:
         shell: bash
         run: |
           PYTHON=$(command -v python3 || command -v python)
-          "$PYTHON" -m pip install --quiet pillow
+          "$PYTHON" -m venv "$RUNNER_TEMP/venv"
+          if [[ "$RUNNER_OS" == Windows ]]; then VPY="$RUNNER_TEMP/venv/Scripts/python.exe"; else VPY="$RUNNER_TEMP/venv/bin/python"; fi
+          "$VPY" -m pip install --quiet pillow
+          echo "D4_PY=$VPY" >> "$GITHUB_ENV"
 
       - name: Screen capture permission
         if: ${{ runner.os == 'macOS' }}
@@ -89,8 +92,7 @@ jobs:
       - name: Compare
         shell: bash
         run: |
-          PYTHON=$(command -v python3 || command -v python)
-          "$PYTHON" "$GITHUB_WORKSPACE/probe/.github/probe-d4/compare.py" "$RUNNER_TEMP/d4" "${{ matrix.settings.name }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$D4_PY" "$GITHUB_WORKSPACE/probe/.github/probe-d4/compare.py" "$RUNNER_TEMP/d4" "${{ matrix.settings.name }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload stills
         if: always()

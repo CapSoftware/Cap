@@ -59,27 +59,55 @@ JSON
   still="$OUT/$SIDE-$run.png"
   rm -f "$still"
   set +e
-  env CAP_GPUI_APP_DATA_DIR="$profile" \
-      CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
-      CAP_GPUI_LOG_DIR="$profile/logs" \
-      CAP_GPUI_AUTO_NO_MIC=1 \
-      CAP_GPUI_AUTO_SETTINGS=general \
-      CAP_GPUI_SNAPSHOT="$still,8000" \
-      CAP_GPUI_SNAPSHOT_WINDOW=settings \
-      RUST_LOG=cap_gpui=info \
-      "$app" > "$OUT/$SIDE-$run.log" 2>&1 &
-  pid=$!
-  for _ in $(seq 1 240); do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.5
-  done
-  kill "$pid" 2>/dev/null
+  if [[ "$RUNNER_OS" == Windows ]]; then
+    # Hosted Windows has no window capture API: open Settings > General in
+    # the app, then copy the window's on-screen bounds through GDI.
+    env CAP_GPUI_APP_DATA_DIR="$profile" \
+        CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
+        CAP_GPUI_LOG_DIR="$profile/logs" \
+        CAP_GPUI_AUTO_NO_MIC=1 \
+        CAP_GPUI_AUTO_SETTINGS=general \
+        RUST_LOG=cap_gpui=info \
+        "$app" > "$OUT/$SIDE-$run.log" 2>&1 &
+    pid=$!
+    hwnd=""
+    for _ in $(seq 1 120); do
+      hwnd=$(grep -a -o 'settings window opened number=[0-9]*' "$OUT/$SIDE-$run.log" 2>/dev/null | head -1 | sed 's/.*=//')
+      [[ -n $hwnd ]] && break
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    if [[ -n $hwnd ]]; then
+      sleep 8
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$GITHUB_WORKSPACE/probe/.github/probe-d4/capture.ps1")" \
+        -Hwnd "$hwnd" -Out "$(cygpath -w "$still")"
+    fi
+    kill "$pid" 2>/dev/null
+    taskkill //F //IM cap-gpui.exe >/dev/null 2>&1
+    sleep 2
+  else
+    env CAP_GPUI_APP_DATA_DIR="$profile" \
+        CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
+        CAP_GPUI_LOG_DIR="$profile/logs" \
+        CAP_GPUI_AUTO_NO_MIC=1 \
+        CAP_GPUI_AUTO_SETTINGS=general \
+        CAP_GPUI_SNAPSHOT="$still,8000" \
+        CAP_GPUI_SNAPSHOT_WINDOW=settings \
+        RUST_LOG=cap_gpui=info \
+        "$app" > "$OUT/$SIDE-$run.log" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 240); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill "$pid" 2>/dev/null
+  fi
   set -e
   if [[ ! -s "$still" ]]; then
     echo "D4 side=$SIDE run=$run wrote no still" >&2
-    grep -i -E 'snapshot|settings|panic' "$OUT/$SIDE-$run.log" | tail -20 >&2 || true
-    find "$profile/logs" -type f -exec grep -i -h -E 'snapshot|panic' {} + 2>/dev/null | tail -20 >&2 || true
+    tail -n 40 "$OUT/$SIDE-$run.log" | sed "s/^/D4 APPLOG /" | cut -c1-300 || true
+    find "$profile/logs" -type f -exec cat {} + 2>/dev/null | grep -a -i -E 'snapshot|settings|panic|error' | tail -n 30 | sed "s/^/D4 PROFILELOG /" | cut -c1-300 || true
     exit 1
   fi
-  "$PYTHON" -c 'import sys; from PIL import Image; im=Image.open(sys.argv[1]); print("D4 still", sys.argv[1].split("/")[-1], im.size, im.mode)' "$still"
+  "$D4_PY" -c 'import sys; from PIL import Image; im=Image.open(sys.argv[1]); print("D4 still", sys.argv[1].split("/")[-1], im.size, im.mode)' "$still"
 done
