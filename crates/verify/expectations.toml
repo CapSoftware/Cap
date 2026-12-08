@@ -8,7 +8,7 @@
 #             | frame-count | timestamps | nondeterministic | error | coverage
 #             | frames-missing | audio-mic | audio-system | sync-mic | sync-system
 #             | sync-screen-mic | sync-screen-system | sync-system-mic
-#             | sync-camera-mic | start-time | start-gate | missing-after-hold | colour-level
+#             | sync-camera-mic | start-time | missing-after-hold | colour-level
 #             | colour-matrix | caption-* | mapping | duration>"
 #   bound = { <metric> = <max> or [<min>, <max>], ... }
 #   reason = "<what is wrong>"
