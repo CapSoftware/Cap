@@ -802,17 +802,17 @@ fn noisy_pixelate(
                 }
             }
             let count = u64::from(bw * bh).max(1);
+            // One offset for all three colour channels: the block gets lighter
+            // or darker but keeps its hue, and BGRA (preview) and RGBA (export)
+            // bytes redact to the same colours.
+            let noise = redact_noise(seed, bx / block, by / block, 0);
             let mut color = [0u8; 4];
             for (channel, (slot, total)) in color.iter_mut().zip(sum).enumerate() {
                 let average = (total / count) as i32;
                 *slot = if channel == 3 {
                     average as u8
                 } else {
-                    // Red and blue share their noise, so BGRA (preview) and RGBA
-                    // (export) bytes redact to the same colours.
-                    let key = if channel == 2 { 0 } else { channel as u32 };
-                    (average + redact_noise(seed, bx / block, by / block, key)).clamp(0, 255)
-                        as u8
+                    (average + noise).clamp(0, 255) as u8
                 };
             }
             for y in by..by + bh {
@@ -905,6 +905,78 @@ mod tests {
                 assert!(delta.abs() <= REDACT_NOISE, "{delta}");
             }
             assert_eq!(first[3], 255);
+        }
+    }
+
+    fn hue_offsets(pixel: &[u8]) -> (i32, i32) {
+        let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+        (r - g, b - g)
+    }
+
+    #[test]
+    fn every_redaction_keeps_the_colour_of_a_flat_region() {
+        let source = [92u8, 82, 85, 255];
+        let rgba: Vec<u8> = source.repeat(160 * 120);
+        let want = hue_offsets(&source);
+        for (redaction, pixelate) in [
+            (Redaction::NoisyPixelate, true),
+            (Redaction::SecureBlur, false),
+            (Redaction::Legacy, true),
+            (Redaction::Legacy, false),
+        ] {
+            for (level, seed) in [(2., 1), (8., 7), (24., 11), (60., 42)] {
+                let out = redact_region(
+                    &rgba,
+                    160,
+                    120,
+                    (10, 6, 137, 101),
+                    redaction,
+                    pixelate,
+                    level,
+                    seed,
+                )
+                .unwrap();
+                for pixel in out.as_raw().chunks_exact(4) {
+                    let got = hue_offsets(pixel);
+                    assert!(
+                        (got.0 - want.0).abs() <= 1 && (got.1 - want.1).abs() <= 1,
+                        "{redaction:?} level {level} seed {seed}: {pixel:?} from {source:?}"
+                    );
+                    assert_eq!(pixel[3], 255);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_noisy_pixelate_moves_every_channel_of_a_block_together() {
+        let rgba = gradient(64, 48);
+        let block = 8;
+        let out = redact_filter(&rgba, 64, 48, (0, 0, 64, 48), Redaction::NoisyPixelate, 8., 3)
+            .unwrap();
+        for by in (0..48).step_by(block) {
+            for bx in (0..64).step_by(block) {
+                let mut sum = [0i32; 3];
+                for y in by..by + block {
+                    for x in bx..bx + block {
+                        let at = (y * 64 + x) * 4;
+                        for (total, value) in sum.iter_mut().zip(&rgba[at..at + 3]) {
+                            *total += i32::from(*value);
+                        }
+                    }
+                }
+                let pixel = out.get_pixel(bx as u32, by as u32);
+                let deltas: Vec<i32> = (0..3)
+                    .map(|c| i32::from(pixel[c]) - sum[c] / (block * block) as i32)
+                    .collect();
+                let unclamped = (0..3).all(|c| pixel[c] != 0 && pixel[c] != 255);
+                if unclamped {
+                    assert!(
+                        deltas.iter().all(|d| *d == deltas[0]),
+                        "block ({bx},{by}) channels moved apart: {deltas:?}"
+                    );
+                }
+            }
         }
     }
 
