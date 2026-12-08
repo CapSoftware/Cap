@@ -77,11 +77,9 @@ pub const RESTORE: Bezier = Bezier::new(0.30, 0.59, 0.56, 1.17);
 pub const APPEAR: Duration = Duration::from_millis(280);
 pub const OUTLINE_IN: Duration = Duration::from_millis(210);
 pub const OUTLINE_HOLD: Duration = Duration::from_millis(1100);
-pub const OUTLINE_OUT: Duration = Duration::from_millis(2600);
-/// The fade-out with `quickOutlineFade` on. Every frame the outline draws can
-/// hold the main thread in `nextDrawable`, which delays a global shortcut
-/// pressed meanwhile; this keeps the card idle for most of that time.
-pub const OUTLINE_OUT_QUICK: Duration = Duration::from_millis(200);
+/// Short on purpose: every frame of the fade can hold the main thread in
+/// `nextDrawable`, which delays a global shortcut pressed meanwhile.
+pub const OUTLINE_OUT: Duration = Duration::from_millis(250);
 pub const HOVER_IN: Duration = Duration::from_millis(200);
 pub const HOVER_OUT: Duration = Duration::from_millis(190);
 /// How long Copy and Save show ✓ before the card leaves.
@@ -213,7 +211,7 @@ pub fn damped(elapsed: Duration, omega: f32, zeta: f32) -> f32 {
 }
 
 /// The newest card's outline: in, held, then a slow fade. Zero once done.
-pub fn outline(elapsed: Duration, out: Duration) -> f32 {
+pub fn outline(elapsed: Duration) -> f32 {
     if elapsed < OUTLINE_IN {
         return EASE_OUT.at(elapsed.as_secs_f32() / OUTLINE_IN.as_secs_f32());
     }
@@ -222,17 +220,17 @@ pub fn outline(elapsed: Duration, out: Duration) -> f32 {
         return 1.;
     }
     let fading = after_in.saturating_sub(OUTLINE_HOLD);
-    (1. - fading.as_secs_f32() / out.as_secs_f32()).clamp(0., 1.)
+    (1. - fading.as_secs_f32() / OUTLINE_OUT.as_secs_f32()).clamp(0., 1.)
 }
 
-pub fn outline_done(elapsed: Duration, out: Duration) -> bool {
-    elapsed >= OUTLINE_IN + OUTLINE_HOLD + out
+pub fn outline_done(elapsed: Duration) -> bool {
+    elapsed >= OUTLINE_IN + OUTLINE_HOLD + OUTLINE_OUT
 }
 
 /// Whether the outline is fading in or out at `elapsed` (not holding, not
 /// gone): only then does it need a new frame.
-pub fn outline_changing(elapsed: Duration, out: Duration) -> bool {
-    !outline_done(elapsed, out) && outline_hold_left(elapsed).is_none()
+pub fn outline_changing(elapsed: Duration) -> bool {
+    !outline_done(elapsed) && outline_hold_left(elapsed).is_none()
 }
 
 /// How long the outline still holds steady at `elapsed`, if it is holding.
@@ -323,11 +321,8 @@ mod tests {
     #[test]
     fn the_outline_rests_while_it_holds() {
         let ms = Duration::from_millis;
-        assert!(
-            outline_changing(ms(0), OUTLINE_OUT)
-                && outline_changing(OUTLINE_IN.saturating_sub(ms(1)), OUTLINE_OUT)
-        );
-        assert!(!outline_changing(OUTLINE_IN, OUTLINE_OUT));
+        assert!(outline_changing(ms(0)) && outline_changing(OUTLINE_IN.saturating_sub(ms(1))));
+        assert!(!outline_changing(OUTLINE_IN));
         assert_eq!(outline_hold_left(OUTLINE_IN), Some(OUTLINE_HOLD));
         assert_eq!(
             outline_hold_left(OUTLINE_IN + ms(100)),
@@ -335,18 +330,10 @@ mod tests {
         );
         let fade = OUTLINE_IN + OUTLINE_HOLD;
         assert_eq!(outline_hold_left(fade), None);
-        for out in [OUTLINE_OUT, OUTLINE_OUT_QUICK] {
-            assert!(
-                outline_changing(fade, out)
-                    && outline_changing((fade + out).saturating_sub(ms(1)), out)
-            );
-            assert!(!outline_changing(fade + out, out));
-        }
+        assert!(outline_changing(fade) && outline_changing((fade + OUTLINE_OUT).saturating_sub(ms(1))));
+        assert!(!outline_changing(fade + OUTLINE_OUT));
         // Steady: the same level all through the hold.
-        assert_eq!(
-            outline(OUTLINE_IN, OUTLINE_OUT),
-            outline(fade.saturating_sub(ms(1)), OUTLINE_OUT)
-        );
+        assert_eq!(outline(OUTLINE_IN), outline(fade.saturating_sub(ms(1))));
     }
 
     #[test]
@@ -379,31 +366,15 @@ mod tests {
 
     #[test]
     fn the_outline_comes_in_holds_and_fades_out() {
-        let at = |ms| outline(Duration::from_millis(ms), OUTLINE_OUT);
-        assert_eq!(at(0), 0.);
-        assert!(at(105) > 0.5);
-        assert_eq!(at(210), 1.);
-        assert_eq!(at(1300), 1.);
-        let mid = at(210 + 1100 + 1300);
+        assert_eq!(outline(Duration::ZERO), 0.);
+        assert!(outline(Duration::from_millis(105)) > 0.5);
+        assert_eq!(outline(Duration::from_millis(210)), 1.);
+        assert_eq!(outline(Duration::from_millis(1300)), 1.);
+        let mid = outline(Duration::from_millis(210 + 1100 + 125));
         assert!((mid - 0.5).abs() < 0.01, "{mid}");
-        assert_eq!(at(3910), 0.);
-        assert!(outline_done(Duration::from_millis(3910), OUTLINE_OUT));
-        assert!(!outline_done(Duration::from_millis(3900), OUTLINE_OUT));
-    }
-
-    #[test]
-    fn the_quick_outline_only_shortens_the_fade_out() {
-        let ms = Duration::from_millis;
-        for elapsed in [0, 105, 210, 1300] {
-            assert_eq!(
-                outline(ms(elapsed), OUTLINE_OUT_QUICK),
-                outline(ms(elapsed), OUTLINE_OUT)
-            );
-        }
-        let mid = outline(ms(210 + 1100 + 100), OUTLINE_OUT_QUICK);
-        assert!((mid - 0.5).abs() < 0.01, "{mid}");
-        assert!(outline_done(ms(1510), OUTLINE_OUT_QUICK));
-        assert!(!outline_done(ms(1509), OUTLINE_OUT_QUICK));
+        assert_eq!(outline(Duration::from_millis(1560)), 0.);
+        assert!(outline_done(Duration::from_millis(1560)));
+        assert!(!outline_done(Duration::from_millis(1559)));
     }
 
     #[test]
