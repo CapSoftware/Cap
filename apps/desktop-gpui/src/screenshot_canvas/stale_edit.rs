@@ -67,19 +67,29 @@ fn superseded_here() -> &'static Mutex<HashMap<PathBuf, Here>> {
     HERE.get_or_init(Default::default)
 }
 
+/// Both maps below are keyed like the editor's: a capture reached by two
+/// spellings of its path is one capture.
 fn here(bundle: &Path) -> Option<Here> {
-    superseded_here()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(bundle)
-        .copied()
+    let lock = || {
+        superseded_here()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // Most runs replace nothing: a list drawn every frame does not resolve
+    // each capture's path.
+    if lock().is_empty() {
+        return None;
+    }
+    let key = editor_key(bundle);
+    lock().get(&key).copied()
 }
 
 fn set_here(bundle: &Path, state: Here) {
+    let key = editor_key(bundle);
     superseded_here()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(bundle.to_path_buf(), state);
+        .insert(key, state);
 }
 
 /// The mark's content when the project on disk is older than the edit that
@@ -87,10 +97,11 @@ fn set_here(bundle: &Path, state: Here) {
 const UNSAVED: &[u8] = b"unsaved";
 
 /// Where the mark goes when the capture's own folder cannot take it: Cap's
-/// data folder, one file per capture, named by a stable hash of its path.
+/// data folder, one file per capture, named by a stable hash of its path as
+/// the editor spells it.
 fn data_mark(bundle: &Path) -> PathBuf {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bundle.to_string_lossy().as_bytes() {
+    for byte in editor_key(bundle).to_string_lossy().as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
@@ -149,10 +160,11 @@ fn generations() -> &'static Mutex<HashMap<PathBuf, u64>> {
 }
 
 pub(crate) fn generation(bundle: &Path) -> u64 {
+    let key = editor_key(bundle);
     generations()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(bundle)
+        .get(&key)
         .copied()
         .unwrap_or(0)
 }
@@ -161,10 +173,11 @@ pub(crate) fn generation(bundle: &Path) -> u64 {
 /// the edit was not replaced since. Checked and cleared under one lock, so a
 /// replacement landing meanwhile keeps its mark.
 pub(crate) fn clear_superseded_since(bundle: &Path, generation: u64) {
+    let key = editor_key(bundle);
     let generations = generations()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if generations.get(bundle).copied().unwrap_or(0) == generation {
+    if generations.get(&key).copied().unwrap_or(0) == generation {
         clear_superseded(bundle);
     }
 }
@@ -180,10 +193,11 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     if super::output::edited_image(bundle).is_none() {
         return true;
     }
+    let key = editor_key(bundle);
     *generations()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(bundle.to_path_buf())
+        .entry(key)
         .or_default() += 1;
     set_here(
         bundle,
@@ -862,7 +876,42 @@ mod tests {
         superseded_here()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(bundle);
+            .remove(&editor_key(bundle));
+    }
+
+    /// A redraw that began under one spelling of a capture's path keeps the
+    /// mark a failed save left under another: both are one capture.
+    #[test]
+    fn two_spellings_of_a_capture_share_its_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("shot.cap");
+        std::fs::create_dir(&bundle).unwrap();
+        bundle_with(&bundle, Some(cap_project::RedactStyle::BlackOut), true);
+        #[cfg(not(unix))]
+        let other = bundle.canonicalize().unwrap();
+        #[cfg(unix)]
+        let other = {
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+            alias.join("shot.cap")
+        };
+        assert_ne!(bundle, other);
+
+        let began = generation(&bundle);
+        assert!(supersede(&other, false));
+        assert_eq!(generation(&bundle), began + 1);
+        assert!(matches!(
+            here(&bundle),
+            Some(Here::Replaced { redraw: false })
+        ));
+        clear_superseded_since(&bundle, began);
+        assert!(other.join(SUPERSEDED).exists(), "the newer mark stays");
+        assert!(is_stale(&bundle) && is_stale(&other));
+        assert!(!can_redraw(&bundle), "its project did not save");
+
+        clear_superseded_since(&bundle, generation(&other));
+        assert!(!other.join(SUPERSEDED).exists());
+        assert!(!is_stale(&bundle) && !is_stale(&other));
     }
 
     /// The mark outlives a quit: in the capture's folder, or in Cap's data
