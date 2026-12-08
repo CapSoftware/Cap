@@ -9,7 +9,7 @@
 
 use std::{
     os::fd::OwnedFd,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::atomic::{AtomicU8, Ordering},
 };
 
@@ -97,7 +97,6 @@ fn run(
     })
 }
 
-/// The desktop's app chooser for `path`; the file opens in the app picked.
 pub fn open_with(
     cx: &mut App,
     parent: Option<LinuxFileDialogParent>,
@@ -115,7 +114,6 @@ pub fn open_with(
     })
 }
 
-/// A new email in the desktop's mail app with `path` attached.
 pub fn email(
     cx: &mut App,
     parent: Option<LinuxFileDialogParent>,
@@ -133,8 +131,6 @@ pub fn email(
     })
 }
 
-/// The desktop's print dialog, then the image printed on one page of the
-/// paper chosen there, scaled down to fit and centred, as on macOS.
 pub fn print(
     cx: &mut App,
     parent: Option<LinuxFileDialogParent>,
@@ -173,15 +169,9 @@ pub fn print(
             return Ok(());
         };
         let page = Page::from_setup(&prepared.page_setup);
-        let pdf = tokio::task::spawn_blocking(move || {
-            let pdf = image_pdf(&image, page)?;
-            write_temp_pdf(&pdf, &path)
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-        let file = std::fs::File::open(&pdf).map_err(|error| error.to_string());
-        let _ = std::fs::remove_file(&pdf);
-        let file = file?;
+        let file = tokio::task::spawn_blocking(move || pdf_file(&image_pdf(&image, page)?))
+            .await
+            .map_err(|error| error.to_string())??;
         let printed = proxy
             .print(
                 identifier.as_ref(),
@@ -208,7 +198,6 @@ pub struct Page {
 }
 
 const POINTS_PER_MM: f64 = 72. / 25.4;
-/// A4, for a print dialog that names no paper.
 const DEFAULT_PAPER_MM: (f64, f64) = (210., 297.);
 
 impl Page {
@@ -357,26 +346,15 @@ fn png_rows(image: &image::RgbImage) -> Result<Vec<u8>, String> {
     Ok(rows)
 }
 
-/// The PDF beside nothing of the capture's own: each print writes its own
-/// file in the temporary folder.
-fn write_temp_pdf(pdf: &[u8], source: &Path) -> Result<PathBuf, String> {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir()
-        .join("cap-screenshot-output")
-        .join("print-pdf")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let name = source
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Cap".to_string());
-    let path = dir.join(format!("{name}.pdf"));
-    std::fs::write(&path, pdf).map_err(|error| error.to_string())?;
-    Ok(path)
+/// The print portal reads the document from a file descriptor, so the PDF
+/// goes into an unnamed temporary file: there is no path in the shared
+/// temporary folder for anyone else to claim, and nothing to clean up.
+fn pdf_file(pdf: &[u8]) -> Result<std::fs::File, String> {
+    use std::io::{Seek as _, Write as _};
+    let mut file = tempfile::tempfile().map_err(|error| error.to_string())?;
+    file.write_all(pdf).map_err(|error| error.to_string())?;
+    file.rewind().map_err(|error| error.to_string())?;
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -397,6 +375,17 @@ mod tests {
         let bits = portals_bits(true, false);
         assert!(offered(bits, EMAIL));
         assert!(!offered(bits, PRINT));
+    }
+
+    #[test]
+    fn the_pdf_goes_into_an_unnamed_file_read_from_its_start() {
+        use std::io::Read as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let mut file = pdf_file(b"%PDF-1.4 test").unwrap();
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+        let mut read = Vec::new();
+        file.read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"%PDF-1.4 test");
     }
 
     #[test]

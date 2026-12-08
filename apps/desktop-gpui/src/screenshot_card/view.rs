@@ -356,7 +356,6 @@ struct MenuState {
 /// lives.
 fn menu(state: &MenuState) -> Vec<MenuEntry> {
     let offered = super::actions::OFFERED;
-    // Linux: only the portals the desktop has.
     #[cfg(target_os = "linux")]
     let offered = super::actions::Offered {
         email: offered.email && crate::linux_hand_off::email_available(),
