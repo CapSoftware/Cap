@@ -29,6 +29,9 @@ const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/StatusNotifierItem/Menu";
 const MENU_ROOT: i32 = 0;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
+/// A panel busy at login can take seconds to answer a registration.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
+const REGISTER_TRIES: u32 = 3;
 
 /// One icon size as a StatusNotifier pixmap: ARGB32 in network byte order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -860,8 +863,16 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
     futures::pin_mut!(owners);
     let mut hosts = hosts.map(|stream| stream.boxed());
 
+    // A registration that times out is tried again: the watcher may well
+    // have taken it, and a panel busy at login answers late.
     let attempt = |connection: Connection| async move {
-        tokio::time::timeout(OPERATION_TIMEOUT, register(&connection)).await
+        for _ in 1..REGISTER_TRIES {
+            match tokio::time::timeout(REGISTER_TIMEOUT, register(&connection)).await {
+                Ok(result) => return Ok(result),
+                Err(_) => tracing::warn!("registering the tray timed out; trying again"),
+            }
+        }
+        tokio::time::timeout(REGISTER_TIMEOUT, register(&connection)).await
     };
     match attempt(connection.clone()).await {
         Ok(Ok(shown)) => report(shown),
