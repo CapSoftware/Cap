@@ -210,7 +210,7 @@ pub(crate) fn capture_project_text() -> serde_json::Result<String> {
     serde_json::to_string_pretty(&capture_config())
 }
 
-fn capture_config() -> cap_project::ProjectConfiguration {
+pub(crate) fn capture_config() -> cap_project::ProjectConfiguration {
     let mut config = cap_project::ProjectConfiguration::default();
     config.background.source = cap_project::BackgroundSource::Color {
         value: [255, 255, 255],

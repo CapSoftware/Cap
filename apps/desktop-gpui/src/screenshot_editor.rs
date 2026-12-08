@@ -193,22 +193,33 @@ pub fn list_image(bundle: &Path) -> Result<ListImage, String> {
 
 /// Whether a project file is the one a capture writes, by this version or an
 /// earlier one: every key in it is a key this version writes for a capture,
-/// with the same value. A key the file lacks is one its version did not write
-/// yet. Anything else, an unknown key included, counts as an edit.
+/// with the same value, and read by this version it is the capture's project.
+/// A file from before `interactionAnchors`, `hoverAnchors` and
+/// `clipAlignmentVersion` existed reads them differently; none of them
+/// changes a still. Anything else, an unknown key included, counts as an edit.
 fn as_captured(text: &str) -> Result<bool, String> {
     let written = crate::screenshot::capture_project_text().map_err(|error| error.to_string())?;
     if text == written {
         return Ok(true);
     }
-    if serde_json::from_str::<ProjectConfiguration>(text).is_err() {
+    let Ok(mut read) = serde_json::from_str::<ProjectConfiguration>(text) else {
         return Ok(false);
-    }
+    };
     let Ok(found) = serde_json::from_str::<serde_json::Value>(text) else {
         return Ok(false);
     };
     let known: serde_json::Value =
         serde_json::from_str(&written).map_err(|error| error.to_string())?;
-    Ok(written_by_capture(&found, &known))
+    if !written_by_capture(&found, &known) {
+        return Ok(false);
+    }
+    let capture = crate::screenshot::capture_config();
+    read.cursor.interaction_anchors = capture.cursor.interaction_anchors;
+    read.cursor.hover_anchors = capture.cursor.hover_anchors;
+    read.clip_alignment_version = capture.clip_alignment_version;
+    let as_read = serde_json::to_value(&read).map_err(|error| error.to_string())?;
+    let as_written = serde_json::to_value(&capture).map_err(|error| error.to_string())?;
+    Ok(as_read == as_written)
 }
 
 fn written_by_capture(found: &serde_json::Value, known: &serde_json::Value) -> bool {
@@ -5466,6 +5477,51 @@ mod tests {
             list_image(earlier.path()),
             Ok(ListImage::Render(_))
         ));
+    }
+
+    /// A key whose absence reads as something other than what a capture
+    /// writes is not a capture's project.
+    #[test]
+    fn a_project_missing_what_a_capture_writes_renders() {
+        let bundle = list_bundle();
+        let path = bundle.path().join("project-config.json");
+        let without = |strip: &dyn Fn(&mut serde_json::Value)| {
+            let mut project: serde_json::Value =
+                serde_json::from_str(EARLIER_CAPTURE_PROJECT).unwrap();
+            strip(&mut project);
+            serde_json::to_string_pretty(&project).unwrap()
+        };
+        let cases = [
+            "{}".to_string(),
+            without(&|project| {
+                project.as_object_mut().unwrap().remove("background");
+            }),
+            without(&|project| {
+                project["background"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("source");
+            }),
+            without(&|project| {
+                project["background"]["source"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("alpha");
+            }),
+            without(&|project| {
+                project["background"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("shadow");
+            }),
+        ];
+        for case in cases {
+            std::fs::write(&path, &case).unwrap();
+            assert!(
+                !matches!(list_image(bundle.path()), Ok(ListImage::Capture(_))),
+                "{case}"
+            );
+        }
     }
 
     #[test]
