@@ -468,12 +468,12 @@ mod tests {
 
         /// An editor on a capture of `original`, then a new capture of
         /// `added` taken from its Add menu, as `claim_capture` hands it over.
-        fn add_capture(
-            cx: &mut gpui::TestAppContext,
+        fn add_capture<'a>(
+            cx: &'a mut gpui::TestAppContext,
             name: &str,
             original: (u32, u32),
             added: (u32, u32),
-        ) -> (Fixture, &mut gpui::VisualTestContext) {
+        ) -> (Fixture, &'a mut gpui::VisualTestContext) {
             let store = tempfile::tempdir().unwrap();
             let store_path = store.path().join("store.json");
             std::fs::write(&store_path, "{}").unwrap();
@@ -483,7 +483,7 @@ mod tests {
             let bundle = project.path().join("Editing.cap");
             write_bundle(&bundle, original);
             crate::screenshot_editor::load_source(&bundle).unwrap();
-            let info = super::super::canvas_info(&bundle).unwrap();
+            let info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
 
             let capture = crate::library::screenshots_dir().join(format!("{name}.cap"));
             write_bundle(&capture, added);

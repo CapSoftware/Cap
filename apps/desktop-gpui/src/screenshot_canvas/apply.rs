@@ -396,7 +396,7 @@ impl ScreenshotEditorWindow {
                     let settled = cx.background_executor().spawn(async move { combine.settle(ok) });
                     cx.spawn(async move |_, cx| {
                         settled.await;
-                        cx.update(crate::app_windows::refresh_screenshot_surfaces).ok();
+                        cx.update(crate::app_windows::refresh_screenshot_surfaces);
                     })
                     .detach();
                 }
