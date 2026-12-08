@@ -5477,6 +5477,7 @@ failed = "Couldn't save. Try again."
 format_help = "Cap files stay editable. Images don't."
 format_image = { text = "{format} Image", context = "{format} is a file format such as PNG or JPEG." }
 format_label = "Format:"
+previous_kept = { text = "Couldn't save. Your previous Cap file is at {path}", context = "{path} is the full path of a hidden folder where the Cap file the save would have replaced was left." }
 project = "Cap file (editable)"
 redactions_detail = "Export as an image to share it with the redactions locked in."
 redactions_title = "Redactions can be undone in a Cap file"
