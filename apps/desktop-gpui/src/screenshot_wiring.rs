@@ -8,6 +8,9 @@ use gpui::App;
 use crate::capture_overlay::{CaptureOptions, CaptureSettings};
 use crate::screenshot_entry::{self, Hook, ShotAction};
 
+pub(crate) const AFTER_CAPTURE_SETTINGS_PAGE: crate::settings_window::Page =
+    crate::settings_window::Page::ScreenshotSettings;
+
 pub fn init(cx: &mut App) {
     register_entry_points(cx);
     register_history(cx);
@@ -70,7 +73,7 @@ fn register_main_window(cx: &mut App) {
                 .collect()
             },
             open_after_capture_settings: |cx| {
-                crate::app_windows::open_settings(crate::settings_window::Page::Screenshots, cx)
+                crate::app_windows::open_settings(AFTER_CAPTURE_SETTINGS_PAGE, cx)
             },
             freeze: crate::capture_overlay::freeze_supported().then_some(FreezeHook {
                 // The user's choice: a desktop without a compositor freezes
