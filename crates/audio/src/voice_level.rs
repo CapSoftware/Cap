@@ -106,9 +106,18 @@ fn render_windows<T: AudioSampleSource + Sync>(
     starts: &[usize],
     window: usize,
 ) -> (Vec<f32>, usize) {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    render_windows_with_workers(source, starts, window, workers)
+}
+
+fn render_windows_with_workers<T: AudioSampleSource + Sync>(
+    source: &T,
+    starts: &[usize],
+    window: usize,
+    workers: usize,
+) -> (Vec<f32>, usize) {
     let channels = source.channels();
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let per_thread = starts.len().div_ceil(threads).max(1);
+    let per_thread = starts.len().div_ceil(workers.max(1)).max(1);
     let rendered = std::thread::scope(|scope| {
         let workers = starts
             .chunks(per_thread)
@@ -332,15 +341,19 @@ mod tests {
                 expected.extend_from_slice(enhancer.render(&source, *start, window).samples());
                 expected_speech += enhancer.speech_frames();
             }
-            let (samples, speech_frames) = render_windows(&source, &starts, window);
-            assert_eq!(speech_frames, expected_speech);
-            assert_eq!(samples.len(), expected.len());
-            assert!(
-                samples
-                    .iter()
-                    .zip(&expected)
-                    .all(|(a, b)| a.to_bits() == b.to_bits())
-            );
+            for workers in [1, 2, 3, 4, 8, 16] {
+                let (samples, speech_frames) =
+                    render_windows_with_workers(&source, &starts, window, workers);
+                assert_eq!(speech_frames, expected_speech, "{workers} workers");
+                assert_eq!(samples.len(), expected.len(), "{workers} workers");
+                assert!(
+                    samples
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{workers} workers"
+                );
+            }
         }
     }
 }
