@@ -5587,7 +5587,6 @@ name = "{target}（{kind}）{date} {time}"
 area = "区域"
 display = "显示器"
 window = "窗口"
-||||||| 721903970b
 
 [assets]
 cancel = "取消"

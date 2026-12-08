@@ -5587,7 +5587,6 @@ name = "{target} ({kind}) {date} {time}"
 area = "क्षेत्र"
 display = "डिस्प्ले"
 window = "विंडो"
-||||||| 721903970b
 
 [assets]
 cancel = "रद्द करें"

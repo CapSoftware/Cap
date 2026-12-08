@@ -5587,7 +5587,6 @@ name = "{target} ({kind}) {date} {time}"
 area = "Área"
 display = "Pantalla"
 window = "Ventana"
-||||||| 721903970b
 
 [assets]
 cancel = "Cancelar"

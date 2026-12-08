@@ -5587,7 +5587,6 @@ name = "{target} ({kind}) {date} {time}"
 area = "Zone"
 display = "Écran"
 window = "Fenêtre"
-||||||| 721903970b
 
 [assets]
 cancel = "Annuler"

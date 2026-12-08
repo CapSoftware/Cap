@@ -5589,7 +5589,6 @@ name = { text = "{target} ({kind}) {date} {time}", context = "Name of a new scre
 area = { text = "Area", context = "Screenshot of a dragged area, shown in brackets in the screenshot's name." }
 display = { text = "Display", context = "Screenshot of a whole display, shown in brackets in the screenshot's name." }
 window = { text = "Window", context = "Screenshot of one window, shown in brackets in the screenshot's name." }
-||||||| 721903970b
 
 [assets]
 cancel = "Cancel"
