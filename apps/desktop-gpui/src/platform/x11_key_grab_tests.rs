@@ -16,7 +16,6 @@ use super::{Grabs, Key};
 /// The tests share one X server and one keyboard.
 static X: Mutex<()> = Mutex::new(());
 
-/// Another app: a focused window that reports its key presses.
 struct OtherApp {
     connection: RustConnection,
     root: Window,
@@ -93,7 +92,6 @@ impl OtherApp {
         crate::x11_query::keycode_for(&self.connection, 0xff1b).unwrap()
     }
 
-    /// A real key press and release through XTEST.
     fn press_escape(&self) {
         let keycode = self.escape_keycode();
         for kind in [2u8, 3u8] {
@@ -147,7 +145,6 @@ impl OtherApp {
     }
 }
 
-/// Runs the grab worker's step for a while and counts the presses it takes.
 fn sync_for(grabs: &mut Grabs, wanted: [bool; 2], window: Duration) -> usize {
     let mut taken = 0;
     let deadline = Instant::now() + window;
@@ -219,6 +216,33 @@ fn escape_reaches_a_focused_cap_window_untouched() {
 }
 
 #[test]
+fn a_key_taken_just_as_cap_gets_the_focus_goes_to_cap() {
+    let _x = X.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(other) = OtherApp::open() else {
+        return;
+    };
+    let mut grabs = Grabs::connect().unwrap();
+    sync_for(&mut grabs, [true, false], Duration::from_millis(50));
+    assert!(!other.escape_is_free(), "Escape was never grabbed");
+
+    // The focus moves to a Cap window and Escape is pressed before the next
+    // check lets go of the grab.
+    let Some(cap) = OtherApp::open() else {
+        return;
+    };
+    cap.claim_for_this_process();
+    cap.press_escape();
+    assert_eq!(
+        sync_for(&mut grabs, [true, false], Duration::from_millis(200)),
+        0,
+        "the global handler took a key meant for Cap's window"
+    );
+    assert_eq!(cap.escape_presses_seen(), 1);
+    assert_eq!(other.escape_presses_seen(), 0);
+    assert!(cap.escape_is_free(), "Escape still held with Cap focused");
+}
+
+#[test]
 fn a_closed_connection_gives_escape_back() {
     let _x = X.lock().unwrap_or_else(|poison| poison.into_inner());
     let Some(app) = OtherApp::open() else {
@@ -247,6 +271,11 @@ fn a_closed_connection_gives_escape_back() {
 #[test]
 fn the_picker_hears_escape_pressed_in_another_app() {
     let _x = X.lock().unwrap_or_else(|poison| poison.into_inner());
+    // Registration is a no-op in a Wayland session, by design.
+    if cap_recording::screenshot::uses_wayland_portal() {
+        eprintln!("Wayland session: skipped");
+        return;
+    }
     let Some(app) = OtherApp::open() else {
         return;
     };

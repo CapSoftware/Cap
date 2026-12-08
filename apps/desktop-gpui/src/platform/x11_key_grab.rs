@@ -20,7 +20,8 @@ use x11rb::connection::Connection as _;
 use x11rb::errors::{ConnectionError, ReplyError};
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ConnectionExt as _, GrabMode, InputFocus, Keycode, ModMask, Window,
+    Atom, AtomEnum, ConnectionExt as _, EventMask, GrabMode, InputFocus, KeyPressEvent, Keycode,
+    ModMask, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -144,7 +145,6 @@ fn run(commands: flume::Receiver<(Key, bool)>) {
     }
 }
 
-/// Every grab, on one connection of its own.
 pub(super) struct Grabs {
     connection: RustConnection,
     root: Window,
@@ -185,18 +185,32 @@ impl Grabs {
         })
     }
 
-    /// Hand on the presses that came in, then hold exactly the wanted keys
-    /// while the focus is outside Cap.
+    /// Route the presses that came in, then hold exactly the wanted keys
+    /// while the focus is outside Cap. The focus can come back to Cap between
+    /// two checks while the grab is still held: a key taken then goes on to
+    /// Cap's focused window, so a menu or popover there closes first, as it
+    /// does when nothing is grabbed.
     pub(super) fn sync(
         &mut self,
         wanted: [bool; 2],
         mut pressed: impl FnMut(Key),
     ) -> Result<(), ConnectionError> {
+        let mut events = Vec::new();
         while let Some(event) = self.connection.poll_for_event()? {
+            events.push(event);
+        }
+        let cap_focus = if wanted.contains(&true) || !events.is_empty() {
+            self.cap_focus()?
+        } else {
+            None
+        };
+        for event in events {
             match event {
                 Event::KeyPress(press) => {
                     let repeat = self.last_release == Some((press.detail, press.time));
-                    if let Some(key) = self.key_for(press.detail)
+                    if let Some(window) = cap_focus {
+                        self.forward(window, press, EventMask::KEY_PRESS)?;
+                    } else if let Some(key) = self.key_for(press.detail)
                         && !repeat
                     {
                         pressed(key);
@@ -204,11 +218,14 @@ impl Grabs {
                 }
                 Event::KeyRelease(release) => {
                     self.last_release = Some((release.detail, release.time));
+                    if let Some(window) = cap_focus {
+                        self.forward(window, release, EventMask::KEY_RELEASE)?;
+                    }
                 }
                 _ => {}
             }
         }
-        let outside = wanted.contains(&true) && !self.focus_is_cap()?;
+        let outside = wanted.contains(&true) && cap_focus.is_none();
         for key in Key::ALL {
             let hold = wanted[key.index()] && outside;
             if hold != self.held[key.index()] {
@@ -221,6 +238,18 @@ impl Grabs {
             }
         }
         self.connection.flush()
+    }
+
+    fn forward(
+        &self,
+        window: Window,
+        mut event: KeyPressEvent,
+        mask: EventMask,
+    ) -> Result<(), ConnectionError> {
+        event.event = window;
+        event.child = x11rb::NONE;
+        self.connection.send_event(false, window, mask, event)?;
+        Ok(())
     }
 
     fn round_trip(&self) -> Result<(), ReplyError> {
@@ -273,24 +302,25 @@ impl Grabs {
         Ok(())
     }
 
-    /// Whether the keyboard focus is in one of this process's windows.
-    fn focus_is_cap(&mut self) -> Result<bool, ConnectionError> {
+    fn cap_focus(&mut self) -> Result<Option<Window>, ConnectionError> {
         let focus = match self.connection.get_input_focus()?.reply() {
             Ok(reply) => reply.focus,
             Err(ReplyError::ConnectionError(error)) => return Err(error),
-            Err(ReplyError::X11Error(_)) => return Ok(false),
+            Err(ReplyError::X11Error(_)) => return Ok(None),
         };
-        if let Some((window, cap)) = self.focus
-            && window == focus
-        {
-            return Ok(cap);
-        }
-        let cap = self.is_cap(focus)?;
-        self.focus = Some((focus, cap));
-        Ok(cap)
+        let cap = match self.focus {
+            Some((window, cap)) if window == focus => cap,
+            _ => {
+                let cap = self.is_cap(focus)?;
+                self.focus = Some((focus, cap));
+                cap
+            }
+        };
+        Ok(cap.then_some(focus))
     }
 
-    /// `window` or the nearest ancestor that names its process is this one.
+    /// Follows the focus window up to the first ancestor that names a
+    /// process: the window manager's frame does not, the client does.
     fn is_cap(&self, focus: Window) -> Result<bool, ConnectionError> {
         let mut window = focus;
         for _ in 0..8 {
