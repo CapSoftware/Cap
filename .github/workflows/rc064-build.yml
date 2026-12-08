@@ -243,7 +243,7 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.gate.outputs.go == 'true'
         with:
-          ref: 5f44a8c7ca1587854e3f64f0641158e9f3425316
+          ref: 54e7511f57dc3e858607556cf7299006403c737c
           persist-credentials: false
 
       - uses: actions/checkout@v4
