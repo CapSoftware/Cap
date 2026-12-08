@@ -365,7 +365,7 @@ for attempt in $(seq 1 120); do
     fi
 
     if [ "$CLICKED_TRANSCRIBE" -eq 0 ]; then
-        if TBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Transcribe recording" 2>/dev/null); then
+        if TBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Transcribe" 2>/dev/null); then
             read -r nx ny nw nh _ <<< "$TBOX"
             read -r tx ty <<< "$(vision_to_screen "$nx" "$ny" "$nw" "$nh" "$WX" "$WY" "$WW" "$WH")"
             echo "clicking_transcribe at=($tx,$ty)"
