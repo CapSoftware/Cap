@@ -881,22 +881,30 @@ fn quit_now(source: QuitSource, cx: &mut App) {
         .gate
         .request(quit_phase(phase, finishing))
     else {
+        // A quit already under way becomes a session end too, so it cannot
+        // stop at a dialog nobody will answer.
+        #[cfg(target_os = "linux")]
+        if matches!(source, QuitSource::SessionEnd) {
+            cx.global_mut::<QuitCoordinator>().session_end = true;
+        }
         return;
     };
+    #[cfg(target_os = "linux")]
+    let session_end = matches!(source, QuitSource::SessionEnd);
+    #[cfg(target_os = "linux")]
+    {
+        cx.global_mut::<QuitCoordinator>().session_end = session_end;
+    }
     if action == QuitAction::Exit {
         apply_quit_action(action, cx);
         return;
     }
     cx.global_mut::<QuitCoordinator>().error_at_request = session.read(cx).error.clone();
     #[cfg(target_os = "linux")]
-    let stop_timeout = {
-        let session_end = matches!(source, QuitSource::SessionEnd);
-        cx.global_mut::<QuitCoordinator>().session_end = session_end;
-        if session_end {
-            crate::linux_session_end::SESSION_END_STOP_TIMEOUT
-        } else {
-            QUIT_STOP_TIMEOUT
-        }
+    let stop_timeout = if session_end {
+        crate::linux_session_end::SESSION_END_STOP_TIMEOUT
+    } else {
+        QUIT_STOP_TIMEOUT
     };
     #[cfg(not(target_os = "linux"))]
     let stop_timeout = QUIT_STOP_TIMEOUT;
@@ -954,6 +962,15 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
                 if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
+                    #[cfg(target_os = "linux")]
+                    if cx.global::<QuitCoordinator>().session_end {
+                        tracing::error!(
+                            %error,
+                            "the session is ending; quitting although editor changes could not be saved"
+                        );
+                        cx.quit();
+                        return;
+                    }
                     cx.global_mut::<QuitCoordinator>().gate.cancel_exit();
                     tracing::error!(%error, "quit canceled because editor changes could not be saved");
                     cx.spawn(async move |_| {
