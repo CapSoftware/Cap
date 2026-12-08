@@ -26,6 +26,19 @@ if [[ ! -f "$profile/store" ]]; then
 }
 JSON
 fi
+# rig rule: serverUrl must be the dead local port before Cap starts.
+python3 - "$profile/store" <<'PY'
+import json, sys
+path = sys.argv[1]
+store = json.load(open(path))
+store.setdefault("general_settings", {})["serverUrl"] = "http://127.0.0.1:9"
+json.dump(store, open(path, "w"), indent=2)
+PY
+server=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("general_settings", {}).get("serverUrl", ""))' "$profile/store")
+if [[ $server != "http://127.0.0.1:9" ]]; then
+  echo "launch-cap: refusing to start Cap, serverUrl is '$server' (must be http://127.0.0.1:9)" >&2
+  exit 1
+fi
 env \
   CAP_GPUI_APP_DATA_DIR="$profile" \
   CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
