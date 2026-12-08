@@ -1375,7 +1375,37 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    #[cfg(not(target_os = "macos"))]
+    /// Ctrl+P: the finished image through the desktop's print dialog.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn print_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.output_name();
+        let bundle = self.bundle.clone();
+        self.with_output_image(window, cx, move |_this, image, window, cx| {
+            let parent = crate::platform::LinuxFileDialogParent::from_window(window);
+            cx.spawn_in(window, async move |this, cx| {
+                let written = cx
+                    .background_executor()
+                    .spawn(async move { write_temp_png(&image, &bundle, &name, "print") })
+                    .await;
+                let printed = match written {
+                    Ok(path) => {
+                        match cx.update(|_, cx| crate::linux_hand_off::print(cx, parent, path)) {
+                            Ok(task) => task.await,
+                            Err(_) => return,
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = printed {
+                    this.update_in(cx, |this, window, cx| this.toast_error(error, window, cx))
+                        .ok();
+                }
+            })
+            .detach();
+        });
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub(crate) fn print_output(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     #[cfg(target_os = "macos")]

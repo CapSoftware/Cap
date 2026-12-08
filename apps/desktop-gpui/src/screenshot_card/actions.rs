@@ -7,7 +7,8 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Offered {
-    /// macOS: a submenu of apps. Windows: the system's own chooser.
+    /// macOS: a submenu of apps. Windows and Linux: the system's own
+    /// chooser.
     pub open_with: bool,
     pub share: bool,
     pub email: bool,
@@ -15,10 +16,10 @@ pub struct Offered {
 }
 
 pub const OFFERED: Offered = Offered {
-    open_with: cfg!(any(target_os = "macos", windows)),
+    open_with: cfg!(any(target_os = "macos", windows, target_os = "linux")),
     share: cfg!(any(target_os = "macos", windows)),
-    email: cfg!(target_os = "macos"),
-    print: cfg!(any(target_os = "macos", windows)),
+    email: cfg!(any(target_os = "macos", target_os = "linux")),
+    print: cfg!(any(target_os = "macos", windows, target_os = "linux")),
 };
 
 /// Moves `path` to the Trash or Recycle Bin. Never deletes for good: where
