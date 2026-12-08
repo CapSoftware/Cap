@@ -608,3 +608,58 @@ fn use_cap_cloud_on_a_slow_computer_switches_the_engine(cx: &mut TestAppContext)
     );
     crate::meetings::device::TEST_CLASS.with(|c| c.set(crate::meetings::device::Class::Capable));
 }
+
+#[gpui::test]
+fn open_notes_button_renders_before_and_after_setup(cx: &mut TestAppContext) {
+    let initial = MeetingSettings {
+        setup_completed: false,
+        ..MeetingSettings::default()
+    };
+    let (settings, _meetings, mut cx, _dir) = open(cx, initial);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let before = cx
+        .debug_bounds("meetings-open-notes")
+        .expect("Open Notes button rendered before setup");
+    cx.simulate_click(before.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let opened_before = cx.update(|_, cx| {
+        cx.try_global::<crate::meetings_ui::MeetingWindows>()
+            .and_then(|windows| windows.documents)
+    });
+    assert!(
+        opened_before.is_some(),
+        "clicking Open Notes before setup opens the Notes window"
+    );
+    if let Some(handle) = opened_before {
+        cx.update(|_, cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            crate::meetings_ui::MeetingWindows::get(cx).documents = None;
+        });
+        cx.run_until_parked();
+    }
+
+    settings.update(&mut cx, |s, _| {
+        s.pages.meetings.settings.setup_completed = true;
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let after = cx
+        .debug_bounds("meetings-open-notes")
+        .expect("Open Notes button rendered after setup");
+    cx.simulate_click(after.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let opened_after = cx.update(|_, cx| {
+        cx.try_global::<crate::meetings_ui::MeetingWindows>()
+            .and_then(|windows| windows.documents)
+            .is_some()
+    });
+    assert!(
+        opened_after,
+        "clicking Open Notes after setup opens the Notes window"
+    );
+}
