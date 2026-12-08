@@ -1262,9 +1262,14 @@ impl CardView {
         let id = card.id;
         let group: SharedString = format!("screenshot-card-{id}").into();
         let idle = card.state == CardState::Idle;
-        let (shown_hovered, pro, saved) = {
+        let (shown_hovered, pro, saved, outline_out) = {
             let stack = self.model.read(cx);
-            (stack.shown_hovered == Some(id), stack.pro, card.saved)
+            (
+                stack.shown_hovered == Some(id),
+                stack.pro,
+                card.saved,
+                stack.prefs.outline_out(),
+            )
         };
         let mut animating = false;
 
@@ -1274,8 +1279,8 @@ impl CardView {
 
         let since_added = now.saturating_duration_since(card.added);
         let outline = if newest && !reduce {
-            animating |= anim::outline_changing(since_added);
-            anim::outline(since_added)
+            animating |= anim::outline_changing(since_added, outline_out);
+            anim::outline(since_added, outline_out)
         } else {
             0.
         };

@@ -28,6 +28,7 @@ const AUTO_CLOSE_SECONDS: &str = "autoCloseSeconds";
 const CLOSE_AFTER_DRAG: &str = "closeAfterDragging";
 const CLOSE_AFTER_UPLOAD: &str = "closeAfterUploading";
 const SAVE_BUTTON: &str = "saveButton";
+const QUICK_OUTLINE_FADE: &str = "quickOutlineFade";
 /// With Copy and Upload both on after a capture: what ends on the clipboard.
 const CLIPBOARD_WHEN_BOTH: &str = "clipboardWhenCopyAndUpload";
 /// Where Save used to write before the output settings owned it. Moved to
@@ -250,6 +251,7 @@ pub struct CardPrefs {
     pub close_after_upload: bool,
     pub save_button: SaveButton,
     pub clipboard_when_both: ClipboardWhenBoth,
+    pub quick_outline_fade: bool,
 }
 
 impl Default for CardPrefs {
@@ -265,6 +267,7 @@ impl Default for CardPrefs {
             close_after_upload: true,
             save_button: SaveButton::ExportLocation,
             clipboard_when_both: ClipboardWhenBoth::Link,
+            quick_outline_fade: false,
         }
     }
 }
@@ -310,6 +313,15 @@ impl CardPrefs {
                 Some("image") => ClipboardWhenBoth::Image,
                 _ => ClipboardWhenBoth::Link,
             },
+            quick_outline_fade: bool_at(map, QUICK_OUTLINE_FADE, defaults.quick_outline_fade),
+        }
+    }
+
+    pub fn outline_out(&self) -> std::time::Duration {
+        if self.quick_outline_fade {
+            super::anim::OUTLINE_OUT_QUICK
+        } else {
+            super::anim::OUTLINE_OUT
         }
     }
 
