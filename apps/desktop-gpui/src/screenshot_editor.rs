@@ -1819,12 +1819,21 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let message = message.into();
+        // A retried write that fails again shows one toast, not a stack.
+        if self
+            .toasts
+            .iter()
+            .any(|toast| toast.kind == ToastKind::Error && toast.message == message)
+        {
+            return;
+        }
         let id = self.next_toast;
         self.next_toast += 1;
         self.toasts.push(Toast {
             id,
             kind: ToastKind::Error,
-            message: message.into(),
+            message,
         });
         self.dismiss_after(id, window, cx);
         cx.notify();

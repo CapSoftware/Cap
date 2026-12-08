@@ -646,6 +646,16 @@ pub fn copy_image_to_clipboard(
     path: std::path::PathBuf,
     cx: &gpui::App,
 ) -> gpui::Task<Result<(), String>> {
+    copy_image_to_clipboard_while(path, cx, || true)
+}
+
+/// [`copy_image_to_clipboard`] whose write also goes only if `current`,
+/// asked right before it, still says so.
+pub fn copy_image_to_clipboard_while(
+    path: std::path::PathBuf,
+    cx: &gpui::App,
+    current: impl FnOnce() -> bool + 'static,
+) -> gpui::Task<Result<(), String>> {
     let id = CLIPBOARD_WRITES.request();
     cx.spawn(async move |cx| {
         let image = cx
@@ -657,7 +667,7 @@ pub fn copy_image_to_clipboard(
             })
             .await?;
         cx.update(|cx| {
-            if !CLIPBOARD_WRITES.is_current(id) {
+            if !CLIPBOARD_WRITES.is_current(id) || !current() {
                 tracing::debug!("skipping a superseded clipboard image write");
                 return Ok(());
             }

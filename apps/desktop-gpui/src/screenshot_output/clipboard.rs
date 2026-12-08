@@ -333,7 +333,9 @@ mod tests {
     fn only_the_newest_copy_may_write() {
         let older = begin_copy();
         let newer = begin_copy();
+        assert!(newer > older);
         assert!(!is_latest(older));
-        assert!(is_latest(newer));
+        // Other tests copy too: the newest is this one or a later one.
+        assert!(is_latest(newer) || LATEST_COPY.load(Ordering::SeqCst) > newer);
     }
 }
