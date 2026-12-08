@@ -82,6 +82,9 @@ struct Portal {
     issued: Arc<AtomicUsize>,
     /// Where the shared stream sits in the layout.
     stream_at: (i32, i32),
+    /// The output name the stream reports, as xdg-desktop-portal-hyprland and
+    /// KDE do.
+    mapping_id: Option<&'static str>,
 }
 
 fn request_path(header: &Header<'_>, token: &str, kind: &str) -> OwnedObjectPath {
@@ -213,6 +216,15 @@ impl Portal {
                 ("position", Value::from(self.stream_at)),
             ]),
         )];
+        let streams = streams
+            .into_iter()
+            .map(|(node, mut properties)| {
+                if let Some(mapping_id) = self.mapping_id {
+                    properties.insert("mapping_id", Value::from(mapping_id));
+                }
+                (node, properties)
+            })
+            .collect::<Vec<_>>();
         let mut body = HashMap::from([("streams", Value::from(streams))]);
         if persist_mode != 0 {
             let issued = self.issued.fetch_add(1, Ordering::SeqCst) + 1;
@@ -277,6 +289,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 selects: Arc::default(),
                 issued: Arc::default(),
                 stream_at: (0, 0),
+                mapping_id: None,
             },
         )?
         .build()
@@ -489,8 +502,11 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                 closed: Arc::default(),
                 selects: selects.clone(),
                 issued: Arc::default(),
-                // The stream is always the left display, A.
+                // The stream is always at (0, 0): display A by position.
                 stream_at: (0, 0),
+                // "mapping-id": the stream names output 2, as xdph does for its
+                // second monitor while still reporting (0, 0).
+                mapping_id: (case == "mapping-id").then_some("OUT-2"),
             },
         )?
         .build()
@@ -664,6 +680,39 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
             );
             assert_eq!(sent().last().cloned(), Some((Some("token-1".into()), 2)));
         }
+        // A stream that names its output is kept under that output, even
+        // when its position is another display's.
+        "mapping-id" => {
+            let one: &'static str =
+                Box::leak(portal_grants::wayland_output_id("OUT-1").into_boxed_str());
+            let two: &'static str =
+                Box::leak(portal_grants::wayland_output_id("OUT-2").into_boxed_str());
+            let named = || {
+                let mut outputs = layout(&["A", "B"]);
+                outputs[0].0 = Some(one.to_string());
+                outputs[1].0 = Some(two.to_string());
+                outputs
+            };
+            assert_eq!(
+                open(LinuxCaptureSource::Display, Some(two), named()).await?,
+                None
+            );
+            assert_eq!(
+                portal_grants::load(&grants, &key(two)).as_deref(),
+                Some("token-1")
+            );
+            assert_eq!(portal_grants::load(&grants, &key(one)), None);
+            assert_eq!(
+                open(LinuxCaptureSource::Display, Some(one), named()).await?,
+                None
+            );
+            assert_eq!(sent().last().cloned(), Some((None, 2)));
+            assert_eq!(
+                open(LinuxCaptureSource::Display, Some(two), named()).await?,
+                None
+            );
+            assert_eq!(sent().last().cloned(), Some((Some("token-2".into()), 2)));
+        }
         // Window sources keep the dialog: nothing persisted, nothing kept.
         "window" => {
             let scope = crate::output_pipeline::PipelineBuildScope::new_lifetime();
@@ -704,22 +753,37 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
 fn display_streams_are_matched_to_one_output() {
     let two = layout(&["A", "B"]);
     assert_eq!(
-        wayland_stream_output(Some((0, 0)), Some((1920, 1080)), &two),
+        wayland_stream_output(None, Some((0, 0)), Some((1920, 1080)), &two),
         Some("A")
     );
     assert_eq!(
-        wayland_stream_output(Some((1920, 0)), Some((1920, 1080)), &two),
+        wayland_stream_output(None, Some((1920, 0)), Some((1920, 1080)), &two),
         Some("B")
     );
-    assert_eq!(wayland_stream_output(None, Some((1920, 1080)), &two), None);
     assert_eq!(
-        wayland_stream_output(Some((5, 0)), Some((1920, 1080)), &two),
+        wayland_stream_output(None, None, Some((1920, 1080)), &two),
+        None
+    );
+    assert_eq!(
+        wayland_stream_output(None, Some((5, 0)), Some((1920, 1080)), &two),
         None
     );
     let one = layout(&["A"]);
-    assert_eq!(wayland_stream_output(None, None, &one), Some("A"));
+    assert_eq!(wayland_stream_output(None, None, None, &one), Some("A"));
+    let mut named = layout(&["A", "B"]);
+    named[0].0 = Some(super::portal_grants::wayland_output_id("OUT-1"));
+    named[1].0 = Some(super::portal_grants::wayland_output_id("OUT-2"));
+    let two_id = super::portal_grants::wayland_output_id("OUT-2");
+    assert_eq!(
+        wayland_stream_output(Some("OUT-2"), Some((0, 0)), Some((1920, 1080)), &named),
+        Some(two_id.as_str())
+    );
+    assert_eq!(
+        wayland_stream_output(Some("OUT-9"), Some((0, 0)), Some((1920, 1080)), &named),
+        None
+    );
     let unnamed = vec![(None, one[0].1)];
-    assert_eq!(wayland_stream_output(None, None, &unnamed), None);
+    assert_eq!(wayland_stream_output(None, None, None, &unnamed), None);
 }
 
 #[test]
@@ -747,6 +811,7 @@ fn display_grants_skip_the_dialog() {
         "refused",
         "cancelled",
         "cursor-mode",
+        "mapping-id",
         "window",
     ] {
         let output = Command::new("dbus-run-session")

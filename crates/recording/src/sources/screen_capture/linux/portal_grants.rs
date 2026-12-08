@@ -160,11 +160,26 @@ pub(super) async fn open(
     .await
 }
 
+/// Cap names a Wayland output by uuid v5 of its `wl_output` name
+/// (scap-targets `output_uuid`); a stream's mapping id is that same name.
+pub(super) fn wayland_output_id(name: &str) -> String {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes()).to_string()
+}
+
 pub(super) fn wayland_stream_output<'a>(
+    mapping_id: Option<&str>,
     stream_position: Option<(i32, i32)>,
     stream_size: Option<(i32, i32)>,
     outputs: &'a [(Option<String>, LogicalBounds)],
 ) -> Option<&'a str> {
+    // xdg-desktop-portal-hyprland 1.5.0 reports position (0, 0) for every
+    // monitor, so a stream that names its output is matched by name only.
+    if let Some(name) = mapping_id {
+        let id = wayland_output_id(name);
+        return outputs
+            .iter()
+            .find_map(|(output, _)| output.as_deref().filter(|output| *output == id));
+    }
     let only_display = outputs.len() == 1;
     let mut matching = outputs.iter().filter(|(_, bounds)| {
         wayland_area_matches_display(stream_position, stream_size, *bounds, only_display)
@@ -216,6 +231,7 @@ pub(super) async fn open_wayland_portal_with(
         {
             Ok((capture, next)) => {
                 let shown = wayland_stream_output(
+                    capture.stream.mapping_id(),
                     capture.stream.position(),
                     capture.stream.size(),
                     outputs,
@@ -248,8 +264,12 @@ pub(super) async fn open_wayland_portal_with(
         .boxed()
         .await?;
     if let Some(grants) = grants
-        && let Some(output) =
-            wayland_stream_output(capture.stream.position(), capture.stream.size(), outputs)
+        && let Some(output) = wayland_stream_output(
+            capture.stream.mapping_id(),
+            capture.stream.position(),
+            capture.stream.size(),
+            outputs,
+        )
     {
         keep_wayland_grant(grants, &display_key(output, cursor_mode), next.as_deref());
         if next.is_some() {
