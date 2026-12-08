@@ -53,11 +53,15 @@ jobs:
           node scripts/sync-desktop-versions.mjs
           cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
           cp "apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe" "$RUNNER_TEMP/cap-head.exe"
-          find "apps/desktop-gpui/target/$TARGET/debug" -maxdepth 1 -name '*.dll' -exec cp -f {} "$RUNNER_TEMP/" \; || true
+          cp -f apps/desktop-gpui/target/$TARGET/debug/*.dll "$RUNNER_TEMP/" 2>/dev/null || true
+          cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/" 2>/dev/null || true
+          cp -f target/native-deps/dxc/*.dll "$RUNNER_TEMP/" 2>/dev/null || true
+          cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/" 2>/dev/null || true
+          cp -f target/native-deps/vcruntime/*.dll "$RUNNER_TEMP/" 2>/dev/null || true
       - name: Capture Windows mic warning base vs head
         shell: pwsh
         run: |
-          $env:PATH = "$env:RUNNER_TEMP;$env:GITHUB_WORKSPACE\apps\desktop-gpui\target\$env:TARGET\debug;" + $env:PATH
+          $env:PATH = "$env:RUNNER_TEMP;$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;$env:GITHUB_WORKSPACE\apps\desktop-gpui\target\$env:TARGET\debug;" + $env:PATH
           pwsh -NoProfile -File "$env:RUNNER_TEMP\probes\probe-mic-warning-win.ps1" `
             -BaseExe "$env:RUNNER_TEMP\cap-base.exe" `
             -HeadExe "$env:RUNNER_TEMP\cap-head.exe" `
