@@ -117,7 +117,7 @@ pub use radio_cards::{RadioCard, RadioCards};
 #[allow(unused_imports)]
 pub use segmented::{SegmentOption, SegmentedControl, option_at};
 #[allow(unused_imports)]
-pub use select::Select;
+pub use select::{Select, appkit_frame_for_label};
 #[allow(unused_imports)]
 pub use selection_header::{SelectionHeader, selection_label, zoom_selection_label};
 #[allow(unused_imports)]

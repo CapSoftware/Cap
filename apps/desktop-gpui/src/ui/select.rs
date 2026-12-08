@@ -330,6 +330,16 @@ fn appkit_frame(shape: Shape, trigger: Bounds<Pixels>, anchor: Bounds<Pixels>) -
     }
 }
 
+/// The `NSPopUpButton` frame for a trigger of another shape whose value is
+/// drawn `label_inset` in from its left edge.
+pub fn appkit_frame_for_label(trigger: Bounds<Pixels>, label_inset: Pixels) -> Bounds<Pixels> {
+    let shift = px(MAC_TITLE_INSET) - label_inset;
+    Bounds::new(
+        point(trigger.left() - shift, trigger.top()),
+        size(trigger.size.width + shift, trigger.size.height),
+    )
+}
+
 fn measure(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
         .absolute()

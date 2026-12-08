@@ -431,6 +431,8 @@ pub(crate) fn pill(theme: &crate::theme::Theme, child: impl gpui::IntoElement) -
 }
 
 /// A filled dropdown trigger: label on the left, chevron on the right.
+const DROPDOWN_LABEL_INSET: f32 = 9.;
+
 pub(crate) fn dropdown(
     theme: &crate::theme::Theme,
     id: &'static str,
@@ -453,7 +455,7 @@ pub(crate) fn dropdown(
         .gap(px(6.))
         .w(px(size.0))
         .h(px(size.1))
-        .px(px(9.))
+        .px(px(DROPDOWN_LABEL_INSET))
         .rounded(px(7.))
         .bg(theme.gray_3)
         .hover(move |style| style.bg(hover))
@@ -731,10 +733,12 @@ impl ScreenshotEditorWindow {
             return;
         }
         self.dismiss_chrome_popups();
+        window.focus(&self.focus, cx);
         let items = self.canvas_menu_items(menu);
         if menu.is_select()
-            && let Some(bounds) = self.canvas.anchor_bounds(anchor)
+            && let Some(trigger) = self.canvas.anchor_bounds(anchor)
         {
+            let bounds = ui::appkit_frame_for_label(trigger, gpui::px(DROPDOWN_LABEL_INSET));
             let pick = cx.listener(ui::native_menu::follow_row(
                 &items,
                 move |this: &Self| this.canvas_menu_items(menu),
@@ -761,7 +765,6 @@ impl ScreenshotEditorWindow {
             None => ui::MenuState::new(gpui::point(gpui::px(16.), gpui::px(64.)), &items),
         };
         self.canvas.menu = Some((menu, state));
-        window.focus(&self.focus, cx);
         cx.notify();
     }
 
