@@ -116,9 +116,9 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
-    /// A Save As Project asked for while a render or canvas reload held the
-    /// output; it starts once that ends.
-    queued_project: Option<ProjectDest>,
+    /// Save As Project requests made while a render or canvas reload held
+    /// the output; each starts in turn once the output is free.
+    queued_projects: std::collections::VecDeque<ProjectDest>,
     /// Save As Project copies started and not yet written, failed or
     /// cancelled.
     projects_running: usize,
@@ -390,21 +390,21 @@ impl From<String> for CopyFailed {
     }
 }
 
-/// Where a project copy goes: a path already chosen, one the person picks
-/// in a save panel, or a new name in the default save folder.
 enum ProjectDest {
     At(PathBuf),
     Ask(String),
     Beside(String),
 }
 
-/// Copies the capture to `dest` with `project` and its rendered `edit` as the
-/// copy's settings and finished image. Built beside `dest` and moved into
-/// place whole, so a copy that fails leaves what was at `dest` as it was.
+/// Copies the capture to `dest` with `project`, `canvas` and their rendered
+/// `edit` as the copy's settings and finished image. Built beside `dest` and
+/// moved into place whole, so a copy that fails leaves what was at `dest` as
+/// it was.
 pub fn copy_bundle(
     bundle: &Path,
     dest: &Path,
     project: &cap_project::ProjectConfiguration,
+    canvas: &super::model::CanvasEdit,
     edit: &RgbaImage,
 ) -> Result<(), CopyFailed> {
     if dest.starts_with(bundle) {
@@ -415,6 +415,7 @@ pub fn copy_bundle(
     let _ = std::fs::remove_dir_all(&staging);
     let built = std::fs::create_dir(&staging)
         .and_then(|()| copy_dir(bundle, &staging))
+        .and_then(|()| canvas.save(&staging))
         .map_err(|error| error.to_string())
         .and_then(|()| {
             relinked(project, bundle, dest)
@@ -661,12 +662,12 @@ impl ScreenshotEditorWindow {
 
     /// The writes asked for while the output was taken, as one write of the
     /// edit as it is now; each asker's follow-up runs once it is on disk.
-    /// A Save As Project that waited starts first.
+    /// A Save As Project that waited starts first, one at a time.
     pub(crate) fn drain_queued_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.output.busy || self.canvas.reloading {
             return;
         }
-        if let Some(dest) = self.canvas.output.queued_project.take() {
+        if let Some(dest) = self.canvas.output.queued_projects.pop_front() {
             self.save_project(dest, window, cx);
         }
         let output = &self.canvas.output;
@@ -919,12 +920,15 @@ impl ScreenshotEditorWindow {
             return;
         }
         if self.canvas.output.busy || self.canvas.reloading {
-            self.canvas.output.queued_project = Some(dest);
+            self.canvas.output.queued_projects.push_back(dest);
             return;
         }
         self.pending_save().borrow_mut().flush();
         let bundle = self.bundle.clone();
         let project = self.project.clone();
+        // Read with the project: a crop or turn while the copy renders
+        // rewrites the bundle's canvas file.
+        let canvas = super::model::CanvasEdit::load(&bundle);
         let redactions = self.has_redactions();
         let then = move |_: &mut Self,
                          image: RgbaImage,
@@ -958,10 +962,12 @@ impl ScreenshotEditorWindow {
                                 SaveFormat::Project.extension(),
                             ),
                         };
-                        let copied = cx
-                            .background_executor()
-                            .spawn(async move { copy_bundle(&bundle, &dest, &project, &image) })
-                            .await;
+                        let copied =
+                            cx.background_executor()
+                                .spawn(async move {
+                                    copy_bundle(&bundle, &dest, &project, &canvas, &image)
+                                })
+                                .await;
                         Some(copied)
                     }
                     .await
@@ -990,7 +996,7 @@ impl ScreenshotEditorWindow {
 
     /// A Save As Project asked for and not yet ended.
     fn project_copy_pending(&self) -> bool {
-        self.canvas.output.queued_project.is_some() || self.canvas.output.projects_running > 0
+        !self.canvas.output.queued_projects.is_empty() || self.canvas.output.projects_running > 0
     }
 
     fn project_copy_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1908,10 +1914,19 @@ mod tests {
         std::fs::write(bundle.join("sub").join("x"), b"x").unwrap();
         let dest = dir.path().join("Copy.cap");
         let (project, edit) = (cap_project::ProjectConfiguration::default(), plain_edit());
-        copy_bundle(&bundle, &dest, &project, &edit).unwrap();
+        copy_bundle(&bundle, &dest, &project, &Default::default(), &edit).unwrap();
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"png");
         assert!(dest.join("sub").join("x").exists());
-        assert!(copy_bundle(&bundle, &bundle.join("inner.cap"), &project, &edit).is_err());
+        assert!(
+            copy_bundle(
+                &bundle,
+                &bundle.join("inner.cap"),
+                &project,
+                &Default::default(),
+                &edit
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1925,7 +1940,7 @@ mod tests {
         };
         config.write(&bundle).unwrap();
         let dest = dir.path().join("Copy.cap");
-        copy_bundle(&bundle, &dest, &config, &plain_edit()).unwrap();
+        copy_bundle(&bundle, &dest, &config, &Default::default(), &plain_edit()).unwrap();
         let copied = cap_project::ProjectConfiguration::load(&dest).unwrap();
         match copied.background.source {
             cap_project::BackgroundSource::Image { path: Some(path) } => {
@@ -2109,6 +2124,67 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    /// A turn while the copy renders rewrites the bundle's canvas file; the
+    /// copy keeps the canvas its image was drawn with.
+    #[gpui::test]
+    fn a_project_copy_keeps_the_canvas_it_was_drawn_with(cx: &mut gpui::TestAppContext) {
+        use super::super::model::CanvasEdit;
+
+        let (fixture, cx) = save_fixture(cx, true);
+        let drawn = CanvasEdit {
+            quarter_turns: 1,
+            ..CanvasEdit::default()
+        };
+        drawn.save(&fixture.bundle).unwrap();
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = dest_dir.path().join("Copy.cap");
+        let target = dest.clone();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.save_to(SaveFormat::Project, target, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "the copy is rendering");
+        CanvasEdit {
+            quarter_turns: 2,
+            ..CanvasEdit::default()
+        }
+        .save(&fixture.bundle)
+        .unwrap();
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert!(edited_path(&dest).is_file());
+        assert_eq!(CanvasEdit::load(&dest).quarter_turns, drawn.quarter_turns);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// Two Save As Project requests while a render holds the output: both
+    /// copies are made, in order, once each.
+    #[gpui::test]
+    fn two_project_copies_during_a_render_both_save(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let dest_dir = tempfile::tempdir().unwrap();
+        let first = dest_dir.path().join("First.cap");
+        let second = dest_dir.path().join("Second.cap");
+        let targets = (first.clone(), second.clone());
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.with_output_image(window, cx, |_, _, _, _| {});
+            editor.save_to(SaveFormat::Project, targets.0, window, cx);
+            editor.save_to(SaveFormat::Project, targets.1, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1, "both copies wait for the render");
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 3, "one render for each copy");
+        assert!(edited_path(&first).is_file(), "the first copy is saved");
+        assert!(edited_path(&second).is_file(), "and the second");
+        let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        assert!(modified(&edited_path(&first)) <= modified(&edited_path(&second)));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     /// A copy over a saved project that fails part way leaves that project
     /// as it was, and nothing of the attempt beside it.
     #[cfg(unix)]
@@ -2132,7 +2208,7 @@ mod tests {
         std::fs::write(dest.join("original.png"), b"old").unwrap();
 
         let project = cap_project::ProjectConfiguration::default();
-        assert!(copy_bundle(&bundle, &dest, &project, &plain_edit()).is_err());
+        assert!(copy_bundle(&bundle, &dest, &project, &Default::default(), &plain_edit()).is_err());
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"old");
         let left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -2142,7 +2218,7 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
 
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
-        copy_bundle(&bundle, &dest, &project, &plain_edit()).unwrap();
+        copy_bundle(&bundle, &dest, &project, &Default::default(), &plain_edit()).unwrap();
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"new");
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 2, "only the capture and its copy");
@@ -2171,8 +2247,8 @@ mod tests {
         std::fs::write(bundle.join("original.png"), b"png").unwrap();
         let dest = dir.path().join(format!("{}.cap", "a".repeat(251)));
         let (project, edit) = (cap_project::ProjectConfiguration::default(), plain_edit());
-        copy_bundle(&bundle, &dest, &project, &edit).unwrap();
-        copy_bundle(&bundle, &dest, &project, &edit).unwrap();
+        copy_bundle(&bundle, &dest, &project, &Default::default(), &edit).unwrap();
+        copy_bundle(&bundle, &dest, &project, &Default::default(), &edit).unwrap();
         assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"png");
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 2, "only the capture and its copy");
