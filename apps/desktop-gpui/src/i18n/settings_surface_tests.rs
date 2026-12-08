@@ -161,7 +161,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::quality::studio::title(), "Studio mode"),
         (
             tr::settings::quality::studio::description(),
-            "Records automatically at the highest quality your screen supports, up to 4K, and saves it to your computer for editing. You don't need to change anything here.",
+            "Records automatically at your screen's full resolution, up to 4K, and saves it to your computer for editing. You don't need to change anything here.",
         ),
         (tr::settings::quality::studio::resolution(), "Resolution"),
         (tr::settings::quality::studio::automatic(), "Automatic"),

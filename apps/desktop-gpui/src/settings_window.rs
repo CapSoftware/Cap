@@ -4336,7 +4336,6 @@ impl SettingsWindow {
 
     fn quality_pill(&self, text: &'static str) -> gpui::Div {
         div()
-            .flex_none()
             .px(px(6.))
             .py(px(1.))
             .rounded(px(4.))
@@ -4422,7 +4421,10 @@ impl SettingsWindow {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(self.quality_pill(tr::settings::quality::studio::automatic()))
+                .child(
+                    self.quality_pill(tr::settings::quality::studio::automatic())
+                        .flex_none(),
+                )
                 .children(value)
                 .into_any_element(),
         )
