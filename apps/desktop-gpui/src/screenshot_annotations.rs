@@ -1673,15 +1673,23 @@ impl ScreenshotEditorWindow {
     }
 
     /// `getImageRect(...)` for the config in force -- what clips every mask.
+    /// The capture's rect in the frame, where the renderer draws it: moved by
+    /// the alignment.
     pub(crate) fn annotation_image_rect(&self) -> Rect {
-        image_rect(
+        let mut rect = image_rect(
             (self.frame_size.0 as f64, self.frame_size.1 as f64),
             self.image_size
                 .map(|(width, height)| (width as f64, height as f64)),
             Padding::of(&self.project.background),
             self.project.background.crop.as_ref(),
             self.project.aspect_ratio.as_ref(),
-        )
+        );
+        if self.image_size.is_some() {
+            let shift = crate::screenshot_editor::display_shift(&self.project, self.frame_size);
+            rect.x += shift.0;
+            rect.y += shift.1;
+        }
+        rect
     }
 
     fn annotation(&self, id: &str) -> Option<&Annotation> {
@@ -3031,6 +3039,16 @@ impl ScreenshotEditorWindow {
     /// stale overlay keeps painting until the new one lands, so a drag never
     /// blocks on a resample.
     pub(crate) fn refresh_mask_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A layout edit's frame is still on its way: the shown image is the
+        // older one, so the overlays it has keep painting until the frame
+        // they can be sampled from arrives (`frame_arrived` refreshes them).
+        if self.frame.as_ref().is_some_and(|frame| {
+            let shown = frame.size(0);
+            (shown.width.0 as f32 - self.frame_size.0).abs() > 1.
+                || (shown.height.0 as f32 - self.frame_size.1).abs() > 1.
+        }) {
+            return;
+        }
         let requests = self.mask_requests();
         if self.annotation_state.mask_pending.as_ref() == Some(&requests) {
             return;
@@ -3093,6 +3111,50 @@ impl ScreenshotEditorWindow {
         }));
     }
 
+    /// The redaction overlays as painted over the shown image. While a layout
+    /// edit's frame is on its way, the shown image is the older frame, which
+    /// the preview fits inside the new frame's rect (`ObjectFit::Contain`):
+    /// the overlays sampled from it take the same fit, so they stay on its
+    /// pixels.
+    fn shown_mask_overlays(&self) -> Vec<MaskOverlay> {
+        let fit = self
+            .frame
+            .as_ref()
+            .and_then(|frame| contained_fit(frame.size(0), self.frame_size));
+        self.annotation_state
+            .masks
+            .iter()
+            .filter_map(|entry| entry.value.clone())
+            .map(|mut overlay| {
+                if let Some((scale, offset)) = fit {
+                    overlay.rect.x = overlay.rect.x * scale + offset.0;
+                    overlay.rect.y = overlay.rect.y * scale + offset.1;
+                    overlay.rect.width *= scale;
+                    overlay.rect.height *= scale;
+                }
+                overlay
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mask_overlay_count(&self) -> usize {
+        self.annotation_state.masks.len()
+    }
+
+    /// The overlays' rects as sampled, and as painted over the shown image.
+    #[cfg(test)]
+    pub(crate) fn mask_overlay_rects(&self) -> (Vec<Rect>, Vec<Rect>) {
+        let sampled = self
+            .annotation_state
+            .masks
+            .iter()
+            .filter_map(|entry| entry.value.as_ref().map(|overlay| overlay.rect))
+            .collect();
+        let painted = self.shown_mask_overlays().iter().map(|overlay| overlay.rect).collect();
+        (sampled, painted)
+    }
+
     fn install_mask_overlays(
         &mut self,
         overlays: Vec<MaskEntry<MaskOverlay>>,
@@ -3132,12 +3194,7 @@ impl ScreenshotEditorWindow {
         let paint = LayerPaint {
             annotations: self.project.annotations.clone(),
             temp,
-            masks: self
-                .annotation_state
-                .masks
-                .iter()
-                .filter_map(|entry| entry.value.clone())
-                .collect(),
+            masks: self.shown_mask_overlays(),
             selected: self.selected_annotation.clone(),
             editing: self
                 .annotation_state
@@ -5400,6 +5457,25 @@ fn checker_quarters(size: f32) -> Vec<AnyElement> {
 /// pixelate over a 4K screenshot is still not main-thread work. The filter
 /// treats every channel alike, so it runs on the atlas's BGRA as-is and the
 /// overlays come out already in atlas order.
+/// Where `ObjectFit::Contain` puts an image of `shown` pixels inside a box
+/// of `frame` units: its uniform scale and the centring offset. `None` when
+/// the image already fills the box.
+pub(crate) fn contained_fit(
+    shown: gpui::Size<gpui::DevicePixels>,
+    frame: (f32, f32),
+) -> Option<(f64, (f64, f64))> {
+    let (width, height) = (f64::from(shown.width.0.max(1)), f64::from(shown.height.0.max(1)));
+    let (box_width, box_height) = (f64::from(frame.0), f64::from(frame.1));
+    if (width - box_width).abs() <= 1. && (height - box_height).abs() <= 1. {
+        return None;
+    }
+    let scale = (box_width / width).min(box_height / height);
+    Some((
+        scale,
+        ((box_width - width * scale) / 2., (box_height - height * scale) / 2.),
+    ))
+}
+
 fn build_mask_overlays(
     bgra: &[u8],
     previous: &[MaskEntry<MaskOverlay>],
