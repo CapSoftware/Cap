@@ -73,6 +73,8 @@ mod jpeg_thumbnail;
 mod keylat;
 mod library;
 mod library_window;
+#[cfg(target_os = "linux")]
+mod linux_app_menu;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod linux_dialog;
 #[cfg(target_os = "linux")]

@@ -1509,6 +1509,10 @@ pub struct MainWindow {
     /// what it shows, while open.
     recording_options: Option<crate::recording_options::Options>,
     recording_options_cog: crate::recording_options::CogBounds,
+    /// The header's app menu: About, Check for updates and Quit, which the
+    /// macOS menu bar holds and gpui on Linux never draws.
+    #[cfg(target_os = "linux")]
+    app_menu: crate::linux_app_menu::HeaderMenu,
     /// Which display/window is selected for each split target.
     selected_display: Option<DisplayOption>,
     selected_window: Option<WindowOption>,
@@ -1898,6 +1902,8 @@ impl MainWindow {
             capture_mode: None,
             mode_hover: ModeHoverState::default(),
             mode_hover_task: None,
+            #[cfg(target_os = "linux")]
+            app_menu: crate::linux_app_menu::HeaderMenu::new(cx),
             mode_hover_bounds: std::array::from_fn(|_| Rc::new(Cell::new(None))),
             target: None,
             arm_camera_on_pick: false,
@@ -4065,6 +4071,10 @@ impl Render for MainWindow {
                 this.child(self.render_idle_error(error, cx))
             })
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.app_menu_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.dismiss_main(cx) {
                     cx.stop_propagation();
                     return;
@@ -4086,6 +4096,7 @@ impl Render for MainWindow {
             }))
             .child(ui::keyboard_nav::pointer_watcher())
             .child(activate_on_click())
+            .children(self.render_app_menu(cx))
     }
 }
 
@@ -4933,6 +4944,8 @@ impl MainWindow {
 
         #[cfg(target_os = "windows")]
         let actions = actions.h_full();
+        #[cfg(target_os = "linux")]
+        let actions = actions.child(self.render_app_menu_button(cx));
 
         actions
     }
@@ -4988,6 +5001,143 @@ impl MainWindow {
                     .absolute()
                     .size_full(),
             )
+    }
+
+    /// The Linux app menu's button: last in the header, where GNOME and KDE
+    /// apps keep their main menu, and drawn like every other header button.
+    #[cfg(target_os = "linux")]
+    fn render_app_menu_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        let slot = crate::linux_app_menu::HEADER_SLOT;
+        let open = self.app_menu.open.is_some();
+        let bounds = self.app_menu.bounds.clone();
+        div()
+            .id("app-menu")
+            .group("app-menu")
+            .relative()
+            .track_focus(&self.app_menu.focus)
+            .when(self.keyboard_nav, ui::keyboard_nav::ring)
+            .role(gpui::Role::Button)
+            .aria_label(crate::linux_app_menu::label())
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(HEADER_BUTTON_SIZE))
+            .flex_shrink_0()
+            .rounded_full()
+            .when(open, |this| this.bg(theme.body_hover_fill(3)))
+            .hover(move |style| style.bg(theme.body_hover_fill(3)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.header_pointer = Some(slot);
+                } else if this.header_pointer == Some(slot) {
+                    this.header_pointer = None;
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.app_menu.open.is_some() {
+                    this.close_app_menu(window, cx);
+                } else {
+                    this.open_app_menu(cx);
+                }
+            }))
+            .child(
+                svg()
+                    .path("icons/header-menu.svg")
+                    .size(px(HEADER_ICON_SIZE))
+                    .text_color(if open { theme.gray_12 } else { theme.gray_11 })
+                    .group_hover("app-menu", |style| style.text_color(theme.gray_12)),
+            )
+            .child(
+                gpui::canvas(move |value, _, _| bounds.set(Some(value)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_app_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(bounds) = self.app_menu.bounds.get() else {
+            return;
+        };
+        let items = crate::linux_app_menu::items(&crate::updates::status(cx));
+        self.app_menu.open = Some(ui::MenuState::anchored(bounds, &items));
+        self.header_pointer = None;
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn close_app_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_menu.open.take().is_some() {
+            window.focus(&self.app_menu.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// The row runs once a frame without the menu is on screen: Check for
+    /// updates can open a dialog that holds the main thread until it closes,
+    /// and the menu must not stay painted behind it.
+    #[cfg(target_os = "linux")]
+    fn choose_app_menu_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_app_menu(window, cx);
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |_, cx| {
+                cx.defer(move |cx| crate::linux_app_menu::choose(index, cx));
+            });
+        });
+    }
+
+    /// While the app menu is open it owns the keys: arrows move, Enter
+    /// chooses, Escape closes, and nothing reaches the tiles behind it.
+    #[cfg(target_os = "linux")]
+    fn app_menu_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.app_menu.open.as_mut() else {
+            return false;
+        };
+        match state.on_key(&event.keystroke.key) {
+            ui::MenuKey::Moved => cx.notify(),
+            ui::MenuKey::Commit(index) => self.choose_app_menu_row(index, window, cx),
+            ui::MenuKey::Dismiss => self.close_app_menu(window, cx),
+            ui::MenuKey::Ignored => {}
+        }
+        true
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn app_menu_key(
+        &mut self,
+        _event: &gpui::KeyDownEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn render_app_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let state = self.app_menu.open.as_ref()?;
+        let items = crate::linux_app_menu::items(&crate::updates::status(cx));
+        Some(
+            ui::Menu::plain(&self.theme, "app-menu-list", items, state)
+                .on_select(cx.listener(|this, index: &usize, window, cx| {
+                    this.choose_app_menu_row(*index, window, cx);
+                }))
+                .on_dismiss(cx.listener(|this, _, window, cx| {
+                    this.close_app_menu(window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn render_app_menu(&self, _cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        None
     }
 
     fn header_label_width(&mut self, label: &'static str, window: &Window) -> f32 {
@@ -5062,20 +5212,61 @@ impl MainWindow {
         } else {
             None
         };
+        #[cfg(target_os = "linux")]
+        let focused = focused.or_else(|| {
+            (self.keyboard_nav && self.app_menu.focus.is_focused(window))
+                .then_some(crate::linux_app_menu::HEADER_SLOT)
+        });
         let target = self.header_pointer.or(focused);
+        // The open menu sits where the label would.
+        #[cfg(target_os = "linux")]
+        let target = target.filter(|_| self.app_menu.open.is_none());
         let immediate = self.header_pointer.is_none() && focused.is_some();
         let geometry = self.measure_header_geometry(window);
         self.header_geometry = geometry;
+        #[cfg(target_os = "linux")]
+        let app_menu_geometry = ui::hover_label::Geometry {
+            center: self
+                .app_menu
+                .bounds
+                .get()
+                .map_or(0., |bounds| f32::from(bounds.center().x)),
+            width: self.header_label_width(crate::linux_app_menu::label(), window)
+                + HEADER_TOOLTIP_PAD_X * 2.
+                + 2.,
+        };
         let now = std::time::Instant::now();
         self.header_reduce_motion = cx.reduce_motion();
         self.header_label
             .set_reduce_motion(self.header_reduce_motion);
         self.header_label
-            .set_target(target, immediate, now, |slot| geometry[slot]);
+            .set_target(target, immediate, now, |slot| {
+                #[cfg(target_os = "linux")]
+                if slot == crate::linux_app_menu::HEADER_SLOT {
+                    return app_menu_geometry;
+                }
+                geometry[slot]
+            });
         self.header_frame = self.header_label.frame(now);
         if self.header_frame.is_some_and(|frame| frame.animating) {
             window.request_animation_frame();
         }
+    }
+
+    fn header_slot_bounds(&self, slot: usize) -> Option<gpui::Bounds<gpui::Pixels>> {
+        #[cfg(target_os = "linux")]
+        if slot == crate::linux_app_menu::HEADER_SLOT {
+            return self.app_menu.bounds.get();
+        }
+        self.header_button_bounds[slot].get()
+    }
+
+    fn header_slot_label(slot: usize) -> &'static str {
+        #[cfg(target_os = "linux")]
+        if slot == crate::linux_app_menu::HEADER_SLOT {
+            return crate::linux_app_menu::label();
+        }
+        header_label(slot)
     }
 
     /// The label tooltip: a bubble under the hovered button with an arrow up
@@ -5084,7 +5275,7 @@ impl MainWindow {
     /// icon.
     fn render_header_tooltip(&self) -> Option<impl IntoElement> {
         let frame = self.header_frame.filter(|frame| frame.open > 0.)?;
-        let button = self.header_button_bounds[frame.shown].get()?;
+        let button = self.header_slot_bounds(frame.shown)?;
         let theme = self.theme;
         let (bg, text, border) = (theme.gray(12), theme.gray(1), theme.gray(3));
         let slide = if self.header_reduce_motion {
@@ -5107,7 +5298,7 @@ impl MainWindow {
                 .justify_center()
                 .whitespace_nowrap()
                 .opacity(opacity)
-                .child(header_label(slot))
+                .child(Self::header_slot_label(slot))
         };
         let fade_in = frame.previous.map_or(1., |(_, fade)| 1. - fade);
         Some(
