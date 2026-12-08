@@ -436,6 +436,8 @@ impl FFmpegDecoder {
                 input: DecoderInput::Scripted(demuxer),
                 stream_index: 0,
                 hw_device: None,
+                #[cfg(target_os = "linux")]
+                _hardware_session: None,
             });
         }
 
