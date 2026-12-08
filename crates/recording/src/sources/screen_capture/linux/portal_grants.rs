@@ -20,17 +20,16 @@ use futures::FutureExt as _;
 use std::{
     collections::BTreeMap,
     io::Write as _,
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    os::{
+        fd::AsRawFd as _,
+        unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    },
     path::{Path, PathBuf},
 };
 
 const FILE_NAME: &str = "screencast-grants.json";
+const LOCK_NAME: &str = ".screencast-grants.lock";
 
-/// Serialises reads and writes of the grants file within this process.
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// `$XDG_STATE_HOME/cap/screencast-grants.json`, or the same under
-/// `~/.local/state`.
 pub(super) fn default_path() -> Option<PathBuf> {
     store_path(
         std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
@@ -73,13 +72,28 @@ fn read(path: &Path) -> BTreeMap<String, String> {
 }
 
 pub(super) fn load(path: &Path, key: &str) -> Option<String> {
-    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     read(path).remove(key)
 }
 
-/// Keeps `token` under `key`, or removes the key with `None`.
 pub(super) fn store(path: &Path, key: &str, token: Option<&str>) -> std::io::Result<()> {
-    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("grants file has no folder"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // The desktop app and the CLI write this file: the lock spans the read
+    // and the rename so neither drops the other's token.
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(dir.join(LOCK_NAME))?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     let mut grants = read(path);
     let changed = match token {
         Some(token) => grants.insert(key.to_string(), token.to_string()).as_deref() != Some(token),
@@ -88,13 +102,6 @@ pub(super) fn store(path: &Path, key: &str, token: Option<&str>) -> std::io::Res
     if !changed {
         return Ok(());
     }
-    let dir = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("grants file has no folder"))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
     let temp = dir.join(format!(".{FILE_NAME}.{}", std::process::id()));
     let result = (|| {
         let mut file = std::fs::OpenOptions::new()
@@ -113,10 +120,6 @@ pub(super) fn store(path: &Path, key: &str, token: Option<&str>) -> std::io::Res
     result
 }
 
-/// Opens a ScreenCast session for `source`. For a display or area it hands the
-/// portal the approval kept for `display`, so the desktop's share dialog opens
-/// only the first time. Window sources keep the dialog: it is where the person
-/// picks the window.
 pub(super) async fn open(
     proxy: &Screencast<'static>,
     source: &LinuxCaptureSource,
@@ -127,7 +130,6 @@ pub(super) async fn open(
         LinuxCaptureSource::Window { .. } => None,
         LinuxCaptureSource::Display | LinuxCaptureSource::Area => default_path(),
     };
-    // Only a kept approval needs the layout, to tell which display a stream is.
     let displays = if grants.is_some() {
         Display::list()
     } else {
@@ -158,9 +160,6 @@ pub(super) async fn open(
     .await
 }
 
-/// The output a portal stream shows: the one display whose place and size in
-/// the layout match the stream's. `None` when no display, or more than one,
-/// matches, or the match has no output name.
 pub(super) fn wayland_stream_output<'a>(
     stream_position: Option<(i32, i32)>,
     stream_size: Option<(i32, i32)>,
@@ -307,6 +306,24 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(dir_mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn writers_at_the_same_time_keep_every_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cap").join(FILE_NAME);
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for n in 0..25 {
+                        store(path, &format!("{writer}:{n}"), Some("token")).unwrap();
+                    }
+                });
+            }
+        });
+        let grants = read(&path);
+        assert_eq!(grants.len(), 200);
     }
 
     #[test]

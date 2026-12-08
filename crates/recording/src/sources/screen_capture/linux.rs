@@ -454,8 +454,6 @@ async fn create_wayland_source_config(
     ))
 }
 
-/// Opens a ScreenCast session for `source`, with the approval kept for
-/// `display` where there is one (see [`portal_grants`]).
 async fn open_wayland_portal(
     source: &LinuxCaptureSource,
     show_cursor: bool,
@@ -472,8 +470,6 @@ async fn open_wayland_portal(
     portal_grants::open(&proxy, source, cursor_mode, display).await
 }
 
-/// One ScreenCast request: SelectSources, Start and the PipeWire remote. Also
-/// returns the restore token the portal gave, if any.
 async fn request_wayland_portal(
     proxy: &Screencast<'static>,
     source: &LinuxCaptureSource,
