@@ -109,6 +109,31 @@ impl Sandbox {
         std::fs::read_to_string(self.root.path().join(format!("{name}.log"))).unwrap_or_default()
     }
 
+    /// Every line in this sandbox's launch logs, Cap logs and crash record
+    /// that says the app panicked or crashed. Cap writes a panic to its crash
+    /// record first and moves its stderr, where Rust prints "panicked at",
+    /// into its log directory, so a launch's own log can miss it.
+    fn panics(&self) -> Vec<String> {
+        let mut text = String::new();
+        for directory in [
+            self.root.path().to_path_buf(),
+            self.root.path().join("logs"),
+        ] {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".log") || name.starts_with("cap-gpui.log") {
+                    let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                    text.push_str(&String::from_utf8_lossy(&bytes));
+                    text.push('\n');
+                }
+            }
+        }
+        panic_lines(&text)
+    }
+
     fn recordings(&self) -> PathBuf {
         self.root.path().join("recordings")
     }
@@ -270,6 +295,57 @@ fn kill(app: App) {
     drop(app);
 }
 
+/// The lines that say Cap panicked or crashed, in any form it writes: its
+/// crash record and log ("panic thread="), Rust's stderr ("panicked at") and
+/// the fault handler ("native crash:").
+fn panic_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(without_ansi)
+        .filter(|line| {
+            ["panicked at", "panic thread=", "native crash:"]
+                .iter()
+                .any(|form| line.contains(form))
+        })
+        .collect()
+}
+
+#[test]
+fn panic_lines_sees_every_form_cap_writes() {
+    let unclean =
+        "2026-12-08T17:18:51.000Z previous session ended without a clean quit: pid=7 version=0.7.0";
+    assert!(panic_lines(&format!("INFO cap_gpui: main window opened\n{unclean}\n")).is_empty());
+    for text in [
+        "ERROR cap_gpui::crash_capture: panic thread=main location=x.rs:1:1 message=boom",
+        "\u{1b}[31mERROR\u{1b}[0m \u{1b}[2mcap_gpui::crash_capture\u{1b}[0m\u{1b}[2m:\u{1b}[0m panic \u{1b}[3mthread\u{1b}[0m\u{1b}[2m=\u{1b}[0mmain",
+        "2026-12-08T17:18:51.000Z panic thread=main at x.rs:1:1: boom\n   0: backtrace",
+        "thread 'main' panicked at x.rs:1:1:\nboom",
+        "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000000 pid 7",
+        "native crash: unhandled exception 0xc0000005 at 0x0000000000000010\r",
+    ] {
+        assert_eq!(panic_lines(text).len(), 1, "{text:?}");
+    }
+}
+
+/// A panic only in the crash record, as when stderr went to the log
+/// directory and the log queue never drained, still fails the run.
+#[test]
+fn a_panic_in_the_crash_record_is_seen() {
+    let sandbox = Sandbox::new("http://127.0.0.1:9", 0);
+    std::fs::write(
+        sandbox.path("record.log"),
+        "INFO cap_gpui: main window opened\n",
+    )
+    .unwrap();
+    assert!(sandbox.panics().is_empty());
+    std::fs::write(
+        sandbox.path("logs").join(crate::crash_capture::CRASH_FILE),
+        "2026-12-08T17:18:51.000Z panic thread=main at x.rs:1:1: boom\n",
+    )
+    .unwrap();
+    let panics = sandbox.panics();
+    assert_eq!(panics.len(), 1, "{panics:?}");
+}
+
 fn without_ansi(line: &str) -> String {
     let mut plain = String::with_capacity(line.len());
     let mut chars = line.chars();
@@ -319,6 +395,8 @@ async fn real_app_instant_recording_uploads_and_verifies() {
     );
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// An Instant recording with the camera on uploads and verifies. On Linux the
@@ -406,7 +484,8 @@ async fn real_app_instant_recording_with_camera_uploads_and_verifies() {
     assert!(finished_segments(&project) >= 3, "{}", project.display());
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// A Camera Only Instant recording uploads its MP4 once and verifies. The
@@ -464,7 +543,8 @@ async fn real_app_camera_only_instant_recording_uploads_once_and_verifies() {
     assert_eq!(mock.confirmations().len(), 1, "{}", mock.timeline());
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
     assert!(sandbox.journal().is_empty(), "{:?}", sandbox.journal());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// The owner deletes a camera-only Instant cap on the web while its upload
@@ -524,7 +604,6 @@ async fn real_app_camera_only_upload_deleted_during_retry_is_not_recreated() {
     )
     .await;
     kill(app);
-    let log = sandbox.log("camera-only");
     let state = state(&project).unwrap();
     assert!(mock.recreated().is_empty(), "{}", mock.timeline());
     assert_eq!(state["kind"], "Mp4", "{state}");
@@ -538,7 +617,8 @@ async fn real_app_camera_only_upload_deleted_during_retry_is_not_recreated() {
     let output = std::fs::metadata(project.join("content/output.mp4")).unwrap();
     assert!(output.len() > 0);
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// The owner replaces the cap's video on the web, for example with a web
@@ -586,7 +666,6 @@ async fn real_app_instant_upload_replaced_on_the_web_stops_quietly() {
     )
     .await;
     kill(app);
-    let log = sandbox.log("record");
     let state = state(&project).unwrap();
     assert_eq!(state["phase"], "Failed", "{state}");
     assert_eq!(
@@ -604,7 +683,8 @@ async fn real_app_instant_upload_replaced_on_the_web_stops_quietly() {
     );
     assert!(media_files(&project) > 0);
     assert!(mock.deleted().is_empty(), "{:?}", mock.deleted());
-    assert!(!log.contains("panicked at"), "the app panicked");
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Main window when recording starts: Close hides the main window and
@@ -1191,6 +1271,8 @@ async fn real_app_recovered_recording_uploads() {
         );
     }
     assert!(!mock.deleted().contains(&video));
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Stops the recording while its start is still in flight: the server video
@@ -1231,6 +1313,8 @@ async fn real_app_cancelled_start_deletes_its_video() {
             "{:?}",
             sandbox.journal()
         );
+        let panics = sandbox.panics();
+        assert!(panics.is_empty(), "the app panicked: {panics:?}");
         return;
     }
     panic!("no stop landed while the start was in flight");
@@ -1299,6 +1383,8 @@ async fn real_app_start_cue_waits_for_a_slow_server_video() {
         "capture was not running when the start cue ended: {first_frame}"
     );
     assert_eq!(mock.created().len(), 1);
+    let panics = sandbox.panics();
+    assert!(panics.is_empty(), "the app panicked: {panics:?}");
 }
 
 /// Records in both modes, takes the capture source away with `lose`, and
