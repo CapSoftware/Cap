@@ -2434,6 +2434,45 @@ fn touching_and_nested_zooms_keep_the_hand_over_from_before_zoom_speeds() {
     }
 }
 
+/// A zoom that asks for a slow move in paces the project even when it is
+/// too short for one and plays at normal speed: two zooms that close still
+/// meet in one move.
+#[test]
+fn a_short_zoom_that_asks_for_slow_still_paces_the_project() {
+    let step = STEP_MS / 1000.0;
+    for (name, spring) in SPRINGS {
+        let segments = [
+            segment(Shot {
+                start: 1.0,
+                end: 3.0,
+                amount: 2.0,
+                spot: (0.5, 0.5),
+                into: Speed::Normal,
+                out: Speed::Normal,
+            }),
+            segment(Shot {
+                start: 3.3,
+                end: 3.5,
+                amount: 1.5,
+                spot: (0.5, 0.5),
+                into: Speed::Slow,
+                out: Speed::Normal,
+            }),
+        ];
+        let curve = curve(&segments, spring, 6.0);
+        let window = &curve.step_amounts[(3.0 / step) as usize..=(3.496 / step).round() as usize];
+        let lowest = window.iter().copied().fold(f64::MAX, f64::min);
+        let rose = window
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .fold(f64::MIN, f64::max);
+        assert!(
+            lowest >= 1.5 - REVERSAL_LIMIT && rose <= REVERSAL_LIMIT,
+            "{name}: went down to {lowest} and back up by {rose} between the two zooms"
+        );
+    }
+}
+
 /// The speed bound has to see what it is there for: a move that stops dead
 /// for one step fails it at every speed and travel, wherever the move is
 /// fast enough for the stop to show, and the same move left alone passes.
