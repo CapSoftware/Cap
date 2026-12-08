@@ -1148,8 +1148,7 @@ struct Pace {
     /// linear, so the sum is the move one spring would make, with only the
     /// move between framings retimed and nothing to switch once it lands.
     pan_sim: SpringMassDamperSimulation,
-    /// Time multiplier `aux_sim` ran at on the previous step. `pan_sim` runs
-    /// at it too, but never slower than [`Self::SLOWEST_PAN`].
+    /// Time multiplier `aux_sim` and `pan_sim` ran at on the previous step.
     rate: f32,
     /// Multiplier wanted while no segment is aimed at, and the slower one it
     /// gives way to from `gap_yield_secs` on.
@@ -1168,8 +1167,6 @@ impl Pace {
     /// units per second, is taken in one step: a zoom starting from rest runs
     /// at its own speed from its first step.
     const UNSEEN_VELOCITY_CHANGE: f32 = 0.01;
-
-    const SLOWEST_PAN: f32 = 1.0;
 
     fn new(
         config: SpringMassDamperSimulationConfig,
@@ -1301,12 +1298,9 @@ impl Pace {
         if self.rate != wanted {
             self.rate = self.rate_toward(wanted, aux_sim);
         }
-        aux_sim.run((STEP_MS * f64::from(self.rate)) as f32);
-        // A slow pan leaves the pointer waiting out of frame at the new spot
-        // for twice as long, so the move between two framings never runs
-        // slower than normal. The amount keeps the chosen speed.
-        self.pan_sim
-            .run((STEP_MS * f64::from(self.rate.max(Self::SLOWEST_PAN))) as f32);
+        let scaled_step = (STEP_MS * f64::from(self.rate)) as f32;
+        aux_sim.run(scaled_step);
+        self.pan_sim.run(scaled_step);
         false
     }
 

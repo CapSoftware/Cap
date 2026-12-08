@@ -619,7 +619,7 @@ fn check_meeting(
                     &format!("{label} centre {axis}"),
                     &values,
                     (from, to),
-                    (into.max(1.0), landing),
+                    (into, landing),
                     failures,
                 );
             }
@@ -1016,11 +1016,9 @@ fn a_slow_zoom_after_a_fast_zoom_out_starts_at_its_own_speed() {
 }
 
 /// Two zooms at the same amount in different spots: the move between them is
-/// all pan. A fast zoom pans in half the time. A slow one pans in the time a
-/// normal one does: the pointer is already at the new spot, and a slower pan
-/// only keeps it out of the picture for longer.
+/// all pan, and it takes the in speed of the zoom it moves into.
 #[test]
-fn a_pan_between_two_framings_follows_a_fast_zoom_and_never_runs_slower_than_normal() {
+fn a_pan_between_two_framings_runs_at_the_speed_of_the_zoom_it_enters() {
     let mut failures = Vec::new();
     for (name, spring) in SPRINGS {
         let pan_secs = |speed: Speed| {
@@ -1051,7 +1049,7 @@ fn a_pan_between_two_framings_follows_a_fast_zoom_and_never_runs_slower_than_nor
             (frame as f64 / FPS, curve)
         };
         let (normal, _) = pan_secs(Speed::Normal);
-        for (speed, rate) in [(Speed::Slow, 1.0), (Speed::Fast, 2.0)] {
+        for (speed, rate) in [(Speed::Slow, 0.5), (Speed::Fast, 2.0)] {
             let (took, curve) = pan_secs(speed);
             let expected = normal / rate;
             if (took - expected).abs() > expected * 0.15 + 1.0 / FPS {
@@ -1077,10 +1075,10 @@ fn a_pan_between_two_framings_follows_a_fast_zoom_and_never_runs_slower_than_nor
 }
 
 /// A slow zoom that takes over at another spot and another amount: the pan
-/// runs at normal speed and the amount at the slow zoom's own, each on one
-/// straight way to where it is going.
+/// and the amount both run at the slow zoom's speed, so the camera makes one
+/// move and the spot and the amount arrive together.
 #[test]
-fn a_slow_hand_over_to_another_spot_pans_at_normal_speed_and_zooms_at_its_own() {
+fn a_slow_hand_over_to_another_spot_pans_and_zooms_as_one_slow_move() {
     let mut failures = Vec::new();
     let mut checked = 0;
     let step = STEP_MS / 1000.0;
@@ -1114,7 +1112,7 @@ fn a_slow_hand_over_to_another_spot_pans_at_normal_speed_and_zooms_at_its_own() 
                     &format!("{label} centre"),
                     &across,
                     (SPOTS[1].0.0, SPOTS[1].1.0),
-                    (ZoomSegment::TRANSITION_SPEED_NORMAL, landing),
+                    (ZoomSegment::TRANSITION_SPEED_SLOW, landing),
                     &mut failures,
                 );
                 checked += 1;
