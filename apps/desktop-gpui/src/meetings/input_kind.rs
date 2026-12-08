@@ -278,6 +278,29 @@ pub fn failed_lid_pick(lid_built_in: Option<String>, automatic: bool) -> Option<
     lid_built_in.filter(|_| automatic)
 }
 
+/// What follows when the input a closed lid chose has not opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailedLidMove {
+    /// The note is still where the lid's move left it: it moves on.
+    MoveOn,
+    /// That very input was picked by name since: a pick that did not open,
+    /// so the note goes back to the built-in microphone and says so.
+    PickFailed,
+    /// Picked or moved elsewhere since: that stands.
+    Leave,
+}
+
+/// `on_it`: the note still records and the feed is still on that input.
+/// `picked_it`: the setting now names that input.
+pub fn failed_lid_move(on_it: bool, automatic: bool, picked_it: bool) -> FailedLidMove {
+    match (on_it, automatic, picked_it) {
+        (false, _, _) => FailedLidMove::Leave,
+        (true, true, _) => FailedLidMove::MoveOn,
+        (true, false, true) => FailedLidMove::PickFailed,
+        (true, false, false) => FailedLidMove::Leave,
+    }
+}
+
 /// Automatic picked while a note records with the lid closed: what Start
 /// would record from `current` (the feed's input, else the system default),
 /// and whether that is the built-in microphone with nothing else to hear.
@@ -922,6 +945,23 @@ mod tests {
         );
         assert_eq!(failed_lid_pick(None, true), None, "not a closed-lid move");
         assert_eq!(failed_lid_pick(None, false), None);
+    }
+
+    #[test]
+    fn the_lids_input_picked_by_name_and_not_opening_is_a_failed_pick() {
+        assert_eq!(failed_lid_move(true, true, false), FailedLidMove::MoveOn);
+        assert_eq!(
+            failed_lid_move(true, false, true),
+            FailedLidMove::PickFailed,
+            "picked by name while it was opening, or after it failed"
+        );
+        assert_eq!(
+            failed_lid_move(true, false, false),
+            FailedLidMove::Leave,
+            "another microphone was picked"
+        );
+        assert_eq!(failed_lid_move(false, true, false), FailedLidMove::Leave);
+        assert_eq!(failed_lid_move(false, false, true), FailedLidMove::Leave);
     }
 
     #[test]
