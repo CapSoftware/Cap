@@ -5395,6 +5395,10 @@ struct VisibleControlsWindow {
     /// A layer-shell overlay where the desktop has one; the usual popup
     /// elsewhere.
     kind: Option<WindowKind>,
+    /// GNOME places a new window itself, on the display in use. A window
+    /// opened full screen goes to the output it names, and stays on that
+    /// output when it leaves full screen.
+    pin_to_output: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -5420,6 +5424,7 @@ fn controls_window_for(
             },
             display_id: None,
             kind: None,
+            pin_to_output: false,
         }),
         (Desktop::LayerShell, Place::At { origin, .. }) => {
             let output = platform_display_for_capture(&screen, cx)?;
@@ -5441,6 +5446,7 @@ fn controls_window_for(
                     keyboard_interactivity: KeyboardInteractivity::None,
                     ..Default::default()
                 })),
+                pin_to_output: false,
             })
         }
         (Desktop::Placed, Place::OnScreen { .. }) => Some(VisibleControlsWindow {
@@ -5448,8 +5454,9 @@ fn controls_window_for(
                 origin: point(px(0.), px(0.)),
                 size,
             },
-            display_id: platform_display_for_capture(&screen, cx).map(|output| output.id()),
+            display_id: Some(platform_display_for_capture(&screen, cx)?.id()),
             kind: None,
+            pin_to_output: true,
         }),
         _ => None,
     }
@@ -5503,7 +5510,7 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
     }
     let preferred = display_in_use(wayland, cx);
     let recorded = display.id();
-    let place = controls_place(&Request {
+    let Some(place) = controls_place(&Request {
         desktop,
         screens: &screens,
         recorded: &recorded,
@@ -5519,7 +5526,10 @@ fn visible_capture_for(config: &StartConfig, wayland: bool, cx: &mut App) -> Opt
         size: (f64::from(CONTROLS_WIDTH), f64::from(CONTROLS_HEIGHT)),
         bottom_offset: CONTROLS_BOTTOM_OFFSET,
         gap: 16.,
-    })?;
+    }) else {
+        tracing::info!(?desktop, ?preferred, "no place for the controls outside the capture; Cap hides while it records");
+        return None;
+    };
     let x11_recorded = if wayland {
         None
     } else {
@@ -5705,11 +5715,12 @@ pub(crate) fn visible_capture_before_arm(cx: &mut App) -> VisibleArm {
     }
     .unwrap_or_default();
     tracing::info!(?share, ?shared, ?controls_on, "checking the screen share against Cap's controls");
-    if !controls_clear_of_share(&place, area, &recorded, shared.as_ref(), &controls_on) {
+    let Some(shared) = shared.filter(|shared| {
+        controls_clear_of_share(&place, area, &recorded, Some(shared), &controls_on)
+    }) else {
         tracing::warn!("Cap's controls are on the shared display; recording with Cap hidden instead");
         return VisibleArm::HideCap(config);
-    }
-    let shared = shared.expect("a clear share is a known display");
+    };
     if let Some(visible) = cx.global_mut::<AppWindows>().visible_capture.as_mut() {
         visible.shared = Some(shared.clone());
     }
@@ -5801,8 +5812,35 @@ fn pause_visible_capture_for_window(cx: &mut App) {
 /// away under them: the moment they touch the shared display the recording
 /// pauses.
 #[cfg(target_os = "linux")]
-fn watch_placed_controls(handle: WindowHandle<ControlsWindow>, cx: &mut App) {
+fn watch_placed_controls(
+    handle: WindowHandle<ControlsWindow>,
+    output: Option<gpui::DisplayId>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
+        // Out of full screen once the desktop has the window on its output.
+        for _ in 0..60 {
+            let on_output = handle
+                .update(cx, |_, window, _| {
+                    window
+                        .entered_displays()
+                        .is_some_and(|entered| output.is_some_and(|output| entered.contains(&output)))
+                })
+                .unwrap_or(true);
+            if on_output {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+        }
+        handle
+            .update(cx, |_, window, _| {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            })
+            .ok();
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(100))
@@ -9477,7 +9515,16 @@ fn open_controls(
             // screen for a screenshot.
             #[cfg(target_os = "linux")]
             window_decorations: Some(gpui::WindowDecorations::Client),
+            #[cfg(not(target_os = "linux"))]
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            #[cfg(target_os = "linux")]
+            window_bounds: Some(
+                if visible.as_ref().is_some_and(|visible| visible.pin_to_output) {
+                    WindowBounds::Fullscreen(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                },
+            ),
             display_id,
             // No titlebar at all: with one, the panel still draws standard
             // window buttons floating in the transparent top of the window.
@@ -9508,7 +9555,7 @@ fn open_controls(
             .as_ref()
             .is_some_and(|visible| visible.desktop == crate::linux_controls_place::Desktop::Placed)
     {
-        watch_placed_controls(*handle, cx);
+        watch_placed_controls(*handle, display_id, cx);
     }
 
     match handle {

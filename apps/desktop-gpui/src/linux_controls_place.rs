@@ -63,8 +63,8 @@ pub enum Desktop {
     /// Wayland with layer-shell (KDE, wlroots): Cap picks the output and the
     /// place on it.
     LayerShell,
-    /// Wayland without layer-shell (GNOME): the desktop places the window, on
-    /// the display the person is using.
+    /// Wayland without layer-shell (GNOME): Cap picks the display, the
+    /// desktop the place on it.
     Placed,
 }
 
@@ -153,17 +153,16 @@ pub fn controls_place<Id: Clone + PartialEq>(request: &Request<'_, Id>) -> Optio
                 })
             })
             .next(),
-        // The desktop opens a new window where the person is working, so only
-        // the display they are on can be counted on.
-        Desktop::Placed => preferred
+        // The desktop places the window on the display Cap names, where it
+        // likes; only the display is Cap's to choose.
+        Desktop::Placed => others
             .filter(|screen| {
-                screen.id != recorded.id
-                    && screen.bounds.is_usable()
-                    && !screen.bounds.overlaps(&recorded.bounds)
+                screen.bounds.width >= width && screen.bounds.height >= height
             })
             .map(|screen| Place::OnScreen {
                 screen: screen.id.clone(),
-            }),
+            })
+            .next(),
     }
 }
 
@@ -371,18 +370,16 @@ mod tests {
     }
 
     #[test]
-    fn a_placed_desktop_needs_the_person_on_another_display() {
+    fn a_placed_desktop_gets_another_display_only() {
         let screens = screens();
+        for preferred in [Some(&2), Some(&1), None] {
+            assert_eq!(
+                controls_place(&request(Desktop::Placed, &screens, &1, None, preferred)),
+                Some(Place::OnScreen { screen: 2 })
+            );
+        }
         assert_eq!(
-            controls_place(&request(Desktop::Placed, &screens, &1, None, Some(&2))),
-            Some(Place::OnScreen { screen: 2 })
-        );
-        assert_eq!(
-            controls_place(&request(Desktop::Placed, &screens, &1, None, Some(&1))),
-            None
-        );
-        assert_eq!(
-            controls_place(&request(Desktop::Placed, &screens, &1, None, None)),
+            controls_place(&request(Desktop::Placed, &screens[..1], &1, None, Some(&1))),
             None
         );
     }
