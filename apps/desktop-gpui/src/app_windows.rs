@@ -1641,12 +1641,16 @@ pub fn open_settings(page: Page, cx: &mut App) {
     if defer_window_until_capture_safe(cx) {
         return;
     }
+    // A window brought back from the Dock leaves `main_hidden_by_app` set,
+    // so the window system is asked as well.
+    let on_screen = cfg!(target_os = "macos") && main_on_screen(cx);
     let windows = cx.global_mut::<AppWindows>();
     windows.main_showing_before_settings = main_showing_as_settings_opens(
         windows.main_showing_before_settings,
         windows.settings.is_some(),
         windows.main_hidden_by_app,
         windows.main_closed_by_user,
+        on_screen,
     );
     if let Some(handle) = cx.global::<AppWindows>().settings {
         // `ShowCapWindow::show` reuses a live window: show, focus, and let
@@ -1999,7 +2003,7 @@ fn restore_after_settings(cx: &mut App) {
         RecordingSession::global(cx).read(cx).phase == Phase::Idle,
         windows.main_closed_by_user,
         windows.main_showing_before_settings,
-        windows.editors.len() + windows.screenshot_editors.len(),
+        windows.editors.len(),
     );
     if reveal {
         show_main_window(cx);
@@ -2011,15 +2015,17 @@ fn restore_after_settings(cx: &mut App) {
 }
 
 /// Whether the main window counts as on screen for the Settings window that
-/// is opening. A Settings window that is already open has hidden it, so its
-/// first answer stands unless the main window was brought back since.
+/// is opening: the app did not put it away, or the window system shows it.
+/// A Settings window that is already open has hidden it, so its first answer
+/// stands unless the main window was brought back since.
 fn main_showing_as_settings_opens(
     noted: bool,
     settings_open: bool,
     main_hidden_by_app: bool,
     main_closed_by_user: bool,
+    on_screen: bool,
 ) -> bool {
-    let showing = !main_hidden_by_app && !main_closed_by_user;
+    let showing = on_screen || (!main_hidden_by_app && !main_closed_by_user);
     if settings_open && !showing {
         noted
     } else {
@@ -2030,9 +2036,11 @@ fn main_showing_as_settings_opens(
 /// Closing Settings brings the main window back, so the gear flow never ends
 /// with no window at all. Not while recording: the main window is
 /// deliberately hidden then, and the session observer brings it back when
-/// the recording ends. Not over an editor it was not covering when Settings
-/// opened: it floats above the editor, and the editor's own close brings it
-/// back. Only macOS takes that last rule so far.
+/// the recording ends. Not over a video editor it was not covering when
+/// Settings opened: it floats above the editor, and the editor's own close
+/// brings it back. A screenshot editor keeps the old answer, since nothing
+/// else brings the camera preview back beside it. Only macOS takes the
+/// editor rule so far: it is the one platform it was checked on.
 fn reveal_main_after_settings_close(
     notes_open: bool,
     idle: bool,
@@ -11270,14 +11278,30 @@ mod tests {
 
     #[test]
     fn settings_notes_whether_the_main_window_was_showing() {
-        assert!(main_showing_as_settings_opens(false, false, false, false));
-        assert!(!main_showing_as_settings_opens(true, false, true, false));
-        assert!(!main_showing_as_settings_opens(true, false, false, true));
+        assert!(main_showing_as_settings_opens(
+            false, false, false, false, false
+        ));
+        assert!(!main_showing_as_settings_opens(
+            true, false, true, false, false
+        ));
+        assert!(!main_showing_as_settings_opens(
+            true, false, false, true, false
+        ));
+        // Brought back from the Dock: the app still has it down as hidden.
+        assert!(main_showing_as_settings_opens(
+            false, false, true, false, true
+        ));
         // Settings already open: it hid the main window itself.
-        assert!(main_showing_as_settings_opens(true, true, true, false));
-        assert!(!main_showing_as_settings_opens(false, true, true, false));
+        assert!(main_showing_as_settings_opens(
+            true, true, true, false, false
+        ));
+        assert!(!main_showing_as_settings_opens(
+            false, true, true, false, false
+        ));
         // Brought back over Settings since, then Settings asked for again.
-        assert!(main_showing_as_settings_opens(false, true, false, false));
+        assert!(main_showing_as_settings_opens(
+            false, true, false, false, false
+        ));
     }
 
     /// `restore_main_windows_if_no_editors` (`lib.rs:6242-6262`): the main
