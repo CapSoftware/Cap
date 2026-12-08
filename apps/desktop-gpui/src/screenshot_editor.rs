@@ -1464,9 +1464,14 @@ impl ScreenshotEditorWindow {
                 .justify_center()
                 .child(
                     div()
-                        // Presses on it never reach the preview under it.
+                        // Presses on it never reach the preview under it;
+                        // scrolls do, and it hands its pinches on, so the
+                        // image still pans and zooms under the pointer.
                         .id("screenshot-editor-notice")
-                        .occlude()
+                        .block_mouse_except_scroll()
+                        .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, window, cx| {
+                            this.preview_pinch(event, window, cx);
+                        }))
                         .w(px(360.))
                         .flex()
                         .flex_row()
@@ -5960,6 +5965,59 @@ mod tests {
                 });
                 drop(project);
             }
+        }
+
+        /// The notice over the image keeps presses off the image, so a
+        /// click on it or its close button never draws or pans there, while
+        /// scrolls and pinches over it still pan and zoom the image.
+        #[gpui::test]
+        fn the_notice_passes_scrolls_and_pinches_but_not_presses(cx: &mut gpui::TestAppContext) {
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().to_path_buf();
+            let (editor, cx) = cx.add_window_view(move |window, cx| {
+                ScreenshotEditorWindow::new(bundle.clone(), window, cx)
+            });
+            editor.update_in(cx, |editor, _, cx| {
+                editor.ready = true;
+                editor.show_notice("notice", cx);
+            });
+            draw(cx);
+            let width = cx.update(|window, _| window.viewport_size().width);
+            let over = point(width / 2., px(24.));
+
+            let pan = editor.read_with(cx, |editor, _| editor.pan);
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: over,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_ne!(editor.pan, pan, "a scroll over the notice pans");
+            });
+
+            let zoom = editor.read_with(cx, |editor, _| editor.zoom);
+            cx.simulate_event(gpui::PinchEvent {
+                position: over,
+                delta: 0.2,
+                modifiers: Modifiers::default(),
+                phase: gpui::TouchPhase::Moved,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_ne!(editor.zoom, zoom, "a pinch over the notice zooms");
+            });
+
+            draw(cx);
+            cx.simulate_mouse_down(over, MouseButton::Left, Modifiers::default());
+            editor.read_with(cx, |editor, _| {
+                assert!(
+                    editor.panning.is_none(),
+                    "a press on the notice stays on it"
+                );
+                assert!(editor.notice.is_some());
+            });
+            cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::default());
+            drop(project);
         }
     }
 }
