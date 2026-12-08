@@ -4553,6 +4553,7 @@ impl MainWindow {
         let segments = recovery_segments_label(recording.segment_count as usize, duration);
 
         div()
+            .id("recovery-toast")
             .absolute()
             .bottom(px(12.))
             .left(px(12.))
@@ -4563,6 +4564,8 @@ impl MainWindow {
             .bg(theme.red_2)
             .p(px(10.))
             .shadow_md()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -4631,11 +4634,10 @@ impl MainWindow {
                                     tr::main::recovery::recover()
                                 })
                                 .disabled(pending)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.process_incomplete_recording(true, window, cx);
-                                    },
-                                )),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.process_incomplete_recording(true, window, cx);
+                                })),
                             )
                             .child(
                                 ui::Button::plain(
@@ -4646,11 +4648,10 @@ impl MainWindow {
                                 )
                                 .label(tr::main::recovery::discard())
                                 .disabled(pending)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.process_incomplete_recording(false, window, cx);
-                                    },
-                                )),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.process_incomplete_recording(false, window, cx);
+                                })),
                             ),
                     ),
             )
