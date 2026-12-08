@@ -703,7 +703,9 @@ pub fn rewrite_saved_file(
 }
 
 /// Finishes and encodes `image` per the settings and writes it to `path`,
-/// with the extension the format needs.
+/// with the extension the format needs. The bytes go to a temp file beside
+/// `path` that is then renamed over it, so a write that fails part way never
+/// leaves a cut-short image where a good one was.
 pub fn write_to(
     path: PathBuf,
     image: RgbaImage,
@@ -714,9 +716,82 @@ pub fn write_to(
     let path = with_extension(path, settings.file_format);
     let (image, meta) = finish_with_meta(image, settings, info, bundle);
     let bytes = encode_file(&image, settings, &meta)?;
-    std::fs::write(&path, &bytes)
+    replace_file(&path, &bytes)
         .map(|()| path.clone())
         .map_err(|error| format!("Could not write {}: {error}", path.display()))
+}
+
+static REPLACE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: sees each temp file once it exists, before any byte is in it.
+    static REPLACE_TEMP: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Writes `bytes` to `path` through a temp file in the same folder that is
+/// renamed over it, so the file already there stays whole until the new one
+/// is complete. The temp name is short whatever `path` is called, a file
+/// being replaced keeps its permissions (on Unix nothing wider than them is
+/// ever open), and a symlink is written through rather than replaced.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    };
+    let existing = std::fs::metadata(&target)
+        .ok()
+        .map(|meta| meta.permissions());
+    let dir = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let (tmp, mut file) = loop {
+        let tmp = dir.join(format!(
+            ".cap-{}-{}.tmp",
+            std::process::id(),
+            REPLACE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if existing.is_some() {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        #[cfg(unix)]
+        if let Some(permissions) = existing {
+            file.set_permissions(permissions)?;
+        }
+        #[cfg(not(unix))]
+        let _ = existing;
+        #[cfg(test)]
+        REPLACE_TEMP.with(|slot| {
+            if let Some(watch) = slot.borrow_mut().as_mut() {
+                watch(&tmp);
+            }
+        });
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// `path` with the format's extension, kept when it is already there.
@@ -1436,6 +1511,112 @@ mod tests {
             output_meta(&srgb, &info(), None).colour,
             image_meta::Colour::Srgb
         );
+    }
+
+    #[test]
+    fn a_rewrite_replaces_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shot.png");
+        let settings = OutputSettings::default();
+        let red = RgbaImage::from_pixel(8, 4, image::Rgba([200, 40, 40, 255]));
+        let blue = RgbaImage::from_pixel(4, 8, image::Rgba([40, 40, 200, 255]));
+        write_to(path.clone(), red, &settings, &info(), None).unwrap();
+        let first = std::fs::read(&path).unwrap();
+
+        let written = write_to(path.clone(), blue.clone(), &settings, &info(), None).unwrap();
+
+        assert_eq!(written, path);
+        let second = std::fs::read(&path).unwrap();
+        assert_ne!(second, first);
+        let decoded = image::load_from_memory(&second).unwrap().to_rgba8();
+        assert_eq!(decoded, blue);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rewrite_keeps_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Shot.png");
+        let settings = OutputSettings::default();
+        let red = RgbaImage::from_pixel(8, 4, image::Rgba([200, 40, 40, 255]));
+        write_to(path.clone(), red, &settings, &info(), None).unwrap();
+        let good = std::fs::read(&path).unwrap();
+
+        // The temp file vanishes before its bytes land, so the write fails.
+        REPLACE_TEMP.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(|tmp: &Path| {
+                std::fs::remove_file(tmp).unwrap();
+            }));
+        });
+        let failed = write_to(path.clone(), RgbaImage::new(4, 8), &settings, &info(), None);
+        REPLACE_TEMP.with(|slot| *slot.borrow_mut() = None);
+
+        let error = failed.unwrap_err();
+        assert!(
+            error.starts_with(&format!("Could not write {}: ", path.display())),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("Shot.png")]);
+    }
+
+    #[test]
+    fn a_long_file_name_can_be_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.png", "a".repeat(246)));
+        let settings = OutputSettings::default();
+        write_to(path.clone(), RgbaImage::new(8, 4), &settings, &info(), None).unwrap();
+        let blue = RgbaImage::from_pixel(4, 8, image::Rgba([40, 40, 200, 255]));
+
+        write_to(path.clone(), blue.clone(), &settings, &info(), None).unwrap();
+
+        let decoded = image::load_from_memory(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(decoded.to_rgba8(), blue);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_keeps_the_file_permissions_and_symlink() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings = OutputSettings::default();
+        let path = dir.path().join("Shot.png");
+        write_to(path.clone(), RgbaImage::new(8, 4), &settings, &info(), None).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        REPLACE_TEMP.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |tmp: &Path| {
+                let mode = std::fs::metadata(tmp).unwrap().permissions().mode() & 0o777;
+                sink.borrow_mut().push(mode);
+            }));
+        });
+        let written = write_to(path.clone(), RgbaImage::new(4, 8), &settings, &info(), None);
+        REPLACE_TEMP.with(|slot| *slot.borrow_mut() = None);
+        written.unwrap();
+        assert_eq!(*seen.borrow(), [0o640]);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+
+        let link = dir.path().join("Link.png");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let blue = RgbaImage::from_pixel(4, 8, image::Rgba([40, 40, 200, 255]));
+        write_to(link.clone(), blue.clone(), &settings, &info(), None).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let decoded = image::load_from_memory(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(decoded.to_rgba8(), blue);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     fn info() -> CaptureInfo {
