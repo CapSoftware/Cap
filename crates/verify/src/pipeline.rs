@@ -613,6 +613,11 @@ pub struct Emitted {
     /// (seconds after the pipeline epoch, gap in ms), at least 50 ms each.
     #[serde(default)]
     pub machine_gaps: Vec<(f64, f64)>,
+    /// Audio markers within the margin of the arm instant: the gate may or
+    /// may not have admitted them, so they are neither required nor
+    /// unexpected.
+    #[serde(default)]
+    pub audio_near_arm: Vec<(AudioSource, u32)>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
@@ -801,7 +806,12 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
     if let (Some(gate), Some(arm_at)) = (&gate, spec.arm_at) {
         tokio::time::sleep_until((base + Duration::from_secs_f64(arm_at)).into()).await;
         gate.arm();
-        emitted.gate = Some((arm_at, base.elapsed().as_secs_f64()));
+        // The gate's own arm stamp, not a clock read after arm() returns.
+        let armed = gate.armed_at().map_or_else(
+            || base.elapsed(),
+            |at| at.instant().saturating_duration_since(base),
+        );
+        emitted.gate = Some((arm_at, armed.as_secs_f64()));
     }
     (emitted.screen_ready, emitted.screen_sent) = video_emit.await.context("video emit")?;
     let mut held = Vec::new();
@@ -856,6 +866,12 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
         // a frame of the arm instant may land on either side of it.
         let armed = emitted.gate.map_or(arm_at, |(_, armed)| armed.max(arm_at));
         let margin = 0.05;
+        emitted.audio_near_arm = emitted
+            .audio
+            .iter()
+            .filter(|e| e.2 >= armed - margin && e.2 < armed + margin)
+            .map(|e| (e.0, e.1))
+            .collect();
         emitted.screen.retain(|e| e.1 >= armed + margin);
         emitted.audio.retain(|e| e.2 >= armed + margin);
     }
