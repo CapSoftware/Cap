@@ -99,6 +99,7 @@ pub fn doc_item(library: Option<&Library>, meta: &DocMeta) -> Item {
         meta.sort_time(),
         ItemFacts {
             duration_ms: meeting.map(|m| m.duration_ms).filter(|d| *d > 0),
+            recording_mode: None,
             people: crate::meetings_ui::documents::export::participants(meta),
             app: meeting.and_then(|m| m.app_name.clone()),
             has_transcript: meeting.is_some_and(|m| m.transcript_chars > 0),
@@ -259,6 +260,7 @@ pub fn scan(library: Option<Library>) -> Scan {
             at,
             ItemFacts {
                 thumbnail: rec.thumbnail.clone(),
+                recording_mode: Some(rec.mode),
                 ..Default::default()
             },
         ));
