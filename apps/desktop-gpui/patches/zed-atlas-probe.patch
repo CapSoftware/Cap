@@ -1,0 +1,97 @@
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1748,7 +1748,15 @@
+                 } else if needs_present {
+                     busy = true;
+                     handle
+-                        .update(&mut cx, |_, window, _| window.present())
++                        .update(&mut cx, |_, window, _| {
++                            if cap_atlas_probe_pending(&window.handle) {
++                                log::info!(
++                                    "cap-atlas-probe present without draw window={:?}",
++                                    window.handle.window_id()
++                                );
++                            }
++                            window.present()
++                        })
+                         .log_unless_closed();
+                 }
+ 
+@@ -2909,6 +2917,9 @@
+     /// the contents of the new [`Scene`], use [`Self::present`].
+     #[profiling::function]
+     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
++        if cap_atlas_probe_pending(&self.handle) {
++            log::info!("cap-atlas-probe draw after drop window={:?}", self.handle.window_id());
++        }
+         // Drain unconditionally so a stale first-invalidation timestamp can't
+         // leak into a later frame across enable/disable of frame tracing.
+         let frame_dirty = self.invalidator.take_frame_dirty();
+@@ -3070,6 +3081,12 @@
+     #[profiling::function]
+     fn present(&mut self) {
+         self.platform_window.draw(&self.rendered_frame.scene);
++        {
++            let key = format!("{:?}", self.handle.window_id());
++            if CAP_ATLAS_PROBE_DROPPED.with(|set| set.borrow_mut().remove(&key)) {
++                log::info!("cap-atlas-probe presented after drop window={key}");
++            }
++        }
+         #[cfg(feature = "input-latency-histogram")]
+         self.input_latency_tracker.record_frame_presented();
+         self.needs_present.set(false);
+@@ -4923,6 +4940,11 @@
+ 
+     /// Removes an image from the sprite atlas.
+     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
++        {
++            let key = format!("{:?}", self.handle.window_id());
++            log::info!("cap-atlas-probe drop_image window={key} image={:?}", data.id);
++            CAP_ATLAS_PROBE_DROPPED.with(|set| set.borrow_mut().insert(key));
++        }
+         for frame_index in 0..data.frame_count() {
+             let params = RenderImageParams {
+                 image_id: data.id,
+@@ -7526,3 +7548,14 @@
+         assert_eq!(seen.take(), Some(first));
+     }
+ }
++
++thread_local! {
++    /// cap-atlas-probe: windows that dropped an image since they last presented.
++    static CAP_ATLAS_PROBE_DROPPED: std::cell::RefCell<std::collections::HashSet<String>> =
++        std::cell::RefCell::new(std::collections::HashSet::new());
++}
++
++fn cap_atlas_probe_pending(window: &AnyWindowHandle) -> bool {
++    let key = format!("{:?}", window.window_id());
++    CAP_ATLAS_PROBE_DROPPED.with(|set| set.borrow().contains(&key))
++}
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -1859,6 +1859,7 @@
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> bool {
+         let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            log::warn!("cap-atlas-probe skipped sprites on freed texture {texture_id:?}");
+             return true;
+         };
+         let data = unsafe { Self::instance_bytes(sprites) };
+@@ -1880,6 +1881,7 @@
+         pass: &mut wgpu::RenderPass<'_>,
+     ) -> bool {
+         let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            log::warn!("cap-atlas-probe skipped sprites on freed texture {texture_id:?}");
+             return true;
+         };
+         let data = unsafe { Self::instance_bytes(sprites) };
+@@ -1913,6 +1915,7 @@
+             tex_info
+         } else {
+             let Some(tex_info) = self.atlas.get_texture_info(texture_id) else {
++            log::warn!("cap-atlas-probe skipped sprites on freed texture {texture_id:?}");
+                 return true;
+             };
+             tex_info
