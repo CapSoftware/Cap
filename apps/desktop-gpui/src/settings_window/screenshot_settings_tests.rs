@@ -317,7 +317,7 @@ fn screenshot_row(name: &str) -> ScreenshotRow {
 
 fn assert_screenshots_header_layout(cx: &mut TestAppContext) {
     for width in [SETTINGS_MIN_WIDTH, SETTINGS_WIDTH] {
-        let (settings, visual) = open_at_width(width, Some(vec![screenshot_row("first")]), cx);
+        let (settings, mut visual) = open_at_width(width, Some(vec![screenshot_row("first")]), cx);
         settings.read_with(&visual, |settings, _| {
             assert!(settings.page_scroll.bounds_for_item(0).is_some());
             assert!(settings.page_scroll.bounds_for_item(1).is_none());
@@ -353,7 +353,7 @@ fn assert_screenshots_header_layout(cx: &mut TestAppContext) {
             "{width}: {header:?} {import:?}"
         );
 
-        let (_, visual) = open_at_width(width, None, cx);
+        let (_, mut visual) = open_at_width(width, None, cx);
         assert!(visual.debug_bounds("screenshots-search").is_none());
         let header = visual
             .debug_bounds("screenshots-settings")
