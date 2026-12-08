@@ -4937,6 +4937,15 @@ mod tests {
         crate::screenshot_output::capture_config()
             .write(&bundle)
             .unwrap();
+        // The stale check is remembered per project mtime, and two writes
+        // this close can share one on a coarse clock.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(bundle.join("project-config.json"))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(later))
+            .unwrap();
         assert_eq!(
             list_screenshots_in(&root)[0].thumbnail.as_deref(),
             Some(png.as_path()),
