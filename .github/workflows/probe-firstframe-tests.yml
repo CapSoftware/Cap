@@ -17,13 +17,13 @@ jobs:
         settings:
           - target: aarch64-apple-darwin
             runner: blacksmith-6vcpu-macos-15
-            refs: "shots064-probe/firstframe-l12-tests:full shots064-probe/firstframe-l12:full shots064-probe/firstframe-tests:new shots064-probe/firstframe-m1:new shots064-probe/firstframe-m2:new shots064-probe/firstframe-head:new"
+            refs: "shots064-probe/firstframe-l12-tests:full shots064-probe/firstframe-l12:full shots064-probe/firstframe-l13:full shots064-probe/firstframe-l12-m1:new shots064-probe/firstframe-l12-m2:new shots064-probe/firstframe-tests:new shots064-probe/firstframe-head:new"
           - target: x86_64-unknown-linux-gnu
             runner: blacksmith-8vcpu-ubuntu-2404
-            refs: "shots064-probe/firstframe-l12-tests:full shots064-probe/firstframe-l12:full"
+            refs: "shots064-probe/firstframe-l12-tests:full shots064-probe/firstframe-l12:full shots064-probe/firstframe-l13:full"
           - target: x86_64-pc-windows-msvc
             runner: blacksmith-8vcpu-windows-2025
-            refs: "shots064-probe/firstframe-l12-tests:full shots064-probe/firstframe-l12:full"
+            refs: "shots064-probe/firstframe-l12-tests:full shots064-probe/firstframe-l12:full shots064-probe/firstframe-l13:full"
     runs-on: ${{ matrix.settings.runner }}
     timeout-minutes: 180
     env:
