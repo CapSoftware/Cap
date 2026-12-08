@@ -1,0 +1,146 @@
+name: R9 Fixed Table (macOS) + Linux 2x HiDPI Row
+on:
+  push:
+    branches: [shots064-probe/r9-hidpi-and-table]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  r9-mac-table-fix:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt base and pr-e Mac binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for k in base-54e7 pr-e; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -R CapSoftware/Cap -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins/$k" 2>/dev/null || true
+          done
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run fixed probe-r9-scrolling.sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r9-scrolling.sh \
+            "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/bins/pr-e/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r9-mac-table-v3
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+
+  r9-linux-hidpi-2x:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install X11 + GTK3 + runtime libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox imagemagick xdotool x11-xserver-utils python3-gi gir1.2-gtk-3.0 \
+            libgtk-3-0t64 libxkbcommon-x11-0 libxcb-shape0 libxcb-xfixes0 libvulkan1 mesa-vulkan-drivers libgl1 \
+            libasound2t64 libpipewire-0.3-0t64 libwebkit2gtk-4.1-0 libayatana-appindicator3-1 \
+            libva2 libva-drm2 libva-x11-2 libvdpau1 libdrm2 liblzma5 libbz2-1.0 libzstd1 libopus0 libvpx9 libdav1d7 libaom3 libwebp7 libmp3lame0 libvorbis0a libvorbisenc2 libtheora0 libx264-164 libx265-199 libsvtav1enc1d1
+      - name: Download prebuilt Linux binaries (base 54e7 & #5128)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin-base" "$RUNNER_TEMP/bin-r9"
+          gh run download 48041579911 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-base"
+          gh run download 48070593274 -R CapSoftware/Cap -n cap-gpui-linux -D "$RUNNER_TEMP/bin-r9"
+          chmod +x "$RUNNER_TEMP/bin-base/cap-gpui" "$RUNNER_TEMP/bin-r9/cap-gpui"
+      - name: Run Linux 2x HiDPI (Xft.dpi=192 + GDK_SCALE=2) scrolling bare-click row
+        run: |
+          set -euo pipefail
+          export OUT="$RUNNER_TEMP/r9-linux-hidpi"
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/target_win.py" <<'PY'
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gtk
+          win = Gtk.Window(title="R9 HiDPI Target")
+          win.set_default_size(340, 260)
+          win.move(140, 100)
+          sw = Gtk.ScrolledWindow()
+          tv = Gtk.TextView()
+          tv.get_buffer().set_text("\n".join(f"Cap R9 HiDPI scroll line {i:02d} -- check selection edges" for i in range(1, 90)))
+          sw.add(tv)
+          win.add(sw)
+          win.show_all()
+          Gtk.main()
+          PY
+          cat > "$RUNNER_TEMP/run-hidpi.sh" <<'INNER'
+          #!/usr/bin/env bash
+          set -u
+          openbox &
+          OB=$!
+          sleep 1.0
+          xsetroot -solid "#2b3a4a" 2>/dev/null || true
+          echo "Xft.dpi: 192" | xrdb -merge
+          GDK_SCALE=2 python3 "$RUNNER_TEMP/target_win.py" &
+          TPID=$!
+          sleep 2.0
+          TWIN=$(xdotool search --name "R9 HiDPI Target" 2>/dev/null | head -n 1 || true)
+          eval "$(xdotool getwindowgeometry --shell "$TWIN")"
+          echo "TARGET_WIN=$TWIN GEOM=${WIDTH}x${HEIGHT}+${X}+${Y}"
+          CX=$((X + WIDTH / 2))
+          CY=$((Y + HEIGHT / 2))
+          echo "| build | scale | target_geom | stills_after_bare_click | overlay_up |" > "$OUT/r9-linux-hidpi-table.txt"
+          echo "|---|---|---|---|---|" >> "$OUT/r9-linux-hidpi-table.txt"
+          for k in base r9; do
+            BIN="$RUNNER_TEMP/bin-$k/cap-gpui"
+            LIBS="$RUNNER_TEMP/bin-$k/libs"
+            PROF=$(mktemp -d "$OUT/prof-$k-XXXXXX")
+            mkdir -p "$PROF/recordings" "$PROF/logs" "$PROF/screenshots"
+            printf '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0,"theme":"dark"}}\n' > "$PROF/store"
+            GDK_SCALE=2 LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+              CAP_GPUI_APP_DATA_DIR="$PROF" CAP_GPUI_RECORDINGS_DIR="$PROF/recordings" CAP_GPUI_LOG_DIR="$PROF/logs" CAP_GPUI_TAURI_STORE="$PROF/store" \
+              CAP_GPUI_AUTO_NO_MIC=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_LOCALE=en CAP_GPUI_AUTO_HOTKEY=screenshotScrolling RUST_LOG=cap_gpui=info \
+              "$BIN" > "$OUT/r9-hidpi-$k.log" 2>&1 &
+            PID=$!
+            sleep 4.5
+            import -window root "$OUT/r9-hidpi-$k-before.png" || true
+            xdotool mousemove "$CX" "$CY"
+            sleep 0.4
+            xdotool click 1
+            sleep 1.8
+            import -window root "$OUT/r9-hidpi-$k-after.png" || true
+            STILLS=$(find "$PROF/screenshots" -maxdepth 1 -name "*.cap" 2>/dev/null | wc -l | tr -d " ")
+            OV=$(xdotool search --pid "$PID" 2>/dev/null | wc -l | tr -d " ")
+            echo "| $k | 2x (Xft.dpi=192, GDK_SCALE=2) | ${WIDTH}x${HEIGHT}+${X}+${Y} | $STILLS | $OV |" >> "$OUT/r9-linux-hidpi-table.txt"
+            kill "$PID" 2>/dev/null || true; sleep 0.4; kill -9 "$PID" 2>/dev/null || true
+          done
+          kill "$TPID" "$OB" 2>/dev/null || true
+          cat "$OUT/r9-linux-hidpi-table.txt"
+          INNER
+          chmod +x "$RUNNER_TEMP/run-hidpi.sh"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" "$RUNNER_TEMP/run-hidpi.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r9-linux-hidpi-2x
+          path: ${{ runner.temp }}/r9-linux-hidpi
+          retention-days: 3
