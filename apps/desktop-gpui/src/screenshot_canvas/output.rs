@@ -1372,7 +1372,6 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    /// Ctrl+P: the finished image through the desktop's print dialog.
     #[cfg(target_os = "linux")]
     pub(crate) fn print_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.output_name();

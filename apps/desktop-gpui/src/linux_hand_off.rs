@@ -1,11 +1,6 @@
-//! Hands a capture to the desktop through xdg-desktop-portal: Open With (the
-//! desktop's own app chooser), Email (a new message with the file attached)
-//! and Print (the desktop's print dialog). Linux has no share sheet, so
-//! there is no Share here.
-//!
-//! The Email and Print portals need a backend (GTK, GNOME or KDE). Cap asks
-//! once at launch which of them answer, so the menu never offers one that
-//! would do nothing.
+//! The Email and Print portals need a backend (GTK, GNOME or KDE), and a
+//! desktop may have neither: the menu offers only those that answered at
+//! launch.
 
 use std::{
     os::fd::OwnedFd,
@@ -24,8 +19,7 @@ const PRINT: u8 = 4;
 
 static PORTALS: AtomicU8 = AtomicU8::new(0);
 
-/// Asks the portal which hand-offs it has. Before it answers, every one is
-/// offered.
+/// Until the portal answers, every hand-off is offered.
 pub async fn probe() {
     let (email, print) = match ashpd::zbus::Connection::session().await {
         Ok(connection) => (
@@ -38,8 +32,7 @@ pub async fn probe() {
     tracing::info!(email, print, "desktop portals for handing off a capture");
 }
 
-/// Whether the portal has `interface`: it answers for its `version` only
-/// when a backend implements it.
+/// The portal answers for an interface's `version` only when a backend implements it.
 async fn exported(connection: &ashpd::zbus::Connection, interface: &str) -> bool {
     connection
         .call_method(
@@ -69,7 +62,7 @@ pub fn print_available() -> bool {
     offered(PORTALS.load(Ordering::Acquire), PRINT)
 }
 
-/// What a hand-off ended in. A dialog the person closed is not an error.
+/// A dialog the person closed is not an error.
 fn finished<T>(result: Result<T, ashpd::Error>) -> Result<Option<T>, String> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -227,9 +220,8 @@ impl Page {
         }
     }
 
-    /// Where an image `width` x `height` pixels goes on the page, one pixel
-    /// to a point and never larger, scaled down to fit inside the margins
-    /// and centred there: (x, y from the bottom, width, height) in points.
+    /// One pixel to a point, never enlarged, as on macOS. Returns
+    /// (x, y from the bottom, width, height) in points.
     pub fn place(&self, width: u32, height: u32) -> (f64, f64, f64, f64) {
         let area_width = (self.width - self.left - self.right).max(1.);
         let area_height = (self.height - self.top - self.bottom).max(1.);
@@ -315,8 +307,6 @@ pub fn image_pdf(image: &image::DynamicImage, page: Page) -> Result<Vec<u8>, Str
     Ok(pdf)
 }
 
-/// The compressed, filtered rows of `image` as a PNG encoder writes them:
-/// its IDAT chunks joined.
 fn png_rows(image: &image::RgbImage) -> Result<Vec<u8>, String> {
     let mut png = Vec::new();
     image::ImageEncoder::write_image(
