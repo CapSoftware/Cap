@@ -207,13 +207,19 @@ fn login_host_changed(host: TrayHost, cx: &mut App) {
             LOGIN_HIDDEN.store(false, Ordering::Release);
             tracing::info!("launched at login; a tray shows Cap, so the window stays hidden");
         }
-        TrayHost::NoWatcher => reveal_after_login("no tray on this desktop", cx),
-        TrayHost::NoHost => {
+        // At login the panel or its tray extension can start after Cap, so
+        // a missing watcher gets the same grace as a silent one.
+        TrayHost::NoWatcher | TrayHost::NoHost => {
+            let reason = if host == TrayHost::NoWatcher {
+                "no tray on this desktop"
+            } else {
+                "no tray showed Cap"
+            };
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(LOGIN_HOST_GRACE).await;
                 cx.update(|cx| {
                     if !host_shows_icon() {
-                        reveal_after_login("no tray showed Cap", cx);
+                        reveal_after_login(reason, cx);
                     }
                 });
             })
@@ -310,6 +316,9 @@ pub fn set_visible(visible: bool, cx: &mut App) {
     if visible && !tray.aside {
         open(cx);
     } else {
+        if !visible {
+            HOST_SHOWS_ICON.store(false, Ordering::Release);
+        }
         close(cx);
     }
 }
