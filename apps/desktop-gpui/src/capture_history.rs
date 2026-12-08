@@ -1476,7 +1476,6 @@ pub struct HistoryView {
     /// Set once the band's native material is behind it, which replaces the
     /// plain fill.
     material: bool,
-    /// Each card's image, already cut to the card (see [`card_tile`]).
     thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     decoding: HashSet<PathBuf>,
     /// The selected card's preview image, decoded for that card alone
@@ -3291,7 +3290,6 @@ pub fn drive_from_env(cx: &mut App) {
     .detach();
 }
 
-/// A capture decoded at the size the band uses, at most 1600 x 1000.
 fn decode_capture(path: &Path) -> Option<image::DynamicImage> {
     let image = image::ImageReader::open(path)
         .ok()?
