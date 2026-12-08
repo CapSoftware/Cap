@@ -588,14 +588,15 @@ impl Source {
 }
 
 pub fn save_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
-    save(Source::Bundle(bundle), cx)
+    let open = editor_open(&bundle, cx);
+    after_open_edits(open, bundle, cx, |bundle, cx| save(Source::Bundle(bundle), cx))
 }
 
 /// Save to a path the user chose, such as Save As: the same format, scale,
 /// sRGB and border settings as the export location, with the extension
 /// fixed to the format.
 pub fn save_bundle_to(bundle: PathBuf, path: PathBuf, cx: &mut App) -> Task<Result<PathBuf, String>> {
-    let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
+    let open = editor_open(&bundle, cx);
     after_open_edits(open, bundle, cx, move |bundle, cx| save_bundle_to_now(bundle, path, cx))
 }
 
@@ -612,9 +613,34 @@ fn after_open_edits<T: 'static>(
         return then(bundle, cx);
     }
     cx.spawn(async move |cx| {
-        crate::screenshot_card::take_open_edits(&bundle, cx).await?;
+        take_open_edits(&bundle, cx).await?;
         cx.update(|cx| then(bundle, cx)).await
     })
+}
+
+/// Whether an editor is open (or opening) on the capture at `bundle`.
+pub(crate) fn editor_open(bundle: &Path, cx: &App) -> bool {
+    #[cfg(test)]
+    if TEST_EDITORS.with(|editors| editors.borrow().contains_key(bundle)) {
+        return true;
+    }
+    crate::app_windows::screenshot_editor_open(bundle, cx)
+}
+
+async fn take_open_edits(bundle: &Path, cx: &mut gpui::AsyncApp) -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(answer) = TEST_EDITORS.with(|editors| editors.borrow().get(bundle).cloned()) {
+        return answer;
+    }
+    crate::screenshot_card::take_open_edits(bundle, cx).await
+}
+
+/// Tests: captures with an editor open, and how that editor answers when
+/// asked to write what it shows.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_EDITORS: std::cell::RefCell<std::collections::HashMap<PathBuf, Result<(), String>>> =
+        std::cell::RefCell::default();
 }
 
 fn save_bundle_to_now(
@@ -813,7 +839,7 @@ fn copies_as_captured(bundle: &Path) -> bool {
 }
 
 pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
-    let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
+    let open = editor_open(&bundle, cx);
     claimed_copy(open, bundle, cx, copy_bundle_now)
 }
 
@@ -1044,6 +1070,43 @@ mod tests {
         assert_eq!((*b, *a), ("B", "A"));
         assert!(a_copy < b_copy);
         assert!(!a_lands);
+    }
+
+    /// Every hand-out of a capture here (Save, which Save All, a full stack
+    /// and After Capture Save go through; Save As; Copy) asks an editor open
+    /// on it to write what it shows first, and is refused when it cannot.
+    #[gpui::test]
+    fn a_hand_out_an_open_editor_cannot_write_for_is_refused(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let bundle = PathBuf::from("/nowhere/Busy.cap");
+        TEST_EDITORS.with(|editors| {
+            editors
+                .borrow_mut()
+                .insert(bundle.clone(), Err("busy".to_string()))
+        });
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let saved = save_bundle(bundle.clone(), cx);
+            let saved_to = save_bundle_to(bundle.clone(), PathBuf::from("/nowhere/Busy.png"), cx);
+            let copied = copy_bundle(bundle.clone(), cx);
+            let answers = answers.clone();
+            cx.spawn(async move |_| {
+                let saved = saved.await.map(|_| ());
+                let saved_to = saved_to.await.map(|_| ());
+                let copied = copied.await;
+                answers.borrow_mut().extend([saved, saved_to, copied]);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        TEST_EDITORS.with(|editors| editors.borrow_mut().remove(&bundle));
+        assert_eq!(
+            *answers.borrow(),
+            vec![Err("busy".to_string()); 3],
+            "save, save as and copy"
+        );
     }
 
     #[test]
