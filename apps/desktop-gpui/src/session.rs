@@ -1960,6 +1960,13 @@ impl RecordingSession {
             self.stop(cx);
             return;
         }
+        if wayland_studio_pause_blocked(
+            self.mode(),
+            self.is_paused(),
+            crate::app_windows::uses_wayland(),
+        ) {
+            return;
+        }
         self.show_controls_after_pause = true;
         if self.clean_capture_controls_safe() {
             cx.defer(crate::app_windows::show_main_window_after_capture_pause);
