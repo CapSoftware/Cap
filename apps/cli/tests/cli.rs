@@ -285,6 +285,7 @@ fn doctor_json_is_parseable() {
     let output = run(&["doctor", "--format", "json"]);
     // doctor may report failing checks; it should still emit valid JSON and exit 0.
     let json = parse_json(&output);
+    assert_eq!(json["schemaVersion"], 3);
     assert_eq!(json["version"]["name"], "cap");
     assert!(json["checks"].is_array());
     assert!(json["ok"].is_boolean());

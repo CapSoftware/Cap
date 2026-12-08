@@ -6,12 +6,9 @@ use std::time::Duration;
 use crate::{OutputFormat, write_json};
 
 /// Version of the machine-readable JSON contracts the CLI emits. Bump on breaking changes so an
-/// agent can detect drift via `cap version`/`cap doctor`.
-#[cfg(not(target_os = "linux"))]
-pub const SCHEMA_VERSION: u32 = 2;
-/// Linux adds the desktop portal checks, so its contract moved on while the
-/// other platforms kept theirs unchanged.
-#[cfg(target_os = "linux")]
+/// agent can detect drift via `cap version`/`cap doctor`. Version 3 adds the Linux desktop portal
+/// checks (`screenCastPortal`, `screenshotPortal`, `globalShortcutsPortal`, `remoteDesktopPortal`)
+/// and the Linux-only `portals` field to `cap doctor`.
 pub const SCHEMA_VERSION: u32 = 3;
 
 #[cfg(windows)]
