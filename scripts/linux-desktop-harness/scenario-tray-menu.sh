@@ -110,6 +110,17 @@ check library '^Library' 'item=ViewAll'
 check streaming_on '^Streaming mode' 'item=StreamingMode'
 host rows >"$out/rows-streaming.txt"
 result streaming_marked "$(grep -c '✓ Streaming mode' "$out/rows-streaming.txt")"
+# What GNOME draws, not only what Cap serves: a relabelled row must update.
+if [[ $pointer == yes ]]; then
+  point "$(python3 "$here/panel-locate.py" icon)"
+  sleep 1
+  drawn=$(gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.Eval "(() => { const e = Object.entries(Main.panel.statusArea).find(([k]) => k.startsWith('appindicator')); return e ? e[1].menu._getMenuItems().map(i => i.label?.text ?? '').filter(t => /Streaming mode/.test(t)).join('|') : ''; })()" 2>/dev/null)
+  echo "panel streaming row: $drawn" >>"$out/actions.log"
+  result streaming_panel_marked "$(grep -c '✓ Streaming mode' <<<"$drawn")"
+  python3 "$here/mutter-keys.py" Escape >>"$out/actions.log" 2>&1
+  sleep 0.5
+fi
 check streaming_off 'Streaming mode' 'item=StreamingMode'
 check mode_studio '^Select mode>.*Studio$' 'item=ModeStudio' host
 host rows >"$out/rows-studio.txt"
