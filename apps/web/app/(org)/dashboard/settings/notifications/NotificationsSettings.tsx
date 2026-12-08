@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { updatePreferences } from "@/actions/notifications/update-preferences";
+import { isSlackFirstViewPaused } from "@/lib/notification-preferences";
 import { useDashboardContext } from "../../Contexts";
 import {
 	SettingsCard,
@@ -60,7 +61,7 @@ const NOTIFICATION_TYPES: {
 		key: "pauseSlackFirstView",
 		title: "First view in Slack",
 		description:
-			"Slack message when one of your Caps gets its first view. Follows your view alerts until you change it.",
+			"Slack message when one of your Caps gets its first view. Starts off if you have paused a view alert.",
 	},
 	{
 		key: "pauseReactions",
@@ -92,8 +93,7 @@ export const NotificationsSettings = ({
 
 	const isPaused = (key: keyof NotificationPreferences) =>
 		key === "pauseSlackFirstView"
-			? (preferences.pauseSlackFirstView ??
-				(preferences.pauseViews || preferences.pauseAnonViews))
+			? isSlackFirstViewPaused(preferences)
 			: preferences[key] === true;
 
 	const toggle = (key: keyof NotificationPreferences) => {

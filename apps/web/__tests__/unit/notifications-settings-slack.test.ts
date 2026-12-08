@@ -42,6 +42,7 @@ vi.mock("@cap/ui", () => ({
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NotificationsSettings } from "@/app/(org)/dashboard/settings/notifications/NotificationsSettings";
+import { SLACK_RULE_CASES } from "../fixtures/slack-first-view-rule-cases";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -110,6 +111,23 @@ describe("First view in Slack setting", () => {
 		const [{ notifications }] = mocks.updatePreferences.mock.calls[0] ?? [];
 		expect(notifications.pauseSlackFirstView).toBe(false);
 	});
+
+	it.each(SLACK_RULE_CASES)(
+		"shows Slack $slackOn with slack=$pauseSlackFirstView views=$pauseViews anon=$pauseAnonViews",
+		async ({ pauseSlackFirstView, pauseViews, pauseAnonViews, slackOn }) => {
+			mocks.notifications = {
+				...mocks.notifications,
+				pauseViews,
+				pauseAnonViews,
+				...(pauseSlackFirstView === undefined ? {} : { pauseSlackFirstView }),
+			};
+			await render(true);
+
+			expect(toggle("First view in Slack")?.getAttribute("aria-checked")).toBe(
+				String(slackOn),
+			);
+		},
+	);
 
 	it("does not save a Slack choice when another alert changes", async () => {
 		await render(true);

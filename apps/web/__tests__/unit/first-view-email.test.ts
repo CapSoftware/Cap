@@ -23,6 +23,7 @@ vi.mock("@/lib/slack/first-view", () => ({
 }));
 
 import { sendFirstViewEmail } from "@/lib/Notification";
+import { SLACK_RULE_CASES } from "../fixtures/slack-first-view-rule-cases";
 
 type Pauses = {
 	pauseViews?: boolean;
@@ -217,14 +218,27 @@ describe("first view Slack message", () => {
 		},
 	);
 
-	it("messages in Slack for a view type whose email is still on", async () => {
-		storeVideo({ pauseAnonViews: true });
+	it.each(
+		SLACK_RULE_CASES.flatMap((rule) => [
+			{ ...rule, viewer: "anonymous", view: anonymousView },
+			{ ...rule, viewer: "signed-in", view: signedInView },
+		]),
+	)(
+		"Slack is $slackOn for a $viewer first view with slack=$pauseSlackFirstView views=$pauseViews anon=$pauseAnonViews",
+		async ({
+			pauseSlackFirstView,
+			pauseViews,
+			pauseAnonViews,
+			slackOn,
+			view,
+		}) => {
+			storeVideo({ pauseSlackFirstView, pauseViews, pauseAnonViews });
 
-		await signedInView();
+			await view();
 
-		expect(mocks.sendSlack).toHaveBeenCalledOnce();
-		expect(mocks.sendEmail).toHaveBeenCalledOnce();
-	});
+			expect(mocks.sendSlack).toHaveBeenCalledTimes(slackOn ? 1 : 0);
+		},
+	);
 
 	it("still messages in Slack when the owner turned it on but paused the email", async () => {
 		storeVideo({
