@@ -61,20 +61,23 @@ const withQuery = (
 	return query ? `${path}?${query}` : path;
 };
 
+// `domain` is the custom domain a viewer left to reach their session. Forging
+// it only selects the organization that already answers on that domain. An
+// unknown domain must not fall back to a wider search, or the answer would show
+// which domains exist.
+const getDomainOrganizationIds = async (domain: string) => {
+	const organization = await findVerifiedDomainOrganization(domain);
+	return organization ? [organization.id] : [];
+};
+
 // Anyone can import a public Loom video, so searching all of Cap Cloud would
-// let one organization answer for another's link. `domain` is the custom domain
-// a viewer left to sign in. Forging it only selects the organization that
-// already answers on that domain. An unknown domain must not fall back to the
-// viewer's organizations, or the answer would show which domains exist.
+// let one organization answer for another's link.
 const getCloudOrganizationIds = async (
 	viewer: Viewer | null,
 	domain: string | undefined,
 ) => {
 	if (!viewer) return [];
-	if (domain) {
-		const organization = await findVerifiedDomainOrganization(domain);
-		return organization ? [organization.id] : [];
-	}
+	if (domain) return getDomainOrganizationIds(domain);
 	const memberships = await db()
 		.select({ organizationId: organizationMembers.organizationId })
 		.from(organizationMembers)
@@ -121,7 +124,8 @@ const findImports = async (
 		organizationIds,
 		viewer,
 	);
-	if (imports.length > 0 || !organizationIds) return imports;
+	if (imports.length > 0 || buildEnv.NEXT_PUBLIC_IS_CAP !== "true")
+		return imports;
 
 	// A concierge upload, which only Cap Cloud has, stores the title of a titled
 	// Loom link with the ID. A suffix match reads every Loom import of the
@@ -171,26 +175,24 @@ export async function followLoomLink({
 	if (domainOrganization) organizationIds = [domainOrganization.id];
 	else if (buildEnv.NEXT_PUBLIC_IS_CAP === "true")
 		organizationIds = await getCloudOrganizationIds(viewer, domain);
+	else if (domain) organizationIds = await getDomainOrganizationIds(domain);
 
 	const imports = await findImports(loomVideoId, organizationIds, viewer);
 	for (const { id } of imports) {
 		if (await canOpen(id)) redirect(withQuery(`/${view}/${id}`, { startTime }));
 	}
 
-	if (view === "embed") notFound();
-
-	const loomPath = `/share/${loomVideoId}`;
+	const loomPath = `/${view === "embed" ? "embed" : "share"}/${loomVideoId}`;
 	// The session cookie only exists on the main origin.
 	if (domainOrganization) {
-		const signInPath = withQuery(loomPath, {
+		const mainPath = withQuery(loomPath, {
 			domain: requestShareHostname(headersList),
 			startTime,
 		});
-		redirect(new URL(signInPath, buildEnv.NEXT_PUBLIC_WEB_URL).toString());
+		redirect(new URL(mainPath, buildEnv.NEXT_PUBLIC_WEB_URL).toString());
 	}
-	if (!viewer) {
-		const next = withQuery(loomPath, { domain, startTime });
-		redirect(`/login?next=${encodeURIComponent(next)}`);
-	}
-	notFound();
+	if (viewer || view === "embed") notFound();
+
+	const next = withQuery(loomPath, { domain, startTime });
+	redirect(`/login?next=${encodeURIComponent(next)}`);
 }

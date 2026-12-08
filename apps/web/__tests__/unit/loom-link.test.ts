@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
 	isCap: "false",
 	host: "cap.example.com",
 	viewer: null as { id: string; activeOrganizationId: string } | null,
+	verifiedDomain: "videos.example.com",
 	memberships: [] as string[],
 	imports: [] as Import[],
 	queries: [] as { sql: string; params: unknown[] }[],
@@ -36,7 +37,7 @@ vi.mock("@cap/database", async () => {
 			return { rows: state.memberships.map((id) => [id]) };
 		if (sql.includes("from `organizations`"))
 			return {
-				rows: params.includes("videos.example.com")
+				rows: params.includes(state.verifiedDomain)
 					? [["org-domain", "2026-01-01 00:00:00"]]
 					: [],
 			};
@@ -127,6 +128,7 @@ beforeEach(() => {
 	state.isCap = "false";
 	state.host = "cap.example.com";
 	state.viewer = null;
+	state.verifiedDomain = "videos.example.com";
 	state.memberships = [];
 	state.imports = [{ id: "video-1", orgId: "org-1", access: "allowed" }];
 	state.queries = [];
@@ -212,6 +214,43 @@ describe("Loom links on a self-hosted instance", () => {
 		state.imports = [];
 		await follow();
 		expect(state.queries).toHaveLength(1);
+		await follow({ domain: "videos.example.com" });
+		expect(state.queries).toHaveLength(3);
+	});
+
+	it("only opens the copy of the custom domain the viewer came from", async () => {
+		state.imports = [
+			{ id: "video-1", orgId: "org-1", access: "allowed" },
+			{ id: "video-domain", orgId: "org-domain", access: "denied" },
+		];
+		for (const domain of ["videos.example.com", "unknown.example.com"]) {
+			state.viewer = null;
+			const next = `/share/${loomId}?domain=${domain}`;
+			expect(await follow({ domain })).toBe(
+				`redirect:/login?next=${encodeURIComponent(next)}`,
+			);
+			signIn();
+			expect(await follow({ domain })).toBe("not-found");
+		}
+		state.imports = [
+			{ id: "video-1", orgId: "org-1", access: "allowed" },
+			{ id: "video-domain", orgId: "org-domain", access: "allowed" },
+		];
+		expect(await follow({ domain: "videos.example.com" })).toBe(
+			"redirect:/s/video-domain",
+		);
+	});
+
+	it("does not loop when the custom domain is the main origin", async () => {
+		state.verifiedDomain = "cap.example.com";
+		state.imports = [];
+		const domain = "cap.example.com";
+		const next = `/share/${loomId}?domain=${domain}`;
+		expect(await follow()).toBe(loginRedirect);
+		expect(await follow({ domain })).toBe(
+			`redirect:/login?next=${encodeURIComponent(next)}`,
+		);
+		expect(await follow({ domain, view: "embed" })).toBe("not-found");
 	});
 
 	it("rejects a malformed ID before any query", async () => {
@@ -256,7 +295,18 @@ describe("Loom links on Cap Cloud", () => {
 		expect(await follow({ time: "80s" })).toBe(
 			`redirect:https://cap.example.com/share/${loomId}?domain=videos.example.com&t=80`,
 		);
-		expect(await follow({ view: "embed" })).toBe("not-found");
+		expect(await follow({ time: "80s", view: "embed" })).toBe(
+			`redirect:https://cap.example.com/embed/${loomId}?domain=videos.example.com&t=80`,
+		);
+	});
+
+	it("answers a custom domain's embed on the main origin without a sign-in page", async () => {
+		const domain = "videos.example.com";
+		expect(await follow({ domain, view: "embed" })).toBe("not-found");
+		signIn();
+		expect(await follow({ domain, view: "embed" })).toBe(
+			"redirect:/embed/video-domain",
+		);
 	});
 
 	it("keeps the custom domain through sign-in", async () => {
