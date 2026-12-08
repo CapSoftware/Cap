@@ -306,7 +306,7 @@ impl Device {
             let video_callback = VideoCallback {
                 event_tx,
                 sample_callback: callback,
-                media_type: Mutex::new(None),
+                shared_media_type: Mutex::new(None),
                 delivered: delivered.clone(),
             }
             .into_object();
@@ -432,7 +432,9 @@ impl Device {
                     Some(&mut preview_stream_index),
                 )
                 .map_err(StartCapturingError::ConfigureSink)?;
-            *video_callback.media_type.lock() = Some(format.clone());
+            if requested_format.is_none() {
+                *video_callback.shared_media_type.lock() = Some(format.clone());
+            }
             preview_sink
                 .SetSampleCallback(preview_stream_index, Some(&video_callback.into_interface()))
                 .map_err(StartCapturingError::ConfigureSink)?;
@@ -711,7 +713,9 @@ type SampleCallback = Arc<Mutex<Box<dyn FnMut(CallbackData)>>>;
 
 pub struct CallbackData {
     pub sample: IMFSample,
-    pub media_type: IMFMediaType,
+    /// Set only in sharing mode, where the camera delivers the media type of
+    /// the app that controls it instead of the requested one.
+    pub shared_media_type: Option<IMFMediaType>,
     pub timestamp: Duration,
     pub perf_counter: i64,
 }
@@ -720,7 +724,7 @@ pub struct CallbackData {
 struct VideoCallback {
     event_tx: Sender<CaptureEngineEvent>,
     sample_callback: SampleCallback,
-    media_type: Mutex<Option<IMFMediaType>>,
+    shared_media_type: Mutex<Option<IMFMediaType>>,
     delivered: Arc<AtomicBool>,
 }
 
@@ -732,9 +736,7 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
         let Some(sample) = psample.as_ref() else {
             return Ok(());
         };
-        let Some(media_type) = self.media_type.lock().clone() else {
-            return Ok(());
-        };
+        let shared_media_type = self.shared_media_type.lock().clone();
         self.delivered.store(true, Ordering::Release);
 
         let mut callback = self.sample_callback.lock();
@@ -743,7 +745,7 @@ impl IMFCaptureEngineOnSampleCallback_Impl for VideoCallback_Impl {
 
         (callback)(CallbackData {
             sample: sample.clone(),
-            media_type,
+            shared_media_type,
             timestamp: Duration::from_micros(sample_time as u64 / 10),
             perf_counter,
         });

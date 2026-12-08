@@ -10,7 +10,7 @@ use std::{
 };
 
 use windows::Win32::Media::{DirectShow::*, KernelStreaming::*, MediaFoundation::*};
-use windows_core::{GUID, Interface};
+use windows_core::GUID;
 
 const MF_VIDEO_FORMAT_L8: GUID = GUID::from_u128(0x00000050_0000_0010_8000_00aa00389b71);
 const MF_VIDEO_FORMAT_L16: GUID = GUID::from_u128(0x00000051_0000_0010_8000_00aa00389b71);
@@ -327,18 +327,22 @@ impl VideoDeviceInfo {
                 VideoFormatInner::MediaFoundation(mf_format),
             ) => {
                 let mut format = VideoFormat::new_mf(mf_format.clone())?;
-                let mut format_source = mf_format.as_raw();
+                let mut shared_format = None;
 
                 let handle = device.start_capturing(
                     mf_format,
                     Box::new(move |data| {
-                        // A camera another app controls is shared in that app's
-                        // media type, not the requested one.
-                        if data.media_type.as_raw() != format_source {
-                            format_source = data.media_type.as_raw();
-                            if let Ok(delivered) = VideoFormat::new_mf(data.media_type.clone()) {
-                                format = delivered;
-                            }
+                        if let Some(shared) = &data.shared_media_type
+                            && shared_format.as_ref() != Some(shared)
+                        {
+                            // Describing these buffers with the requested size
+                            // would read past them, so an unreadable shared
+                            // format drops the sample instead.
+                            let Ok(delivered) = VideoFormat::new_mf(shared.clone()) else {
+                                return;
+                            };
+                            format = delivered;
+                            shared_format = Some(shared.clone());
                         }
                         let sample = &data.sample;
                         let len = unsafe { sample.GetBufferCount() }.unwrap();
