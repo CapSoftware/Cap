@@ -254,6 +254,14 @@ impl OverlayWindow {
                 .as_ref()
                 .and_then(HoveredWindow::from_window)
         };
+        // Wayland finds no window under the pointer: the click opens the
+        // desktop's own window chooser, as the bar's Window mode does.
+        #[cfg(target_os = "linux")]
+        if window.is_none() && crate::app_windows::uses_wayland() {
+            tracing::info!("a click with no window found opens the desktop's window chooser");
+            cx.defer(all_in_one::open_window_picker);
+            return true;
+        }
         if let Some(window) = window {
             self.hints.dismiss();
             let target = ScreenCaptureTarget::Window {
