@@ -49,12 +49,18 @@ pub fn probe_browser(pid: u32) -> BrowserProbe {
     else {
         return unreadable();
     };
-    runtime.block_on(async {
+    runtime.block_on(within_deadline(async {
         match accessibility_bus().await {
             Some(bus) => probe_on(&bus, &lineage).await,
             None => unreadable(),
         }
-    })
+    }))
+}
+
+async fn within_deadline(probe: impl Future<Output = BrowserProbe>) -> BrowserProbe {
+    tokio::time::timeout(DEADLINE, probe)
+        .await
+        .unwrap_or_else(|_| unreadable())
 }
 
 pub fn accessibility_bus_enabled() -> bool {
@@ -199,7 +205,7 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32]) -> BrowserProbe 
         probe: unreadable(),
         visited: 0,
         started: Instant::now(),
-        exhausted: false,
+        incomplete: false,
     };
     let Some(app) = walk.find_app(lineage).await else {
         return walk.probe;
@@ -213,12 +219,11 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32]) -> BrowserProbe 
     for window in &windows {
         let title = walk.name(window).await;
         walk.push_title(title);
-        walk.visit(window).await;
-        if walk.exhausted {
+        if !walk.visit(window).await {
             break;
         }
     }
-    walk.probe.complete = !windows.is_empty() && !walk.exhausted;
+    walk.probe.complete = !windows.is_empty() && !walk.incomplete;
     walk.probe
 }
 
@@ -227,7 +232,7 @@ struct Walk<'a> {
     probe: BrowserProbe,
     visited: usize,
     started: Instant,
-    exhausted: bool,
+    incomplete: bool,
 }
 
 impl Walk<'_> {
@@ -239,7 +244,7 @@ impl Walk<'_> {
         call(self.bus, &node.0, node.1.as_str(), interface, method, body).await
     }
 
-    async fn find_app(&self, lineage: &[u32]) -> Option<Node> {
+    async fn find_app(&mut self, lineage: &[u32]) -> Option<Node> {
         let root: Node = (REGISTRY.to_owned(), OwnedObjectPath::try_from(ROOT).ok()?);
         let mut best: Option<(usize, Node)> = None;
         for app in self.children(&root).await {
@@ -268,10 +273,12 @@ impl Walk<'_> {
         self.ask(node, ACCESSIBLE, "GetRole", &()).await
     }
 
-    async fn children(&self, node: &Node) -> Vec<Node> {
-        self.ask(node, ACCESSIBLE, "GetChildren", &())
-            .await
-            .unwrap_or_default()
+    /// A read that fails leaves the probe incomplete: the part it could not
+    /// see may hold the call, so it must not count as "no meeting here".
+    async fn children(&mut self, node: &Node) -> Vec<Node> {
+        let children = self.ask(node, ACCESSIBLE, "GetChildren", &()).await;
+        self.incomplete |= children.is_none();
+        children.unwrap_or_default()
     }
 
     async fn name(&self, node: &Node) -> Option<String> {
@@ -304,13 +311,14 @@ impl Walk<'_> {
         }
     }
 
-    async fn visit(&mut self, window: &Node) {
+    /// False once the walk ran out of nodes or time.
+    async fn visit(&mut self, window: &Node) -> bool {
         let mut stack = vec![(window.clone(), 0usize)];
         while let Some((node, depth)) = stack.pop() {
             self.visited += 1;
             if self.visited > NODE_BUDGET || self.started.elapsed() > DEADLINE {
-                self.exhausted = true;
-                return;
+                self.incomplete = true;
+                return false;
             }
             match self.role(&node).await {
                 Some(ROLE_DOCUMENT_WEB) => {
@@ -340,5 +348,6 @@ impl Walk<'_> {
             let children = self.children(&node).await;
             stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
         }
+        true
     }
 }
