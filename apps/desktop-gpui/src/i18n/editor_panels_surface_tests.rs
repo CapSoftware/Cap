@@ -206,9 +206,9 @@ fn editor_panels_match_the_literals_they_replaced() {
             tr::editor::panel::text_preset::sample::typewriter(),
             "typing it out…",
         ),
-        (tr::editor::panel::font::system_sans(), "System sans"),
-        (tr::editor::panel::font::system_serif(), "System serif"),
-        (tr::editor::panel::font::system_mono(), "System mono"),
+        (tr::editor::panel::font::system_sans(), "System Sans"),
+        (tr::editor::panel::font::system_serif(), "System Serif"),
+        (tr::editor::panel::font::system_mono(), "System Mono"),
         (tr::editor::panel::text_segment::style(), "Style"),
         (tr::editor::panel::text_segment::font(), "Font"),
         (tr::editor::panel::text_segment::font_size(), "Size"),
@@ -1107,7 +1107,7 @@ fn editor_panel_messages_format_like_the_code_they_replaced() {
         );
         assert_eq!(
             tr::editor::crop::editing_style(number),
-            format!("Editing Style {} only", index + 1)
+            format!("Editing style {} only", index + 1)
         );
         assert_eq!(
             tr::editor::crop::editing_style_override(number),

@@ -510,7 +510,7 @@ mod tests {
             .iter()
             .find(|title| title.starts_with("More > "))
             .unwrap();
-        assert!(more.starts_with("More > Screenshot with Timer | Same Area Again | "));
+        assert!(more.starts_with("More > Screenshot with timer | Same area again | "));
     }
 
     #[test]

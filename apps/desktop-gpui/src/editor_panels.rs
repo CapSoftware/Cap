@@ -9632,12 +9632,12 @@ mod tests {
     #[test]
     fn the_font_picker_lists_the_generics_first() {
         let options = font_picker_options();
-        assert_eq!(options[0], ("sans-serif".into(), "System sans".into()));
-        assert_eq!(options[1], ("serif".into(), "System serif".into()));
-        assert_eq!(options[2], ("monospace".into(), "System mono".into()));
+        assert_eq!(options[0], ("sans-serif".into(), "System Sans".into()));
+        assert_eq!(options[1], ("serif".into(), "System Serif".into()));
+        assert_eq!(options[2], ("monospace".into(), "System Mono".into()));
         // The label shown for a stored value: generics get their friendly
         // name, a real family is its own name (`utils/fonts.ts:27-32`).
-        assert_eq!(font_family_label("serif"), "System serif");
+        assert_eq!(font_family_label("serif"), "System Serif");
         assert_eq!(font_family_label("Georgia"), "Georgia");
     }
 }

@@ -1629,10 +1629,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::tabs::font::system_sans_serif(),
             "System Sans-Serif",
         ),
-        (tr::editor::tabs::font::system_serif(), "System serif"),
+        (tr::editor::tabs::font::system_serif(), "System Serif"),
         (
             tr::editor::tabs::font::system_monospace(),
-            "System monospace",
+            "System Monospace",
         ),
         (tr::ui::selection::select_all(), "Select all"),
         (
@@ -2017,7 +2017,7 @@ fn editor_shell_messages_format_like_the_code_they_replaced() {
     let model = "Recommended";
     assert_eq!(
         tr::editor::tabs::captions::download(model),
-        format!("Download {} Model", model)
+        format!("Download {} model", model)
     );
     for percent in [0_u32, 1, 42, 100] {
         assert_eq!(

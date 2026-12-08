@@ -2173,9 +2173,9 @@ still = "Still shot"
 title = "Caption {number}"
 
 [editor.panel.font]
-system_mono = "System mono"
-system_sans = "System sans"
-system_serif = "System serif"
+system_mono = "System Mono"
+system_sans = "System Sans"
+system_serif = "System Serif"
 
 [editor.panel.font_weight]
 black = "Black"
@@ -3134,8 +3134,8 @@ normal = "Normal"
 
 [editor.tabs.font]
 system_sans_serif = { text = "System Sans-Serif", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
-system_serif = { text = "System serif", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
-system_monospace = { text = "System monospace", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
+system_serif = { text = "System Serif", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
+system_monospace = { text = "System Monospace", context = "Font option for captions and keyboard overlays. Match editor.panel.font." }
 
 [editor.shape]
 title = { text = "Shape {number}", context = "Inspector heading; {number} starts at 1." }
