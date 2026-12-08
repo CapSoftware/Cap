@@ -1,0 +1,87 @@
+name: Audit Prebuilt macOS Binaries for Real-App Proofs
+on:
+  push:
+    branches: [shots064-probe/audit-build-macos-bins]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base-54e7
+            ref: 54e7511f57dc3e858607556cf7299006403c737c
+          - name: base-5120
+            ref: d40a7c8e18b2f42525e5b661d71c5489cc8ac5a4
+          - name: base-l1
+            ref: 4dcbaa04e2bfd7d81bad808c4c10962ff6dd1b95
+          - name: base-5111
+            ref: ddb3d20f0df16f4c014831f34895475b94ecc753
+          - name: pr-5121
+            ref: 36fecc306053f3c45f35abba366a8314dce67365
+          - name: pr-5122
+            ref: d907bce41fbed640b3bdab15f87dc221fb639839
+          - name: pr-5123-l1
+            ref: f0d99abb25a91c161bfda6a3540e9e8485af7747
+          - name: pr-5126
+            ref: 709d508515a35daa97fc7c83730a263676649d30
+          - name: pr-a
+            ref: 7a968edf187f5e5ee02a45426da95c15b4aee6a1
+          - name: pr-b
+            ref: e58468961c96371c50f961e44b19a33c8a3a189d
+          - name: pr-c
+            ref: 14c4b3f3cfe8350ec31fb8705ab731782ca3000d
+          - name: pr-d
+            ref: a89724d50884c33c10935f490e2a1200594967c3
+          - name: pr-e
+            ref: c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+          - name: pr-f
+            ref: 024109ca34eb556796c9cfa9fef25dadf5950a0c
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: aarch64-apple-darwin
+      - name: Prepare GPUI dependency
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+      - name: Build cap-gpui binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          mkdir -p "$RUNNER_TEMP/bin/Frameworks"
+          cp "$GITHUB_WORKSPACE/apps/desktop-gpui/target/$TARGET/debug/cap-gpui" "$RUNNER_TEMP/bin/cap-gpui"
+          cp -R "$GITHUB_WORKSPACE/target/Frameworks/Spacedrive.framework" "$RUNNER_TEMP/bin/Frameworks/"
+          git rev-parse HEAD > "$RUNNER_TEMP/bin/sha.txt"
+          ls -lh "$RUNNER_TEMP/bin/cap-gpui"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cap-mac-${{ matrix.name }}
+          path: ${{ runner.temp }}/bin
+          retention-days: 1
