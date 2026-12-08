@@ -172,23 +172,21 @@ pub(super) fn wayland_stream_output<'a>(
     stream_size: Option<(i32, i32)>,
     outputs: &'a [(Option<String>, LogicalBounds)],
 ) -> Option<&'a str> {
-    // xdg-desktop-portal-hyprland 1.5.0 reports position (0, 0) for every
-    // monitor, so a stream that names its output is matched by name only.
+    // xdg-desktop-portal-hyprland reports position (0, 0) for every monitor
+    // (and 1.3.x sends no mapping id), so a position only identifies the
+    // output when there is one; with more, only the stream's own name does.
     if let Some(name) = mapping_id {
         let id = wayland_output_id(name);
         return outputs
             .iter()
             .find_map(|(output, _)| output.as_deref().filter(|output| *output == id));
     }
-    let only_display = outputs.len() == 1;
-    let mut matching = outputs.iter().filter(|(_, bounds)| {
-        wayland_area_matches_display(stream_position, stream_size, *bounds, only_display)
-    });
-    let (output, _) = matching.next()?;
-    if matching.next().is_some() {
+    let [(output, bounds)] = outputs else {
         return None;
-    }
-    output.as_deref()
+    };
+    wayland_area_matches_display(stream_position, stream_size, *bounds, true)
+        .then_some(output.as_deref())
+        .flatten()
 }
 
 fn wayland_portal_cancelled(error: &anyhow::Error) -> bool {

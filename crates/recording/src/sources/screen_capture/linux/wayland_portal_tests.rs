@@ -506,7 +506,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                 stream_at: (0, 0),
                 // "mapping-id": the stream names output 2, as xdph does for its
                 // second monitor while still reporting (0, 0).
-                mapping_id: (case == "mapping-id").then_some("OUT-2"),
+                mapping_id: matches!(case, "mapping-id" | "mismatch-named").then_some("OUT-2"),
             },
         )?
         .build()
@@ -567,28 +567,20 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                 Some("token-2")
             );
         }
-        // A token is kept for the display the person shared, not the one Cap
-        // had selected, and another display asks again.
-        "other-display" => {
+        // With two displays, a stream that does not name its output keeps
+        // nothing: its position alone cannot tell them apart (xdph 1.3 sends
+        // (0, 0) for every monitor and no mapping id).
+        "xdph-1.3-two-displays" => {
             assert_eq!(
                 open(LinuxCaptureSource::Display, Some("B"), layout(&["A", "B"])).await?,
                 None
             );
-            assert_eq!(portal_grants::load(&grants, &key("B")), None);
-            assert_eq!(
-                portal_grants::load(&grants, &key("A")).as_deref(),
-                Some("token-1")
-            );
-            assert_eq!(
-                open(LinuxCaptureSource::Display, Some("B"), layout(&["A", "B"])).await?,
-                None
-            );
-            assert_eq!(sent(), vec![(None, 2), (None, 2)]);
             assert_eq!(
                 open(LinuxCaptureSource::Display, Some("A"), layout(&["A", "B"])).await?,
                 None
             );
-            assert_eq!(sent().last().cloned(), Some((Some("token-2".into()), 2)));
+            assert_eq!(sent(), vec![(None, 2), (None, 2)]);
+            assert!(!grants.exists());
         }
         // A token that brings back a different display is dropped and the
         // dialog asked instead; the first session is closed.
@@ -600,8 +592,27 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
             );
             assert_eq!(sent(), vec![(Some("old".into()), 2), (None, 2)]);
             assert_eq!(portal_grants::load(&grants, &key("B")), None);
+            assert_eq!(portal_grants::load(&grants, &key("A")), None);
+        }
+        // The same when the restored stream names another output: it is
+        // dropped, the dialog asked, and the shared output keeps the grant.
+        "mismatch-named" => {
+            let one: &'static str =
+                Box::leak(portal_grants::wayland_output_id("OUT-1").into_boxed_str());
+            let two: &'static str =
+                Box::leak(portal_grants::wayland_output_id("OUT-2").into_boxed_str());
+            let mut outputs = layout(&["A", "B"]);
+            outputs[0].0 = Some(one.to_string());
+            outputs[1].0 = Some(two.to_string());
+            portal_grants::store(&grants, &key(one), Some("old"))?;
             assert_eq!(
-                portal_grants::load(&grants, &key("A")).as_deref(),
+                open(LinuxCaptureSource::Display, Some(one), outputs).await?,
+                None
+            );
+            assert_eq!(sent(), vec![(Some("old".into()), 2), (None, 2)]);
+            assert_eq!(portal_grants::load(&grants, &key(one)), None);
+            assert_eq!(
+                portal_grants::load(&grants, &key(two)).as_deref(),
                 Some("token-2")
             );
         }
@@ -751,25 +762,27 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
 
 #[test]
 fn display_streams_are_matched_to_one_output() {
+    // Two displays and a stream without a name: never matched, even where the
+    // position fits one of them (xdph 1.3 reports (0, 0) for both).
     let two = layout(&["A", "B"]);
     assert_eq!(
         wayland_stream_output(None, Some((0, 0)), Some((1920, 1080)), &two),
-        Some("A")
-    );
-    assert_eq!(
-        wayland_stream_output(None, Some((1920, 0)), Some((1920, 1080)), &two),
-        Some("B")
-    );
-    assert_eq!(
-        wayland_stream_output(None, None, Some((1920, 1080)), &two),
         None
     );
     assert_eq!(
-        wayland_stream_output(None, Some((5, 0)), Some((1920, 1080)), &two),
+        wayland_stream_output(None, Some((1920, 0)), Some((1920, 1080)), &two),
         None
     );
     let one = layout(&["A"]);
     assert_eq!(wayland_stream_output(None, None, None, &one), Some("A"));
+    assert_eq!(
+        wayland_stream_output(None, Some((0, 0)), Some((1920, 1080)), &one),
+        Some("A")
+    );
+    assert_eq!(
+        wayland_stream_output(None, Some((0, 0)), Some((3840, 2160)), &one),
+        None
+    );
     let mut named = layout(&["A", "B"]);
     named[0].0 = Some(super::portal_grants::wayland_output_id("OUT-1"));
     named[1].0 = Some(super::portal_grants::wayland_output_id("OUT-2"));
@@ -805,8 +818,9 @@ fn display_grants_skip_the_dialog() {
     let test = format!("{module}::display_grants_skip_the_dialog");
     for case in [
         "reuse",
-        "other-display",
+        "xdph-1.3-two-displays",
         "mismatch",
+        "mismatch-named",
         "unknown-display",
         "refused",
         "cancelled",
