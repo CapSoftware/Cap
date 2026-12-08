@@ -550,6 +550,47 @@ impl Menu {
     }
 }
 
+/// dbusmenu's `ItemsPropertiesUpdated`: the new properties of each row kept
+/// under its id whose properties changed, and the names each such row lost.
+type PropertyChanges = (Vec<(i32, MenuProperties)>, Vec<(i32, Vec<String>)>);
+
+fn flatten<'a>(rows: &'a [MenuRow], out: &mut HashMap<i32, &'a MenuRow>) {
+    for row in rows {
+        out.insert(row.id(), row);
+        flatten(row.children(), out);
+    }
+}
+
+fn property_changes(old: &[MenuRow], new: &[MenuRow]) -> PropertyChanges {
+    let (mut before, mut after) = (HashMap::new(), HashMap::new());
+    flatten(old, &mut before);
+    flatten(new, &mut after);
+    let mut ids: Vec<i32> = after.keys().copied().collect();
+    ids.sort_unstable();
+    let mut updated = Vec::new();
+    let mut removed = Vec::new();
+    for id in ids {
+        let Some(old) = before.get(&id) else {
+            continue;
+        };
+        let (old, new) = (row_properties(old), row_properties(after[&id]));
+        if old == new {
+            continue;
+        }
+        let mut gone: Vec<String> = old
+            .keys()
+            .filter(|name| !new.contains_key(*name))
+            .cloned()
+            .collect();
+        gone.sort();
+        if !gone.is_empty() {
+            removed.push((id, gone));
+        }
+        updated.push((id, new));
+    }
+    (updated, removed)
+}
+
 /// What changed between two states, so only those signals go out.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Changes {
@@ -619,17 +660,19 @@ impl StatusItem {
 
     /// Replaces what the item shows and tells the host what changed.
     pub async fn update(&self, state: StatusItemState) -> Result<(), String> {
-        let (changes, revision) = {
+        let (changes, revision, properties) = {
             let mut shared = lock(&self.shared);
             let changes = Changes::between(&shared.state, &state);
+            let properties = property_changes(&shared.state.menu, &state.menu);
             if changes.menu {
                 shared.revision = shared.revision.wrapping_add(1);
             }
             let status = state.status;
             shared.state = state;
-            (changes, (shared.revision, status))
+            (changes, (shared.revision, status), properties)
         };
-        self.announce(changes, revision.0, revision.1).await
+        self.announce(changes, revision.0, revision.1, properties)
+            .await
     }
 
     async fn announce(
@@ -637,6 +680,7 @@ impl StatusItem {
         changes: Changes,
         revision: u32,
         status: ItemStatus,
+        properties: PropertyChanges,
     ) -> Result<(), String> {
         let emit = |interface: &'static str, path: &'static str, name: &'static str| {
             let connection = self.connection.clone();
@@ -665,6 +709,20 @@ impl StatusItem {
                         ITEM_INTERFACE,
                         "NewStatus",
                         &(status.as_str(),),
+                    )
+                    .await?;
+            }
+            // GNOME's AppIndicator keeps a row it already has when the
+            // layout changes, so a row whose label changed under the same id
+            // (Pause to Resume, a mode's check mark) is told directly.
+            if !properties.0.is_empty() || !properties.1.is_empty() {
+                self.connection
+                    .emit_signal(
+                        None::<zbus::names::BusName<'_>>,
+                        MENU_PATH,
+                        MENU_INTERFACE,
+                        "ItemsPropertiesUpdated",
+                        &properties,
                     )
                     .await?;
             }
@@ -989,6 +1047,35 @@ mod tests {
         assert_eq!(only[0].1.keys().collect::<Vec<_>>(), ["label"]);
         assert!(menu.get_property(1, "label".into()).is_ok());
         assert!(menu.get_property(1, "nope".into()).is_err());
+    }
+
+    #[test]
+    fn a_relabelled_row_is_sent_as_a_property_change() {
+        let before = vec![item(1, "Stop recording"), item(2, "Pause recording")];
+        let after = vec![item(1, "Stop recording"), item(2, "Resume recording")];
+        let (updated, removed) = property_changes(&before, &after);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].0, 2);
+        assert_eq!(label_of(&updated[0].1), "Resume recording");
+        assert!(removed.is_empty());
+        let with_icon = vec![
+            item(1, "Stop recording"),
+            MenuRow::Item {
+                id: 2,
+                label: "Resume recording".into(),
+                enabled: true,
+                icon_png: Some(vec![1]),
+                shortcut: None,
+                children: Vec::new(),
+            },
+        ];
+        let (_, removed) = property_changes(&with_icon, &after);
+        assert_eq!(removed, vec![(2, vec!["icon-data".to_owned()])]);
+        let (updated, removed) = property_changes(&after, &after);
+        assert!(updated.is_empty() && removed.is_empty());
+        // A row that is new is part of the layout, not a property change.
+        let (updated, _) = property_changes(&after[..1], &after);
+        assert!(updated.is_empty());
     }
 
     #[test]
