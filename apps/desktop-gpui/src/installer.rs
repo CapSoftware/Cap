@@ -20,13 +20,16 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
 const STAGING_SLUG: &str = "cap";
 
-pub(crate) fn update_platform() -> Result<String, String> {
-    let arch = if cfg!(target_arch = "aarch64") {
+fn update_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
         "aarch64"
     } else {
         "x86_64"
-    };
-    platform_for(arch)
+    }
+}
+
+pub(crate) fn update_platform() -> Result<String, String> {
+    platform_for(update_arch())
 }
 
 #[cfg(target_os = "linux")]
@@ -50,6 +53,8 @@ pub(crate) enum ArtifactKind {
     NsisInstaller,
     Deb,
     AppImage,
+    Rpm,
+    Pacman,
 }
 
 impl ArtifactKind {
@@ -62,6 +67,10 @@ impl ArtifactKind {
             Ok(Self::Deb)
         } else if platform.starts_with("linux-") && platform.contains("-appimage") {
             Ok(Self::AppImage)
+        } else if platform.starts_with("linux-") && platform.ends_with("-rpm") {
+            Ok(Self::Rpm)
+        } else if platform.starts_with("linux-") && platform.ends_with("-pacman") {
+            Ok(Self::Pacman)
         } else {
             Err(format!("Unsupported update platform: {platform}"))
         }
@@ -73,6 +82,8 @@ impl ArtifactKind {
             Self::NsisInstaller => "Cap-setup.exe",
             Self::Deb => "Cap.deb",
             Self::AppImage => "Cap.AppImage",
+            Self::Rpm => "Cap.rpm",
+            Self::Pacman => "Cap.pkg.tar.zst",
         }
     }
 
@@ -82,6 +93,8 @@ impl ArtifactKind {
             Self::NsisInstaller => header.starts_with(b"MZ"),
             Self::Deb => header.starts_with(b"!<arch>\n"),
             Self::AppImage => header.starts_with(b"\x7fELF"),
+            Self::Rpm => header.starts_with(&[0xed, 0xab, 0xee, 0xdb]),
+            Self::Pacman => header.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]),
         }
     }
 }
@@ -101,6 +114,10 @@ pub(crate) struct Release {
     pub(crate) url: String,
     pub(crate) signature: String,
     pub(crate) notes: Option<String>,
+    /// Set on Linux when this install cannot replace itself with this
+    /// version: the sentence that says how to update it by hand.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) manual_reason: Option<String>,
 }
 
 fn parse_release(body: &[u8]) -> Result<Release, String> {
@@ -121,6 +138,7 @@ fn parse_release(body: &[u8]) -> Result<Release, String> {
         url: url.into(),
         signature: remote.signature.trim().to_string(),
         notes: remote.notes.filter(|notes| !notes.trim().is_empty()),
+        manual_reason: None,
     })
 }
 
@@ -140,13 +158,67 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) async fn fetch_release(
     channel: UpdateChannel,
     current: &Version,
 ) -> Result<Option<Release>, String> {
-    let platform = update_platform()?;
+    fetch_release_for(&update_platform()?, channel, current).await
+}
+
+/// Deb and AppImage installs read their own feed entry. Every other Linux
+/// install reads the newest version from the AppImage entry, and replaces
+/// itself only when its own entry (rpm or pacman, asked for by name) has a
+/// signed package of that version; otherwise the release carries the sentence
+/// that says how to update by hand.
+#[cfg(target_os = "linux")]
+pub(crate) async fn fetch_release(
+    channel: UpdateChannel,
+    current: &Version,
+) -> Result<Option<Release>, String> {
+    let own = update_platform();
+    let Some(reason) = cap_utils::linux_package::manual_update_reason() else {
+        return fetch_release_for(&own?, channel, current).await;
+    };
+    let newest = cap_utils::linux_package::newest_version_target(update_arch());
+    let Some(newest) = fetch_release_for(&newest, channel, current).await? else {
+        return Ok(None);
+    };
+    let own = match own {
+        Ok(platform) => fetch_release_for(&platform, channel, current).await,
+        Err(error) => Err(error),
+    };
+    Ok(Some(choose_linux_release(newest, own, reason)))
+}
+
+/// The feed answers 400 for an update platform it has no package for.
+#[cfg(any(target_os = "linux", test))]
+fn choose_linux_release(
+    newest: Release,
+    own: Result<Option<Release>, String>,
+    reason: String,
+) -> Release {
+    match own {
+        Ok(Some(own)) if own.version >= newest.version => own,
+        own => {
+            if let Err(error) = own {
+                tracing::info!("this install has no package in the update feed: {error}");
+            }
+            Release {
+                manual_reason: Some(reason),
+                ..newest
+            }
+        }
+    }
+}
+
+async fn fetch_release_for(
+    platform: &str,
+    channel: UpdateChannel,
+    current: &Version,
+) -> Result<Option<Release>, String> {
     let response = client()?
-        .get(endpoint(&platform, channel, current))
+        .get(endpoint(platform, channel, current))
         .timeout(METADATA_TIMEOUT)
         .send()
         .await
@@ -580,6 +652,30 @@ pub(crate) fn install_deb(package: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn install_rpm(package: &Path) -> Result<(), String> {
+    install_with_pkexec(&["rpm", "-U"], package)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn install_pacman(package: &Path) -> Result<(), String> {
+    install_with_pkexec(&["pacman", "-U", "--noconfirm"], package)
+}
+
+#[cfg(target_os = "linux")]
+fn install_with_pkexec(command: &[&str], package: &Path) -> Result<(), String> {
+    let status = std::process::Command::new("pkexec")
+        .args(command)
+        .arg(package)
+        .status()
+        .map_err(|error| format!("Could not ask for permission to install: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(crate::i18n::tr::dialog::update::package_not_installed().to_string())
+    }
+}
+
 #[cfg(any(target_os = "linux", all(test, unix)))]
 pub(crate) fn install_appimage(image: &Path, destination: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -661,6 +757,7 @@ mod tests {
             url,
             signature: encode(TEST_SIGNATURE),
             notes: None,
+            manual_reason: None,
         }
     }
 
@@ -730,11 +827,63 @@ mod tests {
             ArtifactKind::for_platform("windows-x86_64"),
             Ok(ArtifactKind::NsisInstaller)
         );
-        assert!(ArtifactKind::for_platform("linux-x86_64-rpm").is_err());
+        assert_eq!(
+            ArtifactKind::for_platform("linux-x86_64-rpm"),
+            Ok(ArtifactKind::Rpm)
+        );
+        assert_eq!(
+            ArtifactKind::for_platform("linux-x86_64-pacman"),
+            Ok(ArtifactKind::Pacman)
+        );
+        // The bare Linux entry serves the AppImage: never an rpm or Arch update.
+        assert!(ArtifactKind::for_platform("linux-x86_64").is_err());
         if !cfg!(target_os = "linux") {
             let platform = update_platform().unwrap();
             assert!(ArtifactKind::for_platform(&platform).is_ok(), "{platform}");
         }
+    }
+
+    #[test]
+    fn rpm_and_arch_packages_are_recognised_by_their_headers() {
+        let directory = scratch("kinds");
+        let rpm = directory.join("Cap.rpm");
+        let pacman = directory.join("Cap.pkg.tar.zst");
+        std::fs::write(&rpm, [0xed, 0xab, 0xee, 0xdb, 3, 0, 0, 1]).unwrap();
+        std::fs::write(&pacman, [0x28, 0xb5, 0x2f, 0xfd, 0, 0, 0, 0]).unwrap();
+        check_artifact_kind(&rpm, ArtifactKind::Rpm).unwrap();
+        check_artifact_kind(&pacman, ArtifactKind::Pacman).unwrap();
+        assert!(check_artifact_kind(&rpm, ArtifactKind::Pacman).is_err());
+        assert!(check_artifact_kind(&pacman, ArtifactKind::Rpm).is_err());
+        assert!(check_artifact_kind(&rpm, ArtifactKind::Deb).is_err());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn installs_without_their_own_package_get_the_download_page_notice() {
+        let at = |version: &str| Release {
+            version: Version::parse(version).unwrap(),
+            url: format!("https://example.com/{version}"),
+            signature: "c2ln".into(),
+            notes: None,
+            manual_reason: None,
+        };
+        let reason = || "Update Cap through your RPM package manager.".to_string();
+
+        // The feed has no rpm or pacman entry yet: 400 "Unknown update platform".
+        let unknown = Err("HTTP status client error (400 Bad Request) for url (https://cdn.crabnebula.app/update/cap/cap/linux-x86_64-rpm/0.7.0)".to_string());
+        let notice = choose_linux_release(at("0.7.1"), unknown, reason());
+        assert_eq!(notice.version, Version::new(0, 7, 1));
+        assert_eq!(notice.manual_reason.as_deref(), Some(reason().as_str()));
+
+        for own in [Ok(None), Ok(Some(at("0.7.0")))] {
+            let notice = choose_linux_release(at("0.7.1"), own, reason());
+            assert_eq!(notice.manual_reason.as_deref(), Some(reason().as_str()));
+            assert_eq!(notice.url, "https://example.com/0.7.1");
+        }
+
+        let own = choose_linux_release(at("0.7.1"), Ok(Some(at("0.7.1"))), reason());
+        assert_eq!(own.manual_reason, None);
+        assert_eq!(own.version, Version::new(0, 7, 1));
     }
 
     #[test]

@@ -5,7 +5,12 @@ use std::process::Output;
 
 use serde::Serialize;
 
-use crate::{OutputFormat, write_json};
+use crate::OutputFormat;
+#[cfg(not(target_os = "linux"))]
+use crate::write_json;
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 #[cfg(target_os = "macos")]
 const MACOS_UPDATE_SCRIPT: &str = r#"set -eu
@@ -50,7 +55,12 @@ pub fn run(format: OutputFormat) -> Result<(), String> {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::run(format)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let output = update_command()?
             .output()
@@ -100,7 +110,7 @@ fn start_windows_update() -> Result<(), String> {
         .map_err(|e| format!("Could not start Cap update installer: {e}"))
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn update_command() -> Result<Command, String> {
     Err("Cap Desktop updates are only supported on macOS and Windows".to_string())
 }
@@ -115,7 +125,7 @@ const fn installer_url() -> &'static str {
     "https://cap.so/install-cli.ps1"
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 const fn installer_url() -> &'static str {
     ""
 }
