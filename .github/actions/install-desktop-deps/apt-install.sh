@@ -47,6 +47,11 @@ write_mirrors() {
 		printf '%s\tpriority:%d\n' "$mirror" "$priority"
 		priority=$((priority + 1))
 	done >"$tmp"
+	if [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		echo "::warning::could not write a new mirror list; keeping $mirrors as it was"
+		return 0
+	fi
 	if sudo install -m 644 "$tmp" "$mirrors.new" && sudo mv -f "$mirrors.new" "$mirrors"; then
 		rm -f "$tmp"
 	else
@@ -86,9 +91,13 @@ rank_mirrors() {
 		echo "apt mirror $mirror: $((${speed:-0} / 1024)) kB/s"
 		echo "${speed:-0} $mirror" >>"$results"
 	done
-	mapfile -t ranked < <(sort -rn "$results" | awk '{print $2}')
+	# A stable sort keeps the list's own order between equal speeds.
+	mapfile -t ranked < <(sort -s -k1,1nr "$results" | awk '{print $2}')
+	local best
+	best=$(sort -k1,1nr "$results" | awk 'NR == 1 {print $1}')
 	rm -f "$results"
-	if [ "${#ranked[@]}" -gt 0 ]; then
+	# No mirror answered the probe: nothing to rank by, keep the list as it is.
+	if [ "${best:-0}" -gt 0 ] && [ "${#ranked[@]}" -gt 0 ]; then
 		write_mirrors "${ranked[@]}"
 	fi
 }
