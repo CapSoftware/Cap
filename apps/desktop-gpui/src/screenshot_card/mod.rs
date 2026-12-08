@@ -2329,7 +2329,7 @@ fn level_for(under: u8) -> isize {
     if !cfg!(target_os = "macos") {
         platform::recording_area_level()
     } else if under != 0 {
-        platform::target_overlay_level() - 1
+        platform::under_picker_level()
     } else {
         POP_UP_MENU_LEVEL + 2
     }
@@ -4850,6 +4850,7 @@ mod level_tests {
         {
             assert_eq!(free, POP_UP_MENU_LEVEL + 2);
             assert!(level_for(UNDER_HISTORY) < platform::target_overlay_level());
+            assert!(level_for(UNDER_PICKER) < POP_UP_MENU_LEVEL);
         }
     }
 }

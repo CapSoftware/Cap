@@ -1698,6 +1698,17 @@ mod mac {
         recording_controls_level() - 1
     }
 
+    /// Cap windows that float over every app and the menu bar but step under
+    /// the capture picker (pins, and the screenshot cards while a picker or
+    /// History is up): the status item level (25), and never at or above the
+    /// picker. Pop-up menus (101) stay over them, so their own menus show.
+    /// Pinned to the status level rather than following the picker, which
+    /// #5035 raised to 1000 over full-screen apps.
+    pub fn under_picker_level() -> isize {
+        let status = unsafe { CGWindowLevelForKey(9) as isize };
+        status.min(target_overlay_level() - 1)
+    }
+
     /// Set a panel's level outright, lowering it if needed. Same task-only rule
     /// as every other ordering call here.
     pub fn set_panel_level(native: &NativeWindow, level: isize) {
@@ -3908,6 +3919,9 @@ mod stub {
         0
     }
     pub fn recording_area_level() -> isize {
+        0
+    }
+    pub fn under_picker_level() -> isize {
         0
     }
     pub fn set_panel_level(_native: &NativeWindow, _level: isize) {}
