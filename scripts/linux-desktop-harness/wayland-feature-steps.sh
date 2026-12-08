@@ -535,6 +535,45 @@ json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
 fi
 
+# Scratch-only step: the after-capture Copy flow ROUNDS times with every frame
+# the desktop shows recorded around each capture. Frames are kept only for a
+# round where the renderer skipped a freed sprite or Cap crashed.
+if want copyframes && [[ $input == yes ]]; then
+  capture_settings '{"freezeScreen": false, "showMagnifier": false}'
+  python3 - "$profile/store" <<'PY'
+import json, sys
+store = json.load(open(sys.argv[1]))
+store["screenshot_after_capture"] = {"showCard": True, "copy": True, "save": False,
+                                     "upload": False, "openEditor": False, "pin": False}
+json.dump(store, open(sys.argv[1], "w"), indent=2)
+PY
+  crashes=0 skipped_rounds=0 skips=0 rounds=${ROUNDS:-40}
+  for round in $(seq "$rounds"); do
+    clip_placeholder
+    pointer "move-to 100 600"
+    launch "frames-$round" CAP_GPUI_AUTO_HOTKEY=wait,screenshotArea
+    if wait_log "overlays opened" 30; then
+      sleep 1
+      timeout 20 python3 "$here/frame-watch.py" 7 "$out/frames-$round" >"$out/frames-$round.watch.log" 2>&1 &
+      watcher=$!
+      sleep 0.5
+      pointer "drag 120 160 520 460"
+      wait_log "screenshot captured" 30
+      wait "$watcher" 2>/dev/null
+    fi
+    n=$(grep -ac 'cap-atlas-probe skipped' "$log")
+    if [[ $n -gt 0 ]]; then
+      skipped_rounds=$((skipped_rounds + 1)); skips=$((skips + n))
+      note "frames-$round: $n skipped sprite draws"
+    else
+      find "$out/frames-$round" -name 'frame-*.png' -delete 2>/dev/null
+    fi
+    grep -aq 'panic thread=\|panicked at' "$log" && crashes=$((crashes + 1))
+    stop
+  done
+  result copyframes "rounds=$rounds skipped_rounds=$skipped_rounds skips=$skips crashes=$crashes"
+fi
+
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
 
 if want text; then
