@@ -2125,7 +2125,7 @@ fn segment_transitions(
         let mut out_rate = f64::from(transitions[index - 1].after);
         let moves_from = after.start - transitions[index].lead_secs.max(0.0);
         let free_secs = moves_from - before.end;
-        if paced && can_play(before) && can_play(after) {
+        if paced && can_play(after) {
             let settled =
                 *settled_secs.get_or_insert_with(|| spring_secs_to_cover(spring, SETTLED_FRACTION));
             let to_rest = settled / out_rate + REST_SECS;

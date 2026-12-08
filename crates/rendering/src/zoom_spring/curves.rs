@@ -7,7 +7,7 @@
 //! a fast spring starting between two frames reaches full speed within two
 //! of them and reads the same as a kick.
 
-use cap_project::GlideDirection;
+use cap_project::{CursorMoveEvent, GlideDirection, TimelineSegment};
 
 use super::*;
 
@@ -183,10 +183,28 @@ fn precomputed(
     duration: f64,
     rule: FollowRule,
 ) -> ZoomTransformTimeline {
-    let mut timeline = ZoomTransformTimeline::new_for_recording_clip(
+    precomputed_with(
         segments,
+        spring,
+        duration,
+        rule,
         None,
         &CursorEvents::default(),
+    )
+}
+
+fn precomputed_with(
+    segments: &[ZoomSegment],
+    spring: ScreenMovementSpring,
+    duration: f64,
+    rule: FollowRule,
+    clips: Option<&TimelineConfiguration>,
+    pointer: &CursorEvents,
+) -> ZoomTransformTimeline {
+    let mut timeline = ZoomTransformTimeline::new_for_recording_clip(
+        segments,
+        clips,
+        pointer,
         spring,
         duration,
         CursorCropMaps {
@@ -1935,6 +1953,317 @@ fn a_zoom_out_refitted_to_normal_speed_leaves_the_project_with_a_speed() {
             apart < 0.01,
             "{name}: {apart} apart a tenth of a millisecond on"
         );
+    }
+}
+
+/// Share of the way from the middle of the picture to its edge within which
+/// the pointer keeps the camera on a zoom that has ended, stated here on its
+/// own.
+const KEEPS_THE_CAMERA_WITHIN: f64 = 0.8;
+
+const FIRST_SPOT: (f64, f64) = (0.3, 0.3);
+const SECOND_SPOT: (f64, f64) = (0.7, 0.6);
+
+/// A pointer resting at the first spot until `leaves`, then gliding to the
+/// second in 0.6 s, one event a step.
+fn pointer_leaving_at(leaves: f64) -> CursorEvents {
+    let moves = (0..1_000)
+        .map(|step| {
+            let secs = step as f64 * STEP_MS / 1000.0;
+            let share = ((secs - leaves) / 0.6).clamp(0.0, 1.0);
+            let eased = share * share * (3.0 - 2.0 * share);
+            CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: "0".to_string(),
+                time_ms: step as f64 * STEP_MS,
+                x: FIRST_SPOT.0 + (SECOND_SPOT.0 - FIRST_SPOT.0) * eased,
+                y: FIRST_SPOT.1 + (SECOND_SPOT.1 - FIRST_SPOT.1) * eased,
+            }
+        })
+        .collect();
+    CursorEvents {
+        moves,
+        clicks: Vec::new(),
+    }
+}
+
+/// Two zooms half a second apart, too close for a rest, the first with a
+/// fast zoom-out so the project has a speed.
+fn zooms_half_a_second_apart(first: ZoomMode, amount: f64, into: Speed) -> [ZoomSegment; 2] {
+    let mut segments = [
+        segment(Shot {
+            start: 1.0,
+            end: 3.0,
+            amount,
+            spot: FIRST_SPOT,
+            into: Speed::Normal,
+            out: Speed::Fast,
+        }),
+        segment(Shot {
+            start: 3.5,
+            end: 6.0,
+            amount,
+            spot: SECOND_SPOT,
+            into,
+            out: Speed::Normal,
+        }),
+    ];
+    segments[0].mode = first;
+    segments
+}
+
+/// The segment the camera is aimed at on every step.
+fn aims(timeline: &ZoomTransformTimeline) -> Vec<Option<usize>> {
+    (0..timeline.samples.len())
+        .map(|step| {
+            timeline
+                .targets_at(step as f64 * STEP_MS / 1000.0, XY::new(0.5, 0.5))
+                .segment
+        })
+        .collect()
+}
+
+/// The first step, from the end of the first zoom to the start of the
+/// second, on which the pointer is further from the middle of the picture
+/// kept on screen than keeps the camera there; the second zoom's start when
+/// there is none.
+fn pointer_leaves_the_kept_picture(
+    pointer: &CursorEvents,
+    amount: f64,
+    center: (f64, f64),
+) -> usize {
+    let middle = |center: f64| (center * (amount - 1.0) + 0.5) / amount;
+    let reach = 0.5 / amount * KEEPS_THE_CAMERA_WITHIN;
+    let (ends, starts) = (
+        (3.0 * 1000.0 / STEP_MS) as usize,
+        (3.5 * 1000.0 / STEP_MS) as usize,
+    );
+    (ends..starts)
+        .find(|step| {
+            let at = &pointer.moves[*step];
+            (at.x - middle(center.0)).abs() > reach || (at.y - middle(center.1)).abs() > reach
+        })
+        .unwrap_or(starts)
+}
+
+/// The longest stretch, in seconds, the pointer is outside what the camera
+/// shows.
+fn longest_out_of_the_picture(timeline: &ZoomTransformTimeline, pointer: &CursorEvents) -> f64 {
+    let mut longest = 0;
+    let mut run = 0;
+    for (sample, at) in timeline.samples.iter().zip(&pointer.moves) {
+        let amount = f64::from(sample.amount);
+        let shown = SegmentBounds::from_amount_center(
+            amount,
+            XY::new(f64::from(sample.center.x), f64::from(sample.center.y)),
+        );
+        let across = shown.top_left.x + at.x * amount;
+        let down = shown.top_left.y + at.y * amount;
+        if (0.0..=1.0).contains(&across) && (0.0..=1.0).contains(&down) {
+            run = 0;
+        } else {
+            run += 1;
+            longest = longest.max(run);
+        }
+    }
+    longest as f64 * STEP_MS / 1000.0
+}
+
+/// Between two zooms too close for a rest, the first stays on screen until
+/// the pointer leaves its picture, and at the latest until the second
+/// starts; then the camera makes the one move. The amount never leaves the
+/// two zooms' own. A project without the pointer's path makes the move as
+/// the first zoom ends, and one without a speed zooms out as it always has.
+#[test]
+fn the_camera_stays_on_a_zoom_until_the_pointer_leaves_its_picture() {
+    let step = STEP_MS / 1000.0;
+    let (ends, starts) = ((3.0 / step) as usize, (3.5 / step) as usize);
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            for early in [false, true] {
+                let spring = ScreenMovementSpring {
+                    start_zooms_early: early,
+                    ..spring
+                };
+                for into in EASED {
+                    for amount in [2.0, 3.0] {
+                        let first = ZoomMode::Manual {
+                            x: FIRST_SPOT.0 as f32,
+                            y: FIRST_SPOT.1 as f32,
+                        };
+                        let segments = zooms_half_a_second_apart(first, amount, into);
+                        for leaves in [3.0, 3.1, 3.2, 3.4, 3.5, 100.0] {
+                            let label = format!(
+                                "{rule:?} {name} early {early} into {into:?} at {amount}x, the pointer leaving at {leaves}"
+                            );
+                            let pointer = pointer_leaving_at(leaves);
+                            let timeline =
+                                precomputed_with(&segments, spring, 8.0, rule, None, &pointer);
+                            let aims = aims(&timeline);
+                            let moves_on = aims
+                                .iter()
+                                .position(|aim| *aim == Some(1))
+                                .expect("never aimed at the second zoom");
+                            let expected =
+                                pointer_leaves_the_kept_picture(&pointer, amount, FIRST_SPOT);
+                            assert!(
+                                (expected..=expected + 2).contains(&moves_on),
+                                "{label}: moved on at step {moves_on}, the pointer left at {expected}"
+                            );
+                            assert!(
+                                aims[ends - 10..moves_on].iter().all(|aim| *aim == Some(0)),
+                                "{label}: the first zoom did not stay on screen"
+                            );
+                            let lowest = timeline.samples[ends - 10..starts + 250]
+                                .iter()
+                                .map(|sample| f64::from(sample.amount))
+                                .fold(f64::MAX, f64::min);
+                            assert!(
+                                lowest >= amount - REVERSAL_LIMIT,
+                                "{label}: the amount dipped to {lowest}"
+                            );
+                            if into == Speed::Normal && leaves < 4.0 {
+                                let out = longest_out_of_the_picture(&timeline, &pointer);
+                                assert!(
+                                    out <= 0.12,
+                                    "{label}: the pointer was out of the picture for {out} s"
+                                );
+                            }
+                        }
+
+                        let no_pointer = precomputed(&segments, spring, 8.0, rule);
+                        let moves_on = aims(&no_pointer)
+                            .iter()
+                            .position(|aim| *aim == Some(1))
+                            .unwrap();
+                        assert!(
+                            (ends..=ends + 1).contains(&moves_on),
+                            "{rule:?} {name} early {early}: without a pointer the move began at step {moves_on}"
+                        );
+                    }
+                }
+
+                let mut no_speed = zooms_half_a_second_apart(
+                    ZoomMode::Manual {
+                        x: FIRST_SPOT.0 as f32,
+                        y: FIRST_SPOT.1 as f32,
+                    },
+                    2.0,
+                    Speed::Normal,
+                );
+                no_speed[0].set_transition_speed(ZoomSide::Out, 1.0);
+                let timeline =
+                    precomputed_with(&no_speed, spring, 8.0, rule, None, &pointer_leaving_at(3.4));
+                assert_eq!(
+                    aims(&timeline)[ends + 2],
+                    None,
+                    "{rule:?} {name} early {early}: a project without a speed kept the first zoom on screen"
+                );
+            }
+        }
+    }
+}
+
+/// The picture kept on screen after an auto zoom is the one it ended on: the
+/// camera's aim does not move until the pointer leaves that picture.
+#[test]
+fn an_auto_zoom_stays_as_it_ended_until_the_pointer_leaves() {
+    let step = STEP_MS / 1000.0;
+    let ends = (3.0 / step) as usize;
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            for amount in [2.0, 3.0] {
+                let label = format!("{rule:?} {name} at {amount}x");
+                let segments = zooms_half_a_second_apart(ZoomMode::Auto, amount, Speed::Normal);
+                let pointer = pointer_leaving_at(3.2);
+                let timeline = precomputed_with(&segments, spring, 8.0, rule, None, &pointer);
+                let aim_at = |step: usize| {
+                    timeline.targets_at(step as f64 * STEP_MS / 1000.0, XY::new(0.5, 0.5))
+                };
+                let ended_on = aim_at(ends - 1);
+                assert_eq!(ended_on.segment, Some(0), "{label}");
+                let center = (f64::from(ended_on.center.x), f64::from(ended_on.center.y));
+                let expected = pointer_leaves_the_kept_picture(&pointer, amount, center);
+                let moves_on = aims(&timeline)
+                    .iter()
+                    .position(|aim| *aim == Some(1))
+                    .expect("never aimed at the second zoom");
+                assert!(
+                    (expected..=expected + 2).contains(&moves_on) && moves_on > ends + 10,
+                    "{label}: moved on at step {moves_on}, the pointer left at {expected}"
+                );
+                for step in ends..moves_on {
+                    let kept = aim_at(step);
+                    assert_eq!(kept.segment, Some(0), "{label}: step {step}");
+                    assert!(
+                        (kept.center.x - ended_on.center.x).abs() < 1e-4
+                            && (kept.center.y - ended_on.center.y).abs() < 1e-4
+                            && kept.amount == ended_on.amount,
+                        "{label}: the kept picture moved on step {step}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A cut between two clips inside the gap leaves no one pointer path through
+/// it, so the camera makes its move as the first zoom ends.
+#[test]
+fn a_cut_between_clips_inside_the_gap_does_not_wait_for_the_pointer() {
+    let step = STEP_MS / 1000.0;
+    let ends = (3.0 / step) as usize;
+    let clips = |pieces: &[(f64, f64)]| TimelineConfiguration {
+        segments: pieces
+            .iter()
+            .map(|(start, end)| TimelineSegment {
+                start: *start,
+                end: *end,
+                timescale: 1.0,
+                ..Default::default()
+            })
+            .collect(),
+        transitions: Vec::new(),
+        zoom_segments: Vec::new(),
+        scene_segments: Vec::new(),
+        style_segments: Vec::new(),
+        image_segments: Vec::new(),
+        shape_segments: Vec::new(),
+        mask_segments: Vec::new(),
+        text_segments: Vec::new(),
+        caption_segments: Vec::new(),
+        keyboard_segments: Vec::new(),
+        audio_segments: Vec::new(),
+        camera3d_segments: Vec::new(),
+    };
+    let first = ZoomMode::Manual {
+        x: FIRST_SPOT.0 as f32,
+        y: FIRST_SPOT.1 as f32,
+    };
+    let segments = zooms_half_a_second_apart(first, 2.0, Speed::Normal);
+    let pointer = pointer_leaving_at(3.4);
+    for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+        for (name, spring) in SPRINGS {
+            let moves_on = |pieces: &[(f64, f64)]| {
+                let clips = clips(pieces);
+                let timeline =
+                    precomputed_with(&segments, spring, 8.0, rule, Some(&clips), &pointer);
+                aims(&timeline)
+                    .iter()
+                    .position(|aim| *aim == Some(1))
+                    .unwrap()
+            };
+            let one_clip = moves_on(&[(0.0, 8.0)]);
+            assert!(
+                one_clip > ends + 40,
+                "{rule:?} {name}: on one clip the move began at step {one_clip}"
+            );
+            let cut_in_the_gap = moves_on(&[(0.0, 3.2), (3.2, 8.0)]);
+            assert!(
+                (ends..=ends + 1).contains(&cut_in_the_gap),
+                "{rule:?} {name}: across a cut the move began at step {cut_in_the_gap}"
+            );
+        }
     }
 }
 
