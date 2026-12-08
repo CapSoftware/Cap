@@ -807,7 +807,7 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::license::explore_desktop(),
-            "Desktop License · Commercial use of the desktop recorder and editor.",
+            "Desktop license · Commercial use of the desktop recorder and editor.",
         ),
         (
             tr::settings::license::explore_pro(),
