@@ -16,6 +16,8 @@ print(f"window closed {a.get('close_after')} s after \"recording started\", then
 print(f"started {r.get('started')}, finished {r.get('finished', 'NOT FINISHED')}")
 for n in r.get("notes", []):
     print(f"note: {n}")
+if any(e["mode"] == "instant" for e in takes):
+    print("Instant takes ran against the gate's local mock server on the box (a made-up key in the throwaway profile, uploads to localhost, no real account, no sign-in).")
 if r.get("mock"):
     print(f"mock server at the end: {json.dumps(r['mock'])}")
 print()
@@ -36,6 +38,24 @@ def frames(v):
             v.get("per_second_after_close") or "-")
 
 
+def saved(e, v):
+    if not v:
+        return "no picture file"
+    try:
+        length = f"{float(v.get('format_duration')):.2f}"
+    except (TypeError, ValueError):
+        length = "-"
+    ok = "decodes" if (v.get("frames_decoded") and not v.get("decode_error")) else "DOES NOT DECODE"
+    ed = e.get("editor")
+    if ed is None:
+        opens = "editor not tried (Instant has no project to edit)" if e["mode"] == "instant" else "editor not tried"
+    elif ed.get("opened"):
+        opens = f"editor opened in {ed.get('seconds')} s, {len(ed.get('errors') or [])} errors"
+    else:
+        opens = "EDITOR DID NOT OPEN" + (f" ({ed.get('error')})" if ed.get("error") else "")
+    return f"{length} s, {v.get('frames_decoded')} frames, {ok}, {opens}"
+
+
 def new_windows(e):
     w = e.get("windows") or {}
     before = {(x["title"], x["class"], x["w"], x["h"]) for x in w.get("before_close", [])}
@@ -48,8 +68,8 @@ def new_windows(e):
     return out
 
 
-print("| take | style | mode | mic | started | closed s after start | ended by itself | end s after close | how (log) | Stop asked s after close | saved status | window frames | desktop frames | black frames | frozen frames | other | per second after close | picture ends s after close | problems |")
-print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+print("| take | style | mode | mic | started | closed s after start | ended by itself | end s after close | how (log) | Stop asked s after close | saved status | window frames | desktop frames | black frames | frozen frames | other | per second after close | picture ends s after close | saved recording: picture length, decodes, opens in the editor | problems |")
+print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for e in takes:
     vs = e.get("video") or []
     v = max(vs, key=lambda x: x.get("frames_decoded") or 0) if vs else None
@@ -57,7 +77,7 @@ for e in takes:
     status = json.dumps(e.get("status")) if e.get("status") is not None else ("upload " + json.dumps((e.get("instant_upload") or {}).get("phase")) if e.get("instant_upload") else "-")
     print(f"| {e['name']} | {STYLE.get(e['style'], e['style'])} | {e['mode']} | {'on' if e['mic'] else 'off'} | {'yes' if (e.get('lines') or {}).get('started') else 'NO'} | "
           f"{f(e.get('close_s_after_started'), 2)} | {'YES' if e.get('ended_by_itself') else 'no'} | {f(e.get('end_s_after_close'), 2)} | {e.get('end_kind') or '-'} | "
-          f"{f(e.get('stop_request_s_after_close'), 2)} | {status} | {w} | {dk} | {b} | {fz} | {o} | {line} | {f(v.get('last_frame_s_after_close'), 2) if v else '-'} | {'; '.join(e.get('problems') or []) or '-'} |")
+          f"{f(e.get('stop_request_s_after_close'), 2)} | {status} | {w} | {dk} | {b} | {fz} | {o} | {line} | {f(v.get('last_frame_s_after_close'), 2) if v else '-'} | {saved(e, v)} | {'; '.join(e.get('problems') or []) or '-'} |")
 print()
 print("Per second after close: W window, D desktop (the green backdrop), B black, O other, small letters = frozen (same picture as the frame before), . = no frame in that second.")
 print()
@@ -70,8 +90,20 @@ for e in takes:
     for l in e.get("capture_lines") or []:
         print(f"- capture: {l}")
     print("- app log after the close (warnings, errors, capture and end lines):")
-    for l in (e.get("log_after_close") or [])[:14] or ["nothing"]:
+    shown, stats = 0, 0
+    for l in e.get("log_after_close") or ["nothing"]:
+        if "Screen capture stats" in l:
+            stats += 1
+            if stats > 2:
+                continue
+        if "Task finished" in l or "draining remaining frames" in l:
+            continue
+        if shown >= 16:
+            break
+        shown += 1
         print(f"    {l}")
+    if stats > 2:
+        print(f"    (and {stats - 2} more \"Screen capture stats\" lines)")
     if e.get("errors_before_close"):
         print(f"- errors before the close: {e['errors_before_close'][:3]}")
     nw = new_windows(e)
@@ -80,19 +112,27 @@ for e in takes:
         print(f"    {l}")
     w = e.get("windows") or {}
     print("- app windows before the close: " + "; ".join(f"\"{x['title']}\" {x['w']}x{x['h']}" for x in w.get("before_close", [])) or "none")
+    pre = e.get("ocr_pre") or {}
+    pre_lines = set(pre.get("lines") or []) if pre.get("rc") == 0 else None
     for tag in ("3s", "13s", "end"):
         o = e.get(f"ocr_{tag}")
         if o is None:
-            print(f"- text read on the still at {tag}: no still or no OCR")
+            print(f"- text on screen at {tag}: no still or no OCR")
         elif o.get("rc") != 0:
-            print(f"- text read on the still at {tag}: OCR not usable ({(o.get('lines') or [o.get('err')])[0]})")
+            print(f"- text on screen at {tag}: OCR not usable ({(o.get('lines') or [o.get('err')])[0]})")
+        elif pre_lines is None:
+            print(f"- text on screen at {tag} (no still from before the close to compare, {len(o['lines'])} lines): " + " | ".join(o["lines"][:20]))
         else:
-            print(f"- text read on the still at {tag} ({len(o['lines'])} lines): " + " | ".join(o["lines"][:25]))
+            new = [l for l in o["lines"] if l not in pre_lines]
+            print(f"- text on screen at {tag} that was not there before the close ({len(new)} of {len(o['lines'])} lines): " + (" | ".join(new[:20]) if new else "none"))
     for v in e.get("video") or []:
         st = v.get("stream") or {}
         print(f"- picture file {v['file']}: {st.get('codec_name')} {st.get('width')}x{st.get('height')}, {v.get('frames_decoded')} frames decoded ({v.get('frames_listed')} listed), "
-              f"before the close {json.dumps(v.get('before'))}, after {json.dumps(v.get('after'))}" + (f", other colours {v.get('other_means_after')}" if v.get("other_means_after") else "")
+              f"before the close {json.dumps(v.get('before'))}, after {json.dumps(v.get('after'))}; mean colours (R,G,B) before {v.get('means_before')}, after {v.get('means_after')}"
               + (f", decode error {v['decode_error']}" if v.get("decode_error") else ""))
+    ed = e.get("editor")
+    if ed:
+        print(f"- editor on the saved recording: opened {ed.get('opened')} after {ed.get('seconds')} s, window {ed.get('window')}, still up 5 s later {ed.get('alive_after_5s')}, errors {ed.get('errors')}, warnings {(ed.get('warnings') or [])[:3]}")
     if e.get("audio"):
         print(f"- sound files (s): {json.dumps(e['audio'])}")
     print(f"- saved: status {json.dumps(e.get('status'))}, upload state {json.dumps(e.get('instant_upload'))[:200]}, {e.get('file_count')} files; app still up at the end: {e.get('alive_at_end')}")

@@ -289,9 +289,9 @@ def classify(mean):
     r, g, b = mean
     if max(mean) < 20:
         return "black"
-    if r > 110 and b > 110 and g < 100 and r - g > 60:
+    if r > 90 and b > 90 and g < min(r, b) - 40:
         return "window"
-    if g > 90 and r < 110 and b < 80:
+    if g > 55 and g > r + 25 and g > b + 25:
         return "desktop"
     return "other"
 
@@ -350,7 +350,51 @@ def count_after(rows, t_close):
     last = max((r["pts"] for r in rows if r["pts"] is not None), default=None)
     return {"after": out, "after_total": sum(out.values()), "per_second_after_close": per_second, "before": before,
             "last_frame_s_after_close": round(last - t_close, 2) if last is not None else None,
-            "other_means_after": [r["mean"] for r in rows if r["pts"] is not None and r["pts"] > t_close + 0.25 and r["kind"] == "other"][:5]}
+            "other_means_after": [r["mean"] for r in rows if r["pts"] is not None and r["pts"] > t_close + 0.25 and r["kind"] == "other"][:5],
+            "means_before": [r["mean"] for r in rows if r["pts"] is not None and r["pts"] <= t_close - 0.25][::60][:5],
+            "means_after": [r["mean"] for r in rows if r["pts"] is not None and r["pts"] > t_close + 0.25][::120][:6]}
+
+
+def editor_check(root, project, name):
+    """Does the saved Studio recording open: the app's editor on that project, in the take's own profile."""
+    env = dict(os.environ)
+    env.update({
+        "CAP_GPUI_APP_DATA_DIR": str(root),
+        "CAP_GPUI_RECORDINGS_DIR": str(root / "recordings"),
+        "CAP_GPUI_LOG_DIR": str(root / "logs"),
+        "CAP_GPUI_NO_MENUS": "1",
+        "CAP_GPUI_NO_TRAY": "1",
+        "RUST_LOG": "cap_gpui=info,cap_recording=info,cap_editor=info",
+        "NO_COLOR": "1",
+        "CAP_GPUI_AUTO_EDITOR": str(project),
+    })
+    path = root / "editor.log"
+    handle = open(path, "wb")
+    proc = subprocess.Popen([str(APP)], env=env, stdout=handle, stderr=subprocess.STDOUT)
+    LIVE.append(proc)
+    (OUT / "app.pid").write_text(str(proc.pid))
+    out = {"opened": False, "window": None, "seconds": None}
+    t0 = time.monotonic()
+    while time.monotonic() < t0 + 45 and proc.poll() is None:
+        wins = [w for w in windows_of(proc.pid) if "Editor" in w["title"] and w["w"] >= 400]
+        if wins:
+            out.update({"opened": True, "window": f"\"{wins[0]['title']}\" {wins[0]['w']}x{wins[0]['h']}", "seconds": round(time.monotonic() - t0, 2)})
+            break
+        time.sleep(0.1)
+    time.sleep(5)
+    out["alive_after_5s"] = proc.poll() is None
+    out["windows"] = [f"\"{w['title']}\" {w['w']}x{w['h']}" for w in windows_of(proc.pid)] if proc.poll() is None else []
+    kill_tree(proc)
+    handle.close()
+    LIVE.clear()
+    text = read_log(path)
+    out["errors"] = [STAMP.sub("", l.strip()).strip()[:300] for l in text.splitlines() if " ERROR " in l or "panicked" in l][:6]
+    out["warnings"] = [STAMP.sub("", l.strip()).strip()[:300] for l in text.splitlines() if " WARN " in l][:6]
+    try:
+        shutil.copy2(path, LOGS / f"{name}-editor.log")
+    except OSError:
+        pass
+    return out
 
 
 # ---------------------------------------------------------------- one take
@@ -365,7 +409,6 @@ def take(style, mode, index, mic, mock):
     (root / "logs").mkdir()
     general = {
         "serverUrl": mock.url if (mode == "instant" and mock) else "http://127.0.0.1:9",
-        "enableNotifications": False,
         "hasCompletedOnboarding": True,
         "hasCompletedStartup": True,
         "recordingCountdown": 0,
@@ -420,6 +463,7 @@ def take(style, mode, index, mic, mock):
         while time.monotonic() < m_started + A.close_after:
             time.sleep(0.02)
         snaps["before_close"] = windows_of(proc.pid)
+        e["still_pre"] = still(f"{name}-pre")
         closef.write_text("close")
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and (is_window(hwnd) if hwnd else wproc.poll() is None):
@@ -506,7 +550,7 @@ def take(style, mode, index, mic, mock):
                                 if (" ERROR " in l or "panicked" in l) and (not close_utc or (stamp_of(l) and stamp_of(l) < close_utc))][:8]
     e["capture_lines"] = [STAMP.sub("", l.strip()).strip()[:260] for l in text.splitlines() if "window_only" in l or "Screen capture configured" in l or "window capture" in l.lower()][:6]
     e["windows"] = snaps
-    for tag in ("3s", "13s", "end"):
+    for tag in ("pre", "3s", "13s", "end"):
         s = e.get(f"still_{tag}") or {}
         e[f"ocr_{tag}"] = ocr(s.get("file"))
 
@@ -545,6 +589,11 @@ def take(style, mode, index, mic, mock):
                 v["first_pts"] = first
                 v.update(count_after(rows, first + (close_utc - t_started).total_seconds()))
             e["video"].append(v)
+        if mode == "studio" and (WIN or os.environ.get("R2_EDITOR_TEST") == "1"):
+            try:
+                e["editor"] = editor_check(root, project, name)
+            except Exception as error:  # noqa: BLE001
+                e["editor"] = {"opened": False, "error": str(error)[:300]}
         e["audio"] = {}
         for a in sorted(project.rglob("*.ogg")) + sorted(project.rglob("*.m4a")):
             d = ffprobe_json(["-show_entries", "format=duration"], a)
