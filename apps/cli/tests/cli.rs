@@ -1555,8 +1555,49 @@ fn doctor_check_ids_are_the_pinned_vocabulary() {
         ]
     );
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        ids,
+        [
+            "ffmpeg",
+            "screenRecordingPermission",
+            "screenCastPortal",
+            "screenshotPortal",
+            "globalShortcutsPortal",
+            "remoteDesktopPortal",
+            "cliInstall"
+        ]
+    );
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert_eq!(ids, ["ffmpeg", "screenRecordingPermission", "cliInstall"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_reports_each_linux_portal() {
+    let output = run(&["doctor", "--json"]);
+    let json = parse_json(&output);
+    let portals = &json["portals"];
+    assert!(
+        ["wayland", "x11", "unknown"].contains(&portals["session"].as_str().unwrap()),
+        "{portals}"
+    );
+    let names: Vec<&str> = portals["portals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ScreenCast",
+            "Screenshot",
+            "GlobalShortcuts",
+            "RemoteDesktop"
+        ]
+    );
 }
 
 #[test]
