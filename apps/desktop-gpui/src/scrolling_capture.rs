@@ -1362,16 +1362,11 @@ fn post_scroll(at: (f64, f64), points: i32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        // XTest and the portal's wheel clicks land where the pointer is, which
-        // the loop has checked is inside the region.
+        // XTest's wheel clicks and the portal's scroll land where the pointer
+        // is, which the loop has checked is inside the region.
         let _ = at;
         if cap_recording::screenshot::uses_wayland_portal() {
-            let (_, clicks) = x11::clicks_for(points);
-            return crate::wayland_remote_desktop::scroll(if points >= 0 {
-                clicks
-            } else {
-                -clicks
-            });
+            return crate::wayland_remote_desktop::scroll(f64::from(points));
         }
         x11::post_scroll(points)
     }

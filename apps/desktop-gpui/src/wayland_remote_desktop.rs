@@ -1,4 +1,4 @@
-//! Auto-Scroll's wheel clicks on Wayland, through the RemoteDesktop portal.
+//! Auto-Scroll's scrolling on Wayland, through the RemoteDesktop portal.
 //! GNOME and KDE offer it; wlroots desktops do not. Each Auto-Scroll press
 //! opens one session, which the person approves in the desktop's own dialog
 //! and which is never kept (`PersistMode::DoNot`). It ends as soon as
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ashpd::desktop::PersistMode;
-use ashpd::desktop::remote_desktop::{Axis, DeviceType, RemoteDesktop};
+use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop};
 
 const UNKNOWN: u8 = 0;
 const ASKING: u8 = 1;
@@ -29,7 +29,7 @@ static PENDING: Mutex<Option<flume::Sender<()>>> = Mutex::new(None);
 const SCROLL_ANSWER: Duration = Duration::from_millis(500);
 
 enum Command {
-    Scroll(i32, flume::Sender<bool>),
+    Scroll(f64, flume::Sender<bool>),
 }
 
 /// False until `probe` has heard from the portal.
@@ -154,9 +154,9 @@ pub(crate) fn begin(
         let _ = answer.send(true);
         while let Ok(command) = received.recv_async().await {
             match command {
-                Command::Scroll(steps, done) => {
+                Command::Scroll(points, done) => {
                     let sent = proxy
-                        .notify_pointer_axis_discrete(&session, Axis::Vertical, steps)
+                        .notify_pointer_axis(&session, 0., points, true)
                         .await
                         .inspect_err(|error| {
                             tracing::info!(%error, "Auto-Scroll wheel click not sent")
@@ -172,9 +172,11 @@ pub(crate) fn begin(
     answered
 }
 
-/// Wheel clicks down (positive) or up, where the pointer is. False when no
-/// session is open or the desktop did not take them.
-pub(crate) fn scroll(steps: i32) -> bool {
+/// Scrolls `points` down (positive) or up where the pointer is, as one smooth
+/// scroll: desktops size a discrete wheel step very differently (KWin moves a
+/// page a few pixels for one). False when no session is open or the desktop
+/// did not take it.
+pub(crate) fn scroll(points: f64) -> bool {
     let Some(commands) = ACTIVE
         .lock()
         .ok()
@@ -183,7 +185,7 @@ pub(crate) fn scroll(steps: i32) -> bool {
         return false;
     };
     let (done, sent) = flume::bounded(1);
-    commands.send(Command::Scroll(steps, done)).is_ok()
+    commands.send(Command::Scroll(points, done)).is_ok()
         && sent.recv_timeout(SCROLL_ANSWER).unwrap_or(false)
 }
 
