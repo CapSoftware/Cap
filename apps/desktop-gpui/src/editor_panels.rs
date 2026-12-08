@@ -179,7 +179,6 @@ impl ZoomSpeed {
         }
     }
 
-    /// Choosing Instant keeps the segment's eased speed for when it goes back.
     pub fn apply(self, segment: &mut ZoomSegment) -> bool {
         if Self::of(segment) == Some(self) {
             return false;
@@ -10194,7 +10193,7 @@ mod zoom_speed_tests {
     }
 
     #[test]
-    fn instant_keeps_the_eased_speed_for_when_it_goes_back() {
+    fn instant_only_sets_the_flag_and_a_preset_clears_it() {
         let mut zoom = segment();
         ZoomSpeed::Slow.apply(&mut zoom);
         ZoomSpeed::Instant.apply(&mut zoom);

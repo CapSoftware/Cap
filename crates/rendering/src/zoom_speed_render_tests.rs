@@ -178,14 +178,12 @@ async fn zoom_speeds_render_in_order_and_meet_at_rest() {
     for (name, speed) in SPEEDS {
         let project = project(vec![segment(1.0, 4.0, speed)]);
 
-        // On the segment's first frame nothing has moved yet.
         let first = rig.render(&project, start_frame).await;
         assert!(
             max_difference(&first, &unzoomed) <= 1,
             "{name}: start frame differs from the unzoomed frame"
         );
 
-        // Well inside the segment every speed has landed on the same zoom.
         let rest = rig.render(&project, start_frame + 165).await;
         let width = square_width(&rest);
         assert!(width > rest_width * 3 / 2, "{name}: zoom never landed");
@@ -206,7 +204,6 @@ async fn zoom_speeds_render_in_order_and_meet_at_rest() {
             square_width(&rig.render(&project, end_frame + 6).await),
         ));
 
-        // Long after the segment everyone is back at rest.
         let after = rig.render(&project, end_frame + 240).await;
         assert!(
             max_difference(&after, &unzoomed) <= 1,

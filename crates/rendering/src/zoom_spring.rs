@@ -4701,6 +4701,9 @@ mod tests {
         assert_eq!(samples(-3.0), samples(ZoomSegment::TRANSITION_SPEED_MIN));
     }
 
+    /// A slow segment long enough for its transition stays slow, a shorter
+    /// one runs just fast enough to land and never faster than normal, and a
+    /// fast one is left alone however short.
     #[test]
     fn slow_segments_too_short_for_their_transition_speed_up_to_land() {
         for spring in [
@@ -4709,10 +4712,8 @@ mod tests {
         ] {
             let landing = spring_landing_secs(spring);
             let slow = ZoomSegment::TRANSITION_SPEED_SLOW;
-            // Long enough for the slow transition: stays slow.
             let long = speed_segment(1.0, 1.0 + landing / slow * 1.5, 2.0, slow);
             assert_eq!(transition_speeds(&[long], spring), vec![slow as f32]);
-            // Shorter than the slow transition: just fast enough to land.
             let length = landing / slow * 0.6;
             let short = speed_segment(1.0, 1.0 + length, 2.0, slow);
             let speed = f64::from(transition_speeds(&[short.clone()], spring)[0]);
@@ -4723,10 +4724,8 @@ mod tests {
             assert!(at_end >= 1.85, "short slow zoom reached {at_end}");
             let (_, peak) = rise(&timeline, 1.0, 2.0, 0.5);
             assert!(peak <= 2.0 + 1e-3, "peak {peak}");
-            // Shorter than even the normal transition: never faster than normal.
             let tiny = speed_segment(1.0, 1.0 + landing * 0.5, 2.0, slow);
             assert_eq!(transition_speeds(&[tiny], spring), vec![1.0]);
-            // Fast segments are never touched, however short.
             let fast = speed_segment(1.0, 1.05, 2.0, ZoomSegment::TRANSITION_SPEED_FAST);
             assert_eq!(transition_speeds(&[fast], spring), vec![2.0]);
         }
@@ -4847,6 +4846,72 @@ mod tests {
                 assert!(
                     (scaled - normal).abs() < 0.02,
                     "speed {speed}: {scaled} as the segment opens vs {normal}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoom_out_caught_by_a_segment_at_another_speed_stays_bounded() {
+        let largest_step = |timeline: &ZoomTransformTimeline| {
+            timeline
+                .samples
+                .windows(2)
+                .map(|pair| (pair[1].amount - pair[0].amount).abs())
+                .fold(0.0f32, f32::max)
+        };
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            for (first, second) in [(2.0, 0.5), (0.5, 2.0)] {
+                for (a, b) in [(2.0, 1.5), (1.5, 2.0)] {
+                    let timeline = precomputed(
+                        &[
+                            speed_segment(1.0, 3.0, a, first),
+                            speed_segment(3.1, 6.0, b, second),
+                        ],
+                        spring,
+                        8.0,
+                    );
+                    let top = f64::max(a, b);
+                    for sample in &timeline.samples {
+                        assert!(
+                            sample.amount >= 1.0 && sample.amount <= top as f32 + 1e-3,
+                            "speeds {first}/{second} amounts {a}/{b}: {}",
+                            sample.amount
+                        );
+                    }
+                    // The furthest the faster spring moves in one step alone.
+                    let alone = largest_step(&precomputed(
+                        &[speed_segment(1.0, 3.0, top, f64::max(first, second))],
+                        spring,
+                        8.0,
+                    ));
+                    let step = largest_step(&timeline);
+                    assert!(
+                        step <= alone * 1.05,
+                        "speeds {first}/{second} amounts {a}/{b}: step {step} vs {alone}"
+                    );
+                }
+            }
+
+            let mut instant = speed_segment(3.1, 4.0, 1.5, 0.5);
+            instant.instant_animation = true;
+            let timeline = precomputed(
+                &[
+                    speed_segment(1.0, 3.0, 2.0, 2.0),
+                    instant,
+                    speed_segment(4.3, 6.0, 2.0, 1.0),
+                ],
+                spring,
+                8.0,
+            );
+            for sample in &timeline.samples {
+                assert!(
+                    sample.amount >= 1.0 && sample.amount <= 2.0 + 1e-3,
+                    "slow instant between eased zooms: {}",
+                    sample.amount
                 );
             }
         }
@@ -5035,13 +5100,25 @@ mod tests {
             ] {
                 for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
                     let timeline = timeline_with_rule(&segments, &cursor, spring, 16.0, rule);
+                    let last = timeline.samples.len() - 1;
+                    let mut inside_instant_cuts = 0;
                     for t in frame_times(16.0) {
                         assert_eq!(
                             zoom_bits(&timeline.sample(t)),
                             zoom_bits(&blend_of_neighbouring_steps(&timeline, t)),
                             "instant {instant} {rule:?} at {t}"
                         );
+                        let pos = f64::from(t).max(0.0) * 1000.0 / STEP_MS;
+                        let idx = (pos as usize).min(last);
+                        let (a, b) = (timeline.samples[idx], timeline.samples[(idx + 1).min(last)]);
+                        if pos > idx as f64 && a.snapped && b.snapped && a.amount != b.amount {
+                            inside_instant_cuts += 1;
+                        }
                     }
+                    assert!(
+                        !instant || inside_instant_cuts > 0,
+                        "{rule:?}: no frame falls between the two steps around an instant cut"
+                    );
                 }
             }
         }

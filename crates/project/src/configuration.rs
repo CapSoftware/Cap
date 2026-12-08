@@ -1526,8 +1526,6 @@ impl ZoomSegment {
         *speed == Self::TRANSITION_SPEED_NORMAL
     }
 
-    /// The speed the renderer uses: clamped, with non-finite values reading
-    /// as normal.
     pub fn effective_transition_speed(&self) -> f64 {
         if self.transition_speed.is_finite() {
             self.transition_speed
