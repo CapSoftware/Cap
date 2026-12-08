@@ -89,6 +89,16 @@ jobs:
             cat "$RUNNER_TEMP/out/base-$mode/grep.txt" "$RUNNER_TEMP/out/base-$mode/red.txt" "$RUNNER_TEMP/out/base-$mode/bundle.txt" "$RUNNER_TEMP/out/base-$mode/bundle-json.txt" "$RUNNER_TEMP/out/base-$mode/md5.txt" || true
           done
 
+      - name: Plain flatten base vs head
+        if: always()
+        shell: bash
+        run: |
+          swiftc -O "$RUNNER_TEMP/probe/same.swift" -o "$RUNNER_TEMP/same" || true
+          for name in flattened-1.png edited.png; do
+            echo "== plain $name"
+            "$RUNNER_TEMP/same" "$RUNNER_TEMP/out/head-plain/profile/screenshots/Flatten shot.cap/$name" "$RUNNER_TEMP/out/base-plain/profile/screenshots/Flatten shot.cap/$name" || true
+          done | tee "$RUNNER_TEMP/out/plain-compare.txt"
+
       - name: Upload rows
         if: always()
         uses: actions/upload-artifact@v4
