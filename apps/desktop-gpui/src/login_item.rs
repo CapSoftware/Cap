@@ -367,10 +367,10 @@ mod imp {
 
     /// The AppImage file when Cap runs from one, else the binary.
     fn program() -> Option<String> {
-        std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_exe().ok())
-            .map(|path| path.to_string_lossy().into_owned())
+        super::running_program(
+            std::env::var_os("APPIMAGE").map(PathBuf::from),
+            std::env::current_exe().ok(),
+        )
     }
 
     pub fn supported() -> bool {
@@ -407,10 +407,21 @@ mod imp {
             return;
         };
         // A new file renamed over the old one, so the entry is never half
-        // written; if the folder refuses, the old entry stays as it was.
+        // written; if the folder refuses, the old entry stays as it was. The
+        // entry is read again just before, so a change the person made
+        // meanwhile is never undone.
         let temporary = path.with_extension("desktop.tmp");
-        let written = std::fs::write(&temporary, super::autostart_entry(&target))
-            .and_then(|()| std::fs::rename(&temporary, &path));
+        if let Err(error) = std::fs::write(&temporary, super::autostart_entry(&target)) {
+            std::fs::remove_file(&temporary).ok();
+            tracing::warn!(%error, "could not update the login item for a moved Cap");
+            return;
+        }
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+            std::fs::remove_file(&temporary).ok();
+            tracing::info!("the login item changed meanwhile; left as it is");
+            return;
+        }
+        let written = std::fs::rename(&temporary, &path);
         match written {
             Ok(()) => tracing::info!(%target, "login item pointed at a moved Cap; updated"),
             Err(error) => {
@@ -493,6 +504,18 @@ fn autostart_entry(program: &str) -> String {
         "[Desktop Entry]\nType=Application\nName=Cap\nExec={} {LOGIN_ARG}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n{AUTOSTART_MARKER}\n",
         desktop_exec_quote(program)
     )
+}
+
+/// The AppImage when Cap runs from one, else the binary. A package upgrade
+/// that replaces the running binary leaves " (deleted)" on its path.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn running_program(
+    appimage: Option<std::path::PathBuf>,
+    executable: Option<std::path::PathBuf>,
+) -> Option<String> {
+    let path = appimage.or(executable)?;
+    let path = path.to_string_lossy();
+    Some(path.strip_suffix(" (deleted)").unwrap_or(&path).to_string())
 }
 
 /// The program an entry's `Exec` runs: its first argument with the quoting
@@ -633,6 +656,28 @@ mod tests {
             Some("/usr/bin/cap")
         );
         assert_eq!(autostart_entry_program("[Desktop Entry]\nName=Cap\n"), None);
+    }
+
+    #[test]
+    fn the_running_program_is_the_appimage_or_the_binary_without_deleted() {
+        use std::path::PathBuf;
+        assert_eq!(
+            running_program(
+                Some(PathBuf::from("/home/me/Cap.AppImage")),
+                Some(PathBuf::from("/tmp/.mount_Cap/cap"))
+            )
+            .as_deref(),
+            Some("/home/me/Cap.AppImage")
+        );
+        assert_eq!(
+            running_program(None, Some(PathBuf::from("/usr/bin/Cap (deleted)"))).as_deref(),
+            Some("/usr/bin/Cap")
+        );
+        assert_eq!(
+            running_program(None, Some(PathBuf::from("/usr/bin/Cap"))).as_deref(),
+            Some("/usr/bin/Cap")
+        );
+        assert_eq!(running_program(None, None), None);
     }
 
     #[test]
