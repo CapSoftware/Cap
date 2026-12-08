@@ -167,13 +167,14 @@ enum StripAction {
     Pin,
 }
 
-/// The card's menu is placed and closed through X11, so it cannot open on
-/// Wayland. There the strip carries what ⋯ would add: Save on Pro, and Pin.
+/// Whether the card has its ⋯ menu. Where it has none, the strip carries
+/// what ⋯ would add: Save on Pro, and Pin.
 fn menu_opens() -> bool {
     #[cfg(target_os = "linux")]
     {
-        static OPENS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *OPENS.get_or_init(|| !crate::app_windows::uses_wayland())
+        // X11 opens it at the pointer; Wayland as a popup of the card, at the
+        // press (`linux_menu::place`).
+        true
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -776,7 +777,7 @@ impl CardView {
         #[cfg(target_os = "macos")]
         let stack_window = crate::platform::native_window(window);
         #[cfg(target_os = "linux")]
-        let at = crate::linux_menu::pointer(window.scale_factor());
+        let place = crate::linux_menu::place(window);
         cx.spawn_in(window, async move |this, cx| {
             // The menu runs its own event loop: nothing of the app may be
             // borrowed while it is up, so it runs here between updates.
@@ -796,8 +797,8 @@ impl CardView {
             #[cfg(windows)]
             let picked = hwnd.and_then(|hwnd| native::context_menu_for(hwnd, &rows));
             #[cfg(target_os = "linux")]
-            let picked = match at {
-                Some(at) => {
+            let picked = match place {
+                Some(place) => {
                     // A row with its own menu shows as a heading over its rows.
                     let mut index = Vec::new();
                     let mut entries = Vec::new();
@@ -844,7 +845,7 @@ impl CardView {
                     // new capture can replace while the menu is up.
                     let app: &mut gpui::AsyncApp = cx;
                     app.update(|cx| super::set_menu_open(id, true, cx));
-                    let picked = crate::linux_menu::choose(entries, at, app).await;
+                    let picked = crate::linux_menu::choose(entries, place, app).await;
                     app.update(|cx| super::set_menu_open(id, false, cx));
                     picked.and_then(|picked| index.get(picked).copied().flatten())
                 }
@@ -1992,6 +1993,10 @@ impl Render for CardView {
             .size_full()
             // A press anywhere on the stack is a click outside the preview.
             .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                // On Wayland the desktop leaves the card's menu up for a press
+                // on the stack; it closes here instead.
+                #[cfg(target_os = "linux")]
+                crate::linux_menu::close_open(cx);
                 this.update_stack(cx, |stack, cx| stack.close_preview(cx));
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -2302,6 +2307,18 @@ mod strip_tests {
                 StripAction::Save,
                 StripAction::Edit
             ]
+        );
+    }
+
+    /// Wayland opens the menu as a popup of the card, so the card has ⋯ on
+    /// every Linux desktop and Save and Pin sit in it, as on X11 and macOS.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_card_has_its_menu_on_wayland_too() {
+        assert!(menu_opens());
+        assert_eq!(
+            StripAction::row(false, menu_opens(), true),
+            [StripAction::Copy, StripAction::Save, StripAction::Edit]
         );
     }
 

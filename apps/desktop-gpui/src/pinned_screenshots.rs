@@ -3058,7 +3058,7 @@ impl PinView {
         #[cfg(target_os = "windows")]
         let hwnd = platform::window_number(window);
         #[cfg(target_os = "linux")]
-        let at = crate::linux_menu::pointer(window.scale_factor());
+        let place = crate::linux_menu::place(window);
         // The menu tracks the mouse modally, which runs gpui's own callbacks,
         // so it opens on a fresh runloop turn with no borrow held.
         cx.spawn_in(window, async move |this, cx| {
@@ -3067,8 +3067,8 @@ impl PinView {
             #[cfg(target_os = "windows")]
             let chosen = hwnd.and_then(|hwnd| win::show_menu(hwnd, &rows));
             #[cfg(target_os = "linux")]
-            let chosen = match at {
-                Some(at) => crate::linux_menu::choose(linux_menu_entries(&rows), at, cx)
+            let chosen = match place {
+                Some(place) => crate::linux_menu::choose(linux_menu_entries(&rows), place, cx)
                     .await
                     .and_then(|index| match rows.get(index) {
                         Some(MenuRow::Item { id, .. }) => Some(*id),
@@ -3581,6 +3581,10 @@ impl Render for PinView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // On Wayland the desktop leaves the pin's menu up for a
+                    // press on the pin; it closes here instead.
+                    #[cfg(target_os = "linux")]
+                    crate::linux_menu::close_open(cx);
                     window.focus(&this.focus, cx);
                     if this.corner_drag.is_none() && !this.locked {
                         this.pending_move = Some(this.pointer_point(event.position, window));
