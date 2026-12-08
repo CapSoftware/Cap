@@ -1002,21 +1002,24 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
     named_drag_copy(&item.bundle, &item.file()?)
 }
 
+/// The folder for `bundle`'s drag copies, keyed by its full path: two
+/// captures with the same folder name never share one.
+fn bundle_drag_dir(bundle: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bundle.hash(&mut hasher);
+    drag_dir().join(format!("{:016x}", hasher.finish()))
+}
+
 /// Drops the named drag copies made for `bundle`, from this run or an
 /// earlier one. Blocking.
 pub(crate) fn drop_drag_copies(bundle: &Path) {
-    if let Some(name) = bundle.file_name() {
-        let _ = std::fs::remove_dir_all(drag_dir().join(name));
-    }
+    let _ = std::fs::remove_dir_all(bundle_drag_dir(bundle));
 }
 
 /// Blocking: copies the image.
 pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
-    let bundle_key = bundle
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let dir = drag_dir().join(bundle_key);
+    let dir = bundle_drag_dir(bundle);
     let named = dir.join(drag_out_name(bundle, file));
     // Each writer copies to its own file and renames it into place, so the
     // named path only ever holds a whole image, even when a drag and the
@@ -4415,5 +4418,32 @@ mod tests {
                 .to_rgba8();
             assert!(card_tile(image) == cropped);
         }
+    }
+
+    /// Two captures with the same folder name in different places: each
+    /// one's drag copy is its own, and dropping one's copies keeps the other's.
+    #[test]
+    fn same_named_captures_keep_their_own_drag_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store.json");
+        std::fs::write(&store, "{}").unwrap();
+        crate::store::set_test_tauri_store_path(Some(store));
+        let first = dir.path().join("a").join("Shot.cap");
+        let second = dir.path().join("b").join("Shot.cap");
+        for (bundle, bytes) in [(&first, b"first"), (&second, b"other")] {
+            std::fs::create_dir_all(bundle).unwrap();
+            std::fs::write(bundle.join("edited.png"), bytes).unwrap();
+        }
+        let first_copy = named_drag_copy(&first, &first.join("edited.png")).unwrap();
+        let second_copy = named_drag_copy(&second, &second.join("edited.png")).unwrap();
+        assert_ne!(first_copy, second_copy);
+        assert_eq!(std::fs::read(&first_copy).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second_copy).unwrap(), b"other");
+
+        drop_drag_copies(&first);
+        assert!(!first_copy.exists());
+        assert_eq!(std::fs::read(&second_copy).unwrap(), b"other");
+        drop_drag_copies(&second);
+        crate::store::set_test_tauri_store_path(None);
     }
 }
