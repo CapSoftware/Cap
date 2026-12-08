@@ -938,6 +938,105 @@ fn an_instant_out_cuts_before_an_early_zoom_takes_over() {
     }
 }
 
+/// Every gap between two zooms, 8 ms apart from touching to two and a half
+/// landing times, for every out speed into every in speed, bounded in
+/// absolute terms: the on-screen speed never changes in one step by more
+/// than a spring at the faster of the two speeds can change it plus one step
+/// of the rate, and the lowest point of the gap moves by no more than 0.08
+/// when the next zoom moves by one step. An instant out is left out of the
+/// second: it cuts to the full frame as soon as the zooms stop touching. A
+/// neighbour ratio is no use here: it misreads every step where the
+/// acceleration passes through zero.
+#[test]
+fn every_gap_length_stays_inside_what_the_spring_and_the_rate_can_do() {
+    let step = STEP_MS / 1000.0;
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for (name, spring) in SPRINGS {
+        let omega = f64::from((spring.stiffness / spring.mass).sqrt());
+        let slew = (omega * step).exp();
+        let gaps = (2.5 * spring_landing_secs(spring) / step).ceil() as usize;
+        let ends = (3.0 / step).round() as usize;
+        for early in [false, true] {
+            let spring = ScreenMovementSpring {
+                start_zooms_early: early,
+                ..spring
+            };
+            for out in SPEEDS {
+                for into in SPEEDS {
+                    let fastest = [out, into]
+                        .into_iter()
+                        .filter_map(Speed::rate)
+                        .fold(1.0, f64::max);
+                    let pull = (fastest * omega * step).powi(2);
+                    let drag = 2.0 * fastest * omega * step + slew - 1.0;
+                    let mut lowest_before: Option<f64> = None;
+                    for gap_steps in 0..=gaps {
+                        let pairing = Pairing {
+                            first: (Speed::Normal, out),
+                            second: (into, Speed::Normal),
+                            gap: (gap_steps as f64 + 0.5) * step,
+                            amounts: (2.0, 1.5),
+                            spots: SPOTS[0],
+                        };
+                        let label = format!("{} early {early}", pairing.label(name));
+                        let curve = curve(&pairing.segments(), spring, pairing.duration());
+                        checked += 1;
+
+                        let amounts = &curve.step_amounts;
+                        let last = amounts.len() - 1;
+                        if amounts
+                            .iter()
+                            .any(|amount| !(1.0..=2.0 + 1e-3).contains(amount))
+                        {
+                            failures.push(format!("{label}: amount left 1.0..2.0"));
+                        }
+                        let mut worst = (0.0, 0);
+                        for at in 1..last - 1 {
+                            let around = at.saturating_sub(2)..=(at + 2).min(last);
+                            if curve.step_cuts[around].iter().any(|cut| *cut)
+                                || amounts[at] == 1.0
+                                || amounts[at + 1] == 1.0
+                            {
+                                continue;
+                            }
+                            let (before, after) =
+                                (amounts[at] - amounts[at - 1], amounts[at + 1] - amounts[at]);
+                            let allowed = pull + drag * before.abs().max(after.abs()) + 1e-5;
+                            let share = (after - before).abs() / allowed;
+                            if share > worst.0 {
+                                worst = (share, at);
+                            }
+                        }
+                        if worst.0 > 1.0 {
+                            failures.push(format!(
+                                "{label}: speed changed {:.2}x what the spring and the rate allow at {:.3} s",
+                                worst.0,
+                                worst.1 as f64 * step
+                            ));
+                        }
+
+                        let lowest = amounts[ends..ends + gap_steps + 250]
+                            .iter()
+                            .copied()
+                            .fold(f64::MAX, f64::min);
+                        if let Some(before) = lowest_before
+                            && out != Speed::Instant
+                            && (lowest - before).abs() > 0.08
+                        {
+                            failures.push(format!(
+                                "{label}: the lowest point jumped from {before} to {lowest} for one step of gap"
+                            ));
+                        }
+                        lowest_before = Some(lowest);
+                    }
+                }
+            }
+        }
+    }
+    report(failures, checked);
+}
+
 fn sample_bits(
     segments: &[ZoomSegment],
     spring: ScreenMovementSpring,
