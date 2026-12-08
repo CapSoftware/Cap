@@ -871,6 +871,7 @@ jobs:
           for key in typing_reached_field paste_reached_field copy_reached_clipboard; do
             grep -qx "$key=yes" "$RUNNER_TEMP/out/niri-clipboard/result.txt"
           done
+          grep -qx panics=0 "$RUNNER_TEMP/out/niri-clipboard/result.txt"
 
       - name: Check results
         run: |
