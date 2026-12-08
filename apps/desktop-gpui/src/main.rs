@@ -82,6 +82,8 @@ mod linux_input;
 #[cfg(target_os = "linux")]
 mod linux_menu;
 #[cfg(target_os = "linux")]
+mod linux_pick_color;
+#[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
 mod linux_wallpaper;

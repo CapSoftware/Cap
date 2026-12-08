@@ -103,14 +103,14 @@ async fn complete_file_dialog(
 }
 
 #[cfg(target_os = "linux")]
-enum LinuxFileDialogParent {
+pub(crate) enum LinuxFileDialogParent {
     Wayland(wayland_client::protocol::wl_surface::WlSurface),
     X11(std::os::raw::c_ulong),
 }
 
 #[cfg(target_os = "linux")]
 impl LinuxFileDialogParent {
-    fn from_window(window: &gpui::Window) -> Option<Self> {
+    pub(crate) fn from_window(window: &gpui::Window) -> Option<Self> {
         if let Some(surface) = window.wayland_surface() {
             return Some(Self::Wayland(surface));
         }
@@ -122,7 +122,7 @@ impl LinuxFileDialogParent {
         }
     }
 
-    async fn identifier(self) -> Option<ashpd::WindowIdentifier> {
+    pub(crate) async fn identifier(self) -> Option<ashpd::WindowIdentifier> {
         match self {
             Self::Wayland(surface) => {
                 use wayland_client::Proxy;
