@@ -364,21 +364,55 @@ fn write_heic(_image: &RgbaImage, _path: &Path, _meta: &ImageMeta) -> Result<(),
     Err("HEIC is only available on macOS".into())
 }
 
+/// Built beside `dest` and moved into place whole, so a copy that fails
+/// leaves what was at `dest` as it was.
 pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), String> {
     if dest.starts_with(bundle) {
         return Err("Cannot save a project inside itself".into());
     }
-    if dest.exists() {
-        std::fs::remove_dir_all(dest).map_err(|error| error.to_string())?;
+    let staging = sibling(dest, "saving");
+    let built = copy_dir(bundle, &staging)
+        .map_err(|error| error.to_string())
+        .and_then(|()| relink_background(bundle, &staging, dest))
+        .and_then(|()| replace_with(&staging, dest));
+    if built.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    copy_dir(bundle, dest).map_err(|error| error.to_string())?;
-    relink_background(bundle, dest)
+    built
+}
+
+fn sibling(dest: &Path, purpose: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    dest.with_file_name(format!(".{name}.{purpose}-{}-{next}", std::process::id()))
+}
+
+/// Moves `staging` to `dest`. Whatever was at `dest` is set aside first and
+/// put back if the move fails.
+fn replace_with(staging: &Path, dest: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(dest).is_err() {
+        return std::fs::rename(staging, dest).map_err(|error| error.to_string());
+    }
+    let aside = sibling(dest, "replaced");
+    std::fs::rename(dest, &aside).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::rename(staging, dest) {
+        let _ = std::fs::rename(&aside, dest);
+        return Err(error.to_string());
+    }
+    let _ = if aside.is_dir() {
+        std::fs::remove_dir_all(&aside)
+    } else {
+        std::fs::remove_file(&aside)
+    };
+    Ok(())
 }
 
 /// A background image inside the bundle (the Blurred tool's own screenshot)
-/// must point at the copy, or deleting the original breaks it.
-fn relink_background(bundle: &Path, dest: &Path) -> Result<(), String> {
-    let Ok(mut config) = cap_project::ProjectConfiguration::load(dest) else {
+/// must point at the copy, or deleting the original breaks it. `staging` is
+/// where the copy is until it moves to `dest`.
+fn relink_background(bundle: &Path, staging: &Path, dest: &Path) -> Result<(), String> {
+    let Ok(mut config) = cap_project::ProjectConfiguration::load(staging) else {
         return Ok(());
     };
     let cap_project::BackgroundSource::Image { path: Some(path) } = &config.background.source else {
@@ -390,7 +424,7 @@ fn relink_background(bundle: &Path, dest: &Path) -> Result<(), String> {
     config.background.source = cap_project::BackgroundSource::Image {
         path: Some(dest.join(inner).to_string_lossy().into_owned()),
     };
-    config.write(dest).map_err(|error| error.to_string())
+    config.write(staging).map_err(|error| error.to_string())
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1752,6 +1786,44 @@ mod tests {
             }
             _ => panic!("background changed kind"),
         }
+    }
+
+    /// A copy over a saved project that fails part way leaves that project
+    /// as it was, and nothing of the attempt beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_project_copy_keeps_the_project_it_would_replace() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shot.cap");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("original.png"), b"new").unwrap();
+        let unreadable = bundle.join("unreadable.png");
+        std::fs::write(&unreadable, b"x").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&unreadable).is_ok() {
+            // Running as root: nothing here can fail to read.
+            return;
+        }
+        let dest = dir.path().join("Saved.cap");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("original.png"), b"old").unwrap();
+
+        assert!(copy_bundle(&bundle, &dest).is_err());
+        assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        copy_bundle(&bundle, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("original.png")).unwrap(), b"new");
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 2, "only the capture and its copy");
     }
 
     #[test]
