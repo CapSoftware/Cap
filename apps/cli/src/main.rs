@@ -1126,7 +1126,6 @@ mod tests {
         super::exit_process(mode != "ordinary", 37);
     }
 
-    /// Writes `text` into a new buffered stream of `runtime` on `descriptor`.
     #[cfg(windows)]
     fn write_through_c_runtime(runtime: &std::ffi::CStr, descriptor: i32, text: &[u8]) {
         use std::ffi::c_void;
@@ -1208,16 +1207,18 @@ mod tests {
             .spawn()
             .unwrap();
         let give_up = super::EXIT_FLUSH_LIMIT + std::time::Duration::from_secs(30);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if started.elapsed() > give_up {
-                let _ = child.kill();
-                panic!("the child was still running {give_up:?} after it started");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let waited = unsafe {
+            use std::os::windows::io::AsRawHandle;
+            windows::Win32::System::Threading::WaitForSingleObject(
+                windows::Win32::Foundation::HANDLE(child.as_raw_handle()),
+                give_up.as_millis() as u32,
+            )
         };
+        if waited != windows::Win32::Foundation::WAIT_OBJECT_0 {
+            let _ = child.kill();
+            panic!("the child was still running {give_up:?} after it started");
+        }
+        let status = child.wait().unwrap();
         assert_eq!(status.code(), Some(37));
         assert!(
             started.elapsed() >= super::EXIT_FLUSH_LIMIT,
