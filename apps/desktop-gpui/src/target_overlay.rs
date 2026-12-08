@@ -171,8 +171,6 @@ const PLATE_TITLE_INK: f32 = 0.98;
 const PLATE_BODY_INK: f32 = 0.86;
 const CAMERA_EMPTY_INK: f32 = 0.88;
 
-/// The dark plate every label on the dimmed screen sits on, so it reads the
-/// same over any wallpaper and in either theme.
 fn label_plate(radius: f32) -> gpui::Div {
     div()
         .relative()
@@ -180,25 +178,19 @@ fn label_plate(radius: f32) -> gpui::Div {
         .bg(gpui::hsla(0., 0., 0., PLATE_FILL))
         .border_1()
         .border_color(gpui::hsla(0., 0., 1., 0.14))
-        .shadow(vec![
-            gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.4),
-                offset: gpui::point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-                inset: false,
-            },
-            gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.28),
-                offset: gpui::point(px(0.), px(8.)),
-                blur_radius: px(24.),
-                spread_radius: px(-4.),
-                inset: false,
-            },
-        ])
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.4),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: false,
+        }])
 }
 
-/// The Audio only stage: near opaque, light or dark with the theme.
+fn plate_hover_fill() -> Hsla {
+    gpui::hsla(0., 0., 0.12, 0.72)
+}
+
 fn audio_stage_fill(dark: bool) -> Hsla {
     if dark {
         gpui::hsla(0.63, 0.08, 0.09, 0.97)
@@ -207,8 +199,6 @@ fn audio_stage_fill(dark: bool) -> Hsla {
     }
 }
 
-/// The alphas of the Audio only stage's ink, white on the dark stage and
-/// black on the light one.
 struct StageInk {
     title: f32,
     body: f32,
@@ -233,7 +223,6 @@ impl StageInk {
     }
 }
 
-/// A [`label_plate`] capsule `height` tall, for the chips over a window.
 fn label_capsule(height: f32) -> gpui::Div {
     label_plate(height / 2.).h(px(height))
 }
@@ -242,8 +231,6 @@ fn plate_ink(alpha: f32) -> Hsla {
     gpui::hsla(0., 0., 1., alpha)
 }
 
-/// A [`label_plate`] with `title` at its top, for a variant's name and the
-/// line under it.
 fn plate_heading(title: impl IntoElement) -> gpui::Div {
     label_plate(16.)
         .max_w(px(CLUSTER_WIDTH))
@@ -256,7 +243,7 @@ fn plate_heading(title: impl IntoElement) -> gpui::Div {
         .text_center()
         .child(
             div()
-                .text_size(px(22.))
+                .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(plate_ink(PLATE_TITLE_INK))
                 .child(title),
@@ -3292,7 +3279,7 @@ impl OverlayWindow {
                     .flex_col()
                     .justify_center()
                     .items_center()
-                    .rounded(px(10.))
+                    .rounded(px(crate::focus_border::WINDOW_RADIUS))
                     .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH))
                     .border_2()
                     .border_color(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.9))
@@ -3544,7 +3531,7 @@ impl OverlayWindow {
             .child(label)
             .when(arrangeable, |chip| {
                 chip.cursor_pointer()
-                    .hover(|style| style.bg(gpui::hsla(0., 0., 0.12, 0.72)))
+                    .hover(|style| style.bg(plate_hover_fill()))
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
@@ -3558,7 +3545,7 @@ impl OverlayWindow {
             })
             .when(needs_permission, move |chip| {
                 chip.cursor_pointer()
-                    .hover(|style| style.bg(gpui::hsla(0., 0., 0.12, 0.72)))
+                    .hover(|style| style.bg(plate_hover_fill()))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let app = app.clone();
@@ -4165,7 +4152,7 @@ impl OverlayWindow {
                     .child(
                         div()
                             .max_w(px(360.))
-                            .text_size(px(13.5))
+                            .text_size(px(13.))
                             .line_height(px(20.))
                             .text_color(plate_ink(PLATE_BODY_INK))
                             .child(tr::overlay::camera_only::description()),
@@ -4274,7 +4261,7 @@ impl OverlayWindow {
                             .child(
                                 div()
                                     .max_w(px(360.))
-                                    .text_size(px(13.5))
+                                    .text_size(px(13.))
                                     .line_height(px(20.))
                                     .text_color(card_ink(stage.body))
                                     .child(tr::overlay::audio_only::description()),
@@ -7169,7 +7156,7 @@ mod tests {
         let wash = Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH);
         for wallpaper in wallpapers() {
             let under = flatten(wash, flatten(scrim(WINDOW_SCRIM), wallpaper));
-            for fill in [scrim(PLATE_FILL), gpui::hsla(0., 0., 0.12, 0.72)] {
+            for fill in [scrim(PLATE_FILL), plate_hover_fill()] {
                 let chip = flatten(fill, under);
                 let ratio = ink_contrast(plate_ink(PLATE_TITLE_INK), chip);
                 assert!(ratio >= 4.5, "chip at {ratio:.2} over {wallpaper:?}");
