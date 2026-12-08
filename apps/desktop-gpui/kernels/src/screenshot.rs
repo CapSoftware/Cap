@@ -723,10 +723,13 @@ pub const REDACT_FLOOR_PIXELATE: f64 = 0.8;
 pub const REDACT_FLOOR_SECURE_BLUR: f64 = 1.5;
 pub const REDACT_FLOOR_SMOOTH_BLUR: f64 = 3.05;
 
-/// Steps below this between neighbouring pixels, or across two pixels for a
-/// smoothed edge (on any of `INK_SIGNALS`, the first being the 0..=765 sum of
-/// a pixel's colour bytes), are never edges.
-const INK_MIN_STEP: i32 = 16;
+/// Steps between neighbouring pixels below this (on any of `INK_SIGNALS`, the
+/// first being the 0..=765 sum of a pixel's colour bytes) are never edges.
+const INK_MIN_STEP: i32 = 24;
+/// Faint or smoothed text: two neighbouring steps of the same sign, each at
+/// least `INK_HALF_STEP`, together at least this, count as one edge.
+const INK_FAINT_STEP: i32 = 16;
+const INK_HALF_STEP: i32 = 8;
 /// A row with this many edges crosses text. With two, it does when they close a
 /// band no wider than half the region (a stroke, as in a lone digit) rather
 /// than the sides of a panel.
@@ -774,47 +777,52 @@ fn ink_height_on(
     let (mut longest, mut run) = (0, 0);
     for y in y0..y0 + height {
         let row = &rgba[y as usize * stride..][start..end];
-        let (mut edges, mut last) = (0, 0i8);
-        let mut first: Option<(usize, i8)> = None;
-        let mut band = None;
-        let mut previous = signal(&row[..4]);
-        let mut before = previous;
-        for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
-            let sum = signal(pixel);
-            // A smoothed edge spreads its step over two pixels.
-            let step = if (sum - previous).abs() >= INK_MIN_STEP {
-                sum - previous
-            } else {
-                sum - before
-            };
-            let sign = if step >= INK_MIN_STEP {
-                1
-            } else if step <= -INK_MIN_STEP {
-                -1
-            } else {
-                0
-            };
-            if sign != 0 && sign != last {
-                edges += 1;
-                match first {
-                    None => first = Some((x, sign)),
-                    Some((at, opening)) if edges == 2 && opening != sign => band = Some(x - at),
-                    _ => {}
-                }
-            }
-            last = sign;
-            before = previous;
-            previous = sum;
-        }
-        let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width as usize);
-        run = if edges >= INK_MIN_EDGES || stroke {
-            run + 1
-        } else {
-            0
-        };
+        // A row crosses text by the plain rule, or by the one that also sees
+        // faint and smoothed edges; either way, so the second only adds rows.
+        let crosses = row_crosses_text(row, signal, false) || row_crosses_text(row, signal, true);
+        run = if crosses { run + 1 } else { 0 };
         longest = longest.max(run);
     }
     longest
+}
+
+fn row_crosses_text(row: &[u8], signal: fn(&[u8]) -> i32, faint: bool) -> bool {
+    let width = row.len() / 4;
+    let (mut edges, mut last) = (0, 0i8);
+    let mut first: Option<(usize, i8)> = None;
+    let mut band = None;
+    let mut previous = signal(&row[..4]);
+    let mut last_step = 0i32;
+    for (x, pixel) in row.chunks_exact(4).enumerate().skip(1) {
+        let value = signal(pixel);
+        let step = value - previous;
+        let edge = if !faint {
+            if step.abs() >= INK_MIN_STEP { step } else { 0 }
+        } else if step.abs() >= INK_FAINT_STEP {
+            step
+        } else if step.signum() == last_step.signum()
+            && step.abs() >= INK_HALF_STEP
+            && last_step.abs() >= INK_HALF_STEP
+        {
+            step + last_step
+        } else {
+            0
+        };
+        let sign = edge.signum() as i8;
+        if sign != 0 && sign != last {
+            edges += 1;
+            match first {
+                None => first = Some((x, sign)),
+                Some((at, opening)) if edges == 2 && opening != sign => band = Some(x - at),
+                _ => {}
+            }
+        }
+        last = sign;
+        last_step = step;
+        previous = value;
+    }
+    let stroke = edges == 2 && band.is_some_and(|band| band * 2 <= width);
+    edges >= INK_MIN_EDGES || stroke
 }
 
 pub const REDACT_NOISE: i32 = 28;
@@ -1275,6 +1283,43 @@ mod tests {
             let measured = ink_height(&rgba, width as usize * 4, (0, 0, width, height));
             assert_eq!(measured, if counts { want } else { 0 }, "{ink:?}");
         }
+    }
+
+    /// A soft edge in two stages (a step, a smaller one, a step) still counts
+    /// as the plain rule counts it: the faint rule never lowers a floor.
+    #[test]
+    fn a_two_stage_edge_keeps_its_height() {
+        let row: [u8; 18] = [
+            100, 100, 110, 114, 124, 124, 124, 124, 124, 124, 124, 124, 124, 114, 110, 100, 100,
+            100,
+        ];
+        let rgba: Vec<u8> = (0..20)
+            .flat_map(|_| row.iter().flat_map(|v| [*v, *v, *v, 255]))
+            .collect();
+        assert!(ink_height(&rgba, 18 * 4, (0, 0, 18, 20)) >= 20);
+    }
+
+    /// Faint strokes whose edges rise over two pixels in steps too small to
+    /// count alone (8 on blue) are text.
+    #[test]
+    fn a_smoothed_faint_stroke_counts() {
+        let (width, height) = (60u32, 30u32);
+        let profile = [128u8, 136, 144, 144, 136, 128];
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let blue = if (8..22).contains(&y) {
+                    profile[x as usize % profile.len()]
+                } else {
+                    128
+                };
+                rgba.extend_from_slice(&[128, 128, blue, 255]);
+            }
+        }
+        assert_eq!(
+            ink_height(&rgba, width as usize * 4, (0, 0, width, height)),
+            14
+        );
     }
 
     #[test]
