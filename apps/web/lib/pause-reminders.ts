@@ -3,6 +3,7 @@ import "server-only";
 import { db } from "@cap/database";
 import { sendEmail } from "@cap/database/emails/config";
 import { PlanResuming } from "@cap/database/emails/plan-resuming";
+import { greetingFirstName } from "@cap/database/helpers";
 import { subscriptionRetention, users } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
 import { capPauseStartsAt, stripe } from "@cap/utils";
@@ -114,7 +115,7 @@ export async function sendPauseReminders(now = new Date()) {
 			subject: `Your Cap Pro pause ends on ${formatDate(resumesOn)}`,
 			react: PlanResuming({
 				email: row.email,
-				firstName: row.name?.trim().split(/\s+/)[0] ?? "",
+				firstName: greetingFirstName(row.name),
 				resumesOn: formatDate(resumesOn),
 				billingUrl: `${serverEnv().WEB_URL}/dashboard/settings/organization/billing`,
 			}),
