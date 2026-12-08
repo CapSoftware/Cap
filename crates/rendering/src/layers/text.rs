@@ -913,6 +913,27 @@ mod gpu_tests {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
     }
 
+    #[test]
+    fn layers_built_side_by_side_can_share_a_sampler() {
+        let Some((device, _queue)) = device() else {
+            return;
+        };
+        let descriptor = wgpu::SamplerDescriptor {
+            label: Some("shared sampler"),
+            ..Default::default()
+        };
+        let _held = device.create_sampler(&descriptor);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..2_000 {
+                        drop(device.create_sampler(&descriptor));
+                    }
+                });
+            }
+        });
+    }
+
     fn text(bounds: [f32; 4], color: [f32; 4]) -> PreparedText {
         PreparedText {
             track: 0,
