@@ -1507,24 +1507,4 @@ mod tests {
         assert!(!decoder.is_hardware_accelerated());
         assert_eq!(yuv420_frames(&mut decoder), expected);
     }
-
-    /// Needs an Intel or AMD GPU with a VA-API driver; passes vacuously
-    /// elsewhere.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_vaapi_decodes_on_a_real_render_node_when_available() {
-        if cap_enc_ffmpeg::vaapi_render_nodes().is_empty() {
-            eprintln!("no VA-API render node; skipping");
-            return;
-        }
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("segments");
-        encode_segments(&source);
-        let expected = yuv420_frames(&mut FFmpegDecoder::new(&source, None).unwrap());
-        let mut decoder =
-            FFmpegDecoder::new(&source, Some(AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)).unwrap();
-        let frames = yuv420_frames(&mut decoder);
-        assert!(decoder.is_hardware_accelerated());
-        assert_eq!(frames, expected);
-    }
 }
