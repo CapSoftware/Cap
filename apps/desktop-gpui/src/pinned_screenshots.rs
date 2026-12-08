@@ -3272,7 +3272,6 @@ impl PinView {
             })
             .detach();
         }
-        // Wayland shows the image under the pointer; X11 moves the file only.
         #[cfg(target_os = "linux")]
         {
             let (ended_tx, ended) = flume::bounded(1);
