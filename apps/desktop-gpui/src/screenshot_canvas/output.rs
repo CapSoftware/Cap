@@ -1786,8 +1786,6 @@ mod tests {
         assert_eq!(unique_path(dir.path(), "Shot", "png").file_name().unwrap(), "Shot 2.png");
     }
 
-    /// Two captures with the same name in different folders: each one's
-    /// drag or share file is its own and holds its own pixels.
     #[test]
     fn same_named_captures_never_share_a_temporary_image() {
         let dir = tempfile::tempdir().unwrap();
