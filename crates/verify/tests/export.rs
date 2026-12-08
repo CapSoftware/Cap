@@ -903,13 +903,65 @@ fn instant_fixture_records_again_only_after_a_late_emitter() {
     assert_eq!(slot(&emitted(0, 0.026), &[0]), Some(0));
 }
 
-/// Checks an Instant fixture's output and returns the missing screen slot a
-/// stalled test emitter explains, if any, when lost content is all it found.
 /// Longest the Instant start gate may arm after its planned time, in seconds:
 /// a few times the worst lateness measured on the release tag in CI, and half
 /// of the 50 ms after which a late arm starts to cost expected content.
 const START_GATE_LATE_LIMIT: f64 = 0.025;
 
+/// For a start gate armed past [`START_GATE_LATE_LIMIT`]: the starving
+/// sentinel wake gap (ms) that could have caused it, if any. Only a gap that
+/// covers at least half of the time between the planned and the actual arm
+/// counts (gaps as (start seconds, length ms) on the arm times' clock).
+/// `None` when the gate was on time.
+fn late_start_gate(gaps: &[(f64, f64)], planned: f64, armed: f64) -> Option<Option<f64>> {
+    let late = armed - planned;
+    if late <= START_GATE_LATE_LIMIT {
+        return None;
+    }
+    Some(
+        gaps.iter()
+            .find(|(at, gap)| {
+                let overlap = (at + gap / 1e3).min(armed) - at.max(planned);
+                *gap >= cap_verify::sentinel::STARVATION_GAP_MS && overlap >= late / 2.0
+            })
+            .map(|&(_, gap)| gap),
+    )
+}
+
+#[test]
+fn late_start_gate_records_again_only_for_a_stall_inside_the_delay() {
+    let (planned, armed) = (0.517, 0.517 + 0.145);
+    // A 100 ms gap covering half the 145 ms delay explains it.
+    assert_eq!(
+        late_start_gate(&[(0.55, 100.0)], planned, armed),
+        Some(Some(100.0))
+    );
+    // The same gap before the planned arm does not.
+    assert_eq!(
+        late_start_gate(&[(0.10, 100.0)], planned, armed),
+        Some(None)
+    );
+    // A shorter gap inside the delay does not prove a stall.
+    assert_eq!(late_start_gate(&[(0.55, 60.0)], planned, armed), Some(None));
+    // A gap covering less than half of the delay does not.
+    assert_eq!(
+        late_start_gate(&[(0.645, 100.0)], planned, armed),
+        Some(None)
+    );
+    // Late with no gap at all: reported, never recorded again.
+    assert_eq!(late_start_gate(&[], planned, armed), Some(None));
+    // An arm within the limit is no problem at all, whatever the sentinel saw.
+    assert_eq!(
+        late_start_gate(&[(0.50, 100.0)], planned, planned + 0.008),
+        None
+    );
+    assert_eq!(late_start_gate(&[], planned, planned + 0.024), None);
+}
+
+/// Checks an Instant fixture's output and returns why its fixture may be
+/// recorded once more, if anything: a stalled test emitter explains all the
+/// lost content it found, or a stalled machine explains a late start gate and
+/// nothing else was wrong.
 fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rerecord> {
     use cap_verify::{
         audio_code::{self, AudioSource},
@@ -1070,17 +1122,8 @@ fn check_instant_output(case: &mut Case, dir: &std::path::Path) -> Option<Rereco
             "[cap-verify] instant start: gate armed {:.2} ms after its planned time",
             late * 1e3
         );
-        if late > START_GATE_LATE_LIMIT {
-            // Only a stall inside the delay could have caused it: a starving
-            // wake gap must cover at least half of the time between the
-            // planned and the actual arm.
-            let explains = emitted.machine_gaps.iter().find(|(at, gap)| {
-                let overlap = (at + gap / 1e3).min(armed) - at.max(planned);
-                *gap >= cap_verify::sentinel::STARVATION_GAP_MS && overlap >= late / 2.0
-            });
-            if let Some(&(_, gap)) = explains {
-                starved_start = Some((late, gap));
-            }
+        if let Some(explained) = late_start_gate(&emitted.machine_gaps, planned, armed) {
+            starved_start = explained.map(|gap| (late, gap));
             case.count("start-gate", "late-ms", late * 1e3);
             case.problem(
                 "start-gate",
