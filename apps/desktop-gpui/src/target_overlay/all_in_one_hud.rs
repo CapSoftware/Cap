@@ -1,7 +1,8 @@
 use super::*;
 use crate::all_in_one::{
-    self, BUTTON_WIDTH, DIVIDER_WIDTH, HudKey, HudMode, MODE_PICKER_INSET, MODE_PICKER_WIDTH,
-    MODE_SEGMENT_WIDTH, ModeLook, PILL_PADDING, Pick, RememberedArea, SizeEdit, SizeField,
+    self, BUTTON_WIDTH, DIVIDER_WIDTH, HudDevice, HudEscape, HudKey, HudMode, MODE_PICKER_INSET,
+    MODE_PICKER_WIDTH, MODE_SEGMENT_WIDTH, ModeLook, PILL_PADDING, Pick, RememberedArea, SizeEdit,
+    SizeField,
 };
 
 const BUTTON_HEIGHT: f32 = 48.;
@@ -80,6 +81,31 @@ fn mode_title(mode: HudMode) -> &'static str {
     }
 }
 
+fn device_id(device: HudDevice) -> &'static str {
+    match device {
+        HudDevice::Camera => "aio-camera",
+        HudDevice::Microphone => "aio-microphone",
+    }
+}
+
+fn device_label(device: HudDevice) -> &'static str {
+    match device {
+        HudDevice::Camera => tr::all_in_one::device::camera(),
+        HudDevice::Microphone => tr::all_in_one::device::microphone(),
+    }
+}
+
+fn device_title(device: HudDevice) -> &'static str {
+    match device {
+        HudDevice::Camera => tr::main::device::camera(),
+        HudDevice::Microphone => tr::main::device::microphone(),
+    }
+}
+
+fn level_meter(fill: f32) -> gpui::Div {
+    crate::ui::MicrophoneLevel::snapshot(fill, Theme::dark().blue_9.into())
+}
+
 fn capture_mode_id(mode: Mode) -> &'static str {
     match mode {
         Mode::Screenshot => "aio-mode-screenshot",
@@ -133,7 +159,9 @@ impl OverlayWindow {
             .filter(|saved| screen_owns(&self.area_screen, saved))
             .map(|saved| saved.bounds.clamped(self.display_size))
             .and_then(all_in_one::usable_selection);
-        self.area_camera_pending = false;
+        // A recording bar opens with the camera already in its selection, as
+        // a moved selection would put it.
+        self.area_camera_pending = self.crop.is_some();
         self.hints.set_native(Some(all_in_one::HINT_DELAY));
     }
 
@@ -208,6 +236,7 @@ impl OverlayWindow {
                 self.hud.ratio_menu = None;
                 self.hud.closing_menu = None;
                 self.hud.before_fullscreen = None;
+                self.device_menu = None;
             }
             all_in_one::Ownership::Yield => {}
             all_in_one::Ownership::Release => {
@@ -339,6 +368,7 @@ impl OverlayWindow {
         }
         self.hints.dismiss();
         self.hud.ratio_menu = None;
+        self.device_menu = None;
         self.hud_commit_edit(cx);
         cx.defer(move |cx: &mut App| all_in_one::switch_mode(mode, cx));
         cx.notify();
@@ -644,8 +674,13 @@ impl OverlayWindow {
         cx.notify();
     }
 
-    fn hud_menu(&self, id: &'static str, state: &crate::ui::MenuState) -> crate::ui::Menu {
-        crate::ui::Menu::settings(&Theme::dark(), id, self.hud_ratio_items(), state)
+    pub(super) fn hud_menu(
+        &self,
+        id: &'static str,
+        items: Vec<crate::ui::MenuItem>,
+        state: &crate::ui::MenuState,
+    ) -> crate::ui::Menu {
+        crate::ui::Menu::settings(&Theme::dark(), id, items, state)
             .min_width(px(125.))
             .max_height(px(420.))
             .surface(
@@ -677,15 +712,21 @@ impl OverlayWindow {
     }
 
     pub(crate) fn all_in_one_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.hud.ratio_menu.is_some() {
-            self.hud_close_menu(cx);
-            return true;
+        match all_in_one::hud_escape(
+            self.device_menu.is_some(),
+            self.hud.ratio_menu.is_some(),
+            self.hud.edit.is_some(),
+        ) {
+            HudEscape::DeviceMenu => self.device_menu = None,
+            HudEscape::RatioMenu => {
+                self.hud_close_menu(cx);
+                return true;
+            }
+            HudEscape::SizeEdit => self.hud.edit = None,
+            HudEscape::Picker => return false,
         }
-        if self.hud.edit.take().is_some() {
-            cx.notify();
-            return true;
-        }
-        false
+        cx.notify();
+        true
     }
 
     fn hud_choose_ratio(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -802,7 +843,7 @@ impl OverlayWindow {
     ) -> Option<gpui::AnyElement> {
         if let Some(state) = self.hud.ratio_menu.as_ref() {
             return Some(
-                self.hud_menu("aio-ratio-menu", state)
+                self.hud_menu("aio-ratio-menu", self.hud_ratio_items(), state)
                     .on_select(cx.listener(|this, index: &usize, _, cx| {
                         this.hud_choose_ratio(*index, cx);
                     }))
@@ -823,7 +864,10 @@ impl OverlayWindow {
                 .absolute()
                 .inset_0()
                 .opacity(opacity)
-                .child(self.hud_menu("aio-ratio-menu-closing", state).passive())
+                .child(
+                    self.hud_menu("aio-ratio-menu-closing", self.hud_ratio_items(), state)
+                        .passive(),
+                )
                 .into_any_element(),
         )
     }
@@ -837,7 +881,7 @@ impl OverlayWindow {
         // The bar is up from the first frame: at the top until there is a
         // selection, then under it (or above, or inside), following it in
         // the same frame as it is drawn, moved or resized. A fresh selection
-        // being drawn closes the size edit and ratio menu.
+        // being drawn closes the size edit and the menus.
         let drawing = match &self.drag {
             Some(AreaDrag::Draw { previous, .. }) => self.crop != *previous,
             Some(AreaDrag::Move { start, .. } | AreaDrag::Resize { start, .. }) => {
@@ -850,6 +894,7 @@ impl OverlayWindow {
             self.hud.edit = None;
             self.hud.ratio_menu = None;
             self.hud.closing_menu = None;
+            self.device_menu = None;
         }
         if self.hud.handed_off || self.hud_elsewhere(cx).is_some() {
             return None;
@@ -1112,7 +1157,159 @@ impl OverlayWindow {
                 );
             bar = bar.child(self.hinted(button, id, hint, cx));
         }
+        let devices = HudDevice::bar(capture);
+        if !devices.is_empty() {
+            bar = bar.child(Self::hud_divider());
+        }
+        for &device in devices {
+            bar = bar.child(self.hud_device(device, cx));
+        }
         bar
+    }
+
+    fn hud_device(&self, device: HudDevice, cx: &mut Context<Self>) -> impl IntoElement {
+        let camera = device.is_camera();
+        let permission = if camera {
+            crate::permissions::OSPermission::Camera
+        } else {
+            crate::permissions::OSPermission::Microphone
+        };
+        let main = cx.global::<app_windows::AppWindows>().main;
+        let (selected, picture, enumerating) = match main.read(cx) {
+            Ok(view) => {
+                let picture = camera && view.camera_picture_selected(cx);
+                let selected = if picture {
+                    Some(tr::main::device::picture::label().to_string())
+                } else if camera {
+                    view.camera_selection()
+                        .map(|camera| crate::main_window::camera_label(&camera.label))
+                } else {
+                    view.microphone_selection().map(|mic| mic.name.clone())
+                };
+                (selected, picture, view.is_enumerating_devices())
+            }
+            Err(_) => (None, false, true),
+        };
+        let disabled = enumerating || !recording_devices_available(cx);
+        let access = crate::media_access::MediaAccess::global(cx);
+        let access = access.read(cx);
+        let lit = selected.is_some();
+        let blocked = lit && !picture && !access.allowed(permission);
+        let denied = access.status(permission) == crate::permissions::OSPermissionStatus::Denied;
+        let access_text = match (camera, denied) {
+            (true, true) => tr::main::device::access::camera_denied(),
+            (true, false) => tr::main::device::access::camera_needed(),
+            (false, true) => tr::main::device::access::microphone_denied(),
+            (false, false) => tr::main::device::access::microphone_needed(),
+        };
+        let open = self
+            .device_menu
+            .as_ref()
+            .is_some_and(|menu| menu.hud == Some(device));
+        let metered = !camera && lit && !disabled;
+        let level = metered.then(|| self.select.read(cx).microphone_fill);
+        if let Some(fill) = level {
+            self.drawn_microphone_fill.set(Some(fill));
+        }
+        let id = device_id(device);
+        let icon = match device {
+            HudDevice::Camera => "icons/camera.svg",
+            HudDevice::Microphone if lit => "icons/microphone.svg",
+            HudDevice::Microphone => "icons/mic-off.svg",
+        };
+        let body: SharedString = match selected {
+            _ if blocked => access_text.into(),
+            Some(name) => name.into(),
+            None if camera => tr::main::device::no_camera().into(),
+            None => tr::main::device::no_microphone().into(),
+        };
+        let ink = gpui::hsla(0., 0., 1., if lit { 0.92 } else { 0.55 });
+        let rest = if lit || open { 0.08 } else { 0. };
+        let hover = gpui::hsla(0., 0., 1., rest + 0.05);
+        let dot = if blocked {
+            Theme::dark().amber_11
+        } else {
+            Theme::dark().blue_9
+        };
+        let button = div()
+            .id(id)
+            .group(id)
+            .relative()
+            .w(px(BUTTON_WIDTH))
+            .h(px(BUTTON_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .pt(px(4.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(disabled, |button| button.opacity(0.35))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(1.))
+                    .w(px(BUTTON_WIDTH - 3.))
+                    .h(px(BUTTON_HEIGHT - 2.))
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .bg(gpui::hsla(0., 0., 1., rest))
+                    .when(!disabled, |thumb| {
+                        thumb.group_hover(id, move |style| style.bg(hover))
+                    })
+                    .children(level.map(level_meter)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(svg().path(icon).size(px(18.)).text_color(ink))
+                    .when(lit, |glyph| {
+                        glyph.child(
+                            div()
+                                .absolute()
+                                .top(px(-1.))
+                                .right(px(-3.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(dot),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(ink)
+                    .whitespace_nowrap()
+                    .child(device_label(device)),
+            );
+        let overlay = cx.entity().downgrade();
+        let button = crate::ui::Menu::trigger(button, move |bounds, _, cx| {
+            let bounds = *bounds;
+            overlay
+                .update(cx, |this, cx| this.hud_device_menu(device, bounds, cx))
+                .ok();
+        });
+        let hint = self.hud_hint(Hint::new(device_title(device)).body(body));
+        self.hinted(button, id, hint, cx)
+    }
+
+    fn hud_device_menu(
+        &mut self,
+        device: HudDevice,
+        button: gpui::Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.hints.dismiss();
+        self.hud.ratio_menu = None;
+        self.hud_commit_edit(cx);
+        self.open_device_menu_with(
+            device.is_camera(),
+            Some(device),
+            |items| crate::ui::MenuState::anchored(button, items),
+            cx,
+        );
     }
 
     fn render_size_field(&self, field: SizeField, cx: &mut Context<Self>) -> impl IntoElement {
