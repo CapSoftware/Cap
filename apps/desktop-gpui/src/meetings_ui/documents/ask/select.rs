@@ -4,11 +4,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{AnswerLine, AnswerLinks, marked_lines, sentence_ranges};
 
-/// Sits between a sentence and the time it links to. Never copied.
 pub const STAMP_GAP: char = '\u{2002}';
 
-/// One shown line of an answer: list markers and bold markers taken off,
-/// each linked sentence followed by its time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub kind: AnswerLine,
@@ -16,7 +13,6 @@ pub struct Block {
     pub bold: Vec<Range<usize>>,
     pub stamps: Vec<Range<usize>>,
     pub targets: Vec<Vec<String>>,
-    /// A blank line came before it, so copied text keeps the paragraph break.
     pub gap_before: bool,
 }
 
@@ -112,8 +108,6 @@ impl AnswerDoc {
             .unwrap_or_default()
     }
 
-    /// A position kept inside the answer as it now reads, which a streaming
-    /// answer can shorten under a selection.
     pub fn clamp(&self, pos: Pos) -> Pos {
         let Some(last) = self.blocks.len().checked_sub(1) else {
             return Pos::default();
@@ -137,7 +131,6 @@ impl AnswerDoc {
         Pos::new(block, 0)..Pos::new(block, len)
     }
 
-    /// The word under a double click; a time selects whole.
     pub fn word_at(&self, pos: Pos) -> Range<Pos> {
         let pos = self.clamp(pos);
         let Some(block) = self.blocks.get(pos.block) else {
@@ -162,7 +155,6 @@ impl AnswerDoc {
         }
     }
 
-    /// The lines a click on the time under `pos` shows.
     pub fn stamp_at(&self, pos: Pos) -> Option<&[String]> {
         let block = self.blocks.get(pos.block)?;
         let ix = block
@@ -172,7 +164,6 @@ impl AnswerDoc {
         block.targets.get(ix).map(Vec::as_slice)
     }
 
-    /// The part of `block` inside `range`, as byte offsets in its text.
     pub fn span_in(&self, block: usize, range: &Range<Pos>) -> Option<Range<usize>> {
         let len = self.blocks.get(block)?.text.len();
         if block < range.start.block || block > range.end.block {
@@ -191,9 +182,6 @@ impl AnswerDoc {
         (from < to).then_some(from..to)
     }
 
-    /// What a selection copies: the words as shown, list items as "- "
-    /// lines and paragraphs kept apart, with the linked times left out so a
-    /// drafted email pastes clean.
     pub fn text(&self, range: Range<Pos>) -> String {
         let range = self.ordered(range.start, range.end);
         let mut out = String::new();

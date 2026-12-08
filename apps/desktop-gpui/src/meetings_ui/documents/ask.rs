@@ -110,10 +110,7 @@ struct Exchange {
     left_out: String,
 }
 
-/// How long a copied answer's button says so.
 const COPIED_FOR: Duration = Duration::from_millis(1600);
-
-/// How far a press on a time may move and still count as a click on it.
 const DRAG_SLOP: f32 = 3.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,11 +127,9 @@ struct Selection {
     head: Pos,
 }
 
-/// A left press in an answer, at the character `pos`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Press {
     pub pos: Pos,
-    /// The pointer is on that character, not only nearest to it.
     pub exact: bool,
     pub at: Point<Pixels>,
     pub clicks: usize,
@@ -146,7 +141,6 @@ struct Drag {
     origin: Range<Pos>,
     down: Point<Pixels>,
     moved: bool,
-    /// The lines a press on a time shows, if it ends without a drag.
     reveal: Option<Vec<String>>,
 }
 
@@ -376,7 +370,6 @@ impl AskPanel {
         self.hover_stamp = false;
     }
 
-    /// The thread changed under any held selection or Copied state.
     fn reset_answers(&mut self) {
         self.clear_selection();
         self.copied = None;
@@ -776,8 +769,6 @@ impl AskPanel {
         }
     }
 
-    /// Selects the whole answer being read: the one holding the selection,
-    /// or else the latest.
     fn select_all(&mut self, _: &AskSelectAll, _: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .selection
@@ -797,7 +788,6 @@ impl AskPanel {
         cx.notify();
     }
 
-    /// The answer's text, without its times, ready to paste.
     pub(super) fn copy_answer(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(text) = self.answer(index).map(|a| answer_doc(a, None).plain()) else {
             return;
@@ -815,8 +805,6 @@ impl AskPanel {
         cx.notify();
     }
 
-    /// The character under `at` in an answer, and whether the pointer is on
-    /// it rather than only nearest to it.
     fn hit(&self, exchange: usize, at: Point<Pixels>) -> Option<(Pos, bool)> {
         let layouts = self.layouts.borrow();
         let layouts = layouts.get(&exchange)?;
@@ -840,9 +828,6 @@ impl AskPanel {
         None
     }
 
-    /// A press in an answer: a click places the start, a double click takes
-    /// the word, a triple click the line, and Shift extends what is held. A
-    /// press on a time shows its lines unless it turns into a drag.
     pub(super) fn press(&mut self, exchange: usize, press: Press, cx: &mut Context<Self>) {
         let Some(doc) = self.doc(exchange) else {
             return;
@@ -1005,6 +990,10 @@ impl AskPanel {
                         this.press(i, press, cx);
                     }
                 }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.release(cx)),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if this.drag.is_some() {
@@ -1320,7 +1309,10 @@ impl AskPanel {
                             )
                             .view(cx)
                         })
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::CloseSheet))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_selection();
+                            cx.emit(AskEvent::CloseSheet);
+                        })),
                     ),
             )
             .children(live)
@@ -1641,7 +1633,6 @@ impl AskPanel {
             .collect()
     }
 
-    /// A finished answer, linked to its lines when `links` is given.
     pub(super) fn answered(
         &mut self,
         question: &str,
