@@ -556,7 +556,7 @@ index 44f5505..1a92109 100644
              PostMessageW(
                  Some(self.platform_window_handle),
 diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
-index f8939e9..1c726a9 100644
+index f8939e9..8ce0eca 100644
 --- a/crates/gpui_windows/src/platform.rs
 +++ b/crates/gpui_windows/src/platform.rs
 @@ -44,6 +44,7 @@ pub struct WindowsPlatform {
@@ -583,7 +583,7 @@ index f8939e9..1c726a9 100644
          }
      }
  
-@@ -316,12 +319,14 @@ impl WindowsPlatform {
+@@ -316,12 +319,16 @@ impl WindowsPlatform {
          let all_windows = Arc::downgrade(&self.raw_window_handles);
          let text_system = Arc::downgrade(direct_write_text_system);
          let invalidate_devices = self.invalidate_devices.clone();
@@ -594,11 +594,13 @@ index f8939e9..1c726a9 100644
              .spawn(move || {
                  let vsync_provider = VSyncProvider::new();
                  loop {
-+                    frame_requests.wait_until_wanted();
++                    if !frame_requests.wait_until_wanted() {
++                        break;
++                    }
                      vsync_provider.wait_for_vsync();
                      if check_device_lost(&directx_device.device)
                          || invalidate_devices.fetch_and(false, Ordering::Acquire)
-@@ -336,12 +341,12 @@ impl WindowsPlatform {
+@@ -336,12 +343,12 @@ impl WindowsPlatform {
                              panic!("Device lost: {err}");
                          }
                      }
@@ -615,7 +617,7 @@ index f8939e9..1c726a9 100644
                          }
                      }
                  }
-@@ -526,6 +531,7 @@ impl Platform for WindowsPlatform {
+@@ -526,6 +533,7 @@ impl Platform for WindowsPlatform {
          let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
          let handle = window.get_raw_handle();
          self.raw_window_handles.write().push(handle.into());
@@ -623,7 +625,15 @@ index f8939e9..1c726a9 100644
  
          Ok(Box::new(window))
      }
-@@ -1132,6 +1138,7 @@ pub(crate) struct WindowCreationInfo {
+@@ -1105,6 +1113,7 @@ impl WindowsPlatformInner {
+ 
+ impl Drop for WindowsPlatform {
+     fn drop(&mut self) {
++        self.frame_requests.shut_down();
+         unsafe {
+             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
+                 // SAFETY: notification was returned by RegisterSuspendResumeNotification.
+@@ -1132,6 +1141,7 @@ pub(crate) struct WindowCreationInfo {
      /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
      /// as resizing them has failed, causing us to have lost at least the render target.
      pub(crate) invalidate_devices: Arc<AtomicBool>,
@@ -632,10 +642,17 @@ index f8939e9..1c726a9 100644
  
  struct PlatformWindowCreateContext {
 diff --git a/crates/gpui_windows/src/vsync.rs b/crates/gpui_windows/src/vsync.rs
-index 51fbdf6..4490ccb 100644
+index 51fbdf6..dd27d4e 100644
 --- a/crates/gpui_windows/src/vsync.rs
 +++ b/crates/gpui_windows/src/vsync.rs
-@@ -4,7 +4,11 @@ use std::{
+@@ -1,10 +1,17 @@
+ use std::{
+-    sync::LazyLock,
++    sync::{
++        LazyLock,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, Instant},
  };
  
  use anyhow::{Context, Result};
@@ -647,7 +664,7 @@ index 51fbdf6..4490ccb 100644
  use windows::Win32::{
      Foundation::HWND,
      Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
-@@ -79,3 +83,219 @@ fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
+@@ -79,3 +86,257 @@ fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
      let ticks_per_microsecond = ticks_per_second / 1_000_000;
      Duration::from_micros(counts / ticks_per_microsecond)
  }
@@ -660,6 +677,9 @@ index 51fbdf6..4490ccb 100644
 +pub(crate) struct WindowFrameRequests {
 +    windows: Mutex<FxHashMap<isize, FrameRequestState>>,
 +    wanted: Condvar,
++    shut_down: AtomicBool,
++    #[cfg(test)]
++    waits: std::sync::atomic::AtomicUsize,
 +}
 +
 +#[derive(Clone, Copy, Default)]
@@ -710,11 +730,27 @@ index 51fbdf6..4490ccb 100644
 +        }
 +    }
 +
-+    pub(crate) fn wait_until_wanted(&self) {
++    /// Blocks until a window wants a frame (true) or the platform is shutting
++    /// down (false).
++    pub(crate) fn wait_until_wanted(&self) -> bool {
 +        let mut windows = self.windows.lock();
-+        while !windows.values().any(|state| state.wants_frame()) {
++        loop {
++            if self.shut_down.load(Ordering::Relaxed) {
++                return false;
++            }
++            if windows.values().any(|state| state.wants_frame()) {
++                return true;
++            }
++            #[cfg(test)]
++            self.waits.fetch_add(1, Ordering::Relaxed);
 +            self.wanted.wait(&mut windows);
 +        }
++    }
++
++    pub(crate) fn shut_down(&self) {
++        self.shut_down.store(true, Ordering::Relaxed);
++        let _windows = self.windows.lock();
++        self.wanted.notify_all();
 +    }
 +
 +    pub(crate) fn windows_wanting_frames(&self) -> SmallVec<[isize; 4]> {
@@ -836,10 +872,25 @@ index 51fbdf6..4490ccb 100644
 +    fn waiting_returns_at_once_while_a_window_wants_frames() {
 +        let requests = WindowFrameRequests::default();
 +        requests.add_window(1);
-+        requests.wait_until_wanted();
++        assert!(requests.wait_until_wanted());
 +        requests.request(1, FrameRequests::Stop);
 +        requests.request(1, FrameRequests::Once);
-+        requests.wait_until_wanted();
++        assert!(requests.wait_until_wanted());
++        assert_eq!(requests.waits.load(Ordering::Relaxed), 0);
++    }
++
++    fn blocked_waiter(requests: &Arc<WindowFrameRequests>) -> std::thread::JoinHandle<bool> {
++        let waiter = std::thread::spawn({
++            let requests = requests.clone();
++            move || requests.wait_until_wanted()
++        });
++        // The count goes up under the lock right before the wait releases it,
++        // so once it shows, anything that takes the lock runs after the
++        // waiter is parked on the condition variable.
++        while requests.waits.load(Ordering::Relaxed) == 0 {
++            std::thread::yield_now();
++        }
++        waiter
 +    }
 +
 +    #[test]
@@ -852,19 +903,23 @@ index 51fbdf6..4490ccb 100644
 +            let requests = Arc::new(WindowFrameRequests::default());
 +            requests.add_window(1);
 +            requests.request(1, FrameRequests::Stop);
-+            let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
-+            let waiter = std::thread::spawn({
-+                let requests = requests.clone();
-+                move || {
-+                    waiting_tx.send(()).unwrap();
-+                    requests.wait_until_wanted();
-+                    requests.windows_wanting_frames().len()
-+                }
-+            });
-+            waiting_rx.recv().unwrap();
++            let waiter = blocked_waiter(&requests);
 +            wake(&requests);
-+            assert_eq!(waiter.join().unwrap(), 1);
++            assert!(waiter.join().unwrap());
++            assert_eq!(requests.windows_wanting_frames().len(), 1);
 +        }
++    }
++
++    #[test]
++    fn shutting_down_releases_a_blocked_vsync_thread() {
++        let requests = Arc::new(WindowFrameRequests::default());
++        requests.add_window(1);
++        requests.request(1, FrameRequests::Stop);
++        let waiter = blocked_waiter(&requests);
++        requests.shut_down();
++        assert!(!waiter.join().unwrap());
++        requests.request(1, FrameRequests::Start);
++        assert!(!requests.wait_until_wanted());
 +    }
 +}
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
