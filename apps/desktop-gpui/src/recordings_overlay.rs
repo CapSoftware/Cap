@@ -960,7 +960,11 @@ impl Overlay {
                     }
                 }
                 MediaKind::Screenshot => {
-                    let copied = cx.update(|cx| platform::copy_image_to_clipboard(path, cx));
+                    let bundle = crate::screenshot_editor::resolve_bundle(&path);
+                    let copied = cx.update(|cx| match bundle {
+                        Some(bundle) => crate::screenshot_output::copy_bundle(bundle, cx),
+                        None => platform::copy_image_to_clipboard(path, cx),
+                    });
                     copied.await
                 }
             };
@@ -999,15 +1003,24 @@ impl Overlay {
                 )
                 .await
                 .map(|_| ()),
-                MediaKind::Screenshot => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            std::fs::copy(&path, &destination)
-                                .map(|_| ())
-                                .map_err(|error| error.to_string())
+                MediaKind::Screenshot => match crate::screenshot_editor::resolve_bundle(&path) {
+                    Some(bundle) => {
+                        cx.update(|cx| {
+                            crate::screenshot_output::save_bundle_to(bundle, destination, cx)
                         })
                         .await
-                }
+                        .map(|_| ())
+                    }
+                    None => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                std::fs::copy(&path, &destination)
+                                    .map(|_| ())
+                                    .map_err(|error| error.to_string())
+                            })
+                            .await
+                    }
+                },
             };
             finish(&this, id, ActionKind::Save, result, &cancel, cx);
         });
@@ -1619,6 +1632,17 @@ impl OverlayView {
             self.close(id, cx);
             return;
         }
+        // A screenshot opens as it is shown: its edit, drawn first if it has
+        // to be, never the capture under its masks.
+        if let Some(bundle) = crate::screenshot_editor::resolve_bundle(&path) {
+            let ready = bundle.clone();
+            crate::screenshot_canvas::stale_edit::when_ready(&ready, cx, move |cx| {
+                if let Some(image) = crate::screenshot_canvas::output::display_image(&bundle) {
+                    cx.open_with_system(&image);
+                }
+            });
+            return;
+        }
         cx.open_with_system(&path);
     }
 
@@ -1650,7 +1674,9 @@ impl OverlayView {
             .unwrap_or_default();
         let extension = match kind {
             MediaKind::Recording => "mp4",
-            MediaKind::Screenshot => "png",
+            MediaKind::Screenshot => crate::screenshot_output::OutputSettings::load()
+                .file_format
+                .extension(),
         };
         let suggested = crate::editor_export::export_file_name(&pretty_name, extension);
         let model = self.model.clone();
