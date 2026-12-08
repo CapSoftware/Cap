@@ -547,7 +547,7 @@ store["screenshot_after_capture"] = {"showCard": True, "copy": True, "save": Fal
                                      "upload": False, "openEditor": False, "pin": False}
 json.dump(store, open(sys.argv[1], "w"), indent=2)
 PY
-  crashes=0 skipped_rounds=0 skips=0 rounds=${ROUNDS:-40}
+  crashes=0 skipped_rounds=0 skips=0 exits=0 rounds=${ROUNDS:-40}
   for round in $(seq "$rounds"); do
     clip_placeholder
     pointer "move-to 100 600"
@@ -569,9 +569,12 @@ PY
       find "$out/frames-$round" -name 'frame-*.png' -delete 2>/dev/null
     fi
     grep -aq 'panic thread=\|panicked at' "$log" && crashes=$((crashes + 1))
+    # Cap must still be running when the round stops it.
+    kill -0 "$pid" 2>/dev/null || { exits=$((exits + 1)); note "frames-$round: Cap had exited before stop"; }
     stop
   done
-  result copyframes "rounds=$rounds skipped_rounds=$skipped_rounds skips=$skips crashes=$crashes"
+  records=$(cat "$profile"/logs/cap-gpui.log.crashes* 2>/dev/null | grep -ac 'panic thread=\|panicked at\|native crash\|signal')
+  result copyframes "rounds=$rounds skipped_rounds=$skipped_rounds skips=$skips crashes=$crashes exits=${exits:-0} crash_records=$records"
 fi
 
 [[ -n ${POINTER_PID:-} ]] && kill "$POINTER_PID" 2>/dev/null
