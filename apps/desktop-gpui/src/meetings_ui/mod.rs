@@ -99,7 +99,9 @@ fn finish_bring_to_front(
                 window.refresh();
             });
             tracing::info!(shown = shown.is_ok(), "meeting window brought to front");
-            crate::menus::schedule_dock_sync(cx);
+            if cx.has_global::<crate::app_windows::AppWindows>() {
+                crate::menus::schedule_dock_sync(cx);
+            }
         });
     })
     .detach();
