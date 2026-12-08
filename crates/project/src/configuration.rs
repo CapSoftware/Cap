@@ -4035,6 +4035,18 @@ impl ProjectConfiguration {
         selected
     }
 
+    /// The style section background a frame at `time` draws instead of the
+    /// project's own, chosen as [`Self::style_at`] chooses it.
+    pub fn style_background_at(&self, time: f64) -> Option<&BackgroundConfiguration> {
+        let [background, _, _] = self.style_indices_at(time);
+        background.and_then(|index| {
+            self.timeline.as_ref()?.style_segments[index]
+                .overrides
+                .background
+                .as_ref()
+        })
+    }
+
     pub fn style_at(&self, time: f64) -> Cow<'_, Self> {
         let Some(timeline) = &self.timeline else {
             return Cow::Borrowed(self);

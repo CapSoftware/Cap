@@ -37,6 +37,11 @@ impl EditorInstance {
         let project_path = self.project_path.clone();
         let pending = tokio::task::spawn_blocking(move || {
             let mut project = ProjectConfiguration::load(&project_path)?;
+            // A wallpaper still downloading would draw white, and the saved
+            // card would keep it; try again on a later close instead.
+            if !cap_rendering::asset_paths::missing_catalogue_wallpapers(&project).is_empty() {
+                return Ok::<_, std::io::Error>(None);
+            }
             let signature = thumbnail_signature(&mut project)?;
             let screenshots = project_path.join("screenshots");
             if screenshots.join("preview.jpg").is_file()

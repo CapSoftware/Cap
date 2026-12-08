@@ -420,6 +420,7 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
     let source = tokio::task::spawn_blocking(move || crate::screenshot_editor::load_source(&bundle))
         .await
         .map_err(|error| error.to_string())??;
+    crate::asset_library::ensure_for_project(&source.config, None).await?;
     let options = RenderOptions {
         screen_size: cap_project::XY::new(source.width, source.height),
         camera_size: None,

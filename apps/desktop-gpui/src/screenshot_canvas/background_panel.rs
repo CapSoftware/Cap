@@ -1171,9 +1171,11 @@ impl ScreenshotEditorWindow {
             .children(PANEL_WALLPAPERS.iter().enumerate().map(|(index, id)| {
                 let id = *id;
                 let thumb = self.canvas.panel.wallpapers.get(id).cloned();
+                let status = crate::asset_library::status(crate::asset_library::Kind::Wallpaper, id);
                 ring(current_wallpaper == Some(id))(
                     div()
                         .id(("screenshot-canvas-wallpaper", index))
+                        .relative()
                         .size(px(SWATCH))
                         .rounded(px(8.))
                         .overflow_hidden()
@@ -1181,6 +1183,7 @@ impl ScreenshotEditorWindow {
                         .bg(theme.gray_4),
                 )
                 .when_some(thumb, |tile, thumb| tile.child(img(thumb).size_full()))
+                .children(crate::asset_library::ui::tile_overlay(status, 8.))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     let Some(path) = editor_sidebar::wallpaper_path(id) else {
