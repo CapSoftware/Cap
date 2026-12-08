@@ -997,6 +997,41 @@ fn write_open_edits(bundle: &Path, cx: &mut App) {
     .detach();
 }
 
+fn probe_item(bundle: &Path) -> HistoryItem {
+    HistoryItem {
+        kind: Kind::Screenshot,
+        bundle: bundle.to_path_buf(),
+        path: bundle.join("original.png"),
+        created_millis: 0.,
+        thumbnail: None,
+        name: "Probe".into(),
+    }
+}
+
+/// Probe: what a Recent drag of the capture at `bundle` hands out now.
+pub fn probe_drag(bundle: &Path, cx: &mut App) -> Option<PathBuf> {
+    let item = probe_item(bundle);
+    if !open_edits_written(&item.bundle, cx) {
+        return None;
+    }
+    let Some(file) = item.file() else {
+        crate::screenshot_canvas::stale_edit::asked(&item.bundle);
+        return None;
+    };
+    Some(make_drag_copy(&item).unwrap_or(file))
+}
+
+/// Probe: what the Recent band does when the capture at `bundle` is
+/// selected, ahead of a drag.
+pub fn probe_hover(bundle: &Path, cx: &mut App) {
+    write_open_edits(bundle, cx);
+}
+
+/// Probe: a Recent Copy of the capture at `bundle`.
+pub fn probe_copy(bundle: &Path, cx: &mut App) {
+    copy_when_ready(probe_item(bundle), cx, copy);
+}
+
 /// A screenshot's named copy, made ahead of a drag: a drag hands over a file
 /// under the capture's own name, like a card's, not the library's
 /// `original.png` or `edited.png`. Blocking: copies the image.

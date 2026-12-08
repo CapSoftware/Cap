@@ -51,6 +51,14 @@ pub enum Step {
     Escape,
     /// Opens a header popover, for Esc-with-a-popover runs.
     Popover,
+    /// Probe: a redaction over the fixture's first word, not yet saved.
+    Mask,
+    /// Probe: a Recent drag now; what it hands out is copied into the folder.
+    RecentDrag(PathBuf),
+    /// Probe: a Recent Copy now.
+    RecentCopy,
+    /// Probe: the Recent band selects the capture (hover), as before a drag.
+    RecentHover,
     Wait(u64),
 }
 
@@ -72,6 +80,10 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "done" => Step::Done,
                 "escape" => Step::Escape,
                 "popover" => Step::Popover,
+                "mask" => Step::Mask,
+                "recentcopy" => Step::RecentCopy,
+                "recenthover" => Step::RecentHover,
+                "recentdrag" if !value.is_empty() => Step::RecentDrag(PathBuf::from(value)),
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -221,6 +233,59 @@ impl ScreenshotEditorWindow {
             }
             Step::Popover => {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
+            }
+            Step::Mask => {
+                self.project.annotations.push(cap_project::Annotation {
+                    id: "probe-mask".into(),
+                    annotation_type: cap_project::AnnotationType::Mask,
+                    x: 280.,
+                    y: 340.,
+                    width: 820.,
+                    height: 220.,
+                    stroke_color: "#000000".into(),
+                    stroke_width: 0.,
+                    fill_color: "transparent".into(),
+                    opacity: 1.,
+                    rotation: 0.,
+                    text: None,
+                    mask_type: Some(cap_project::MaskType::Pixelate),
+                    mask_level: Some(40.),
+                    points: None,
+                    style: None,
+                });
+                self.schedule_save(window, cx);
+                tracing::info!("probe mask added");
+            }
+            Step::RecentDrag(dir) => {
+                let bundle = self.bundle.clone();
+                cx.defer(move |cx| {
+                    let handed = crate::capture_history::probe_drag(&bundle, cx);
+                    tracing::info!(?handed, "probe recent drag");
+                    let _ = std::fs::create_dir_all(&dir);
+                    match handed {
+                        Some(file) => {
+                            let _ = std::fs::copy(&file, dir.join("dropped.png"));
+                            let _ = std::fs::write(dir.join("handed.txt"), file.display().to_string());
+                        }
+                        None => {
+                            let _ = std::fs::write(dir.join("handed.txt"), "nothing");
+                        }
+                    }
+                });
+            }
+            Step::RecentHover => {
+                let bundle = self.bundle.clone();
+                cx.defer(move |cx| {
+                    tracing::info!("probe recent hover");
+                    crate::capture_history::probe_hover(&bundle, cx);
+                });
+            }
+            Step::RecentCopy => {
+                let bundle = self.bundle.clone();
+                cx.defer(move |cx| {
+                    tracing::info!("probe recent copy start");
+                    crate::capture_history::probe_copy(&bundle, cx);
+                });
             }
             Step::Wait(_) => {}
         }
