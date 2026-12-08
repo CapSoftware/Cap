@@ -1064,6 +1064,7 @@ devices_not_ready = "録画デバイスの準備ができていません。レ�
 title = "問題が発生しました"
 
 [main.header]
+editor = "エディタ"
 help = "ヘルプとツアー"
 library = "ライブラリ"
 notes = "メモ"
@@ -1185,8 +1186,11 @@ title = "空き容量が不足しています"
 
 [main.target]
 area = "範囲"
+audio = "音声"
 audio_only = "音声のみ"
+camera = "カメラ"
 camera_only = "カメラのみ"
+choose_camera = "カメラを選択"
 choose_display = "ディスプレイを選択"
 choose_window = "ウィンドウを選択"
 display = "ディスプレイ"
@@ -1195,9 +1199,11 @@ no_displays = "ディスプレイが見つかりません"
 no_matching_displays = "一致するディスプレイはありません"
 no_matching_windows = "一致するウィンドウはありません"
 no_windows = "ウィンドウが見つかりません"
-solo_title = "カメラまたは音声のみ"
+notes = "メモ"
+read_text = "テキスト"
+scrolling = "スクロール"
+timer = "タイマー"
 window = "ウィンドウ"
-
 [recordings_overlay]
 close = "閉じる"
 copy = "クリップボードにコピー"
@@ -4634,3 +4640,27 @@ yes = "はい"
 [documents.transcript_toggle]
 hide = "文字起こしを隠す"
 show = "文字起こしを表示"
+
+[main.after_shot]
+copy = "クリップボードにコピー"
+edit = "編集"
+editor = "エディタで開く"
+heading = "スクリーンショットの後"
+set_up = "設定"
+shortcuts = "キーボードショートカット"
+
+[main.after_capture]
+change = "変更"
+copy = "コピー"
+freeze = "画面をフリーズ"
+keep = "最近の項目に残す"
+list = "{a}、{b}"
+open = "開く"
+open_editor = "エディタで開く"
+pair = "{a}、{b}"
+pin = "ピン留め"
+recent = "最近のキャプチャ"
+save = "保存"
+show_card = "カードを表示"
+summary = "スクリーンショットの後：{steps}"
+upload = "リンクを取得"

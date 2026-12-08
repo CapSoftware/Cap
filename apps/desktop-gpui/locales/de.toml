@@ -1064,6 +1064,7 @@ devices_not_ready = "Die Aufnahmegeräte sind nicht bereit. Öffnen Sie den Reko
 title = "Etwas ist schiefgelaufen"
 
 [main.header]
+editor = "Editor"
 help = "Hilfe & Tour"
 library = "Bibliothek"
 notes = "Notizen"
@@ -1185,8 +1186,11 @@ title = "Wenig Speicherplatz"
 
 [main.target]
 area = "Bereich"
+audio = "Audio"
 audio_only = "Nur Audio"
+camera = "Kamera"
 camera_only = "Nur Kamera"
+choose_camera = "Kamera wählen"
 choose_display = "Bildschirm wählen"
 choose_window = "Fenster wählen"
 display = "Bildschirm"
@@ -1195,9 +1199,11 @@ no_displays = "Keine Bildschirme gefunden"
 no_matching_displays = "Keine passenden Bildschirme"
 no_matching_windows = "Keine passenden Fenster"
 no_windows = "Keine Fenster gefunden"
-solo_title = "Nur Kamera oder Audio"
+notes = "Notizen"
+read_text = "Text"
+scrolling = "Scrollen"
+timer = "Timer"
 window = "Fenster"
-
 [recordings_overlay]
 close = "Schließen"
 copy = "In die Zwischenablage kopieren"
@@ -4634,3 +4640,27 @@ yes = "ja"
 [documents.transcript_toggle]
 hide = "Transkript ausblenden"
 show = "Transkript einblenden"
+
+[main.after_shot]
+copy = "In Zwischenablage kopieren"
+edit = "Bearbeiten"
+editor = "Im Editor öffnen"
+heading = "Nach einem Bildschirmfoto"
+set_up = "Einrichten"
+shortcuts = "Tastenkürzel"
+
+[main.after_capture]
+change = "Ändern"
+copy = "kopieren"
+freeze = "Bildschirm einfrieren"
+keep = "in Zuletzt behalten"
+list = "{a}, {b}"
+open = "Öffnen"
+open_editor = "im Editor öffnen"
+pair = "{a} und {b}"
+pin = "anheften"
+recent = "Letzte Aufnahmen"
+save = "speichern"
+show_card = "Karte zeigen"
+summary = "Nach einem Bildschirmfoto: {steps}"
+upload = "Link erstellen"
