@@ -545,7 +545,6 @@ struct WaylandStop {
     label: String,
     ready: bool,
     cancel: flume::Sender<()>,
-    /// Tells the tray control the capture is over before it is removed.
     ended: flume::Sender<()>,
     worker: Option<tokio::task::JoinHandle<Result<(), String>>>,
     cleanup: Option<futures_util::future::Shared<gpui::Task<Result<(), String>>>>,
@@ -893,8 +892,6 @@ fn wayland_tray_icon(png: &[u8]) -> anyhow::Result<cap_utils::linux_recording_st
     .map_err(anyhow::Error::msg)
 }
 
-/// The record symbol until the first activation starts the recording, then
-/// the stop symbol.
 #[cfg(target_os = "linux")]
 fn wayland_stop_icons() -> anyhow::Result<(
     cap_utils::linux_recording_stop::StopTrayIcon,
@@ -1115,9 +1112,8 @@ pub fn begin_wayland_stop_cleanup(cx: &mut App) -> CleanStopCleanup {
     Box::pin(async { Ok(()) })
 }
 
-/// The capture is over (stopped, cancelled or failed to start): the tray
-/// control stops showing a recording at once, although it is only removed once
-/// Cap's windows are back.
+/// The tray control stops showing a recording at once; its removal still waits
+/// for Cap's windows to come back.
 #[cfg(target_os = "linux")]
 pub fn clean_capture_stop_ended(generation: u64, cx: &mut App) {
     if let Some(stop) = cx

@@ -94,31 +94,23 @@ impl StopTrayIcon {
 /// What a tray host shows for the control, in the app's language.
 #[derive(Clone, Debug)]
 pub struct StopTrayLabels {
-    /// Title before the first activation, which starts the recording.
     pub start_title: String,
-    /// Title once the recording has started.
     pub stop_title: String,
-    /// Menu entry before the first activation.
     pub start_entry: String,
-    /// Menu entry once the recording has started.
     pub stop_entry: String,
 }
 
 struct ActivationState {
     available: bool,
     activated_host: Option<String>,
-    /// The first activation started the recording, so the control now shows
-    /// that it stops it.
+    /// The first activation started the recording.
     recording: bool,
-    /// Cap knows the capture is over (stopped, cancelled or failed to start):
-    /// the control no longer claims to record and takes no more activations,
-    /// until it is removed.
+    /// The capture is over; the control takes no more activations and waits
+    /// to be removed.
     ended: bool,
 }
 
-/// The first accepted activation starts the recording: from then on the
-/// control shows that the next one stops it. Returns whether the state changed,
-/// which is when tray hosts must be told.
+/// Tray hosts are told only when this returns true.
 fn enter_recording_state(state: &Mutex<ActivationState>) -> bool {
     let Ok(mut state) = state.lock() else {
         return false;
@@ -130,8 +122,6 @@ fn enter_recording_state(state: &Mutex<ActivationState>) -> bool {
     true
 }
 
-/// Cap knows the capture is over before it removes the control: from then on
-/// the control shows nothing about a recording. Returns whether it changed.
 fn leave_recording_state(state: &Mutex<ActivationState>) -> bool {
     let Ok(mut state) = state.lock() else {
         return false;
@@ -148,14 +138,8 @@ fn is_recording(state: &Mutex<ActivationState>) -> bool {
     state.lock().is_ok_and(|state| state.recording)
 }
 
-fn has_ended(state: &Mutex<ActivationState>) -> bool {
-    state.lock().is_ok_and(|state| state.ended)
-}
-
-/// Tells tray hosts the control changed: after `enter_recording_state` the
-/// status shows the attention icon (the stop symbol) and the title and menu
-/// entry say Stop; after `leave_recording_state` the status is Passive, which
-/// hosts hide, and the words are back to Start.
+/// Called with the control's turn held (`StopTray::turn`), so the signals of
+/// one state change cannot overtake those of the next.
 async fn announce_state(
     connection: &Connection,
     state: &Mutex<ActivationState>,
@@ -165,6 +149,7 @@ async fn announce_state(
     let result = async {
         let item = SignalEmitter::new(connection, ITEM_PATH)?;
         StopItem::new_status(&item, status).await?;
+        StopItem::new_icon(&item).await?;
         StopItem::new_attention_icon(&item).await?;
         StopItem::new_title(&item).await?;
         let menu = SignalEmitter::new(connection, MENU_PATH)?;
@@ -182,14 +167,18 @@ async fn announce_state(
     }
 }
 
-/// The status, menu entry and menu revision for the control's state.
+/// Passive tells tray hosts to hide the item.
 fn state_view<'a>(
     state: &Mutex<ActivationState>,
     labels: &'a StopTrayLabels,
 ) -> (&'static str, &'a str, u32) {
-    if has_ended(state) {
+    let (recording, ended) = state
+        .lock()
+        .map(|state| (state.recording, state.ended))
+        .unwrap_or((false, false));
+    if ended {
         ("Passive", &labels.start_entry, 3)
-    } else if is_recording(state) {
+    } else if recording {
         ("NeedsAttention", &labels.stop_entry, 2)
     } else {
         ("Active", &labels.start_entry, 1)
@@ -203,15 +192,26 @@ struct StopItem {
     labels: Arc<StopTrayLabels>,
     events: flume::Sender<StopTrayEvent>,
     state: Arc<Mutex<ActivationState>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl StopItem {
+    async fn activated(
+        &self,
+        sender: Option<String>,
+        emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let _turn = self.turn.lock().await;
+        if self.start_or_stop(sender.as_deref())? {
+            announce_state(emitter.connection(), &self.state, &self.labels).await;
+        }
+        Ok(())
+    }
+
     fn activate_for(&self, sender: Option<&str>) -> zbus::fdo::Result<()> {
         activate(self.generation, &self.events, &self.state, sender)
     }
 
-    /// Activates the control; true when this started the recording and tray
-    /// hosts must be told the control now stops it.
     fn start_or_stop(&self, sender: Option<&str>) -> zbus::fdo::Result<bool> {
         self.activate_for(sender)?;
         Ok(enter_recording_state(&self.state))
@@ -267,10 +267,8 @@ impl StopItem {
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        if self.start_or_stop(header.sender().map(|sender| sender.as_str()))? {
-            announce_state(emitter.connection(), &self.state, &self.labels).await;
-        }
-        Ok(())
+        self.activated(header.sender().map(|sender| sender.to_string()), emitter)
+            .await
     }
 
     async fn secondary_activate(
@@ -280,10 +278,8 @@ impl StopItem {
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        if self.start_or_stop(header.sender().map(|sender| sender.as_str()))? {
-            announce_state(emitter.connection(), &self.state, &self.labels).await;
-        }
-        Ok(())
+        self.activated(header.sender().map(|sender| sender.to_string()), emitter)
+            .await
     }
 
     async fn context_menu(
@@ -293,10 +289,8 @@ impl StopItem {
         #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
-        if self.start_or_stop(header.sender().map(|sender| sender.as_str()))? {
-            announce_state(emitter.connection(), &self.state, &self.labels).await;
-        }
-        Ok(())
+        self.activated(header.sender().map(|sender| sender.to_string()), emitter)
+            .await
     }
 
     fn scroll(&self, _delta: i32, _orientation: &str) {}
@@ -340,9 +334,15 @@ impl StopItem {
         ""
     }
 
+    /// Hosts that ignore NeedsAttention still show the stop icon.
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
-        vec![(self.icon.width, self.icon.height, self.icon.argb.clone())]
+        let icon = if is_recording(&self.state) {
+            &self.recording_icon
+        } else {
+            &self.icon
+        };
+        vec![(icon.width, icon.height, icon.argb.clone())]
     }
 
     #[zbus(property)]
@@ -388,6 +388,9 @@ impl StopItem {
     async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
+    async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
     async fn new_attention_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
     #[zbus(signal)]
@@ -402,6 +405,7 @@ struct StopMenu {
     labels: Arc<StopTrayLabels>,
     events: flume::Sender<StopTrayEvent>,
     state: Arc<Mutex<ActivationState>>,
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 type MenuProperties = HashMap<String, OwnedValue>;
@@ -427,8 +431,6 @@ fn menu_properties(id: i32, entry_label: &str) -> MenuProperties {
 }
 
 impl StopMenu {
-    /// True when the event started the recording and tray hosts must be told
-    /// the control now stops it.
     fn handle_event(&self, id: i32, event: &str, sender: Option<&str>) -> zbus::fdo::Result<bool> {
         if id == MENU_ENTRY && event == "clicked" {
             activate(self.generation, &self.events, &self.state, sender)?;
@@ -446,8 +448,21 @@ impl StopMenu {
         menu_properties(id, self.entry_label())
     }
 
-    async fn announce(&self, connection: &Connection) {
-        announce_state(connection, &self.state, &self.labels).await;
+    async fn handle_events(
+        &self,
+        events: &[(i32, &str)],
+        sender: Option<String>,
+        emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let _turn = self.turn.lock().await;
+        let mut started = false;
+        for (id, event) in events {
+            started |= self.handle_event(*id, event, sender.as_deref())?;
+        }
+        if started {
+            announce_state(emitter.connection(), &self.state, &self.labels).await;
+        }
+        Ok(())
     }
 }
 
@@ -459,11 +474,12 @@ impl StopMenu {
         _recursion_depth: i32,
         _property_names: Vec<String>,
     ) -> zbus::fdo::Result<(u32, (i32, MenuProperties, Vec<OwnedValue>))> {
+        let (_, entry_label, revision) = state_view(&self.state, &self.labels);
         let mut children = Vec::new();
         if parent_id == MENU_ROOT {
             let entry = Value::from((
                 MENU_ENTRY,
-                self.properties(MENU_ENTRY),
+                menu_properties(MENU_ENTRY, entry_label),
                 Vec::<OwnedValue>::new(),
             ));
             children.push(
@@ -472,8 +488,8 @@ impl StopMenu {
             );
         }
         Ok((
-            state_view(&self.state, &self.labels).2,
-            (parent_id, self.properties(parent_id), children),
+            revision,
+            (parent_id, menu_properties(parent_id, entry_label), children),
         ))
     }
 
@@ -509,10 +525,8 @@ impl StopMenu {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<()> {
         let sender = header.sender().map(|sender| sender.to_string());
-        if self.handle_event(id, &event_id, sender.as_deref())? {
-            self.announce(emitter.connection()).await;
-        }
-        Ok(())
+        self.handle_events(&[(id, &event_id)], sender, emitter)
+            .await
     }
 
     async fn event_group(
@@ -522,13 +536,11 @@ impl StopMenu {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<Vec<i32>> {
         let sender = header.sender().map(|sender| sender.to_string());
-        let mut started = false;
-        for (id, event_id, _, _) in &events {
-            started |= self.handle_event(*id, event_id, sender.as_deref())?;
-        }
-        if started {
-            self.announce(emitter.connection()).await;
-        }
+        let events: Vec<_> = events
+            .iter()
+            .map(|(id, event_id, _, _)| (*id, event_id.as_str()))
+            .collect();
+        self.handle_events(&events, sender, emitter).await?;
         Ok(Vec::new())
     }
 
@@ -581,6 +593,9 @@ pub struct StopTray {
     events: flume::Receiver<StopTrayEvent>,
     state: Arc<Mutex<ActivationState>>,
     labels: Arc<StopTrayLabels>,
+    /// Held across a state change and its signals by every path that changes
+    /// the state.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl StopTray {
@@ -602,6 +617,7 @@ impl StopTray {
         let labels = Arc::new(labels);
         let tray_state = state.clone();
         let tray_labels = labels.clone();
+        let turn = Arc::new(tokio::sync::Mutex::new(()));
         let item = StopItem {
             generation,
             icon: start_icon.with_visible_template_color(),
@@ -609,12 +625,14 @@ impl StopTray {
             labels: labels.clone(),
             events: sender.clone(),
             state: state.clone(),
+            turn: turn.clone(),
         };
         let menu = StopMenu {
             generation,
             labels,
             events: sender.clone(),
             state: state.clone(),
+            turn: turn.clone(),
         };
         let builder = zbus::connection::Builder::session()
             .and_then(|builder| builder.serve_at(ITEM_PATH, item))
@@ -720,13 +738,15 @@ impl StopTray {
             events: receiver,
             state: tray_state,
             labels: tray_labels,
+            turn,
         })
     }
 
-    /// Cap knows the capture is over (stopped, cancelled or failed to start)
-    /// but removes the control only once its windows are back: until then the
-    /// control shows nothing about a recording and takes no activations.
+    /// The capture is over, but the control is removed only once Cap's windows
+    /// are back; until then it turns Passive (hosts hide it) and takes no
+    /// activations.
     pub async fn show_ended(&self) {
+        let _turn = self.turn.lock().await;
         if !leave_recording_state(&self.state) {
             return;
         }
@@ -819,6 +839,7 @@ mod tests {
             labels: item.labels.clone(),
             events: item.events.clone(),
             state: item.state.clone(),
+            turn: item.turn.clone(),
         }
     }
 
@@ -841,6 +862,7 @@ mod tests {
                     recording: false,
                     ended: false,
                 })),
+                turn: Arc::new(tokio::sync::Mutex::new(())),
             },
             receiver,
         )
@@ -980,18 +1002,16 @@ mod tests {
             vec![(1, 1, vec![255, 200, 0, 0])]
         );
 
-        // A refused activation changes nothing.
         assert!(item.start_or_stop(None).is_err());
         assert_eq!(item.status(), "Active");
 
-        // The activation that starts the recording switches the control once.
         assert!(item.start_or_stop(Some(":1.42")).unwrap());
         assert_eq!(item.title(), "Stop Cap recording");
         assert_eq!(item.status(), "NeedsAttention");
         assert_eq!(entry_label(&menu), "Stop recording");
         assert_eq!(menu.get_layout(MENU_ROOT, -1, Vec::new()).unwrap().0, 2);
+        assert_eq!(item.icon_pixmap(), vec![(1, 1, vec![255, 200, 0, 0])]);
 
-        // The next one stops it; the control is already in that state.
         assert!(
             !menu
                 .handle_event(MENU_ENTRY, "clicked", Some(":1.42"))
@@ -1026,15 +1046,14 @@ mod tests {
         assert!(item.start_or_stop(Some(":1.42")).unwrap());
         assert_eq!(item.status(), "NeedsAttention");
 
-        // Cap knows the start failed, was cancelled or the recording stopped.
         assert!(leave_recording_state(&item.state));
         assert_eq!(item.status(), "Passive");
         assert_eq!(item.title(), "Start Cap recording");
+        assert_eq!(item.icon_pixmap(), vec![(1, 1, vec![255, 10, 20, 30])]);
         assert_eq!(entry_label(&menu), "Start recording");
         assert_eq!(menu.get_layout(MENU_ROOT, -1, Vec::new()).unwrap().0, 3);
         assert!(!leave_recording_state(&item.state));
 
-        // Nothing it shows can start or stop anything now.
         assert!(item.start_or_stop(Some(":1.42")).is_err());
         assert!(
             menu.handle_event(MENU_ENTRY, "clicked", Some(":1.42"))
