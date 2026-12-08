@@ -4611,7 +4611,7 @@ kind_screenshot = "Screenshot"
 latest = "Latest"
 layout = "Layout"
 layout_list = "List"
-layout_magazine = { text = "Magazine", context = "Toolbar layout with big pictures and a lead item." }
+layout_magazine = { text = "Tile view", context = "Toolbar layout with big pictures and a lead item." }
 match_all = "all"
 match_any = "any"
 match_count = { one = "{count} item matches", other = "{count} items match" }

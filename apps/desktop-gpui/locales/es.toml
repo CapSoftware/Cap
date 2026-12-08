@@ -4609,7 +4609,7 @@ kind_screenshot = "Captura de pantalla"
 latest = "Lo último"
 layout = "Diseño"
 layout_list = "Lista"
-layout_magazine = "Revista"
+layout_magazine = "Vista de mosaicos"
 match_all = "todas"
 match_any = "alguna"
 match_count = { one = "{count} elemento coincide", other = "{count} elementos coinciden" }

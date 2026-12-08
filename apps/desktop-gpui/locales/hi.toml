@@ -4609,7 +4609,7 @@ kind_screenshot = "स्क्रीनशॉट"
 latest = "नवीनतम"
 layout = "लेआउट"
 layout_list = "सूची"
-layout_magazine = "मैगज़ीन"
+layout_magazine = "टाइल व्यू"
 match_all = "सभी"
 match_any = "किसी एक"
 match_count = { one = "{count} आइटम मेल खाता है", other = "{count} आइटम मेल खाते हैं" }

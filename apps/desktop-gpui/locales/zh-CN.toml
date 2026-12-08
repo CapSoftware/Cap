@@ -4609,7 +4609,7 @@ kind_screenshot = "截图"
 latest = "最新"
 layout = "布局"
 layout_list = "列表"
-layout_magazine = "杂志"
+layout_magazine = "平铺视图"
 match_all = "全部"
 match_any = "任一"
 match_count = { other = "{count} 个项目匹配" }
