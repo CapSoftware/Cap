@@ -667,6 +667,9 @@ pub enum QuitSource {
     NativeQuitHandlerUnavailable,
     #[cfg(target_os = "windows")]
     MainWindowClose,
+    /// SIGTERM or logind's PrepareForShutdown: logout, shutdown or `kill`.
+    #[cfg(target_os = "linux")]
+    SessionEnd,
     UpdateInstaller,
     UpdateRelaunchFailed,
     Relaunch,
@@ -1198,6 +1201,8 @@ mod tests {
         ] {
             assert!(!source_confirms_meeting(source), "{source:?}");
         }
+        #[cfg(target_os = "linux")]
+        assert!(!source_confirms_meeting(QuitSource::SessionEnd));
     }
 
     #[test]
