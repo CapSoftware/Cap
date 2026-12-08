@@ -1987,11 +1987,14 @@ fn open(
     if let Some(handle) = backdrop {
         #[cfg(target_os = "linux")]
         handle
-            .update(cx, |_, window, _| {
+            .update(cx, |backdrop, window, cx| {
                 if wayland {
                     // The pointer reaches the app through the region: the
                     // backdrop takes input only on the dim around it.
                     window.set_input_region(Some(&around(display, selection)));
+                    // Escape and Return reach the session while it has the
+                    // keyboard (the picker it replaces had it).
+                    window.focus(&backdrop.focus, cx);
                 } else {
                     platform::set_x11_shape_hole(
                         window,
@@ -2048,6 +2051,14 @@ fn open(
     let bar = open_panel(controls.offset(display), true, true, level, cx, bar);
     match bar {
         Some(handle) => {
+            // Its own focus too: should the desktop give the bar the keyboard,
+            // Escape and Return still reach the session.
+            #[cfg(target_os = "linux")]
+            if wayland {
+                handle
+                    .update(cx, |bar, window, cx| window.focus(&bar.focus, cx))
+                    .ok();
+            }
             // Windows can still refuse exclusion for this one window: then
             // the region ends above the bar, as it did before.
             #[cfg(target_os = "windows")]
@@ -2648,14 +2659,71 @@ fn pill(text: &'static str, light: bool) -> gpui::Div {
         .child(text)
 }
 
+/// Wayland gives an app no global keys: Escape and Return reach the session
+/// through whichever panel has keyboard focus. X11 reads them in
+/// `watch_x11_keys` instead, so neither key is handled twice.
+#[cfg(target_os = "linux")]
+fn wayland_keys(root: gpui::Div, focus: &gpui::FocusHandle) -> gpui::Div {
+    if !cap_recording::screenshot::uses_wayland_portal() {
+        return root;
+    }
+    root.track_focus(focus)
+        .on_key_down(|event: &gpui::KeyDownEvent, _, cx| {
+            let Some(phase) = cx
+                .try_global::<SessionWindows>()
+                .map(|windows| windows.session.read(cx).phase)
+            else {
+                return;
+            };
+            match key_action(&event.keystroke.key, event.is_held, phase) {
+                Some(KeyAction::Cancel) => {
+                    tracing::info!("scrolling capture: Escape");
+                    cx.defer(|cx| {
+                        escape(cx);
+                    });
+                }
+                Some(KeyAction::Finish) => {
+                    tracing::info!("scrolling capture: Return");
+                    cx.defer(done);
+                }
+                None => {}
+            }
+        })
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum KeyAction {
+    Cancel,
+    Finish,
+}
+
+/// Escape cancels; Return finishes like Done once the capture runs, as the
+/// X11 watcher and macOS's hotkeys do. A held key is not a fresh press.
+#[cfg(target_os = "linux")]
+fn key_action(key: &str, held: bool, phase: Phase) -> Option<KeyAction> {
+    match key {
+        _ if held => None,
+        "escape" => Some(KeyAction::Cancel),
+        "enter" if phase == Phase::Capturing => Some(KeyAction::Finish),
+        _ => None,
+    }
+}
+
 struct Backdrop {
     session: gpui::Entity<ScrollSession>,
+    #[cfg(target_os = "linux")]
+    focus: gpui::FocusHandle,
 }
 
 impl Backdrop {
     fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session }
+        Self {
+            session,
+            #[cfg(target_os = "linux")]
+            focus: cx.focus_handle(),
+        }
     }
 }
 
@@ -2710,8 +2778,11 @@ impl Render for Backdrop {
             .filter(|_| at_pointer && IN_REGION_PANELS)
             .zip(status.text())
             .map(|((x, y), text)| (x - display.x, y - display.y, text));
+        let root = div().size_full().relative().children(bands);
+        #[cfg(target_os = "linux")]
+        let root = wayland_keys(root, &self.focus);
         if let Some((x, y, text)) = slow_down_at {
-            return div().size_full().relative().children(bands).child(
+            return root.child(
                 div()
                     .absolute()
                     .left(px((x - SLOW_DOWN_ANCHOR.0) as f32))
@@ -2742,11 +2813,7 @@ impl Render for Backdrop {
                 .justify_center()
                 .child(pill(text, status == Status::MoveCursorHere))
         });
-        div()
-            .size_full()
-            .relative()
-            .children(bands)
-            .children(status_pill)
+        root.children(status_pill)
     }
 }
 
@@ -2771,11 +2838,12 @@ impl Preview {
 }
 
 /// Whether `window` is on screen: X11's map state on Linux, where the
-/// platform query has no answer.
+/// platform query has no answer. A Wayland window has no map state to read;
+/// it is shown once it has a surface, as the backdrop counts it.
 fn on_screen(window: &Window) -> bool {
     #[cfg(target_os = "linux")]
     {
-        platform::x11_window_viewable(window)
+        platform::x11_window_viewable(window) || window.wayland_surface().is_some()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -2922,12 +2990,18 @@ fn group_digits(value: usize) -> String {
 
 struct Bar {
     session: gpui::Entity<ScrollSession>,
+    #[cfg(target_os = "linux")]
+    focus: gpui::FocusHandle,
 }
 
 impl Bar {
     fn new(session: gpui::Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session }
+        Self {
+            session,
+            #[cfg(target_os = "linux")]
+            focus: cx.focus_handle(),
+        }
     }
 }
 
@@ -2978,9 +3052,9 @@ const HUD_INK: gpui::Hsla = gpui::Hsla {
     l: 1.,
     a: 0.92,
 };
-/// Return finishes a capture through a global hotkey only macOS registers,
-/// so the key hint shows only there.
-const RETURN_FINISHES: bool = cfg!(target_os = "macos");
+/// Return finishes a capture: a global hotkey on macOS, the key watcher on
+/// X11 and the focused panels on Wayland. Windows has none, so no hint there.
+const RETURN_FINISHES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 fn text_width(text: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
     let system = cx.text_system();
@@ -3117,14 +3191,16 @@ impl Render for Bar {
                 )
             })
             .child(primary);
-        div()
+        let root = div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
             .font_family(crate::theme::UI_FONT)
-            .locale_font()
-            .child(pill)
+            .locale_font();
+        #[cfg(target_os = "linux")]
+        let root = wayland_keys(root, &self.focus);
+        root.child(pill)
     }
 }
 
@@ -3210,6 +3286,30 @@ impl HarnessPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_panels_cancel_on_escape_and_finish_on_return_while_capturing() {
+        for phase in [Phase::Ready, Phase::Capturing, Phase::Finishing] {
+            assert_eq!(key_action("escape", false, phase), Some(KeyAction::Cancel));
+            assert_eq!(key_action("escape", true, phase), None);
+            assert_eq!(key_action("a", false, phase), None);
+            assert_eq!(key_action("space", false, phase), None);
+        }
+        assert_eq!(
+            key_action("enter", false, Phase::Capturing),
+            Some(KeyAction::Finish)
+        );
+        assert_eq!(key_action("enter", true, Phase::Capturing), None);
+        assert_eq!(key_action("enter", false, Phase::Ready), None);
+        assert_eq!(key_action("enter", false, Phase::Finishing), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_shows_the_return_hint() {
+        assert!(std::hint::black_box(RETURN_FINISHES));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
