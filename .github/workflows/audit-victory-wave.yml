@@ -46,14 +46,14 @@ jobs:
           export ORT_DYLIB_PATH="$GITHUB_WORKSPACE/target/native-deps/onnxruntime/lib/libonnxruntime.dylib"
           mkdir -p "$RUNNER_TEMP/out/base" "$RUNNER_TEMP/out/head"
           set +e
-          echo "================ BASE ================"
-          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
-          base_rc=$?
-          echo "BASE_RC=$base_rc"
-          echo "================ HEAD ================"
+          echo "================ HEAD (warms parakeet model) ================"
           bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/head/MacOS/cap-gpui" "$RUNNER_TEMP/out/head"
           head_rc=$?
           echo "HEAD_RC=$head_rc"
+          echo "================ BASE (uses cached parakeet model) ================"
+          bash audit-proofs/probe-5121.sh "$RUNNER_TEMP/bins/base/MacOS/cap-gpui" "$RUNNER_TEMP/out/base"
+          base_rc=$?
+          echo "BASE_RC=$base_rc"
           echo "base_rc=$base_rc head_rc=$head_rc" > "$RUNNER_TEMP/out/summary.txt"
           cat "$RUNNER_TEMP/out/summary.txt"
       - uses: actions/upload-artifact@v4

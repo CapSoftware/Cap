@@ -364,15 +364,13 @@ for attempt in $(seq 1 120); do
         fi
     fi
 
-    if [ "$CLICKED_TRANSCRIBE" -eq 0 ]; then
-        if TBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Transcribe" 2>/dev/null); then
-            read -r nx ny nw nh _ <<< "$TBOX"
-            read -r tx ty <<< "$(vision_to_screen "$nx" "$ny" "$nw" "$nh" "$WX" "$WY" "$WW" "$WH")"
-            echo "clicking_transcribe at=($tx,$ty)"
-            "$OUT/tools/uihelper" activate "$APP_PID"
-            "$OUT/tools/uihelper" click "$tx" "$ty"
-            CLICKED_TRANSCRIBE=1
-        fi
+    if [ "$CLICKED_TRANSCRIBE" -eq 0 ] && [ "$attempt" -ge 8 ] && [ -d "$HOME/Library/Application Support/so.cap.desktop/transcription_models/parakeet-best" ]; then
+        read -r tx ty <<< "$(python3 -c "print(f'{$WX + $WW * 0.887:.1f} {$WY + $WH * 0.445:.1f}')")"
+        echo "clicking_transcribe_after_download at=($tx,$ty)"
+        "$OUT/tools/uihelper" activate "$APP_PID"
+        "$OUT/tools/uihelper" click "$tx" "$ty"
+        CLICKED_TRANSCRIBE=1
+        sleep 2
     fi
     sleep 1.5
 done
