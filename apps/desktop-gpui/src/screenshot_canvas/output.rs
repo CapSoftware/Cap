@@ -681,6 +681,9 @@ impl ScreenshotEditorWindow {
         let Some(export_tx) = self.export_tx.clone() else {
             return;
         };
+        if !during_export {
+            self.commit_open_edits(window, cx);
+        }
         self.canvas.output.busy = true;
         cx.notify();
         let config = self.project.clone();
@@ -1065,7 +1068,7 @@ impl ScreenshotEditorWindow {
             self.canvas.output.queued_projects.push_back(dest);
             return;
         }
-        self.pending_save().borrow_mut().flush();
+        self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
         let project = self.project.clone();
         // Read with the project: a crop or turn while the copy renders
@@ -1486,6 +1489,13 @@ impl ScreenshotEditorWindow {
             cx.notify();
             return true;
         }
+        if self.selected_annotation.take().is_some()
+            || self.tool != crate::screenshot_annotations::Tool::Select
+        {
+            self.select_tool(crate::screenshot_annotations::Tool::Select, cx);
+            cx.notify();
+            return true;
+        }
         if self.canvas.background_open {
             self.toggle_background_panel(window, cx);
             return true;
@@ -1785,6 +1795,37 @@ mod tests {
             points: None,
             style: None,
         }
+    }
+
+    #[gpui::test]
+    fn the_rules_after_an_upload_get_the_edit_as_shown(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let (fixture, cx) = save_fixture(cx, false);
+        let shown = Rc::new(RefCell::new(None));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.edit_project(
+                |project| {
+                    project.annotations.push(redaction("rules", 40.));
+                    true
+                },
+                window,
+                cx,
+            );
+            let image = editor.shown_for_rules(window, cx);
+            let shown = shown.clone();
+            cx.spawn(async move |_, _| *shown.borrow_mut() = Some(image.await))
+                .detach();
+        });
+        cx.run_until_parked();
+
+        let edited = edited_path(&fixture.bundle);
+        assert_eq!(*shown.borrow(), Some(Some(edited.clone())));
+        let project = fixture.editor.read_with(cx, |editor, _| editor.project.clone());
+        let written = image::open(&edited).unwrap().to_rgba8();
+        assert_eq!(written.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
     }
 
     /// Two saves of `edited.png` close together: the first is still
@@ -2920,5 +2961,65 @@ mod tests {
         assert_eq!(parse_apple_color("65535, 0, 32896\n"), Some([255, 0, 128]));
         assert_eq!(parse_apple_color(""), None);
         assert_eq!(parse_apple_color("1, 2"), None);
+    }
+
+    #[gpui::test]
+    fn escape_dismisses_menu_selection_and_tool_before_closing_and_flushing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let escape = || gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.background_open = false;
+            editor.project.annotations.push(redaction("only", 40.));
+            editor.history.record(&editor.project);
+            editor.select_tool(crate::screenshot_annotations::Tool::Arrow, cx);
+            editor.selected_annotation = Some("only".into());
+            editor.toggle_canvas_menu(
+                super::super::CanvasMenu::Zoom,
+                super::super::CanvasAnchor::Zoom,
+                window,
+                cx,
+            );
+            assert!(editor.canvas.menu.is_some());
+            assert!(editor.canvas_key_down(&escape(), window, cx));
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.canvas.menu.is_none());
+            assert_eq!(editor.selected_annotation.as_deref(), Some("only"));
+            assert_eq!(editor.tool, crate::screenshot_annotations::Tool::Arrow);
+        });
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!edited_path(&fixture.bundle).is_file());
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.canvas_key_down(&escape(), window, cx));
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.selected_annotation.is_none());
+            assert_eq!(editor.tool, crate::screenshot_annotations::Tool::Select);
+        });
+        assert_eq!(cx.windows().len(), 1);
+        assert!(!edited_path(&fixture.bundle).is_file());
+
+        let expected = fixture
+            .editor
+            .read_with(cx, |editor, _| fixture.expected(&editor.project));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.canvas_key_down(&escape(), window, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert!(edited_path(&fixture.bundle).is_file());
+        let saved = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
+        assert_eq!(saved.as_raw(), &expected);
+        crate::store::set_test_tauri_store_path(None);
     }
 }
