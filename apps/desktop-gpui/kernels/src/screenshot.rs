@@ -687,7 +687,6 @@ pub fn redact_region(
     )
 }
 
-/// The block side, in pixels, a pixelate pass draws at `level`.
 fn noise_block(redaction: Redaction, level: f64) -> u32 {
     match redaction {
         Redaction::SecureBlur => ((level / 2.).round() as u32).max(2),
@@ -1301,6 +1300,22 @@ mod tests {
 
     /// Faint strokes whose edges rise over two pixels in steps too small to
     /// count alone (8 on blue) are text.
+    /// Neighbouring steps of opposite sign (up 10, down 8) never join into
+    /// one edge: flat ground with that ripple is not text.
+    #[test]
+    fn opposite_steps_do_not_join() {
+        let (width, height) = (60u32, 30u32);
+        let profile = [128u8, 138, 130, 128];
+        let rgba: Vec<u8> = (0..height)
+            .flat_map(|_| (0..width).map(|x| profile[x as usize % profile.len()]))
+            .flat_map(|blue| [128, 128, blue, 255])
+            .collect();
+        assert_eq!(
+            ink_height(&rgba, width as usize * 4, (0, 0, width, height)),
+            0
+        );
+    }
+
     #[test]
     fn a_smoothed_faint_stroke_counts() {
         let (width, height) = (60u32, 30u32);
