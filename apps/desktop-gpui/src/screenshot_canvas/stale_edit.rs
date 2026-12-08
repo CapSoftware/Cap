@@ -52,15 +52,30 @@ fn marked(edited: &Path) -> bool {
     head_text(edited, KEYWORD).as_deref() == Some(VERSION)
 }
 
-/// The edit is stale only because an earlier version of the marker is on it:
-/// drawn from the project there now, which still reads. These are drawn
+/// Written by a build that marks its edits, this one or an earlier one.
+fn marked_by_any_version(edited: &Path) -> bool {
+    head_text(edited, KEYWORD).is_some()
+}
+
+/// A marked edit drawn from another project than the one there now (changed
+/// with no edit written after it), while the project hides something.
+fn drawn_from_another_project(bundle: &Path, edited: &Path, project: Option<SystemTime>) -> bool {
+    project.is_some()
+        && head_text(edited, DRAWN_FROM) != super::output::project_digest(bundle)
+        && hides_anything(bundle, false) != Some(false)
+}
+
+/// The edit is stale only because an earlier version marked it: its project
+/// reads and covers a redaction, so it can be drawn again. These are drawn
 /// again when handed out or shown, not all at once by the launch pass.
 fn older_version_only(bundle: &Path) -> bool {
     let edited = super::output::edited_path(bundle);
-    head_text(&edited, KEYWORD).is_some_and(|version| version != VERSION)
-        && !lost_project(bundle)
-        && head_text(&edited, DRAWN_FROM).is_some()
-        && head_text(&edited, DRAWN_FROM) == super::output::project_digest(bundle)
+    let project = std::fs::metadata(bundle.join("project-config.json"))
+        .and_then(|meta| meta.modified())
+        .ok();
+    marked_by_any_version(&edited)
+        && !marked(&edited)
+        && !drawn_from_another_project(bundle, &edited, project)
 }
 
 /// The edit was drawn again from its project at launch or on first use,
@@ -105,7 +120,7 @@ pub fn project_lost(bundle: &Path, loaded: &std::io::Result<ProjectConfiguration
     loaded
         .as_ref()
         .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-        || (lost_project(bundle) && !marked(&super::output::edited_path(bundle)))
+        || (lost_project(bundle) && !marked_by_any_version(&super::output::edited_path(bundle)))
 }
 
 /// The capture's edit, when it can be handed out and covers a redaction of
@@ -158,15 +173,16 @@ pub fn is_stale(bundle: &Path) -> bool {
         return stale;
     }
     let stale = match key {
-        (Some(_), _) if !marked(&edited) => {
+        (Some(_), _) if !marked_by_any_version(&edited) => {
             lost_project(bundle) || has_redaction(bundle) != Some(false)
         }
-        // Drawn from another project than the one there now (changed with
-        // no edit written after it), while the project hides something.
+        // An earlier version's edit is drawn again only where that can be
+        // done: its project reads and covers a redaction. Otherwise it is
+        // judged like a current one, so a good edit saved after a project
+        // was recovered is still handed out.
         (Some(_), project) => {
-            project.is_some()
-                && head_text(&edited, DRAWN_FROM) != super::output::project_digest(bundle)
-                && hides_anything(bundle, false) != Some(false)
+            drawn_from_another_project(bundle, &edited, project)
+                || (!marked(&edited) && has_redaction(bundle) == Some(true))
         }
         (None, project) => {
             lost_project(bundle)
@@ -805,6 +821,15 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
         super::super::output::write_edit(&image, dir.path()).unwrap();
         assert!(!project_lost(dir.path(), &load(dir.path())));
+
+        // The good edit saved after the recovery, marked by an earlier
+        // version: still handed out, and still not reported as lost.
+        let edited = super::super::output::edited_path(dir.path());
+        let png = std::fs::read(&edited).unwrap();
+        std::fs::write(&edited, image_meta::with_text(png, KEYWORD, "2")).unwrap();
+        assert!(!project_lost(dir.path(), &load(dir.path())));
+        assert!(!is_stale(dir.path()));
+        assert_eq!(redacted_edit(dir.path()), Some(edited));
 
         let missing = tempfile::tempdir().unwrap();
         assert!(!project_lost(missing.path(), &load(missing.path())));
