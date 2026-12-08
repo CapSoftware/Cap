@@ -503,6 +503,13 @@ impl PendingConfigSave {
         self.config = None;
     }
 
+    /// Writes `config` now; `false` when it is not on disk.
+    pub(crate) fn save_now(&mut self, config: &ProjectConfiguration) -> bool {
+        self.config = Some(config.clone());
+        self.flush();
+        self.config.is_none()
+    }
+
     pub fn flush(&mut self) {
         let (Some(path), Some(config)) = (self.path.as_ref(), self.config.as_ref()) else {
             return;
