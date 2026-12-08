@@ -367,8 +367,12 @@ mod imp {
 
     /// The AppImage file when Cap runs from one, else the binary.
     fn program() -> Option<String> {
+        let appdir = std::env::var_os("APPDIR")
+            .map(PathBuf::from)
+            .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
         super::running_program(
             std::env::var_os("APPIMAGE").map(PathBuf::from),
+            appdir,
             std::env::current_exe().ok(),
         )
     }
@@ -506,14 +510,21 @@ fn autostart_entry(program: &str) -> String {
     )
 }
 
-/// The AppImage when Cap runs from one, else the binary. A package upgrade
-/// that replaces the running binary leaves " (deleted)" on the binary's path.
+/// The AppImage when Cap runs from one, else the binary. `APPIMAGE` is only
+/// Cap's own when the running binary sits inside the mounted `APPDIR`: a Cap
+/// started from another AppImage app inherits that app's variables. A package
+/// upgrade that replaces the running binary leaves " (deleted)" on its path.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn running_program(
     appimage: Option<std::path::PathBuf>,
+    appdir: Option<std::path::PathBuf>,
     executable: Option<std::path::PathBuf>,
 ) -> Option<String> {
-    if let Some(path) = appimage {
+    if let (Some(path), Some(appdir), Some(executable)) = (&appimage, &appdir, &executable)
+        && path.is_absolute()
+        && appdir.is_absolute()
+        && executable.starts_with(appdir)
+    {
         return Some(path.to_string_lossy().into_owned());
     }
     let path = executable?;
@@ -576,7 +587,7 @@ fn heal_target(entry: &str, current: &str, exists: impl Fn(&str) -> bool) -> Opt
         return None;
     }
     let named = autostart_entry_program(entry)?;
-    (named != current && !exists(&named)).then(|| current.to_string())
+    (named != current && !exists(&named) && exists(current)).then(|| current.to_string())
 }
 
 /// An entry the desktop runs: not hidden, and not switched off by GNOME's
@@ -664,37 +675,69 @@ mod tests {
     #[test]
     fn the_running_program_is_the_appimage_or_the_binary_without_deleted() {
         use std::path::PathBuf;
+        let path = |value: &str| Some(PathBuf::from(value));
         assert_eq!(
             running_program(
-                Some(PathBuf::from("/home/me/Cap.AppImage")),
-                Some(PathBuf::from("/tmp/.mount_Cap/cap"))
+                path("/home/me/Cap.AppImage"),
+                path("/tmp/.mount_Cap"),
+                path("/tmp/.mount_Cap/usr/bin/Cap")
             )
             .as_deref(),
             Some("/home/me/Cap.AppImage")
         );
         assert_eq!(
-            running_program(None, Some(PathBuf::from("/usr/bin/Cap (deleted)"))).as_deref(),
+            running_program(
+                path("/home/me/Other.AppImage"),
+                path("/tmp/.mount_Other"),
+                path("/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/usr/bin/Cap"),
+            "a Cap started from another AppImage app does not take its variables"
+        );
+        assert_eq!(
+            running_program(
+                path("Cap.AppImage"),
+                path("/tmp/.mount_Cap"),
+                path("/tmp/.mount_Cap/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/tmp/.mount_Cap/usr/bin/Cap"),
+            "a relative APPIMAGE is not trusted"
+        );
+        assert_eq!(
+            running_program(path("/home/me/Cap.AppImage"), None, path("/usr/bin/Cap")).as_deref(),
+            Some("/usr/bin/Cap"),
+            "APPIMAGE without APPDIR is not trusted"
+        );
+        assert_eq!(
+            running_program(None, None, path("/usr/bin/Cap (deleted)")).as_deref(),
             Some("/usr/bin/Cap")
         );
         assert_eq!(
-            running_program(None, Some(PathBuf::from("/usr/bin/Cap"))).as_deref(),
+            running_program(None, None, path("/usr/bin/Cap")).as_deref(),
             Some("/usr/bin/Cap")
         );
         assert_eq!(
-            running_program(Some(PathBuf::from("/home/me/Cap.AppImage (deleted)")), None)
-                .as_deref(),
+            running_program(
+                path("/home/me/Cap.AppImage (deleted)"),
+                path("/tmp/.mount_Cap"),
+                path("/tmp/.mount_Cap/usr/bin/Cap")
+            )
+            .as_deref(),
             Some("/home/me/Cap.AppImage (deleted)"),
             "an AppImage's own name is kept as it is"
         );
-        assert_eq!(running_program(None, None), None);
+        assert_eq!(running_program(None, None, None), None);
     }
 
     #[test]
     fn a_moved_program_heals_to_this_cap_and_nothing_else_does() {
         let old = autostart_entry("/home/me/Downloads/Cap.AppImage");
         let here = "/home/me/Apps/Cap.AppImage";
+        let only_here = |program: &str| program == here;
         assert_eq!(
-            heal_target(&old, here, |_| false).as_deref(),
+            heal_target(&old, here, only_here).as_deref(),
             Some(here),
             "the AppImage was moved away"
         );
@@ -703,11 +746,16 @@ mod tests {
             None,
             "another Cap that still exists keeps its entry"
         );
-        assert_eq!(heal_target(&autostart_entry(here), here, |_| false), None);
+        assert_eq!(heal_target(&autostart_entry(here), here, only_here), None);
+        assert_eq!(
+            heal_target(&old, here, |_| false),
+            None,
+            "a Cap that moved again since it started is not written in"
+        );
         let unmarked = old.replace(&format!("{AUTOSTART_MARKER}\n"), "");
         assert_ne!(unmarked, old);
         assert_eq!(
-            heal_target(&unmarked, here, |_| false),
+            heal_target(&unmarked, here, only_here),
             None,
             "an entry Cap did not write is left alone"
         );
@@ -715,9 +763,9 @@ mod tests {
             "X-GNOME-Autostart-enabled=true",
             "X-GNOME-Autostart-enabled=false",
         );
-        assert_eq!(heal_target(&off, here, |_| false), None, "off stays off");
+        assert_eq!(heal_target(&off, here, only_here), None, "off stays off");
         assert_eq!(
-            heal_target(&format!("{old}Hidden=true\n"), here, |_| false),
+            heal_target(&format!("{old}Hidden=true\n"), here, only_here),
             None
         );
     }
