@@ -122,6 +122,10 @@ fn english_matches_the_literals_it_replaced() {
         (tr::settings::nav::license(), "Plan & license".into()),
         (tr::settings::nav::quality(), "Recording quality".into()),
         (tr::settings::nav::recordings(), "Recordings".into()),
+        (
+            tr::settings::nav::screenshot_settings(),
+            "Screenshot settings".into(),
+        ),
         (tr::settings::nav::screenshots(), "Screenshots".into()),
         (tr::settings::nav::annotate(), "Image editor".into()),
         (tr::settings::nav::shortcuts(), "Shortcuts".into()),

@@ -712,6 +712,10 @@ mod tests {
                 Command::Settings(Some(Page::Screenshots)),
             ),
             (
+                "cap-desktop://settings/screenshot-settings".into(),
+                Command::Settings(Some(Page::ScreenshotSettings)),
+            ),
+            (
                 "cap-desktop://settings/hotkeys/".into(),
                 Command::Settings(Some(Page::Shortcuts)),
             ),
