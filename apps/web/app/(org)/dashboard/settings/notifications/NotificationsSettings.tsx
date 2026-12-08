@@ -19,6 +19,7 @@ type NotificationPreferences = {
 	pauseViews: boolean;
 	pauseReactions: boolean;
 	pauseAnonViews: boolean;
+	pauseSlackFirstView: boolean;
 };
 
 const DEFAULT_PREFERENCES: NotificationPreferences = {
@@ -27,6 +28,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
 	pauseViews: false,
 	pauseReactions: false,
 	pauseAnonViews: false,
+	pauseSlackFirstView: false,
 };
 
 const NOTIFICATION_TYPES: {
@@ -54,6 +56,12 @@ const NOTIFICATION_TYPES: {
 		key: "pauseAnonViews",
 		title: "Anonymous views",
 		description: "Alert when an anonymous viewer watches one of your Caps.",
+	},
+	{
+		key: "pauseSlackFirstView",
+		title: "First view in Slack",
+		description:
+			"Slack message when one of your Caps gets its first view, if your organization has Slack connected.",
 	},
 	{
 		key: "pauseReactions",

@@ -12,6 +12,7 @@ const PreferencesSchema = z.object({
 		pauseViews: z.boolean(),
 		pauseReactions: z.boolean(),
 		pauseAnonViews: z.boolean().optional().default(false),
+		pauseSlackFirstView: z.boolean().optional().default(false),
 	}),
 });
 
@@ -43,6 +44,7 @@ export async function GET() {
 				pauseViews: false,
 				pauseReactions: false,
 				pauseAnonViews: false,
+				pauseSlackFirstView: false,
 			},
 		};
 

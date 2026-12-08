@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	buildSlackInstallUrl,
 	exchangeSlackOAuthCode,
+	findSlackUserIdByEmail,
+	postSlackMessage,
 	SLACK_BOT_SCOPES,
+	SLACK_UNFURL_SCOPES,
 	type SlackUnfurlError,
 	sendSlackUnfurl,
 } from "@/lib/slack/client";
@@ -186,5 +189,89 @@ describe("Slack API client", () => {
 			retryable: false,
 		} satisfies Partial<SlackUnfurlError>);
 		expect(fetchImpl).toHaveBeenCalledOnce();
+	});
+});
+
+describe("Slack messages", () => {
+	const message = {
+		token: "xoxb-token",
+		channel: "U123",
+		text: "hi",
+		blocks: [],
+	};
+	const json = (body: unknown, status = 200, headers = {}) =>
+		new Response(JSON.stringify(body), {
+			status,
+			headers: { "Content-Type": "application/json", ...headers },
+		});
+
+	it("keeps installs working when Slack grants only the unfurl scopes", async () => {
+		const fetchImpl = vi.fn(async () =>
+			slackResponse(SLACK_UNFURL_SCOPES.join(",")),
+		);
+
+		await expect(
+			exchangeSlackOAuthCode({
+				code: "oauth-code",
+				config,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			}),
+		).resolves.toMatchObject({ teamId: "T123" });
+	});
+
+	it("does not resend a message after a failure that may already have posted", async () => {
+		const fetchImpl = vi.fn(async () =>
+			json({ ok: false, error: "internal_error" }, 500),
+		);
+
+		await expect(
+			postSlackMessage({
+				...message,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				sleepImpl: async () => undefined,
+			}),
+		).rejects.toThrow("Slack message failed: internal_error");
+		expect(fetchImpl).toHaveBeenCalledOnce();
+	});
+
+	it("retries once when Slack rate limits the message", async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(
+				json({ ok: false, error: "ratelimited" }, 429, { "Retry-After": "1" }),
+			)
+			.mockResolvedValueOnce(json({ ok: true }));
+		const sleepImpl = vi.fn(async () => undefined);
+
+		await postSlackMessage({
+			...message,
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+			sleepImpl,
+		});
+
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1000);
+	});
+
+	it("finds the Slack user for an email, or nobody", async () => {
+		const found = vi.fn(async () => json({ ok: true, user: { id: "U123" } }));
+		await expect(
+			findSlackUserIdByEmail({
+				token: "xoxb-token",
+				email: "owner@example.com",
+				fetchImpl: found as unknown as typeof fetch,
+			}),
+		).resolves.toBe("U123");
+
+		const missing = vi.fn(async () =>
+			json({ ok: false, error: "users_not_found" }),
+		);
+		await expect(
+			findSlackUserIdByEmail({
+				token: "xoxb-token",
+				email: "owner@example.com",
+				fetchImpl: missing as unknown as typeof fetch,
+			}),
+		).resolves.toBeNull();
 	});
 });

@@ -18,7 +18,14 @@
 	"oauth_config": {
 		"redirect_urls": ["https://cap.so/api/integrations/slack/callback"],
 		"scopes": {
-			"bot": ["links:read", "links:write", "links.embed:write"]
+			"bot": [
+				"links:read",
+				"links:write",
+				"links.embed:write",
+				"chat:write",
+				"users:read",
+				"users:read.email"
+			]
 		}
 	},
 	"settings": {

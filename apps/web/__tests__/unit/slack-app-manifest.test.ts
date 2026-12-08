@@ -39,6 +39,9 @@ describe("Slack app manifest", () => {
 			"links:read",
 			"links:write",
 			"links.embed:write",
+			"chat:write",
+			"users:read",
+			"users:read.email",
 		]);
 		expect(manifest.oauth_config.redirect_urls).toEqual([
 			"https://cap.so/api/integrations/slack/callback",

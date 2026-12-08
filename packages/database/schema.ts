@@ -117,6 +117,7 @@ export const users = mysqlTable(
 					pauseViews: boolean;
 					pauseReactions: boolean;
 					pauseAnonViews?: boolean;
+					pauseSlackFirstView?: boolean;
 				};
 				trackedEvents?: {
 					user_signed_up?: boolean;

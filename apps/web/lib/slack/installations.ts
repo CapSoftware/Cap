@@ -6,6 +6,7 @@ import {
 	listIntegrationInstallations,
 	saveIntegrationInstallation,
 } from "@/lib/integrations/installations";
+import { SLACK_MESSAGE_SCOPES } from "./client";
 
 const SLACK_PROVIDER = "slack";
 
@@ -13,6 +14,7 @@ export type SlackInstallationSummary = {
 	id: string;
 	teamId: string;
 	teamName: string;
+	canSendMessages: boolean;
 	createdAt: Date;
 	updatedAt: Date;
 };
@@ -54,6 +56,17 @@ export const saveSlackInstallation = async ({
 	});
 };
 
+const hasSlackMessageScopes = (metadata: unknown) => {
+	const scopes =
+		metadata && typeof metadata === "object" && !Array.isArray(metadata)
+			? (metadata as { scopes?: unknown }).scopes
+			: null;
+	return (
+		Array.isArray(scopes) &&
+		SLACK_MESSAGE_SCOPES.every((scope) => scopes.includes(scope))
+	);
+};
+
 export const listSlackInstallations = async (
 	organizationId: Organisation.OrganisationId,
 ): Promise<SlackInstallationSummary[]> =>
@@ -65,6 +78,7 @@ export const listSlackInstallations = async (
 			id: installation.id,
 			teamId: installation.externalId,
 			teamName: installation.displayName,
+			canSendMessages: hasSlackMessageScopes(installation.metadata),
 			createdAt: installation.createdAt,
 			updatedAt: installation.updatedAt,
 		})),
