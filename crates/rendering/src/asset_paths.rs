@@ -119,50 +119,49 @@ pub fn missing_catalogue_wallpapers(project: &cap_project::ProjectConfiguration)
     missing
 }
 
-/// The backgrounds an output of `project` draws: each enabled style
-/// section's, and the project's own unless those sections cover the whole
-/// timeline. Each frame draws only the background active at its time.
+/// The backgrounds an output of `project` draws. Which one a frame draws
+/// only changes where a style section starts or ends, so resolving each of
+/// those times the way the renderer does finds every one, and leaves out a
+/// background no frame shows: the project's own when sections cover the
+/// whole timeline, or a section another one always outranks.
 pub fn drawn_background_sources(
     project: &cap_project::ProjectConfiguration,
 ) -> Vec<&cap_project::BackgroundSource> {
-    let sections: Vec<&cap_project::StyleSegment> = project
-        .timeline
+    let Some(timeline) = &project.timeline else {
+        return vec![&project.background.source];
+    };
+    let sections = timeline
+        .style_segments
         .iter()
-        .flat_map(|timeline| &timeline.style_segments)
-        .filter(|segment| segment.enabled && segment.overrides.background.is_some())
-        .collect();
-    let covered = project.timeline.as_ref().is_some_and(|timeline| {
-        let duration = timeline.duration();
-        let mut spans: Vec<(f64, f64)> = sections
-            .iter()
-            .filter(|segment| {
-                segment.start.is_finite()
-                    && segment.start >= 0.0
-                    && segment.end.is_finite()
-                    && segment.end > segment.start
-            })
-            .map(|segment| (segment.start, segment.end))
+        .filter(|segment| segment.enabled && segment.overrides.background.is_some());
+    let duration = timeline.duration();
+    let measurable = duration.is_finite() && duration > 0.0;
+    if !measurable {
+        return std::iter::once(&project.background.source)
+            .chain(
+                sections
+                    .filter_map(|segment| segment.overrides.background.as_ref())
+                    .map(|background| &background.source),
+            )
             .collect();
-        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut reached = 0.0_f64;
-        for (start, end) in spans {
-            if start > reached {
-                break;
-            }
-            reached = reached.max(end);
-        }
-        duration.is_finite() && duration > 0.0 && reached >= duration
-    });
-    let mut sources: Vec<&cap_project::BackgroundSource> = Vec::new();
-    if !covered {
-        sources.push(&project.background.source);
     }
-    sources.extend(
+    let mut times = vec![0.0_f64];
+    times.extend(
         sections
-            .into_iter()
-            .filter_map(|segment| segment.overrides.background.as_ref())
-            .map(|background| &background.source),
+            .flat_map(|segment| [segment.start, segment.end])
+            .filter(|time| time.is_finite() && *time > 0.0 && *time < duration),
     );
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    let mut sources: Vec<&cap_project::BackgroundSource> = Vec::new();
+    for time in times {
+        let source = project
+            .style_background_at(time)
+            .map_or(&project.background.source, |background| &background.source);
+        if !sources.iter().any(|known| std::ptr::eq(*known, source)) {
+            sources.push(source);
+        }
+    }
     sources
 }
 
@@ -313,6 +312,18 @@ mod tests {
             missing_catalogue_wallpapers(&project),
             vec!["hidden-test/base.jpg".to_string()]
         );
+
+        let mut hidden = section(0.0, 10.0, [0, 0, 0]);
+        hidden.overrides.background.as_mut().unwrap().source =
+            cap_project::BackgroundSource::Wallpaper {
+                path: Some("/gone/assets/backgrounds/hidden-test/section.jpg".to_string()),
+            };
+        let mut above = section(0.0, 10.0, [7, 8, 9]);
+        above.track = 1;
+        timeline.style_segments = vec![hidden, above];
+        project.timeline = Some(timeline.clone());
+        assert_eq!(drawn_background_sources(&project).len(), 1);
+        assert!(missing_catalogue_wallpapers(&project).is_empty());
 
         timeline.style_segments = vec![section(0.0, 10.0, [1, 2, 3])];
         timeline.style_segments[0].enabled = false;
