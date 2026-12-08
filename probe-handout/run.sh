@@ -114,6 +114,26 @@ for f in "$OUT"/savesametick-saved.*; do [ -f "$f" ] && ocr "$f"; done
 ocr "$OUT/savesametick-edited.png"
 grep -iE "probe|save|export|error|panic" "$OUT/savesametick-app.log" | tail -n 40 > "$OUT/savesametick-grep.txt"
 
+# Left-aligned preset rows: a Left-aligned preset copied in its own step,
+# and a Left-aligned preset followed by a centred one, then Done.
+row1 leftpresetcopy "wait=12000,presetcopy=01,wait=6000,done" "probe preset copy start"
+L="$OUT/profile/screenshots/leftthencentre.cap"
+seed "$L" leftthencentre
+pid=$(launch "$OUT/leftthencentre-app.log" \
+    CAP_GPUI_AUTO_SCREENSHOT_EDITOR="$L" \
+    CAP_GPUI_AUTO_SCREENSHOT_CANVAS="wait=12000,preset=01,wait=5000,preset=11,wait=6000,done")
+for _ in $(seq 1 160); do
+    grep -q "step=Done" "$OUT/leftthencentre-app.log" && [ -f "$L/edited.png" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+done
+sleep 4
+cp "$L/edited.png" "$OUT/leftthencentre-edited.png" 2>/dev/null || echo "leftthencentre: no edited.png" >> "$OUT/rows.txt"
+cp "$L/project-config.json" "$OUT/leftthencentre-project.json" 2>/dev/null
+stop "$pid"
+ocr "$OUT/leftthencentre-edited.png"
+grep -iE "probe|edit|error|panic" "$OUT/leftthencentre-app.log" | tail -n 40 > "$OUT/leftthencentre-grep.txt"
+
 # Row 3: Done in the same step as the pick; the editor closes.
 C="$OUT/profile/screenshots/donesametick.cap"
 seed "$C" donesametick
