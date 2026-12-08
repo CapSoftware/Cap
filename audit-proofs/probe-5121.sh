@@ -318,8 +318,9 @@ PY
 
 # Ensure Transcript tab is open and trigger Transcribe if captions offer isn't shown yet.
 NOT_NOW_BOX=""
+CLICKED_DOWNLOAD=0
 CLICKED_TRANSCRIBE=0
-for attempt in $(seq 1 90); do
+for attempt in $(seq 1 120); do
     WIN_INFO=$("$OUT/tools/uihelper" find-window "$APP_PID" "Cap Editor" 2>/dev/null) || { echo "ERROR: editor closed"; exit 2; }
     read -r WID WX WY WW WH <<< "$WIN_INFO"
     screencapture -x -l "$WID" "$OUT/poll.png"
@@ -329,8 +330,21 @@ for attempt in $(seq 1 90); do
         break
     fi
 
+    if [ "$CLICKED_DOWNLOAD" -eq 0 ]; then
+        if DBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Download Recommended" 2>/dev/null); then
+            read -r nx ny nw nh _ <<< "$DBOX"
+            read -r tx ty <<< "$(vision_to_screen "$nx" "$ny" "$nw" "$nh" "$WX" "$WY" "$WW" "$WH")"
+            echo "clicking_download_model at=($tx,$ty)"
+            "$OUT/tools/uihelper" activate "$APP_PID"
+            "$OUT/tools/uihelper" click "$tx" "$ty"
+            CLICKED_DOWNLOAD=1
+            sleep 2
+            continue
+        fi
+    fi
+
     if [ "$CLICKED_TRANSCRIBE" -eq 0 ]; then
-        if TBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Transcribe" 2>/dev/null); then
+        if TBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Transcribe recording" 2>/dev/null); then
             read -r nx ny nw nh _ <<< "$TBOX"
             read -r tx ty <<< "$(vision_to_screen "$nx" "$ny" "$nw" "$nh" "$WX" "$WY" "$WW" "$WH")"
             echo "clicking_transcribe at=($tx,$ty)"
@@ -338,14 +352,16 @@ for attempt in $(seq 1 90); do
             "$OUT/tools/uihelper" click "$tx" "$ty"
             CLICKED_TRANSCRIBE=1
         elif TABBOX=$("$OUT/tools/uihelper" find-text "$OUT/poll.png" "Transcript" 2>/dev/null); then
-            read -r nx ny nw nh _ <<< "$TABBOX"
-            read -r tx ty <<< "$(vision_to_screen "$nx" "$ny" "$nw" "$nh" "$WX" "$WY" "$WW" "$WH")"
-            echo "clicking_transcript_tab at=($tx,$ty)"
-            "$OUT/tools/uihelper" activate "$APP_PID"
-            "$OUT/tools/uihelper" click "$tx" "$ty"
+            if [ "$CLICKED_DOWNLOAD" -eq 0 ]; then
+                read -r nx ny nw nh _ <<< "$TABBOX"
+                read -r tx ty <<< "$(vision_to_screen "$nx" "$ny" "$nw" "$nh" "$WX" "$WY" "$WW" "$WH")"
+                echo "clicking_transcript_tab at=($tx,$ty)"
+                "$OUT/tools/uihelper" activate "$APP_PID"
+                "$OUT/tools/uihelper" click "$tx" "$ty"
+            fi
         fi
     fi
-    sleep 1
+    sleep 1.5
 done
 
 if [ -z "$NOT_NOW_BOX" ]; then

@@ -40,6 +40,7 @@ cat > "$OUT/tools/stub_notes.py" <<'PY'
 import http.server
 import json
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -129,7 +130,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log({"method": "POST", "path": url.path, "bytes": len(body)})
         return self._json(200, {})
 
-httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+class FastServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+httpd = FastServer(("127.0.0.1", 0), Handler)
 port = httpd.server_address[1]
 with open(PORT_FILE, "w") as f:
     f.write(str(port))

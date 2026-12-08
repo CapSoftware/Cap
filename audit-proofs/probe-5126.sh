@@ -251,7 +251,7 @@ wait_commit_count() {
     local target="$1"
     for _ in $(seq 1 120); do
         local count
-        count=$(grep -c "step=Commit" "$OUT/app.log" 2>/dev/null || true)
+        count=$(grep -c "step.*Commit" "$OUT/app.log" 2>/dev/null || true)
         if [ "${count:-0}" -ge "$target" ]; then
             return 0
         fi

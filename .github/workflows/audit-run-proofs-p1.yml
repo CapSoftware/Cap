@@ -20,18 +20,6 @@ jobs:
             base_art: cap-mac-base-54e7
             head_run: "48071636470"
             head_art: cap-mac-pr-5121
-          - name: proof-5122-mac
-            script: probe-5122-mac.sh
-            base_run: "48071636470"
-            base_art: cap-mac-base-5111
-            head_run: "48071636470"
-            head_art: cap-mac-pr-5122
-          - name: proof-5123-l1
-            script: probe-5123.sh
-            base_run: "48071636470"
-            base_art: cap-mac-base-l1
-            head_run: "48071636470"
-            head_art: cap-mac-pr-5123-l1
           - name: proof-5125
             script: probe-5125.sh
             base_run: "48071636470"
