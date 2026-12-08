@@ -4789,6 +4789,41 @@ mod tests {
     }
 
     #[test]
+    fn a_slower_segment_taking_over_mid_zoom_never_passes_its_amount() {
+        for spring in [
+            ScreenMovementSpring::default(),
+            ScreenMovementSpring::NEW_PROJECT,
+        ] {
+            let peak = |hand_over: f64, first: f64, second: f64| {
+                precomputed(
+                    &[
+                        speed_segment(1.0, hand_over, 2.0, first),
+                        speed_segment(hand_over, 4.0, 2.0, second),
+                    ],
+                    spring,
+                    6.0,
+                )
+                .samples
+                .iter()
+                .map(|sample| sample.amount)
+                .fold(f32::MIN, f32::max)
+            };
+            for hand_over in [1.05, 1.1, 1.2] {
+                // The spring's own overshoot at one speed is the most a
+                // hand-over between speeds may show.
+                let single_speed = peak(hand_over, 1.0, 1.0);
+                for (first, second) in [(2.0, 0.5), (4.0, 0.25), (2.0, 1.0), (1.0, 0.5)] {
+                    let mixed = peak(hand_over, first, second);
+                    assert!(
+                        mixed <= single_speed + 1e-3,
+                        "speeds {first}/{second} handing over at {hand_over}: peak {mixed} vs {single_speed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn zoom_out_keeps_the_speed_of_the_segment_it_leaves() {
         let spring = ScreenMovementSpring::NEW_PROJECT;
         // A slow segment followed by a gap then a fast one: the zoom-out of the
