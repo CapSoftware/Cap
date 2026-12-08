@@ -9,7 +9,8 @@
 //! and Windows by construction.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::Duration;
 
 use cap_utils::linux_status_item::{
     Activation, ItemStatus, MenuRow, StatusIcon, StatusItem, StatusItemEvent, StatusItemState,
@@ -89,6 +90,8 @@ struct Tray {
     /// Settings hid the icon is closed again.
     session: u64,
     visible: bool,
+    /// The recording Stop control has its own item up; Cap's steps aside.
+    aside: bool,
     /// Whether a host shows the item; None until the bus has answered.
     host_shown: Option<bool>,
     ids: HashMap<String, i32>,
@@ -115,6 +118,7 @@ pub fn init(cx: &mut App) {
         opening: false,
         session: 0,
         visible: false,
+        aside: false,
         host_shown: None,
         ids: HashMap::new(),
         used: HashSet::new(),
@@ -127,11 +131,65 @@ pub fn init(cx: &mut App) {
         previous_generation: 0,
         meeting_title: None,
     });
+    let (requests, received) = flume::unbounded::<AsideRequest>();
+    let _ = ASIDE.set(requests);
+    cx.spawn(async move |cx| {
+        while let Ok(request) = received.recv_async().await {
+            cx.update(|cx| step_aside(request, cx));
+        }
+    })
+    .detach();
     set_visible(
         !crate::store::GeneralSettings::load().hide_menu_bar_icon,
         cx,
     );
     refresh_previous(cx);
+}
+
+/// `(aside, done)`: done is told once the item is gone from the bus.
+type AsideRequest = (bool, Option<flume::Sender<()>>);
+
+static ASIDE: OnceLock<flume::Sender<AsideRequest>> = OnceLock::new();
+
+/// While the recording Stop control (`hotkeys::run_tray_stop`) has its own
+/// item up, it is the one Cap icon: Cap's item leaves the bus before that
+/// item opens and comes back once it closes, so a tray never shows two Cap
+/// icons and a host's click always reaches the control.
+pub struct StepAside(());
+
+impl StepAside {
+    /// Waits, at most two seconds, for Cap's item to leave the bus.
+    pub async fn begin() -> Self {
+        if let Some(requests) = ASIDE.get() {
+            let (done, gone) = flume::bounded(1);
+            if requests.send((true, Some(done))).is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), gone.recv_async()).await;
+            }
+        }
+        Self(())
+    }
+}
+
+impl Drop for StepAside {
+    fn drop(&mut self) {
+        if let Some(requests) = ASIDE.get() {
+            let _ = requests.send((false, None));
+        }
+    }
+}
+
+fn step_aside((aside, done): AsideRequest, cx: &mut App) {
+    let tray = cx.global_mut::<Tray>();
+    tray.aside = aside;
+    tracing::info!(
+        aside,
+        "tray item steps aside for the recording Stop control"
+    );
+    if aside {
+        close_with(done, cx);
+    } else if tray.visible {
+        open(cx);
+    }
 }
 
 /// Whether a tray host shows Cap's icon: Some(false) on a desktop with no
@@ -148,7 +206,7 @@ pub fn set_visible(visible: bool, cx: &mut App) {
     }
     let tray = cx.global_mut::<Tray>();
     tray.visible = visible;
-    if visible {
+    if visible && !tray.aside {
         open(cx);
     } else {
         close(cx);
@@ -181,8 +239,8 @@ fn open(cx: &mut App) {
                 }
             };
             let tray = cx.global::<Tray>();
-            if tray.session != session || !tray.visible {
-                close_item(item, None, cx);
+            if tray.session != session || !tray.visible || tray.aside {
+                close_item(item, None, None, cx);
                 return;
             }
             let events = item.events();
@@ -226,6 +284,10 @@ fn open(cx: &mut App) {
 }
 
 fn close(cx: &mut App) {
+    close_with(None, cx);
+}
+
+fn close_with(done: Option<flume::Sender<()>>, cx: &mut App) {
     let tray = cx.global_mut::<Tray>();
     tray.session = tray.session.wrapping_add(1);
     tray.host_shown = None;
@@ -235,16 +297,24 @@ fn close(cx: &mut App) {
         worker,
     }) = tray.open.take()
     else {
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
         return;
     };
     drop(updates);
-    close_item(item, Some(worker), cx);
+    close_item(item, Some(worker), done, cx);
     tracing::info!("tray item removed");
 }
 
 /// Closes the item's connection, after its update worker has let go of it,
 /// so the host drops the icon at once.
-fn close_item(item: Arc<StatusItem>, worker: Option<tokio::task::JoinHandle<()>>, cx: &App) {
+fn close_item(
+    item: Arc<StatusItem>,
+    worker: Option<tokio::task::JoinHandle<()>>,
+    done: Option<flume::Sender<()>>,
+    cx: &App,
+) {
     gpui_tokio::Tokio::handle(cx).spawn(async move {
         if let Some(worker) = worker {
             let _ = worker.await;
@@ -256,6 +326,9 @@ fn close_item(item: Arc<StatusItem>, worker: Option<tokio::task::JoinHandle<()>>
                 }
             }
             Err(item) => drop(item),
+        }
+        if let Some(done) = done {
+            let _ = done.send(());
         }
     });
 }
