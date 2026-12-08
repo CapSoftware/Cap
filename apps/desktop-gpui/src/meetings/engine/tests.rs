@@ -1621,6 +1621,7 @@ fn quitting_does_not_wait_past_its_bound_for_an_engine_thread() {
     abandoned.keep(std::thread::spawn(move || {
         let _ = held.recv();
     }));
+    assert!(abandoned.running());
     let asked = Instant::now();
     assert!(!abandoned.join(Instant::now() + Duration::from_millis(100)));
     assert!(asked.elapsed() < Duration::from_secs(5));
@@ -1636,4 +1637,5 @@ fn an_engine_thread_that_already_ended_is_not_kept() {
     let mut abandoned = Abandoned::default();
     abandoned.keep(thread);
     assert!(abandoned.0.is_empty());
+    assert!(!abandoned.running());
 }

@@ -1672,12 +1672,12 @@ impl Meetings {
             self.handle_detect_events(events, cx);
         }
 
-        let want_quit = enabled || self.recording.is_some() || !self.finishing.is_empty();
+        let want_quit = enabled
+            || self.recording.is_some()
+            || !self.finishing.is_empty()
+            || engine::any_abandoned();
         if want_quit && self.quit_subscription.is_none() {
-            self.quit_subscription = Some(cx.on_app_quit(|this, cx| {
-                this.on_quit(cx);
-                async {}
-            }));
+            self.quit_subscription = Some(Self::wait_at_quit(cx));
         } else if !want_quit {
             self.quit_subscription = None;
         }
@@ -4491,8 +4491,20 @@ impl Meetings {
         .detach();
     }
 
+    fn wait_at_quit(cx: &mut Context<Self>) -> Subscription {
+        cx.on_app_quit(|this, cx| {
+            this.on_quit(cx);
+            async {}
+        })
+    }
+
     fn fail_start(&mut self, error: MeetingError, cx: &mut Context<Self>) {
         tracing::warn!(%error, "meeting recording did not start");
+        // The refused start's engine may still be loading its model: quitting
+        // waits for it, also with Notes turned off.
+        if self.quit_subscription.is_none() && engine::any_abandoned() {
+            self.quit_subscription = Some(Self::wait_at_quit(cx));
+        }
         self.last_start_error = Some(error);
         let actions = self.session.on_capture_error(self.now());
         self.apply_session_actions(actions, cx);

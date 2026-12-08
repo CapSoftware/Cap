@@ -346,6 +346,10 @@ impl Abandoned {
         }
     }
 
+    fn running(&self) -> bool {
+        self.0.iter().any(|thread| !thread.is_finished())
+    }
+
     /// Waits until `deadline` for the threads kept. Whether all of them ended.
     fn join(&mut self, deadline: Instant) -> bool {
         let mut ended = true;
@@ -361,6 +365,14 @@ impl Abandoned {
         }
         ended
     }
+}
+
+/// Whether an engine thread left running by a dropped handle still runs.
+pub fn any_abandoned() -> bool {
+    ABANDONED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .running()
 }
 
 /// Waits up to `timeout` for engine threads left running by a dropped
