@@ -101,6 +101,24 @@ const findVerifiedDomainOrganization = async (hostname: string) => {
 	return organization?.domainVerified ? organization : null;
 };
 
+/**
+ * The organization whose verified custom domain served this request, or null
+ * on the main origin.
+ */
+export const resolveShareDomainOrganization = async (headersList: Headers) => {
+	const hostname = requestShareHostname(headersList);
+	if (
+		isDefaultShareHostname(
+			hostname,
+			buildEnv.NEXT_PUBLIC_WEB_URL,
+			deploymentHostnames(),
+		)
+	)
+		return null;
+
+	return findVerifiedDomainOrganization(hostname);
+};
+
 const mainOriginShareUrl = (
 	videoId: string,
 	searchParams: Record<string, string | string[] | undefined>,
@@ -146,17 +164,7 @@ export const resolveForeignShareRedirect = async (
 	videoId: Video.VideoId,
 	searchParams: Record<string, string | string[] | undefined>,
 ): Promise<string | null> => {
-	const hostname = requestShareHostname(headersList);
-	if (
-		isDefaultShareHostname(
-			hostname,
-			buildEnv.NEXT_PUBLIC_WEB_URL,
-			deploymentHostnames(),
-		)
-	)
-		return null;
-
-	const organization = await findVerifiedDomainOrganization(hostname);
+	const organization = await resolveShareDomainOrganization(headersList);
 	if (!organization) return null;
 
 	const [video] = await db()

@@ -21,6 +21,7 @@ import {
 import { restrictEmbedFraming } from "@/lib/developer-embed-origins";
 import { embedPlaybackId } from "@/lib/infra-embed-ancestors";
 import { INFRA_PATH_HEADER, isInfraPathname } from "@/lib/infra-routes";
+import { isLoomLinkPath } from "@/lib/loom-link-path";
 import { getShareIframeRedirectUrl } from "@/lib/share-iframe-navigation";
 
 const addHttps = (s?: string) => {
@@ -209,6 +210,7 @@ async function route(request: NextRequest) {
 				path.startsWith("/terms") ||
 				path.startsWith("/verify-otp") ||
 				path.startsWith("/embed/") ||
+				isLoomLinkPath(path) ||
 				path.startsWith(DEVELOPER_VIDEO_PREFIX) ||
 				path.startsWith("/.well-known/workflow/") ||
 				path.startsWith("/.well-known/oauth-") ||
@@ -250,7 +252,13 @@ async function route(request: NextRequest) {
 	const webUrl = new URL(serverEnv().WEB_URL).hostname;
 
 	try {
-		if (!(path.startsWith("/s/") || path.startsWith("/c/"))) {
+		if (
+			!(
+				path.startsWith("/s/") ||
+				path.startsWith("/c/") ||
+				isLoomLinkPath(path)
+			)
+		) {
 			const url = new URL(request.url);
 			url.hostname = webUrl;
 			return NextResponse.redirect(url);
