@@ -4819,7 +4819,6 @@ fn copied_from(copy: &Path, source: &Path) -> bool {
     stamp(copy).is_some_and(|copy| Some(copy) == stamp(source))
 }
 
-/// Whether `file` was written after `source` last changed.
 fn written_since(file: &Path, source: &Path) -> bool {
     let modified = |path: &Path| {
         std::fs::metadata(path)
@@ -5363,7 +5362,6 @@ mod editor_done_tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
-    /// Thumbnail jobs for one card that overlap leave whole files behind.
     #[test]
     fn overlapping_thumbnail_jobs_leave_whole_files() {
         let dir = tempfile::tempdir().unwrap();
