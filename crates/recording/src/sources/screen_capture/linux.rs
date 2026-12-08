@@ -394,6 +394,7 @@ struct PipewireCaptureState {
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
     importer: Option<linux_dmabuf_import::DmaBufImporter>,
     imported: Vec<u8>,
+    dmabufs: DmaBufMappings,
 }
 
 impl PipewireCaptureState {
@@ -646,6 +647,7 @@ fn capture_pipewire_node(
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
         imported: Vec::new(),
+        dmabufs: DmaBufMappings::default(),
     };
 
     let stream = pw::stream::StreamBox::new(
@@ -679,6 +681,7 @@ fn capture_pipewire_node(
                 Err(error) => state.set_fatal_error(error.to_string()),
             }
         })
+        .remove_buffer(|_, state, _| state.dmabufs.clear())
         .process(|stream, state| {
             if state.stop_requested.load(Ordering::Relaxed) {
                 return;
@@ -881,11 +884,7 @@ impl DmaBufMapping {
             return Err(std::io::Error::last_os_error())
                 .context("map the PipeWire screen capture DMA-BUF");
         }
-        let mapping = Self { fd, pointer, len };
-        mapping
-            .sync(DMA_BUF_SYNC_READ)
-            .context("sync the PipeWire screen capture DMA-BUF for reading")?;
-        Ok(mapping)
+        Ok(Self { fd, pointer, len })
     }
 
     /// The kernel's DMA-BUF read fence. A buffer that is not a DMA-BUF (a
@@ -913,11 +912,61 @@ impl DmaBufMapping {
 
 impl Drop for DmaBufMapping {
     fn drop(&mut self) {
-        if let Err(error) = self.sync(DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END) {
-            tracing::warn!(%error, "ending the PipeWire screen capture DMA-BUF read failed");
-        }
         unsafe {
             libc::munmap(self.pointer, self.len);
+        }
+    }
+}
+
+/// DMA-BUFs stay mapped until PipeWire removes their buffers, so a frame only
+/// brackets its read with the kernel's sync fence instead of mapping and
+/// faulting in the whole buffer again. PipeWire keeps a buffer's descriptor
+/// for the buffer's lifetime, so a descriptor identifies the mapping until
+/// `remove_buffer` clears them.
+#[derive(Default)]
+struct DmaBufMappings(Vec<DmaBufMapping>);
+
+impl DmaBufMappings {
+    fn read(
+        &mut self,
+        fd: std::os::fd::RawFd,
+        minimum_len: usize,
+    ) -> anyhow::Result<DmaBufRead<'_>> {
+        let index = match self.0.iter().position(|mapping| mapping.fd == fd) {
+            Some(index) if self.0[index].len >= minimum_len => index,
+            Some(index) => {
+                self.0[index] = DmaBufMapping::map(fd, minimum_len)?;
+                index
+            }
+            None => {
+                self.0.push(DmaBufMapping::map(fd, minimum_len)?);
+                self.0.len() - 1
+            }
+        };
+        let mapping = &self.0[index];
+        mapping
+            .sync(DMA_BUF_SYNC_READ)
+            .context("sync the PipeWire screen capture DMA-BUF for reading")?;
+        Ok(DmaBufRead(mapping))
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+struct DmaBufRead<'a>(&'a DmaBufMapping);
+
+impl DmaBufRead<'_> {
+    fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+}
+
+impl Drop for DmaBufRead<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.sync(DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END) {
+            tracing::warn!(%error, "ending the PipeWire screen capture DMA-BUF read failed");
         }
     }
 }
@@ -972,7 +1021,12 @@ fn process_pipewire_frame(
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, state.crop_bounds)?
+        frame_from_pipewire_data(
+            &mut datas[0],
+            state.format,
+            state.crop_bounds,
+            &mut state.dmabufs,
+        )?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -1022,6 +1076,7 @@ fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
+    dmabufs: &mut DmaBufMappings,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
     let (pixel_format, bytes_per_pixel) =
         pipewire_pixel_format(format.format()).ok_or_else(|| {
@@ -1065,7 +1120,7 @@ fn frame_from_pipewire_data(
             let Some(fd) = dmabuf_fd else {
                 bail!("PipeWire screen capture buffer was not memory-mapped");
             };
-            mapping = DmaBufMapping::map(fd, offset + source_stride * source_height)?;
+            mapping = dmabufs.read(fd, offset + source_stride * source_height)?;
             mapping.bytes()
         }
     };
@@ -4896,10 +4951,10 @@ mod system_audio_tests {
 #[cfg(test)]
 mod pipewire_frame_tests {
     use super::{
-        FrameScaler, LinuxCaptureSource, PipewireNodeInput, VideoInfo, capture_pipewire_node,
-        frame_from_pipewire_data, pipewire_dmabuf_format_param, pipewire_format_param,
-        prefers_wayland_environment, prepare_pipewire_frame, spa, wayland_area_matches_display,
-        wayland_video_info,
+        DmaBufMappings, FrameScaler, LinuxCaptureSource, PipewireNodeInput, VideoInfo,
+        capture_pipewire_node, frame_from_pipewire_data, pipewire_dmabuf_format_param,
+        pipewire_format_param, prefers_wayland_environment, prepare_pipewire_frame, spa,
+        wayland_area_matches_display, wayland_video_info,
     };
     use std::os::fd::AsRawFd;
 
@@ -5042,7 +5097,7 @@ mod pipewire_frame_tests {
             height: height as u32,
         });
         format.set_modifier(0);
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, &mut DmaBufMappings::default())
             .unwrap()
             .expect("a frame");
         assert_eq!((frame.width(), frame.height()), (4, 3));
@@ -5051,6 +5106,41 @@ mod pipewire_frame_tests {
             let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
             assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
         }
+    }
+
+    #[test]
+    fn dmabuf_mappings_are_kept_per_descriptor_and_see_new_frames() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &[1u8; 64]).unwrap();
+        let fd = file.as_raw_fd();
+        let mut dmabufs = DmaBufMappings::default();
+
+        let first = {
+            let read = dmabufs.read(fd, 64).unwrap();
+            assert!(read.bytes().iter().all(|&byte| byte == 1));
+            read.bytes().as_ptr()
+        };
+        std::os::unix::fs::FileExt::write_all_at(&file, &[2u8; 64], 0).unwrap();
+        {
+            let read = dmabufs.read(fd, 64).unwrap();
+            assert_eq!(read.bytes().as_ptr(), first);
+            assert!(read.bytes().iter().all(|&byte| byte == 2));
+        }
+        assert!(dmabufs.read(fd, 65).is_err());
+
+        let other = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &other, &[3u8; 32]).unwrap();
+        assert!(
+            dmabufs
+                .read(other.as_raw_fd(), 32)
+                .unwrap()
+                .bytes()
+                .iter()
+                .all(|&byte| byte == 3)
+        );
+        assert_eq!(dmabufs.0.len(), 2);
+        dmabufs.clear();
+        assert!(dmabufs.0.is_empty());
     }
 
     #[test]
