@@ -805,3 +805,34 @@ fn recognised_text_survives_the_trip_from_the_recognition_process() {
     let json = serde_json::to_string(&found).unwrap();
     assert_eq!(serde_json::from_str::<Recognized>(&json).unwrap(), found);
 }
+
+struct Blank;
+
+impl gpui::Render for Blank {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::Empty
+    }
+}
+
+/// Wayland: a read that ends after a new picker opened closes the picker it
+/// held and leaves the new one up.
+#[gpui::test]
+fn a_held_read_closes_only_its_own_picker(cx: &mut gpui::TestAppContext) {
+    let held = cx.add_window(|_, _| Blank);
+    let newer = cx.add_window(|_, _| Blank);
+    let result: anyhow::Result<Found> = Err(anyhow::anyhow!("nothing read"));
+    cx.update(|cx| {
+        assert!(finish_held_read(&result, vec![held.into()], cx).is_none());
+    });
+    cx.run_until_parked();
+    let open: Vec<_> = cx.update(|cx| cx.windows().iter().map(|w| w.window_id()).collect());
+    assert!(!open.contains(&held.window_id()), "the held picker closes");
+    assert!(
+        open.contains(&newer.window_id()),
+        "the newer picker stays up"
+    );
+}
