@@ -57,7 +57,7 @@ describe("share page playback URL", () => {
 			});
 			expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
 				"owner/video/result.mp4",
-				{ expiresIn: 24 * 60 * 60 },
+				{ expiresIn: 24 * 60 * 60, signingDate: expect.any(Date) },
 			);
 		},
 	);
@@ -86,7 +86,7 @@ describe("share page playback URL", () => {
 		});
 		expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
 			publishedVideo.source.outputKey,
-			{ expiresIn: 24 * 60 * 60 },
+			{ expiresIn: 24 * 60 * 60, signingDate: expect.any(Date) },
 		);
 	});
 
@@ -111,6 +111,7 @@ describe("share page playback URL", () => {
 		});
 		expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(audioLevelOutputKey, {
 			expiresIn: 24 * 60 * 60,
+			signingDate: expect.any(Date),
 		});
 	});
 

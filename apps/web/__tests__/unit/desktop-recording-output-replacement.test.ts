@@ -111,6 +111,8 @@ const operation = {
 	startedAt: "2026-09-08T12:00:00.000Z",
 };
 const sourceKey = "user/video/edit-original.mp4";
+const replacementOutputKey =
+	"user/video/.recording/outputs/reupload-00000000-0000-4000-8000-000000000000/result.mp4";
 let upload: Record<string, unknown>;
 const metadata = { duration: 5, width: 320, height: 180, fps: 30 };
 const editSpec: VideoEditSpec = {
@@ -509,8 +511,12 @@ describe("edited recording publication", () => {
 			};
 			if (operation === "reprocess")
 				await saveMetadataAndComplete("video", metadata);
-			else await invalidateVideoCache("video");
-			expect(video.source).toEqual({ type: "webMP4" });
+			else await invalidateVideoCache("video", replacementOutputKey);
+			expect(video.source).toEqual(
+				operation === "reprocess"
+					? { type: "webMP4" }
+					: { type: "webMP4", outputKey: replacementOutputKey },
+			);
 		},
 	);
 	it.each(["desktopMP4", "webMP4"])(
@@ -664,8 +670,11 @@ describe("edited recording publication", () => {
 
 describe("intentional administrator replacements", () => {
 	it("publishes the replacement even when CloudFront is not configured", async () => {
-		await invalidateVideoCache("video");
-		expect(video.source).toEqual({ type: "desktopMP4" });
+		await invalidateVideoCache("video", replacementOutputKey);
+		expect(video.source).toEqual({
+			type: "desktopMP4",
+			outputKey: replacementOutputKey,
+		});
 		expect(video.metadata).not.toHaveProperty("desktopRecordingUpload");
 		expect(events).toContain("delete-uploads");
 		expect(mocks.cloudfront).not.toHaveBeenCalled();
@@ -676,17 +685,20 @@ describe("intentional administrator replacements", () => {
 		mocks.env.mockReturnValue({
 			CAP_CLOUDFRONT_DISTRIBUTION_ID: "distribution",
 		});
-		await invalidateVideoCache("video");
-		expect(video.source).toEqual({ type: "desktopMP4" });
+		await invalidateVideoCache("video", replacementOutputKey);
+		expect(video.source).toEqual({
+			type: "desktopMP4",
+			outputKey: replacementOutputKey,
+		});
 		expect(mocks.retire).toHaveBeenCalledOnce();
 		expect(mocks.cloudfront).not.toHaveBeenCalled();
 	});
 
 	it("leaves the published recording and receipt untouched if the replacement has not uploaded", async () => {
 		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 0 }));
-		await expect(invalidateVideoCache("video")).rejects.toThrow(
-			"not finished uploading",
-		);
+		await expect(
+			invalidateVideoCache("video", replacementOutputKey),
+		).rejects.toThrow("not finished uploading");
 		expect(updates).toEqual([]);
 		expect(mocks.retire).not.toHaveBeenCalled();
 		expect(video.metadata).toHaveProperty("desktopRecordingUpload");
@@ -694,8 +706,11 @@ describe("intentional administrator replacements", () => {
 
 	it("moves an explicitly replaced segmented recording to its real MP4 output", async () => {
 		video.source = { type: "desktopSegments" };
-		await invalidateVideoCache("video");
-		expect(video.source).toEqual({ type: "desktopMP4" });
+		await invalidateVideoCache("video", replacementOutputKey);
+		expect(video.source).toEqual({
+			type: "desktopMP4",
+			outputKey: replacementOutputKey,
+		});
 	});
 
 	it("prepares replacement writes against the recording storage without retiring the current publication early", async () => {
@@ -704,8 +719,15 @@ describe("intentional administrator replacements", () => {
 			resolvePublishedOutput: false,
 		});
 		expect(mocks.post).toHaveBeenCalledWith(
-			"user/video/result.mp4",
-			expect.any(Object),
+			expect.stringMatching(
+				/^user\/video\/\.recording\/outputs\/reupload-.+\/result\.mp4$/,
+			),
+			expect.objectContaining({
+				Fields: expect.objectContaining({
+					"Cache-Control": "public, max-age=31536000, immutable",
+					"Content-Type": "video/mp4",
+				}),
+			}),
 		);
 		expect(mocks.retire).not.toHaveBeenCalled();
 	});

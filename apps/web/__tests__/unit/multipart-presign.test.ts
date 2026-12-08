@@ -87,6 +87,7 @@ import {
 	type DesktopReuploadToken,
 	decodeDesktopReuploadToken,
 } from "@/lib/desktop-reupload-token";
+import { FINISHED_UPLOAD_CACHE_CONTROL } from "@/lib/upload-cache-control";
 
 const request = () =>
 	app.request("/presign-part", {
@@ -190,7 +191,13 @@ describe("desktop reupload completion", () => {
 	let updates: Record<string, unknown>[];
 	let objects: Map<
 		string,
-		{ ETag: string; ContentLength: number; ContentType?: string }
+		{
+			ETag: string;
+			ContentLength: number;
+			ContentType?: string;
+			CacheControl?: string;
+			Metadata?: Record<string, string>;
+		}
 	>;
 	let video: {
 		id: Video.VideoId;
@@ -677,6 +684,8 @@ describe("desktop reupload completion", () => {
 						ETag: "upload",
 						ContentLength: 100,
 						ContentType: storedType,
+						CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
+						Metadata: { userid: "owner", source: "cap-multipart-upload" },
 					});
 					return { ETag: "upload" };
 				}),
@@ -692,13 +701,41 @@ describe("desktop reupload completion", () => {
 				}),
 			});
 			expect(response.status).toBe(200);
-			expect(mocks.copy).toHaveBeenCalledWith(
-				expect.any(String),
-				`owner/video/${subpath}`,
-				expect.objectContaining({ ContentType: completedType }),
-			);
+			if (storedType === completedType) {
+				expect(mocks.copy).not.toHaveBeenCalled();
+			} else {
+				expect(mocks.copy).toHaveBeenCalledWith(
+					expect.any(String),
+					`owner/video/${subpath}`,
+					expect.objectContaining({
+						ContentType: completedType,
+						CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
+						Metadata: { userid: "owner", source: "cap-multipart-upload" },
+					}),
+				);
+			}
 		},
 	);
+
+	it("sets immutable cache control when initiating a finished media upload", async () => {
+		const response = await app.request("/initiate", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				videoId: "video",
+				subpath: "result.mp4",
+				contentType: "video/mp4",
+			}),
+		});
+		expect(response.status).toBe(200);
+		expect(mocks.create).toHaveBeenCalledWith(
+			"owner/video/result.mp4",
+			expect.objectContaining({
+				CacheControl: FINISHED_UPLOAD_CACHE_CONTROL,
+				ContentType: "video/mp4",
+			}),
+		);
+	});
 
 	it("stores a replacement upload sent as a web page as plain bytes", async () => {
 		const response = await app.request("/initiate", {
