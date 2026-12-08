@@ -6,9 +6,8 @@
 //!
 //! X11: an override-redirect window around the area, shaped to the ring.
 //! KDE and wlroots: a layer-shell overlay around the area. GNOME has no layer
-//! shell: a full-screen transparent window on the area's display, which the
-//! desktop stacks like any other window, so a window the person clicks can
-//! cover it.
+//! shell, and a new window there takes the keyboard from the app being
+//! recorded, so GNOME gets no outline.
 
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
 use gpui::{
@@ -98,10 +97,9 @@ impl Frame {
     }
 }
 
-/// The outline for `area` on a display of `display` points. `fullscreen`: the
-/// window covers the whole display (a desktop that cannot place it), else it
-/// covers the ring alone. `None` when no part of the ring is on the display.
-pub(crate) fn frame(area: Rect, display: (f32, f32), fullscreen: bool) -> Option<Frame> {
+/// The outline for `area` on a display of `display` points: a window over the
+/// ring alone. `None` when no part of the ring is on the display.
+pub(crate) fn frame(area: Rect, display: (f32, f32)) -> Option<Frame> {
     if !(area.width > 0. && area.height > 0.) {
         return None;
     }
@@ -117,16 +115,7 @@ pub(crate) fn frame(area: Rect, display: (f32, f32), fullscreen: bool) -> Option
     .into_iter()
     .find(|(_, _, width, height)| *width >= 1. && *height >= 1.)
     .map(|(x, y, _, _)| (x, y))?;
-    let window = if fullscreen {
-        Rect {
-            x: 0.,
-            y: 0.,
-            width: display.0,
-            height: display.1,
-        }
-    } else {
-        outer
-    };
+    let window = outer;
     Some(Frame {
         window,
         area: area.offset(-window.x, -window.y),
@@ -216,7 +205,6 @@ pub fn open(target: &ScreenCaptureTarget, session: &Entity<RecordingSession>, cx
 
     let opened = if wayland {
         open_layer(area, display_size, output.as_ref().map(|o| o.id()), cx)
-            .or_else(|| open_fullscreen(area, display_size, output.as_ref().map(|o| o.id()), cx))
     } else {
         open_x11(area, display_size, display_origin, cx)
     };
@@ -269,7 +257,7 @@ fn open_x11(
     origin: (f32, f32),
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
-    let frame = frame(area, display, false)?;
+    let frame = frame(area, display)?;
     let global = frame.window.offset(origin.0, origin.1);
     let handle = cx
         .open_window(
@@ -304,6 +292,22 @@ fn open_x11(
     Some(handle.into())
 }
 
+/// The ring's layer surface: margins from the display's own top-left corner.
+/// An exclusive zone of -1 keeps the compositor from moving it clear of a top
+/// or left bar, which would push the ring into the area.
+fn layer_options(frame: Frame) -> gpui::layer_shell::LayerShellOptions {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+    LayerShellOptions {
+        namespace: "cap-recording-area".into(),
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        exclusive_zone: Some(px(-1.)),
+        margin: Some((px(frame.window.y), px(0.), px(0.), px(frame.window.x))),
+        keyboard_interactivity: KeyboardInteractivity::None,
+        ..Default::default()
+    }
+}
+
 /// KDE and wlroots: a layer-shell overlay over the ring alone.
 fn open_layer(
     area: Rect,
@@ -311,22 +315,16 @@ fn open_layer(
     output: Option<gpui::DisplayId>,
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
-    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-    let frame = frame(area, display, false)?;
-    let kind = WindowKind::LayerShell(LayerShellOptions {
-        namespace: "cap-recording-area".into(),
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::LEFT,
-        margin: Some((px(frame.window.y), px(0.), px(0.), px(frame.window.x))),
-        keyboard_interactivity: KeyboardInteractivity::None,
-        ..Default::default()
-    });
+    let frame = frame(area, display)?;
+    let kind = WindowKind::LayerShell(layer_options(frame));
     let mut options = window_options(WindowBounds::Windowed(points(frame.window)), kind);
     options.display_id = output;
     let handle = match cx.open_window(options, |_, cx| cx.new(|_| OutlineView { area: frame.area })) {
         Ok(handle) => handle,
         Err(error) => {
-            tracing::info!("recording area outline: no layer shell here ({error:#})");
+            // GNOME: a normal window would take the keyboard from the app
+            // being recorded, and the desktop could stack anything over it.
+            tracing::info!("recording area outline: none, this desktop has no layer shell ({error:#})");
             return None;
         }
     };
@@ -338,32 +336,6 @@ fn open_layer(
         return None;
     }
     tracing::info!(?frame, "recording area outline shown (layer shell)");
-    Some(handle.into())
-}
-
-/// GNOME: no layer shell, and a window cannot place itself. A transparent
-/// full-screen window on the area's display that draws only the ring.
-fn open_fullscreen(
-    area: Rect,
-    display: (f32, f32),
-    output: Option<gpui::DisplayId>,
-    cx: &mut App,
-) -> Option<AnyWindowHandle> {
-    let frame = frame(area, display, true)?;
-    let mut options = window_options(WindowBounds::Fullscreen(points(frame.window)), WindowKind::PopUp);
-    options.display_id = output;
-    let handle = cx
-        .open_window(options, |_, cx| cx.new(|_| OutlineView { area: frame.area }))
-        .inspect_err(|error| tracing::warn!("recording area outline did not open: {error:#}"))
-        .ok()?;
-    let passive = handle
-        .update(cx, |_, window, _| pass_clicks(window, frame))
-        .unwrap_or(false);
-    if !passive {
-        handle.update(cx, |_, window, _| window.remove_window()).ok();
-        return None;
-    }
-    tracing::info!(?frame, "recording area outline shown (full screen)");
     Some(handle.into())
 }
 
@@ -432,7 +404,7 @@ mod tests {
 
     #[test]
     fn an_area_recording_gets_a_ring_outside_the_area() {
-        let frame = frame(area(200., 100., 800., 500.), DISPLAY, false).unwrap();
+        let frame = frame(area(200., 100., 800., 500.), DISPLAY).unwrap();
         assert_eq!(frame.window, area(195., 95., 810., 510.));
         assert_eq!(frame.area, area(5., 5., 800., 500.));
         assert_eq!(frame.hole(), area(3., 3., 804., 504.));
@@ -445,7 +417,7 @@ mod tests {
         for scale in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
             for (x, y) in [(200., 100.), (200.4, 100.6), (13.3, 7.7)] {
                 let area = area(x, y, 640.2, 360.7);
-                let frame = frame(area, DISPLAY, false).unwrap();
+                let frame = frame(area, DISPLAY).unwrap();
                 let hole = frame.hole().offset(frame.window.x, frame.window.y);
                 let ring_inner = (
                     (hole.x * scale).round() as i32,
@@ -462,7 +434,7 @@ mod tests {
 
     #[test]
     fn the_ring_is_clipped_to_the_display() {
-        let frame = frame(area(0., 0., 400., 300.), DISPLAY, false).unwrap();
+        let frame = frame(area(0., 0., 400., 300.), DISPLAY).unwrap();
         assert_eq!(frame.window, area(0., 0., 405., 305.));
         assert_eq!(frame.area, area(0., 0., 400., 300.));
         // The input pixel sits on the ring that is on screen, never in the area.
@@ -470,17 +442,22 @@ mod tests {
     }
 
     #[test]
-    fn a_full_display_area_gets_no_outline() {
-        assert_eq!(frame(area(0., 0., 1920., 1080.), DISPLAY, false), None);
-        assert_eq!(frame(area(0., 0., 1920., 1080.), DISPLAY, true), None);
-        assert_eq!(frame(area(10., 10., 0., 50.), DISPLAY, false), None);
+    fn the_layer_is_placed_from_the_display_edge_whatever_bars_there_are() {
+        let frame = frame(area(200., 100., 800., 500.), DISPLAY).unwrap();
+        let options = layer_options(frame);
+        // Zero would let a compositor move the ring below a top bar, onto
+        // the area.
+        assert_eq!(options.exclusive_zone, Some(px(-1.)));
+        assert_eq!(options.margin, Some((px(95.), px(0.), px(0.), px(195.))));
+        assert_eq!(
+            options.keyboard_interactivity,
+            gpui::layer_shell::KeyboardInteractivity::None
+        );
     }
 
     #[test]
-    fn a_full_screen_outline_draws_the_ring_at_the_area() {
-        let frame = frame(area(200., 100., 800., 500.), DISPLAY, true).unwrap();
-        assert_eq!(frame.window, area(0., 0., 1920., 1080.));
-        assert_eq!(frame.area, area(200., 100., 800., 500.));
-        assert_eq!(frame.input, (195., 95.));
+    fn a_full_display_area_gets_no_outline() {
+        assert_eq!(frame(area(0., 0., 1920., 1080.), DISPLAY), None);
+        assert_eq!(frame(area(10., 10., 0., 50.), DISPLAY), None);
     }
 }
