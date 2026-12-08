@@ -1454,10 +1454,10 @@ impl ScreenshotEditorWindow {
         let Some(config) = self.history.undo().cloned() else {
             return;
         };
-        self.apply_history(config, window, cx);
+        self.apply_history(config, false, window, cx);
     }
 
-    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.canvas.reloading {
             return;
         }
@@ -1466,12 +1466,13 @@ impl ScreenshotEditorWindow {
         let Some(config) = self.history.redo().cloned() else {
             return;
         };
-        self.apply_history(config, window, cx);
+        self.apply_history(config, true, window, cx);
     }
 
     fn apply_history(
         &mut self,
         config: ProjectConfiguration,
+        redo: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1513,7 +1514,7 @@ impl ScreenshotEditorWindow {
         self.publish();
         self.schedule_save(window, cx);
         self.refresh_mask_overlays(window, cx);
-        self.canvas_history_applied(window, cx);
+        self.canvas_history_applied(redo, window, cx);
         cx.notify();
     }
 
@@ -1792,7 +1793,7 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
-    fn end_slider(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_slider(&mut self, cx: &mut Context<Self>) {
         if self.active_slider.take().is_some() {
             self.history.resume(&self.project);
         }
