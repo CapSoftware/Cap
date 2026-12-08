@@ -234,12 +234,28 @@ impl RecordingMeta {
         })
     }
 
+    /// The metadata as it is written. A cursor shape a newer version wrote
+    /// reads as none here; saved back as none it would be lost to that
+    /// version, so it stays in the file as it was.
+    fn saved_json(&self, meta_path: &Path) -> Result<String, serde_json::Error> {
+        let kept = std::fs::read(meta_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|on_disk| {
+                let mut saved = serde_json::to_value(self).ok()?;
+                keep_unknown_cursor_shapes(&mut saved, &on_disk).then_some(saved)
+            });
+        match kept {
+            Some(saved) => serde_json::to_string_pretty(&saved),
+            None => serde_json::to_string_pretty(self),
+        }
+    }
+
     fn save_for_project_with(
         &self,
         #[cfg_attr(not(windows), allow(unused_variables))] busy_retry: std::time::Duration,
         prepare: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
     ) -> Result<(), Either<serde_json::Error, std::io::Error>> {
-        let meta = serde_json::to_string_pretty(self).map_err(Either::Left)?;
         let meta_path = self.project_path.join("recording-meta.json");
         let permissions = match std::fs::symlink_metadata(&meta_path) {
             Ok(metadata) if !metadata.is_file() => {
@@ -258,6 +274,7 @@ impl RecordingMeta {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(Either::Right(error)),
         };
+        let meta = self.saved_json(&meta_path).map_err(Either::Left)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix(".recording-meta-").suffix(".json.tmp");
         // tempfile marks its Windows files FILE_ATTRIBUTE_TEMPORARY and clears
@@ -774,6 +791,40 @@ fn known_cursor_shape<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<cap_cursor_info::CursorShape>, D::Error> {
     let shape = Option::<String>::deserialize(deserializer)?;
     Ok(shape.and_then(|shape| serde_json::from_value(serde_json::Value::String(shape)).ok()))
+}
+
+/// Puts back, in `saved`, each cursor shape that `on_disk` holds for the same
+/// cursor image and that this version cannot read. Whether any was put back.
+fn keep_unknown_cursor_shapes(saved: &mut serde_json::Value, on_disk: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (saved, on_disk) {
+        (Value::Object(saved), Value::Object(on_disk)) => {
+            let mut kept = false;
+            if saved.get("shape").is_some_and(Value::is_null)
+                && saved.contains_key("imagePath")
+                && saved.get("imagePath") == on_disk.get("imagePath")
+                && let Some(shape @ Value::String(_)) = on_disk.get("shape")
+                && serde_json::from_value::<cap_cursor_info::CursorShape>(shape.clone()).is_err()
+            {
+                saved.insert("shape".to_string(), shape.clone());
+                kept = true;
+            }
+            for (key, value) in saved.iter_mut() {
+                if let Some(on_disk) = on_disk.get(key) {
+                    kept |= keep_unknown_cursor_shapes(value, on_disk);
+                }
+            }
+            kept
+        }
+        (Value::Array(saved), Value::Array(on_disk)) => {
+            let mut kept = false;
+            for (saved, on_disk) in saved.iter_mut().zip(on_disk) {
+                kept |= keep_unknown_cursor_shapes(saved, on_disk);
+            }
+            kept
+        }
+        _ => false,
+    }
 }
 
 impl MultipleSegments {
@@ -2113,6 +2164,39 @@ mod cursor_shape_version_tests {
         assert_eq!(shape("0").as_deref(), Some("MacOS|TahoeArrow"));
         assert_eq!(shape("1"), None);
         assert_eq!(shape("2"), None);
+
+        meta.save_for_project().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("recording-meta.json")).unwrap())
+                .unwrap();
+        let saved_shape = |id: &str| saved["cursors"][id]["shape"].clone();
+        assert_eq!(saved_shape("0"), "MacOS|TahoeArrow");
+        assert_eq!(
+            saved_shape("1"),
+            "MacOS|SomeLaterCursor",
+            "a save keeps the shape the newer version wrote"
+        );
+        assert_eq!(saved_shape("2"), "Linux|Arrow");
+        let again = RecordingMeta::load_for_project(dir.path()).unwrap();
+        again.save_for_project().unwrap();
+        let twice: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("recording-meta.json")).unwrap())
+                .unwrap();
+        assert_eq!(twice, saved, "a second load and save changes nothing");
+    }
+
+    #[test]
+    fn a_known_cursor_shape_cleared_here_is_saved_as_cleared() {
+        let on_disk = serde_json::json!({"cursors": {"0": {
+            "imagePath": "content/cursors/cursor_0.png", "shape": "MacOS|Arrow"}}});
+        let mut saved = serde_json::json!({"cursors": {"0": {
+            "imagePath": "content/cursors/cursor_0.png", "shape": null}}});
+        assert!(!keep_unknown_cursor_shapes(&mut saved, &on_disk));
+        assert!(saved["cursors"]["0"]["shape"].is_null());
+
+        let other_image = serde_json::json!({"cursors": {"0": {
+            "imagePath": "content/cursors/cursor_9.png", "shape": "MacOS|SomeLaterCursor"}}});
+        assert!(!keep_unknown_cursor_shapes(&mut saved, &other_image));
     }
 
     #[test]
