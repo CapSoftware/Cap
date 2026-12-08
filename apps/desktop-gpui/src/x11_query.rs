@@ -18,7 +18,6 @@ struct Server {
     root: Window,
     /// The compositing manager's selection on this screen, `_NET_WM_CM_S<n>`.
     compositor: Option<x11rb::protocol::xproto::Atom>,
-    /// XFIXES answered its version query: its cursor requests work.
     xfixes: bool,
     escape: Option<Keycode>,
     space: Option<Keycode>,
@@ -54,6 +53,8 @@ fn connect() -> Option<Server> {
         .ok()
         .and_then(|cookie| cookie.reply().ok())
         .map(|reply| reply.atom);
+    // XFIXES rejects every request from a client that has not asked for its
+    // version first.
     let xfixes = {
         use x11rb::protocol::xfixes::ConnectionExt as _;
         connection
@@ -229,9 +230,6 @@ fn held_key(key: impl FnOnce(&Server) -> Option<Keycode>) -> bool {
     .unwrap_or(false)
 }
 
-/// The pointer's image as the X server draws it, with its hotspot and
-/// position in root window pixels. XFIXES is asked for its version once a
-/// connection, as the extension requires before its first request.
 pub fn cursor_image() -> Option<x11rb::protocol::xfixes::GetCursorImageReply> {
     use x11rb::protocol::xfixes::ConnectionExt as _;
     with_server(|server| {

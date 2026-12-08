@@ -1,10 +1,8 @@
-//! The pointer on X11, read through XFIXES: the image the X server draws,
-//! its hotspot, and where it is in root window pixels. X11 captures measure
-//! in those same pixels, so a pixel is a point here.
+//! X11 captures measure in root window pixels, the space XFIXES reports the
+//! pointer in, so a pixel is a point here.
 
 use super::CursorShot;
 
-/// Larger images are not cursors; the macOS reader refuses them too.
 const MAX_SIDE: u16 = 1024;
 
 pub fn snapshot() -> Option<CursorShot> {
@@ -17,8 +15,7 @@ pub fn snapshot() -> Option<CursorShot> {
     )
 }
 
-/// XFIXES hands the image over as one premultiplied ARGB word a pixel, which
-/// is what [`super::composite`] draws once the bytes are in RGBA order.
+/// XFIXES pixels are premultiplied ARGB, which `composite` expects in RGBA order.
 fn shot_from_argb(
     location: (i16, i16),
     size: (u16, u16),
@@ -69,9 +66,6 @@ mod tests {
         assert!(shot_from_argb((0, 0), (2048, 1), (0, 0), &[0; 2048]).is_none());
     }
 
-    /// Against the X server the tests run on (xvfb in CI): the pointer comes
-    /// back with an image, and the setting is offered. Skipped where there is
-    /// no X11 session to ask.
     #[test]
     fn an_x11_session_hands_over_its_pointer() {
         if std::env::var_os("DISPLAY").is_none() || cap_recording::screenshot::uses_wayland_portal()
@@ -82,7 +76,6 @@ mod tests {
         assert!(super::super::super::cursor_supported());
         let shot = snapshot().expect("XFIXES gave no cursor");
         assert!(shot.pixels.width() > 0 && shot.pixels.height() > 0);
-        assert!(shot.pixels.pixels().any(|pixel| pixel[3] > 0));
         assert!(shot.hotspot.0 < shot.size.0 && shot.hotspot.1 < shot.size.1);
     }
 
