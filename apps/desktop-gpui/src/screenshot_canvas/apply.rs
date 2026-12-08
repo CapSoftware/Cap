@@ -211,17 +211,17 @@ impl ScreenshotEditorWindow {
         // The annotations sit in the padded frame; move them into the
         // background-free one so they land on the same pixels.
         if let Some(image_size) = self.image_size {
+            let (frame, from) = frame_layout(image_size, &self.project);
             if let Some(position) = self.project.background.display_position.as_ref() {
                 let delta = (
-                    (position.x.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.0),
-                    (position.y.clamp(0., 1.) - 0.5) * f64::from(self.frame_size.1),
+                    (position.x.clamp(0., 1.) - 0.5) * f64::from(frame.0),
+                    (position.y.clamp(0., 1.) - 0.5) * f64::from(frame.1),
                 );
                 for annotation in &mut config.annotations {
                     annotation.x -= delta.0;
                     annotation.y -= delta.1;
                 }
             }
-            let (_, from) = frame_layout(image_size, &self.project);
             let (_, to) = frame_layout(image_size, &config);
             let map = Affine::translate(to.offset.0, to.offset.1)
                 .after(&Affine::scale(
@@ -447,18 +447,26 @@ impl ScreenshotEditorWindow {
             if let Some(to_original) = old_frame_to_original {
                 remap_onto(&mut self.project, image_size, &transform, &new, &to_original);
             }
+            // The alignment was dropped above: the plain layout is where the
+            // capture sits.
             self.previous_transform = Some((frame, transform));
+            self.frame_size = frame;
             self.history.record(&self.project);
             self.canvas.info = Some(new);
             self.remember_canvas_state();
         } else {
-            self.previous_transform = Some(frame_layout(image_size, &self.project));
+            let layout = crate::screenshot_editor::laid_out(image_size, &self.project);
+            self.frame_size = layout.0;
+            self.previous_transform = Some(layout);
             self.canvas.panel.alignment = super::background::Alignment::from_position(
                 self.project.background.display_position.as_ref(),
             );
             self.canvas.info = Some(new);
         }
         self.canvas.panel.align_state = None;
+        // The annotations are placed for the new source now: a frame the old
+        // renderer still sends is never drawn for it.
+        self.canvas.renderer_generation += 1;
         let Some(handle) = window.window_handle().downcast::<ScreenshotEditorWindow>() else {
             return;
         };
