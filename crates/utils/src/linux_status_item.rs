@@ -128,9 +128,19 @@ pub enum StatusItemEvent {
     Activated { kind: Activation, host: String },
     /// A menu row was clicked.
     Clicked { id: i32, host: String },
-    /// Whether a host shows the item now. `false` covers no watcher at all
-    /// (plain GNOME) and a watcher with no host.
-    HostChanged { shown: bool },
+    /// Whether a host shows the item now.
+    HostChanged { host: TrayHost },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayHost {
+    /// A tray shows the item.
+    Shown,
+    /// A watcher runs but no tray has registered with it (yet: a panel that
+    /// starts after Cap at login registers a moment later).
+    NoHost,
+    /// No StatusNotifier watcher at all, as on GNOME without AppIndicator.
+    NoWatcher,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -624,7 +634,7 @@ impl StatusItem {
     /// Serves the item on a new session bus connection and registers it with
     /// the StatusNotifier watcher, now and whenever a watcher appears later.
     /// No watcher is not an error: the item waits for one and says so with
-    /// `HostChanged { shown: false }`.
+    /// `HostChanged`.
     pub async fn open(id: &str, state: StatusItemState) -> Result<Self, String> {
         let (sender, receiver) = flume::unbounded();
         let shared = Arc::new(Mutex::new(Shared { state, revision: 1 }));
@@ -828,14 +838,14 @@ async fn register(connection: &Connection) -> zbus::Result<bool> {
 /// (a panel or extension started after Cap, or restarted), and reports when
 /// a host starts showing the item or none can.
 async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEvent>) {
-    let report = |shown: bool| {
-        let _ = events.send(StatusItemEvent::HostChanged { shown });
+    let report = |host: TrayHost| {
+        let _ = events.send(StatusItemEvent::HostChanged { host });
     };
     let dbus = match zbus::fdo::DBusProxy::new(&connection).await {
         Ok(dbus) => dbus,
         Err(error) => {
             tracing::warn!("tray cannot follow the StatusNotifier watcher: {error}");
-            report(false);
+            report(TrayHost::NoWatcher);
             return;
         }
     };
@@ -846,7 +856,7 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
         Ok(owners) => owners,
         Err(error) => {
             tracing::warn!("tray cannot follow the StatusNotifier watcher: {error}");
-            report(false);
+            report(TrayHost::NoWatcher);
             return;
         }
     };
@@ -860,20 +870,35 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
     futures::pin_mut!(owners);
     let mut hosts = hosts.map(|stream| stream.boxed());
 
-    let attempt = |connection: Connection| async move {
-        tokio::time::timeout(OPERATION_TIMEOUT, register(&connection)).await
+    // Registers and says what came of it; a failed registration is "no
+    // watcher" only when the watcher's name has no owner.
+    let attempt = |connection: Connection| {
+        let dbus = dbus.clone();
+        async move {
+            match tokio::time::timeout(OPERATION_TIMEOUT, register(&connection)).await {
+                Ok(Ok(true)) => TrayHost::Shown,
+                Ok(Ok(false)) => TrayHost::NoHost,
+                Ok(Err(error)) => {
+                    tracing::info!("no StatusNotifier watcher yet: {error}");
+                    let watched = zbus::names::BusName::try_from(WATCHER)
+                        .ok()
+                        .map(|name| dbus.name_has_owner(name));
+                    match watched {
+                        Some(owned) => match owned.await {
+                            Ok(true) => TrayHost::NoHost,
+                            _ => TrayHost::NoWatcher,
+                        },
+                        None => TrayHost::NoWatcher,
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!("registering the tray timed out");
+                    TrayHost::NoHost
+                }
+            }
+        }
     };
-    match attempt(connection.clone()).await {
-        Ok(Ok(shown)) => report(shown),
-        Ok(Err(error)) => {
-            tracing::info!("no StatusNotifier watcher yet: {error}");
-            report(false);
-        }
-        Err(_) => {
-            tracing::warn!("registering the tray timed out");
-            report(false);
-        }
-    }
+    report(attempt(connection.clone()).await);
 
     loop {
         tokio::select! {
@@ -884,7 +909,7 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
                     .map(|args| args.new_owner().is_some())
                     .unwrap_or(false);
                 if !has_owner {
-                    report(false);
+                    report(TrayHost::NoWatcher);
                     continue;
                 }
                 // A new watcher has its own host signal; follow that one.
@@ -892,10 +917,7 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
                     Ok(watcher) => watcher.receive_signal("StatusNotifierHostRegistered").await.ok().map(|stream| stream.boxed()),
                     Err(_) => None,
                 };
-                match attempt(connection.clone()).await {
-                    Ok(Ok(shown)) => report(shown),
-                    _ => report(false),
-                }
+                report(attempt(connection.clone()).await);
             }
             Some(_) = async {
                 match hosts.as_mut() {
@@ -903,10 +925,7 @@ async fn watch_hosts(connection: Connection, events: flume::Sender<StatusItemEve
                     None => std::future::pending().await,
                 }
             } => {
-                match attempt(connection.clone()).await {
-                    Ok(Ok(shown)) => report(shown),
-                    _ => report(false),
-                }
+                report(attempt(connection.clone()).await);
             }
         }
     }

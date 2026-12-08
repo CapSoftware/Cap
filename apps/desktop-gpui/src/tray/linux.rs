@@ -9,11 +9,13 @@
 //! and Windows by construction.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use cap_utils::linux_status_item::{
     Activation, ItemStatus, MenuRow, StatusIcon, StatusItem, StatusItemEvent, StatusItemState,
+    TrayHost,
 };
 use gpui::{App, Global};
 
@@ -146,6 +148,70 @@ pub fn init(cx: &mut App) {
     refresh_previous(cx);
 }
 
+/// A login launch hid the main window; the tray has not yet said whether a
+/// host shows Cap's icon.
+static LOGIN_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Whether a tray host shows Cap's icon, for code that has no `App`.
+static HOST_SHOWS_ICON: AtomicBool = AtomicBool::new(false);
+
+/// How long a login launch waits for a panel that starts after Cap.
+const LOGIN_HOST_GRACE: Duration = Duration::from_secs(5);
+/// A tray that never starts or never answers still gives the window back.
+const LOGIN_DEADLINE: Duration = Duration::from_secs(8);
+
+/// Called by a login launch before the main window is first drawn. Returns
+/// whether it should start hidden: not when the tray is switched off, since
+/// then nothing would bring Cap back. The tray shows the window again when
+/// no host shows its icon, or when it has not said so by the deadline.
+pub fn start_hidden_at_login(cx: &mut App) -> bool {
+    if crate::store::GeneralSettings::load().hide_menu_bar_icon {
+        return false;
+    }
+    LOGIN_HIDDEN.store(true, Ordering::Release);
+    tracing::info!("launched at login; main window hidden until a tray shows Cap");
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(LOGIN_DEADLINE).await;
+        cx.update(|cx| reveal_after_login("the tray did not answer", cx));
+    })
+    .detach();
+    true
+}
+
+pub fn host_shows_icon() -> bool {
+    HOST_SHOWS_ICON.load(Ordering::Acquire)
+}
+
+fn reveal_after_login(reason: &str, cx: &mut App) {
+    if LOGIN_HIDDEN.swap(false, Ordering::AcqRel) {
+        tracing::info!(reason, "showing the main window after a login launch");
+        crate::app_windows::show_main_window(cx);
+    }
+}
+
+fn login_host_changed(host: TrayHost, cx: &mut App) {
+    if !LOGIN_HIDDEN.load(Ordering::Acquire) {
+        return;
+    }
+    match host {
+        TrayHost::Shown => {
+            LOGIN_HIDDEN.store(false, Ordering::Release);
+            tracing::info!("launched at login; a tray shows Cap, so the window stays hidden");
+        }
+        TrayHost::NoWatcher => reveal_after_login("no tray on this desktop", cx),
+        TrayHost::NoHost => {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(LOGIN_HOST_GRACE).await;
+                cx.update(|cx| {
+                    if !host_shows_icon() {
+                        reveal_after_login("no tray showed Cap", cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
+
 /// `(aside, done)`: done is told once the item is gone from the bus.
 type AsideRequest = (bool, Option<flume::Sender<()>>);
 
@@ -234,6 +300,8 @@ fn open(cx: &mut App) {
                 Err(error) => {
                     tracing::warn!("the tray is not available: {error}");
                     cx.global_mut::<Tray>().host_shown = Some(false);
+                    HOST_SHOWS_ICON.store(false, Ordering::Release);
+                    reveal_after_login("the tray could not open", cx);
                     cx.refresh_windows();
                     return;
                 }
@@ -354,7 +422,10 @@ fn handle_event(event: StatusItemEvent, cx: &mut App) {
         StatusItemEvent::Activated { kind, .. } => {
             tracing::debug!(?kind, "tray activation ignored");
         }
-        StatusItemEvent::HostChanged { shown } => {
+        StatusItemEvent::HostChanged { host } => {
+            let shown = host == TrayHost::Shown;
+            HOST_SHOWS_ICON.store(shown, Ordering::Release);
+            login_host_changed(host, cx);
             let tray = cx.global_mut::<Tray>();
             if tray.host_shown != Some(shown) {
                 tray.host_shown = Some(shown);
