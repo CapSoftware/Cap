@@ -4921,11 +4921,14 @@ fn hide_retained_capture_windows(cx: &mut App) -> anyhow::Result<CleanVisibility
     let handles = cx.windows();
     let mut visible = Vec::new();
     for handle in handles {
-        let was_visible = handle
-            .update(cx, |_, window, _| window.retained_visibility())?
-            .ok_or_else(|| {
-                anyhow::anyhow!("A Cap window cannot acknowledge clean capture visibility")
-            })?;
+        // A window that cannot report its visibility (a pin or the card
+        // stack, layer-shell surfaces on KDE and wlroots) stays on screen,
+        // and in the recording, rather than stop the recording.
+        let Some(was_visible) = handle.update(cx, |_, window, _| window.retained_visibility())?
+        else {
+            tracing::info!("a Cap window that cannot be hidden stays on screen for the capture");
+            continue;
+        };
         visible.push((handle, was_visible));
     }
     let lease = cx
@@ -10531,6 +10534,32 @@ mod tests {
             restoration_error: None,
             visible_fallback: None,
         }
+    }
+
+    /// gpui's test windows report no retained visibility, as a layer-shell
+    /// pin or card stack does on KDE and wlroots.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn clean_capture_leaves_a_window_it_cannot_hide_on_screen(cx: &mut gpui::TestAppContext) {
+        struct Pin;
+        impl Render for Pin {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::Empty
+            }
+        }
+        let pin = cx.add_window(|_, _| Pin);
+        cx.update(|cx| {
+            assert_eq!(
+                pin.update(cx, |_, window, _| window.retained_visibility()).unwrap(),
+                None
+            );
+            let mut windows = test_app_windows(Vec::new());
+            windows.clean_capture = Some(pending_clean_capture(RecordingMode::Studio, true));
+            cx.set_global(windows);
+            assert!(hide_retained_capture_windows(cx).is_ok());
+            let lease = cx.global::<AppWindows>().clean_capture.as_ref().unwrap();
+            assert!(lease.retained_windows.is_empty());
+        });
     }
 
     #[cfg(target_os = "linux")]
