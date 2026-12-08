@@ -13,23 +13,55 @@
 #   2. downloads the packages with a time limit, and when a mirror stalls,
 #      moves it to the end of the list and downloads the rest from the next;
 #   3. installs from the downloaded files.
-# Runners without that mirror list (Blacksmith) keep their own mirrors and only
-# get the time limits.
+# Blacksmith runners read /etc/apt/blacksmith-ubuntu-mirrors.txt instead, in
+# the same format, so that list is ranked there. Runners with neither list keep
+# their own mirrors and only get the time limits.
 #
 # Usage: apt-install.sh <package>...
 set -euo pipefail
 
 mirrors=/etc/apt/apt-mirrors.txt
+# Blacksmith's image points apt at its own mirror list (same format); rank and
+# demote in the list apt actually reads there.
+if [ -f /etc/apt/blacksmith-ubuntu-mirrors.txt ]; then
+	mirrors=/etc/apt/blacksmith-ubuntu-mirrors.txt
+fi
 # A file in the release pocket, which never changes or goes away.
 probe_path=pool/main/l/llvm-toolchain-18/libllvm18_18.1.3-1_amd64.deb
 attempt_seconds=${APT_ATTEMPT_SECONDS:-300}
 
+# Replaces the mirror list only with a non-empty list of http(s) mirror URLs,
+# written to a temporary file and renamed into place, so apt never sees an
+# empty, partial or malformed list. Anything else leaves the list untouched.
 write_mirrors() {
-	local priority=1 mirror
+	local priority=1 mirror tmp
+	[ "$#" -gt 0 ] || return 0
 	for mirror in "$@"; do
-		printf '%s\tpriority:%d\n' "$mirror" "$priority"
+		if [[ ! "$mirror" =~ ^https?://[^[:space:]]+$ ]]; then
+			echo "::warning::not rewriting $mirrors: unexpected mirror '$mirror'"
+			return 0
+		fi
+	done
+	tmp=$(mktemp) || return 0
+	local written=0
+	for mirror in "$@"; do
+		printf '%s\tpriority:%d\n' "$mirror" "$priority" >>"$tmp" || break
 		priority=$((priority + 1))
-	done | sudo tee "$mirrors" >/dev/null
+		written=$((written + 1))
+	done
+	# Every line must have been written in full, or the list stays as it was.
+	if [ "$written" -ne "$#" ] || [ "$(wc -l <"$tmp" 2>/dev/null || echo 0)" -ne "$#" ]; then
+		rm -f "$tmp"
+		echo "::warning::could not write a new mirror list; keeping $mirrors as it was"
+		return 0
+	fi
+	if sudo install -m 644 "$tmp" "$mirrors.new" && sudo mv -f "$mirrors.new" "$mirrors"; then
+		rm -f "$tmp"
+	else
+		sudo rm -f "$mirrors.new" || true
+		rm -f "$tmp"
+		echo "::warning::could not rewrite $mirrors; keeping it as it was"
+	fi
 }
 
 rank_mirrors() {
@@ -40,6 +72,10 @@ rank_mirrors() {
 			candidates+=("${mirror%/}/")
 		fi
 	done <"$mirrors"
+	# A list that could not be read gives nothing to rank: keep it as it is.
+	if [ "${#candidates[@]}" -eq 0 ]; then
+		return 0
+	fi
 	candidates+=(http://archive.ubuntu.com/ubuntu/ http://azure.archive.ubuntu.com/ubuntu/)
 
 	local results
@@ -62,9 +98,13 @@ rank_mirrors() {
 		echo "apt mirror $mirror: $((${speed:-0} / 1024)) kB/s"
 		echo "${speed:-0} $mirror" >>"$results"
 	done
-	mapfile -t ranked < <(sort -rn "$results" | awk '{print $2}')
+	# A stable sort keeps the list's own order between equal speeds.
+	mapfile -t ranked < <(sort -s -k1,1nr "$results" | awk '{print $2}')
+	local best
+	best=$(sort -k1,1nr "$results" | awk 'NR == 1 {print $1}')
 	rm -f "$results"
-	if [ "${#ranked[@]}" -gt 0 ]; then
+	# No mirror answered the probe: nothing to rank by, keep the list as it is.
+	if [ "${best:-0}" -gt 0 ] && [ "${#ranked[@]}" -gt 0 ]; then
 		write_mirrors "${ranked[@]}"
 	fi
 }
@@ -102,7 +142,9 @@ fetch() {
 }
 
 if [ -f "$mirrors" ]; then
-	rank_mirrors
+	rank_mirrors || echo "::warning::could not rank the apt mirrors; keeping $mirrors as it was"
+	echo "apt mirror order:"
+	cat "$mirrors" || true
 fi
 
 fetch update
