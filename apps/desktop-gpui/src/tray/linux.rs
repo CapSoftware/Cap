@@ -234,12 +234,19 @@ static ASIDE: OnceLock<flume::Sender<AsideRequest>> = OnceLock::new();
 pub struct StepAside(());
 
 impl StepAside {
-    /// Waits, at most two seconds, for Cap's item to leave the bus.
+    /// Waits, at most two seconds, for Cap's item to leave the bus. Removal
+    /// itself is bounded by the item's one second unlist wait; the deadline
+    /// only matters with a host that stops answering, and the Stop control
+    /// still has to appear then.
     pub async fn begin() -> Self {
         if let Some(requests) = ASIDE.get() {
             let (done, gone) = flume::bounded(1);
-            if requests.send((true, Some(done))).is_ok() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), gone.recv_async()).await;
+            if requests.send((true, Some(done))).is_ok()
+                && tokio::time::timeout(Duration::from_secs(2), gone.recv_async())
+                    .await
+                    .is_err()
+            {
+                tracing::warn!("Cap's tray item had not left the bus before the Stop control");
             }
         }
         Self(())
@@ -335,8 +342,14 @@ fn open(cx: &mut App) {
                 }
             };
             let tray = cx.global::<Tray>();
-            if tray.session != session || !tray.visible || tray.aside {
+            let wanted = tray.visible && !tray.aside;
+            if tray.session != session || !wanted {
                 close_item(item, None, None, cx);
+                // Turned off and on again while this open was pending: the
+                // icon is still wanted, so open a fresh item.
+                if wanted {
+                    open(cx);
+                }
                 return;
             }
             let events = item.events();
@@ -403,8 +416,9 @@ fn close_with(done: Option<flume::Sender<()>>, cx: &mut App) {
     tracing::info!("tray item removed");
 }
 
-/// Closes the item's connection, after its update worker has let go of it,
-/// so the host drops the icon at once.
+/// Closes the item's connection once its update worker has let go of it, so
+/// the host drops the icon at once. The worker is stopped, not awaited: an
+/// update still in flight would hold the item past `StepAside`'s deadline.
 fn close_item(
     item: Arc<StatusItem>,
     worker: Option<tokio::task::JoinHandle<()>>,
@@ -413,6 +427,7 @@ fn close_item(
 ) {
     gpui_tokio::Tokio::handle(cx).spawn(async move {
         if let Some(worker) = worker {
+            worker.abort();
             let _ = worker.await;
         }
         match Arc::try_unwrap(item) {
@@ -510,7 +525,6 @@ impl Tray {
     }
 }
 
-/// What the item shows now, and the row ids behind it.
 fn snapshot(cx: &mut App) -> StatusItemState {
     let (mode, recording, paused, notes_recording, meeting) = {
         let tray = cx.global::<Tray>();
@@ -848,7 +862,6 @@ pub fn mode_changed(mode: Mode, cx: &mut App) {
     push(cx);
 }
 
-/// Rescans the Recent screenshots the menu lists, off the main thread.
 pub fn refresh_previous(cx: &mut App) {
     if !cx.has_global::<Tray>() {
         return;

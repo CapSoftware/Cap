@@ -604,7 +604,6 @@ fn property_changes(old: &[MenuRow], new: &[MenuRow]) -> PropertyChanges {
     (updated, removed)
 }
 
-/// What changed between two states, so only those signals go out.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Changes {
     title: bool,
