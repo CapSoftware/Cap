@@ -61,6 +61,10 @@ jobs:
       (github.event.label.name == 'proof-kit' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 90
+    # Dispatches the build of the base on main when it has none.
+    permissions:
+      contents: read
+      actions: write
     outputs:
       target: ${{ steps.plan.outputs.target }}
       head: ${{ steps.plan.outputs.head }}
@@ -137,16 +141,28 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Rows take a Mac only once both builds exist. Waits here, on a small
-      # Linux runner, while a Prebuilt binaries run is planning or building
-      # them; fails fast when nothing is.
+      # A base on main is fetched only from a build run on main: request one
+      # when there is none. Rows take a Mac only once both builds exist. Waits
+      # here, on a small Linux runner, while a Prebuilt binaries run is
+      # planning or building them; fails fast when nothing is.
       - name: Wait for the release builds
         if: steps.plan.outputs.any_rows == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_KEY: ${{ steps.plan.outputs.head_key }}
           BASE_KEY: ${{ steps.plan.outputs.base_key }}
-        run: python3 scripts/proof/fetch_binaries.py --await-keys "$HEAD_KEY" "$BASE_KEY" --target macos --wait-min 80
+          BASE_SHA: ${{ steps.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          main_keys=()
+          if git merge-base --is-ancestor "$BASE_SHA" origin/main; then
+            main_keys=(--main-keys "$BASE_KEY")
+            if [[ -z "$(python3 scripts/proof/fetch_binaries.py --find "cap-bin-$BASE_KEY-aarch64-apple-darwin" --no-pr --main-only)" ]]; then
+              gh workflow run prebuilt-binaries.yml -R "$GITHUB_REPOSITORY" --ref main -f sha="$BASE_SHA"
+              echo "Requested the base build of ${BASE_SHA:0:10} on main" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          python3 scripts/proof/fetch_binaries.py --await-keys "$HEAD_KEY" "$BASE_KEY" ${main_keys[@]+"${main_keys[@]}"} --target macos --wait-min 80
 
   row:
     name: ${{ matrix.row }}
