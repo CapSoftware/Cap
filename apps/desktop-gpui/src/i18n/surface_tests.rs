@@ -775,15 +775,15 @@ fn main_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::main::mode::header::instant(),
-            format!("{} Mode", Mode::Instant.panel_title()),
+            format!("{} mode", Mode::Instant.panel_title()),
         ),
         (
             tr::main::mode::header::studio(),
-            format!("{} Mode", Mode::Studio.panel_title()),
+            format!("{} mode", Mode::Studio.panel_title()),
         ),
         (
             tr::main::mode::header::screenshot(),
-            format!("{} Mode", Mode::Screenshot.panel_title()),
+            format!("{} mode", Mode::Screenshot.panel_title()),
         ),
     ];
     for (translated, literal) in assembled {

@@ -1507,11 +1507,11 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::settings::feedback::capture_supported(),
-            format!("Screen Capture: {}", "Supported"),
+            format!("Screen capture: {}", "supported"),
         ),
         (
             tr::settings::feedback::capture_unsupported(),
-            format!("Screen Capture: {}", "Not Supported"),
+            format!("Screen capture: {}", "not supported"),
         ),
         (
             tr::settings::automations::when(),
