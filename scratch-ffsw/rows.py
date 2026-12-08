@@ -579,8 +579,54 @@ def row_exports(dirs, project):
             run = subprocess.run(["ffmpeg", "-v", "info", "-i", str(done[a]), "-i", str(done[b]), "-lavfi", "[0:v][1:v]psnr", "-f", "null", "-"],
                                  capture_output=True, text=True, timeout=300)
             line = next((l for l in run.stderr.splitlines() if "PSNR" in l), "no PSNR line")
-            RESULTS["export_compare"].append({"a": a, "b": b, "psnr": line[-200:], "same_bytes": done[a].read_bytes() == done[b].read_bytes()})
+            entry = {"a": a, "b": b, "psnr": line[-200:], "same_bytes": done[a].read_bytes() == done[b].read_bytes()}
+            entry.update(luma_compare(done[a], done[b]))
+            RESULTS["export_compare"].append(entry)
     save()
+
+
+def luma_hashes(path, keyframes_only=False):
+    args = ["ffmpeg", "-v", "error"] + (["-skip_frame", "nokey"] if keyframes_only else []) + ["-i", str(path), "-map", "0:v:0",
+            "-vf", "extractplanes=y", "-f", "framemd5", "-"]
+    run = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    return [l.split(",")[-1].strip() for l in run.stdout.splitlines() if l and not l.startswith("#")]
+
+
+def luma_errors(a, b):
+    stats = OUT / "work" / "luma-psnr.txt"
+    if stats.exists():
+        stats.unlink()
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(a), "-i", str(b), "-lavfi",
+                    "[0:v]extractplanes=y[ya];[1:v]extractplanes=y[yb];[ya][yb]psnr=stats_file=luma-psnr.txt",
+                    "-f", "null", "-"], capture_output=True, text=True, timeout=300, cwd=str(stats.parent))
+    mses = []
+    try:
+        for l in stats.read_text().splitlines():
+            m = re.search(r"mse_avg:([0-9.]+)", l)
+            if m:
+                mses.append(float(m.group(1)))
+    except OSError:
+        pass
+    return mses
+
+
+def luma_compare(a, b):
+    out = {}
+    try:
+        ha, hb = luma_hashes(a), luma_hashes(b)
+        same = sum(1 for x, y in zip(ha, hb) if x == y)
+        out["luma_frames"] = [len(ha), len(hb)]
+        out["luma_frames_identical"] = same
+        ka, kb = luma_hashes(a, True), luma_hashes(b, True)
+        out["keyframes"] = [len(ka), len(kb)]
+        out["keyframes_luma_identical"] = sum(1 for x, y in zip(ka, kb) if x == y)
+        mses = luma_errors(a, b)
+        if mses:
+            out["luma_mse_per_frame"] = {"frames": len(mses), "max": round(max(mses), 4), "mean": round(sum(mses) / len(mses), 4),
+                                         "frames_over_1": sum(1 for m in mses if m > 1.0)}
+    except Exception as error:  # noqa: BLE001
+        out["luma_error"] = str(error)[:300]
+    return out
 
 
 def summary():
@@ -611,7 +657,9 @@ def summary():
         for l in e["errors"]:
             s.append(f"    - ERROR {l}")
     for e in RESULTS.get("export_compare") or []:
-        s.append(f"- {e['a']} against {e['b']}: same bytes {e['same_bytes']}; {e['psnr']}")
+        s.append(f"- {e['a']} against {e['b']}: same bytes {e['same_bytes']}; luma frames {e.get('luma_frames')}, identical "
+                 f"{e.get('luma_frames_identical')}; keyframes {e.get('keyframes')}, identical {e.get('keyframes_luma_identical')}; "
+                 f"luma mse {e.get('luma_mse_per_frame')}; {e['psnr']}")
     (OUT / "summary.md").write_text("\n".join(s) + "\n", encoding="utf-8")
 
 
