@@ -66,6 +66,9 @@ pub struct Hint {
     /// Keep to `side` even when the pointer is in the way, for a row of
     /// controls whose hints should all drop the same way.
     pub pinned: bool,
+    /// A native hint above its control rises clear of this line instead of
+    /// the control's own top: for a control inside a taller bar.
+    pub clear_of: Option<Pixels>,
 }
 
 impl Hint {
@@ -75,6 +78,7 @@ impl Hint {
             body: None,
             side: None,
             pinned: false,
+            clear_of: None,
         }
     }
 
@@ -86,6 +90,11 @@ impl Hint {
     pub fn pinned(mut self, side: Side) -> Self {
         self.side = Some(side);
         self.pinned = true;
+        self
+    }
+
+    pub fn clear_of(mut self, top: Pixels) -> Self {
+        self.clear_of = Some(top);
         self
     }
 
@@ -278,9 +287,17 @@ pub struct Hints {
     serial: u64,
     showings: u64,
     side: Cell<Option<Side>>,
+    /// Native-style hints: their own delay, shown and taken down in one frame,
+    /// as a small label under the pointer where it rested.
+    native: Option<Duration>,
+    native_at: Cell<Option<(u64, Point<Pixels>)>>,
 }
 
 impl Hints {
+    pub fn set_native(&mut self, delay: Option<Duration>) {
+        self.native = delay;
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame += 1;
     }
@@ -356,9 +373,8 @@ impl Hints {
                     showing: 0,
                     instant: false,
                 });
-                later(SHOW_DELAY, serial, cx, hints, move |hints| {
-                    hints.show(id, false)
-                });
+                let delay = self.native.unwrap_or(SHOW_DELAY);
+                later(delay, serial, cx, hints, move |hints| hints.show(id, false));
             }
             cx.notify();
             return;
@@ -368,6 +384,7 @@ impl Hints {
         };
         match active.phase {
             Phase::Waiting => self.active = None,
+            Phase::Shown if self.native.is_some() => self.active = None,
             Phase::Shown => {
                 active.phase = Phase::Leaving;
                 later(FADE_OUT, serial, cx, hints, |hints| hints.active = None);
@@ -375,6 +392,92 @@ impl Hints {
             Phase::Leaving => {}
         }
         cx.notify();
+    }
+
+    fn render_native(
+        &self,
+        window: &Window,
+        showing: u64,
+        hint: &Hint,
+        control: Bounds<Pixels>,
+        dark: bool,
+    ) -> AnyElement {
+        let at = match self.native_at.get() {
+            Some((shown, at)) if shown == showing => at,
+            _ => {
+                let at = window.mouse_position();
+                self.native_at.set(Some((showing, at)));
+                at
+            }
+        };
+        let (fill, edge, text): (Hsla, Hsla, Hsla) = if dark {
+            (
+                gpui::rgb(0x313234).into(),
+                gpui::rgb(0x414244).into(),
+                gpui::rgb(0xffffff).into(),
+            )
+        } else {
+            (
+                gpui::rgb(0xd0d0d0).into(),
+                gpui::rgb(0xbbbbbb).into(),
+                gpui::rgb(0x0e0e10).into(),
+            )
+        };
+        let mut label = div()
+            .px(px(5.))
+            .py(px(2.))
+            .rounded(px(3.))
+            .bg(fill)
+            .border_1()
+            .border_color(edge)
+            .text_size(px(11.5))
+            .line_height(px(if dark { 14. } else { 15. }))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(text)
+            .whitespace_nowrap()
+            .child(hint.title.clone());
+        if let Some(body) = hint.body.clone() {
+            label = label.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Hsla { a: 0.6, ..text })
+                    .child(body),
+            );
+        }
+        let shadow = vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.16),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            inset: false,
+        }];
+        let label = if dark {
+            div()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui::rgb(0x1d1d1e))
+                .shadow(shadow)
+                .child(label)
+                .into_any_element()
+        } else {
+            label.shadow(shadow).into_any_element()
+        };
+        // A hint asked for above (its control is at the foot of the screen)
+        // rises clear of the control instead of dropping under the pointer.
+        let (anchor, y) = if hint.side == Some(Side::Above) {
+            (
+                gpui::Anchor::BottomLeft,
+                hint.clear_of.unwrap_or(control.origin.y) - px(8.),
+            )
+        } else {
+            (gpui::Anchor::TopLeft, at.y + px(18.))
+        };
+        gpui::anchored()
+            .anchor(anchor)
+            .position(point(at.x - px(3.), y))
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(label)
+            .into_any_element()
     }
 
     /// Takes the hint down at once: its control was clicked.
@@ -413,6 +516,15 @@ impl Hints {
                 .filter(|anchor| anchor.frame + 1 >= self.frame)?;
             (anchor.bounds, anchor.hint.clone())
         };
+        if self.native.is_some() {
+            return Some(self.render_native(
+                window,
+                active.showing,
+                &hint,
+                bounds,
+                theme.is_dark(),
+            ));
+        }
 
         let dark = theme.is_dark();
         let (fill, edge, title_color, body_color): (Hsla, Hsla, Hsla, Hsla) = if dark {
@@ -564,7 +676,7 @@ impl Hints {
             .child(arrow(0., fill));
         // Moving from one control straight to the next swaps the hint at
         // once, as macOS does; fading it in again would blink.
-        if active.instant && !leaving {
+        if (active.instant || self.native.is_some()) && !leaving {
             return Some(bubble.into_any_element());
         }
         Some(

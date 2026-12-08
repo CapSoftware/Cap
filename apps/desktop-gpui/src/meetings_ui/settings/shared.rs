@@ -472,12 +472,17 @@ pub fn source_title(source: &CalendarSource) -> String {
         SourceKind::Microsoft if source.name.trim().is_empty() => {
             tr::settings::meetings::accounts::outlook().to_string()
         }
-        _ if !source.name.trim().is_empty() => source.name.clone(),
+        _ if !source.name.trim().is_empty() => {
+            crate::streaming_mode::contact(&source.name).into_owned()
+        }
         _ => match &source.config {
-            SourceConfig::Ics { url } => reqwest::Url::parse(url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_else(|| url.clone()),
+            SourceConfig::Ics { url } => crate::streaming_mode::text(
+                &reqwest::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| url.clone()),
+            )
+            .into_owned(),
             _ => source.name.clone(),
         },
     }

@@ -4,7 +4,7 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
 import { SeatRequest } from "@cap/database/emails/seat-request";
-import { nanoId } from "@cap/database/helpers";
+import { greetingFirstName, nanoId } from "@cap/database/helpers";
 import {
 	organizationMembers,
 	organizationSeatRequests,
@@ -253,7 +253,7 @@ async function emailAdmins({
 				react: SeatRequest({
 					email: admin.email,
 					url,
-					adminFirstName: admin.name?.trim().split(/\s+/)[0] ?? "",
+					adminFirstName: greetingFirstName(admin.name),
 					organizationName,
 					requesterName: requester.name ?? "",
 					requesterEmail: requester.email,
