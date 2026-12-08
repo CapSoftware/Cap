@@ -660,7 +660,6 @@ impl LinuxCameraSwitch {
             .await
     }
 
-    /// Draws no camera from now on.
     pub async fn hide(&self) -> anyhow::Result<()> {
         self.send(CameraSwitchCommand::Hide).await
     }
@@ -772,8 +771,7 @@ impl PreparedCamera {
         ))
     }
 
-    /// A handle that changes this camera while the recording runs. `None` for
-    /// a picture, which has nothing to switch.
+    /// `None` for a picture, which has nothing to switch.
     pub(super) fn switch(&mut self) -> Option<LinuxCameraSwitch> {
         self.camera_feed.as_ref()?;
         let (requests, receiver) = flume::bounded(1);
@@ -1036,7 +1034,6 @@ struct CompositorSwitching {
     hold_limit: Duration,
 }
 
-/// What the compositor draws in the camera's place.
 enum DrawnCamera {
     Live {
         receiver: CameraReceiver,
