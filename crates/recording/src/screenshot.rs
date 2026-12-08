@@ -2856,8 +2856,9 @@ mod wayland_screenshot_tests {
         (path, (metadata.dev(), metadata.ino()))
     }
 
+    /// A second before now: the file's time can trail the clock by a tick.
     fn before_now() -> std::time::SystemTime {
-        whole_second(std::time::SystemTime::now())
+        whole_second(std::time::SystemTime::now()) - std::time::Duration::from_secs(1)
     }
 
     #[test]
