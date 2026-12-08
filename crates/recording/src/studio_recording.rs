@@ -907,6 +907,11 @@ impl Actor {
         discard: bool,
         ctx: &mut Context<Self, anyhow::Result<CompletedRecording>>,
     ) -> anyhow::Result<CompletedRecording> {
+        // A paused recording's kept screen-cast session closes now, a running
+        // segment's when its capture stops. The lifetime join waits for that
+        // close, so nothing may keep the session past here.
+        #[cfg(target_os = "linux")]
+        self.segment_factory.wayland_portal.release();
         #[cfg(target_os = "linux")]
         self.cancel_resume().await?;
         if let Some(failure) = self.terminal_stop_failure.as_ref() {
@@ -1542,6 +1547,8 @@ impl Message<Cancel> for Actor {
             diagnostic.stage("cancelling");
         }
         self.markers.stopped();
+        #[cfg(target_os = "linux")]
+        self.segment_factory.wayland_portal.release();
         #[cfg(target_os = "linux")]
         self.cancel_resume().await?;
         if let Some(failure) = self.terminal_stop_failure.as_ref() {
@@ -3885,6 +3892,10 @@ struct SegmentPipelineFactory {
     live_camera: Option<StudioCameraInput>,
     #[cfg(target_os = "macos")]
     screen_frames: sources::screen_capture::frame_accounting::ScreenFrameLedger,
+    /// The Wayland screen-cast session the first segment opened, read again by
+    /// every segment after a pause so resuming never asks to share again.
+    #[cfg(target_os = "linux")]
+    wayland_portal: sources::screen_capture::WaylandPortalReuse,
 }
 
 #[cfg(target_os = "linux")]
@@ -3928,6 +3939,8 @@ impl SegmentPipelineFactory {
             live_camera: None,
             #[cfg(target_os = "macos")]
             screen_frames: Default::default(),
+            #[cfg(target_os = "linux")]
+            wayland_portal: Default::default(),
         }
     }
 
@@ -3954,7 +3967,7 @@ impl SegmentPipelineFactory {
             return prepare(cursors, next_cursors_id).await;
         }
         let segment_start_time = Timestamps::now();
-        create_segment_pipeline(
+        let segment = create_segment_pipeline(
             &self.segments_dir,
             &self.cursors_dir,
             self.index,
@@ -3975,8 +3988,8 @@ impl SegmentPipelineFactory {
             self.encoder_preferences.clone(),
             #[cfg(target_os = "macos")]
             &self.screen_frames,
-        )
-        .await
+        );
+        self.wayland_portal.scope(self.index == 0, segment).await
     }
 
     #[cfg(target_os = "linux")]
