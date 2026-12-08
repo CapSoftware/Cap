@@ -196,7 +196,7 @@ jobs:
           export DYLD_FALLBACK_LIBRARY_PATH="$libs" LD_LIBRARY_PATH="$libs"
           for round in $(seq 1 15); do
             for side in base head; do
-              "$RUNNER_TEMP/zoomcost-$side" zoom_cost_rows::zoom_cost_rows --exact --nocapture --test-threads=1 | grep '^COST' | sed "s/^/AB $side $round /"
+              "$RUNNER_TEMP/zoomcost-$side" zoom_cost_rows::zoom_cost_rows --exact --nocapture --test-threads=1 | grep -o 'COST rounds.*' | sed "s/^/AB $side $round /"
             done
           done | tee "$RUNNER_TEMP/cost.txt"
           python3 zs-kit-checkout/zs-kit/cost_summary.py "$RUNNER_TEMP/cost.txt"
