@@ -105,7 +105,6 @@ struct WaylandInputConfig {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
-    /// A window: cut each frame to the window and keep its shape.
     window: bool,
     portal_session: WaylandPortalSession,
 }
@@ -667,8 +666,6 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
     bgrz_frame_to_rgb(&frame.inner)
 }
 
-/// The first frame of a window stream, cut to the window and at the size
-/// the compositor shares it at.
 async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result<FFmpegVideoFrame> {
     let (video_tx, mut video_rx) = mpsc::channel(2);
     let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
@@ -1263,8 +1260,6 @@ fn even_region(
     ))
 }
 
-/// The largest even size with `width`:`height`'s shape that fits in the
-/// video, and where it sits centred in it.
 fn fitted_placement(
     width: u32,
     height: u32,
