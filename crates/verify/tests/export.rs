@@ -820,6 +820,10 @@ const RERECORDED: &str = "re-recorded fixture";
 /// Reason added to [`RERECORDED`] when the stall also brought a timing drift.
 const WITH_DRIFT: &str = "stall with timing drift";
 
+/// Frames before the first missing slot needed to show the timing agreed
+/// before the stall.
+const MIN_FRAMES_BEFORE_HOLE: usize = 3;
+
 /// Why an Instant fixture may be recorded once more.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stall {
@@ -864,17 +868,26 @@ fn stall_decision(
                 .filter(|(s, _)| *s < slot)
                 .map(|(_, o)| *o)
                 .collect();
-            if before.is_empty() {
+            if before.len() < MIN_FRAMES_BEFORE_HOLE {
                 return None;
             }
             let half_frame = 0.5 / f64::from(emitted.fps);
             let before_spread = spread(&mut before.iter().copied());
+            let before_lo = before.iter().copied().fold(f64::INFINITY, f64::min);
+            // A late emitter can only push later frames later; a frame timed
+            // earlier than the ones before the hole is the recorder's.
+            let none_early = timed
+                .iter()
+                .filter(|(s, _)| *s >= slot)
+                .all(|(_, o)| *o >= before_lo - half_frame);
             let all_spread = spread(&mut timed.iter().map(|(_, o)| *o));
-            (before_spread <= half_frame && all_spread < late).then_some(Stall::WithDrift {
-                slot,
-                late,
-                spread: all_spread,
-            })
+            (before_spread <= half_frame && none_early && all_spread < late).then_some(
+                Stall::WithDrift {
+                    slot,
+                    late,
+                    spread: all_spread,
+                },
+            )
         }
     }
 }
@@ -947,6 +960,63 @@ fn instant_fixture_records_again_after_a_stall_with_timing_drift() {
         ),
         None
     );
+    // Frames after the hole timed early: a late emitter cannot do that.
+    assert_eq!(
+        decide(
+            &stalled(18),
+            &drift_after(27, -0.0333),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // A drift exactly as large as the emitter's lateness reports.
+    let (_, late) = stalled_slot(&stalled(18), &missing).expect("stall");
+    assert_eq!(
+        decide(
+            &stalled(18),
+            &drift_after(27, late),
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // Too few frames before the hole to show they agreed: reports.
+    let early_missing: Vec<u32> = (2..=10).collect();
+    let mut early = emitted(None, 0.0);
+    for slot in &early_missing {
+        early.screen_ready[*slot as usize].1 += 0.273;
+    }
+    let early_timed: Vec<(u32, f64)> = (0..120)
+        .filter(|s| !early_missing.contains(s))
+        .map(|s| (s, if s > 10 { 0.0289 } else { 0.0 }))
+        .collect();
+    assert_eq!(
+        stall_decision(
+            &early,
+            &early_missing,
+            &early_timed,
+            OtherProblems::TimestampsOnly
+        ),
+        None
+    );
+    // Two stalled holes with the drift after the first still record again.
+    let two_holes: Vec<u32> = (18..=20).chain(40..=42).collect();
+    let mut both = emitted(None, 0.0);
+    for slot in &two_holes {
+        both.screen_ready[*slot as usize].1 += 0.273;
+    }
+    let both_timed: Vec<(u32, f64)> = (0..120)
+        .filter(|s| !two_holes.contains(s))
+        .map(|s| (s, if s > 20 { 0.0289 } else { 0.0 }))
+        .collect();
+    assert!(matches!(
+        stall_decision(
+            &both,
+            &two_holes,
+            &both_timed,
+            OtherProblems::TimestampsOnly
+        ),
+        Some(Stall::WithDrift { slot: 18, .. })
+    ));
     // Lost content alone keeps the plain stall; any other problem reports.
     assert!(matches!(
         decide(&stalled(18), &drift_after(27, 0.0), OtherProblems::None),
