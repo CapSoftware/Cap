@@ -2949,8 +2949,16 @@ impl Pane {
         cx.notify();
     }
 
-    /// The last entry makes a folder, so the menu leads somewhere even
-    /// before the first one exists.
+    /// Deferred: the window may open its sidebar for the name, and that
+    /// reaches back into this pane.
+    pub(super) fn name_new_folder(&self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        window.defer(cx, move |window, cx| {
+            root.update(cx, |root, cx| root.new_folder_with(vec![id], window, cx))
+                .ok();
+        });
+    }
+
     fn folder_menu(folders: &[Folder], current: Option<&str>) -> Vec<Entry<PaneAction>> {
         let mut entries = vec![
             Entry::new(tr::documents::menu::no_folder(), PaneAction::Folder(None))
@@ -3095,15 +3103,7 @@ impl Pane {
             PaneAction::Folder(folder) => self
                 .store
                 .update(cx, |store, cx| store.move_to_folder(vec![id], folder, cx)),
-            PaneAction::NewFolder => {
-                // Deferred: the window may open its sidebar for the name, and
-                // that reaches back into this pane.
-                let root = self.root.clone();
-                window.defer(cx, move |window, cx| {
-                    root.update(cx, |root, cx| root.new_folder_with(vec![id], window, cx))
-                        .ok();
-                });
-            }
+            PaneAction::NewFolder => self.name_new_folder(id, window, cx),
             PaneAction::Template(template) => {
                 self.store.update(cx, |store, cx| {
                     store.update_meta(

@@ -593,7 +593,6 @@ impl DocumentsWindow {
         }
     }
 
-    /// Names a new folder in the sidebar, then moves `ids` into it.
     pub fn new_folder_with(
         &mut self,
         ids: Vec<String>,
@@ -1290,5 +1289,40 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| MeetingWindows::get(cx).documents), None);
+    }
+
+    /// A folder is named in the sidebar. A window too narrow to show the
+    /// sidebar shows it for the name, asked for from inside the note pane's
+    /// own update as its menu does, and hides it again after.
+    #[gpui::test]
+    fn naming_a_folder_from_a_note_shows_the_sidebar_in_a_narrow_window(cx: &mut TestAppContext) {
+        cx.update(|cx| super::open(None, cx));
+        cx.run_until_parked();
+        let handle = cx.update(|cx| MeetingWindows::get(cx).documents).unwrap();
+        let root = handle
+            .update(cx, |root, _, _| {
+                root.downcast::<super::DocumentsWindow>().unwrap()
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(handle, cx);
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                (root.sidebar_open(), root.sidebar.read(cx).naming())
+            })
+        };
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(760.)));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (false, false), "too narrow for the sidebar");
+
+        let pane = root.read_with(cx, |root, _| root.pane.clone());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.name_new_folder("a-note".into(), window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (true, true), "the name field is in view");
+
+        cx.dispatch_action(crate::ui::text_input::Cancel);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (false, false), "and hidden again after");
     }
 }
