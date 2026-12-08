@@ -55,17 +55,14 @@ const HOLD_MARGIN: Duration = Duration::from_secs(5);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 static NOW: AtomicBool = AtomicBool::new(false);
 
-/// Escape was pressed through the desktop since the last ask.
 pub fn take_cancel() -> bool {
     CANCEL.swap(false, Ordering::AcqRel)
 }
 
-/// Space was pressed through the desktop since the last ask.
 pub fn take_now() -> bool {
     NOW.swap(false, Ordering::AcqRel)
 }
 
-/// The desktop ran one of the countdown's shortcuts.
 pub(crate) fn deliver(shortcut_id: &str) {
     match shortcut_id {
         CANCEL_ID => CANCEL.store(true, Ordering::Release),
@@ -108,6 +105,15 @@ impl Drop for Hold {
     }
 }
 
+/// An answered dialog keeps its settle time after the worker ends, so a
+/// refused dialog still leaves the screen before the shot.
+fn finished(bind: Bind) -> Bind {
+    match bind {
+        Bind::Starting | Bind::Waiting(_) => Bind::Off,
+        answered => answered,
+    }
+}
+
 fn dialog_open(bind: Bind, now: Instant) -> bool {
     match bind {
         Bind::Waiting(since) => now.saturating_duration_since(since) < BIND_TIMEOUT,
@@ -137,7 +143,8 @@ pub fn start(seconds: u32, cx: &mut App) -> Option<Hold> {
         if let Err(error) = run(cancelled, status.clone(), hold).await {
             tracing::info!(%error, "self-timer keys unavailable");
         }
-        *status.lock().unwrap_or_else(|poison| poison.into_inner()) = Bind::Off;
+        let mut bind = status.lock().unwrap_or_else(|poison| poison.into_inner());
+        *bind = finished(*bind);
     });
     Some(Hold { cancel, bind })
 }
@@ -184,6 +191,12 @@ async fn run(
         set(Bind::Off);
         return Ok(());
     }
+    // Signals are taken only from the bus name that owns the portal.
+    let portal = zbus::fdo::DBusProxy::new(&connection)
+        .await?
+        .get_name_owner(zbus::names::BusName::try_from(DESKTOP)?)
+        .await?
+        .to_string();
     let sender = request_sender(
         connection
             .unique_name()
@@ -191,14 +204,14 @@ async fn run(
             .as_str(),
     );
     let session =
-        tokio::time::timeout(SETUP_TIMEOUT, create_session(&connection, &sender)).await??;
+        tokio::time::timeout(SETUP_TIMEOUT, create_session(&connection, &portal, &sender)).await??;
     let outcome = async {
-        let mut activated = signals(&connection, SHORTCUTS, "Activated", DESKTOP_PATH).await?;
+        let mut activated = signals(&connection, &portal, SHORTCUTS, "Activated", DESKTOP_PATH).await?;
         let started = Instant::now();
         set(Bind::Waiting(started));
         let answer = tokio::select! {
             _ = cancelled.recv_async() => return Ok(()),
-            answer = tokio::time::timeout(BIND_TIMEOUT, bind_keys(&connection, &sender, &session)) => answer,
+            answer = tokio::time::timeout(BIND_TIMEOUT, bind_keys(&connection, &portal, &sender, &session)) => answer,
         };
         let took = started.elapsed();
         set(Bind::Answered { at: Instant::now(), took });
@@ -298,12 +311,14 @@ async fn register(connection: &zbus::Connection) -> anyhow::Result<bool> {
 
 async fn signals(
     connection: &zbus::Connection,
+    portal: &str,
     interface: &'static str,
     member: &'static str,
     path: &str,
 ) -> anyhow::Result<zbus::MessageStream> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
+        .sender(portal.to_owned())?
         .interface(interface)?
         .member(member)?
         .path(path.to_owned())?
@@ -314,6 +329,7 @@ async fn signals(
 /// Calls a portal method that answers through a Request's Response signal.
 async fn request<B>(
     connection: &zbus::Connection,
+    portal: &str,
     sender: &str,
     token: &str,
     method: &str,
@@ -323,7 +339,7 @@ where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
     let path = format!("{DESKTOP_PATH}/request/{sender}/{token}");
-    let mut responses = signals(connection, "org.freedesktop.portal.Request", "Response", &path).await?;
+    let mut responses = signals(connection, portal, "org.freedesktop.portal.Request", "Response", &path).await?;
     connection
         .call_method(Some(DESKTOP), DESKTOP_PATH, Some(SHORTCUTS), method, body)
         .await?;
@@ -343,7 +359,11 @@ fn token(kind: &str) -> String {
     )
 }
 
-async fn create_session(connection: &zbus::Connection, sender: &str) -> anyhow::Result<OwnedObjectPath> {
+async fn create_session(
+    connection: &zbus::Connection,
+    portal: &str,
+    sender: &str,
+) -> anyhow::Result<OwnedObjectPath> {
     let request_token = token("request");
     let session_token = token("session");
     let options: HashMap<&str, Value> = HashMap::from([
@@ -351,7 +371,7 @@ async fn create_session(connection: &zbus::Connection, sender: &str) -> anyhow::
         ("session_handle_token", Value::from(session_token.as_str())),
     ]);
     let (code, results) =
-        request(connection, sender, &request_token, "CreateSession", &(options,)).await?;
+        request(connection, portal, sender, &request_token, "CreateSession", &(options,)).await?;
     anyhow::ensure!(code == 0, "the desktop refused a shortcut session ({code})");
     let handle = results
         .get("session_handle")
@@ -363,6 +383,7 @@ async fn create_session(connection: &zbus::Connection, sender: &str) -> anyhow::
 /// What the desktop answered, and how many of the two keys it granted.
 async fn bind_keys(
     connection: &zbus::Connection,
+    portal: &str,
     sender: &str,
     session: &OwnedObjectPath,
 ) -> anyhow::Result<(u32, usize)> {
@@ -389,6 +410,7 @@ async fn bind_keys(
         HashMap::from([("handle_token", Value::from(bind_token.as_str()))]);
     let (code, results) = request(
         connection,
+        portal,
         sender,
         &bind_token,
         "BindShortcuts",
@@ -450,5 +472,14 @@ mod tests {
         assert!(dialog_open(slow, later(100)));
         assert!(!dialog_open(slow, later(600)));
         assert!(!dialog_open(Bind::Off, later(0)));
+    }
+
+    #[test]
+    fn an_answered_dialog_keeps_its_settle_time_when_the_worker_ends() {
+        let now = Instant::now();
+        let refused = Bind::Answered { at: now, took: Duration::from_secs(3) };
+        assert!(dialog_open(finished(refused), now + Duration::from_millis(100)));
+        assert!(!dialog_open(finished(Bind::Starting), now));
+        assert!(!dialog_open(finished(Bind::Waiting(now)), now));
     }
 }
