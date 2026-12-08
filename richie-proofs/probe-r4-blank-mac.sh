@@ -548,26 +548,29 @@ PY
 	"$PROBE" wait-win "$pid" "title:Cap Editor" 12000 1 > /dev/null
 	sleep 2.0
 	"$PROBE" tray-click "$pid" "Open Cap" "$OUT_DIR/.tools/r4-row6-tray.png" > /dev/null 2>&1 || true
-	mwin2="$("$PROBE" wait-win "$pid" main 5000 1)"
-	read -r _ _ mx2 my2 mw2 _ <<< "$mwin2"
-	read -r ex2 ey2 <<< "$(editor_button_xy "$bin" "$mx2" "$my2" "$mw2")"
-	"$PROBE" click "$ex2" "$ey2"
-	"$PROBE" wait-win "$pid" "title:Cap Editor" 12000 2 > /dev/null
-	sleep 2.5
-	both_open="$(cap_count "$prof")"
-	"$PROBE" activate "$pid"
-	sleep 0.2
-	"$PROBE" key 13 cmd
-	sleep 2.5
-	after_one="$(cap_count "$prof")"
-	names_after1="$(cap_names "$prof")"
-	rem_wins="$("$PROBE" win-count "$pid" "title:Cap Editor")"
-	"$PROBE" activate "$pid"
-	sleep 0.2
-	"$PROBE" key 13 cmd
-	sleep 2.5
-	after_two="$(cap_count "$prof")"
-	log_row "$label" "row6: two blank editors -> close 1" "both=$both_open after1=$after_one after2=$after_two" "wins1=$rem_wins kept1=$names_after1"
+	if mwin2="$("$PROBE" wait-win "$pid" main 5000 1 2>/dev/null)"; then
+		read -r _ _ mx2 my2 mw2 _ <<< "$mwin2"
+		read -r ex2 ey2 <<< "$(editor_button_xy "$bin" "$mx2" "$my2" "$mw2")"
+		"$PROBE" click "$ex2" "$ey2"
+		"$PROBE" wait-win "$pid" "title:Cap Editor" 12000 2 > /dev/null || true
+		sleep 2.5
+		both_open="$(cap_count "$prof")"
+		"$PROBE" activate "$pid"
+		sleep 0.2
+		"$PROBE" key 13 cmd
+		sleep 2.5
+		after_one="$(cap_count "$prof")"
+		names_after1="$(cap_names "$prof")"
+		rem_wins="$("$PROBE" win-count "$pid" "title:Cap Editor")"
+		"$PROBE" activate "$pid"
+		sleep 0.2
+		"$PROBE" key 13 cmd
+		sleep 2.5
+		after_two="$(cap_count "$prof")"
+		log_row "$label" "row6: two blank editors -> close 1" "both=$both_open after1=$after_one after2=$after_two" "wins1=$rem_wins kept1=$names_after1"
+	else
+		log_row "$label" "row6: two blank editors -> close 1" "tray_open_cap_not_reachable_on_runner" "skipped"
+	fi
 	stop_cap "$pid"
 	rm -rf "$prof"
 

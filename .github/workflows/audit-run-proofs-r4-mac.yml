@@ -1,0 +1,50 @@
+name: Richie R4 Blank Project Hosted Mac Proof (Rerun)
+on:
+  push:
+    branches:
+      - shots064-probe/audit-run-proofs-r4-mac
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  proof-r4-blank-mac:
+    runs-on: blacksmith-6vcpu-macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prebuilt Mac binaries (base + pr-d)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for k in base-54e7 pr-d; do
+            mkdir -p "$RUNNER_TEMP/bins/$k/MacOS"
+            gh run download 48071636470 -R CapSoftware/Cap -n "cap-mac-$k" -D "$RUNNER_TEMP/bins/$k"
+            mv "$RUNNER_TEMP/bins/$k/cap-gpui" "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            chmod +x "$RUNNER_TEMP/bins/$k/MacOS/cap-gpui"
+            xattr -dr com.apple.quarantine "$RUNNER_TEMP/bins/$k" 2>/dev/null || true
+          done
+      - name: Seed TCC permissions
+        run: |
+          TCC_DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          if [ -f "$TCC_DB" ]; then
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+              for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" "$RUNNER_TEMP/bins/pr-d/MacOS/cap-gpui"; do
+                sqlite3 "$TCC_DB" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified) VALUES ('$svc', '$client', 1, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'));" 2>/dev/null || true
+              done
+            done
+          fi
+      - name: Run probe-r4-blank-mac.sh
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          bash richie-proofs/probe-r4-blank-mac.sh \
+            "$RUNNER_TEMP/bins/base-54e7/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/bins/pr-d/MacOS/cap-gpui" \
+            "$RUNNER_TEMP/out" || true
+          cat "$RUNNER_TEMP/out/r4-table.txt" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-r4-blank-mac-v2
+          path: ${{ runner.temp }}/out
+          retention-days: 3
