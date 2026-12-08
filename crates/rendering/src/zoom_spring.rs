@@ -2161,8 +2161,9 @@ impl ZoomTransformTimeline {
 /// never plays, so nothing is handed to it or from it. Only a project that
 /// already has a speed or a one-sided cut somewhere gets this: one without
 /// keeps the motion it has always had. Whether the project has one is
-/// returned with the moves: it is read off them before a zoom-out is
-/// refitted, which can leave one at exactly normal speed.
+/// returned with the moves: it is read off the speeds the zooms ask for, so
+/// a short slow zoom sped up to land and a zoom-out refitted to normal speed
+/// still count.
 ///
 /// A zoom-out faster than the zoom after it eases down to that zoom's speed
 /// just before it starts: a zoom that began while the gap still ran faster
@@ -3282,6 +3283,48 @@ mod tests {
             reference.precompute();
             assert_samples_identical(&styled, &reference);
         }
+    }
+
+    /// The wait for the pointer between two zooms reads the pointer in the
+    /// picture's own coordinates, through a style's crop as well, also when
+    /// no zoom in the project is an auto zoom.
+    #[test]
+    fn the_wait_for_the_pointer_reads_it_through_a_style_crop() {
+        let mut first = manual_segment(1.0, 3.0, 2.0, 0.5, 0.5);
+        first.set_transition_speed(ZoomSide::In, ZoomSegment::TRANSITION_SPEED_FAST);
+        let project = project_with_crop_styles(
+            vec![first, manual_segment(3.5, 6.0, 2.0, 0.5, 0.5)],
+            vec![crop_style(
+                0.0,
+                8.0,
+                0,
+                Some(Crop {
+                    position: XY::new(0, 0),
+                    size: XY::new(500, 1000),
+                }),
+            )],
+        );
+        // In the left half's picture the pointer sits at 0.64 across, inside
+        // the first zoom's kept picture, until it moves to 0.8 at 3.2 s.
+        let cursor = CursorEvents {
+            moves: vec![move_event(0.0, 0.32, 0.5), move_event(3200.0, 0.4, 0.5)],
+            clicks: Vec::new(),
+        };
+        let timeline =
+            ZoomTransformTimeline::from_project(&project, &cursor, 8.0, XY::new(1000, 1000));
+        let moves_on = (0..timeline.total_samples)
+            .position(|step| {
+                timeline
+                    .targets_at(step as f64 * STEP_MS / 1000.0, XY::new(0.5, 0.5))
+                    .segment
+                    == Some(1)
+            })
+            .unwrap();
+        let left = (3.2 * 1000.0 / STEP_MS).round() as usize;
+        assert!(
+            (left..=left + 1).contains(&moves_on),
+            "moved on at step {moves_on}, the pointer left the picture at {left}"
+        );
     }
 
     #[test]
@@ -5912,6 +5955,10 @@ mod tests {
             first_difference(&timeline, &samples_before_zoom_speeds(&timeline, spring)).is_some()
         };
         assert!(!differs(&|_| {}));
+        assert!(!differs(&|segment| {
+            segment.in_speed = 1.0;
+            segment.out_speed = 1.0;
+        }));
         assert!(!differs(&|segment| segment.in_speed = f64::NAN));
         assert!(!differs(&|segment| segment.out_speed = f64::INFINITY));
         assert!(!differs(&|segment| segment.instant_animation = true));
