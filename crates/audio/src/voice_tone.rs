@@ -14,6 +14,7 @@ const DETECTION_FLOOR: f64 = 3e-4;
 const CACHED_BLOCKS: usize = 3;
 const BUTTERWORTH_Q: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_5];
 const MAX_SECTIONS: usize = 10;
+const CASCADE_CHUNK: usize = 16;
 
 pub const VOICE_TONE_LOOKBEHIND_SAMPLES: usize =
     BLOCK_FRAMES + EQ_PREROLL_FRAMES + DETECTION_MARGIN + DEPENDENCY_MARGIN;
@@ -230,24 +231,27 @@ impl Biquad {
         numerator / denominator
     }
 
-    /// Runs every section on each sample before moving to the next, so the
-    /// sections' feedback chains overlap instead of each section making its
-    /// own serial pass. Every section still sees the same inputs in the same
-    /// order, so the output is bit-identical to filtering one section at a
-    /// time.
+    /// Runs every section over a short chunk before moving to the next chunk.
+    /// Each section keeps its state in locals across the chunk, and the chunk
+    /// is short enough that the sections' feedback chains still overlap.
+    /// Every section sees the same inputs in the same order, so the output is
+    /// bit-identical to filtering one section at a time.
     fn process_cascade(sections: &[Biquad], samples: &mut [f64]) {
         let mut states = [[0.0f64; 4]; MAX_SECTIONS];
         let states = &mut states[..sections.len()];
-        for sample in samples {
-            let mut x0 = *sample;
-            for (section, [x1, x2, y1, y2]) in sections.iter().zip(states.iter_mut()) {
-                let y0 = section.b0 * x0 + section.b1 * *x1 + section.b2 * *x2
-                    - section.a1 * *y1
-                    - section.a2 * *y2;
-                (*x2, *x1, *y2, *y1) = (*x1, x0, *y1, y0);
-                x0 = y0;
+        for chunk in samples.chunks_mut(CASCADE_CHUNK) {
+            for (section, state) in sections.iter().zip(states.iter_mut()) {
+                let [mut x1, mut x2, mut y1, mut y2] = *state;
+                for sample in chunk.iter_mut() {
+                    let x0 = *sample;
+                    let y0 = section.b0 * x0 + section.b1 * x1 + section.b2 * x2
+                        - section.a1 * y1
+                        - section.a2 * y2;
+                    (x2, x1, y2, y1) = (x1, x0, y1, y0);
+                    *sample = y0;
+                }
+                *state = [x1, x2, y1, y2];
             }
-            *sample = x0;
         }
     }
 }
@@ -423,6 +427,8 @@ const IDENTITY: Coefficients = {
 };
 
 const WINDOW: usize = 2 * SUB_BLOCK;
+const RESIDUAL_LANES: usize = 8;
+const PERCENTILE_TAIL: usize = 3 * SUB_BLOCK - 3 * SUB_BLOCK * 98 / 100;
 
 static HANN: LazyLock<[f64; WINDOW]> = LazyLock::new(|| {
     std::array::from_fn(|index| 0.5 - 0.5 * (2.0 * PI * (index as f64 + 0.5) / WINDOW as f64).cos())
@@ -434,11 +440,26 @@ fn sub_block_coefficients(signal: &Signal, block: usize) -> Coefficients {
     for (index, (value, hann)) in window.iter_mut().zip(HANN.iter()).enumerate() {
         *value = signal.at(start + index as isize) * hann;
     }
-    let mut correlation = [0.0; AR_ORDER + 1];
-    for (lag, value) in correlation.iter_mut().enumerate() {
-        *value = window[lag..].iter().zip(&window).map(|(a, b)| a * b).sum();
-    }
+    let correlation = autocorrelation(&window);
     levinson(&correlation).unwrap_or(IDENTITY)
+}
+
+/// Accumulates every lag at once so the lags vectorise, while each lag still
+/// sums its products in index order from `-0.0`, exactly as `Iterator::sum`
+/// does, so the result is bit-identical to summing one lag at a time.
+fn autocorrelation(window: &[f64; WINDOW]) -> [f64; AR_ORDER + 1] {
+    let mut correlation = [-0.0; AR_ORDER + 1];
+    for (lagged, value) in window.windows(AR_ORDER + 1).zip(window) {
+        for (sum, lagged) in correlation.iter_mut().zip(lagged) {
+            *sum += lagged * value;
+        }
+    }
+    for (index, value) in window.iter().enumerate().skip(WINDOW - AR_ORDER) {
+        for (sum, lagged) in correlation.iter_mut().zip(&window[index..]) {
+            *sum += lagged * value;
+        }
+    }
+    correlation
 }
 
 fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
@@ -466,12 +487,24 @@ fn levinson(correlation: &[f64; AR_ORDER + 1]) -> Option<Coefficients> {
     Some(coefficients)
 }
 
-fn percentile_98(values: &mut [f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    let rank = (values.len() * 98 / 100).min(values.len() - 1);
-    *values.select_nth_unstable_by(rank, f64::total_cmp).1
+/// The 98th percentile of a `count`-sample window, found among the largest
+/// `PERCENTILE_TAIL` values of each of its sub-blocks, which always include
+/// every value at or above it.
+fn percentile_98(candidates: &mut [f64], count: usize) -> f64 {
+    let rank = (count * 98 / 100).min(count - 1);
+    let index = candidates.len() - (count - rank);
+    *candidates.select_nth_unstable_by(index, f64::total_cmp).1
+}
+
+fn largest_per_sub_block(values: &[f64]) -> Vec<[f64; PERCENTILE_TAIL]> {
+    values
+        .chunks_exact(SUB_BLOCK)
+        .map(|chunk| {
+            let mut values: [f64; SUB_BLOCK] = chunk.try_into().unwrap();
+            values.select_nth_unstable_by(SUB_BLOCK - PERCENTILE_TAIL, f64::total_cmp);
+            values[SUB_BLOCK - PERCENTILE_TAIL..].try_into().unwrap()
+        })
+        .collect()
 }
 
 /// Detection measures the forward and backward prediction error of a local AR
@@ -505,29 +538,47 @@ fn declick(
         .collect::<Vec<_>>();
     let mut forward = vec![0.0; length];
     let mut backward = vec![0.0; length];
-    for index in 0..length {
-        let a = &coefficients[index / SUB_BLOCK];
-        let center = index + AR_ORDER;
-        let (mut ahead, mut behind) = (0.0, 0.0);
+    for (chunk, (behind, ahead)) in forward
+        .chunks_exact_mut(RESIDUAL_LANES)
+        .zip(backward.chunks_exact_mut(RESIDUAL_LANES))
+        .enumerate()
+    {
+        let first = chunk * RESIDUAL_LANES;
+        let a = &coefficients[first / SUB_BLOCK];
+        let center = first + AR_ORDER;
+        let mut past = [0.0; RESIDUAL_LANES];
+        let mut future = [0.0; RESIDUAL_LANES];
         for (lag, coefficient) in a.iter().enumerate() {
-            behind += coefficient * padded[center - lag];
-            ahead += coefficient * padded[center + lag];
+            let before = &padded[center - lag..][..RESIDUAL_LANES];
+            let after = &padded[center + lag..][..RESIDUAL_LANES];
+            for (sum, value) in past.iter_mut().zip(before) {
+                *sum += coefficient * value;
+            }
+            for (sum, value) in future.iter_mut().zip(after) {
+                *sum += coefficient * value;
+            }
         }
-        forward[index] = behind.abs();
-        backward[index] = ahead.abs();
+        for (output, sum) in behind.iter_mut().zip(past) {
+            *output = sum.abs();
+        }
+        for (output, sum) in ahead.iter_mut().zip(future) {
+            *output = sum.abs();
+        }
     }
     let threshold = strength.threshold();
-    let mut scratch = Vec::with_capacity(3 * SUB_BLOCK);
+    let forward_largest = largest_per_sub_block(&forward);
+    let backward_largest = largest_per_sub_block(&backward);
+    let mut candidates = Vec::with_capacity(3 * PERCENTILE_TAIL);
     let thresholds = (first_block..=last_block)
         .map(|block| {
-            let from = block.saturating_sub(1) * SUB_BLOCK - base;
-            let to = (block + 2) * SUB_BLOCK - base;
-            let mut level = |values: &[f64]| {
-                scratch.clear();
-                scratch.extend_from_slice(&values[from..to]);
-                percentile_98(&mut scratch) * threshold
+            let from = block.saturating_sub(1) - residual_first;
+            let to = block + 2 - residual_first;
+            let mut level = |largest: &[[f64; PERCENTILE_TAIL]]| {
+                candidates.clear();
+                candidates.extend(largest[from..to].iter().flatten());
+                percentile_98(&mut candidates, (to - from) * SUB_BLOCK) * threshold
             };
-            (level(&forward), level(&backward))
+            (level(&forward_largest), level(&backward_largest))
         })
         .collect::<Vec<_>>();
     let outliers = |frame: usize| {
