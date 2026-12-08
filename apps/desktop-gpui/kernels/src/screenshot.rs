@@ -760,6 +760,17 @@ pub fn ink_height(
 }
 
 pub const REDACT_NOISE: i32 = 28;
+/// Blocks up to this many pixels get the full noise; larger ones get less, in
+/// proportion. One glyph moves a block's average by its share of the block's
+/// area, which falls with the square of the block, so the noise still hides
+/// that change by a growing margin while large flat blocks stay calm.
+pub const REDACT_NOISE_FULL_BLOCK: u32 = 12;
+const REDACT_NOISE_MIN: i32 = 2;
+
+pub fn redact_noise_amplitude(block: u32) -> i32 {
+    let scaled = REDACT_NOISE as u32 * REDACT_NOISE_FULL_BLOCK / block.max(1);
+    (scaled as i32).clamp(REDACT_NOISE_MIN, REDACT_NOISE)
+}
 
 fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -768,13 +779,10 @@ fn splitmix64(mut value: u64) -> u64 {
     value ^ (value >> 31)
 }
 
-pub fn redact_noise(seed: u64, block_x: u32, block_y: u32, channel: u32) -> i32 {
-    let key = seed
-        ^ (u64::from(block_x) << 40)
-        ^ (u64::from(block_y) << 16)
-        ^ u64::from(channel);
-    let span = (REDACT_NOISE * 2 + 1) as u64;
-    (splitmix64(key) % span) as i32 - REDACT_NOISE
+pub fn redact_noise(seed: u64, block_x: u32, block_y: u32, amplitude: i32) -> i32 {
+    let key = seed ^ (u64::from(block_x) << 40) ^ (u64::from(block_y) << 16);
+    let span = (amplitude * 2 + 1) as u64;
+    (splitmix64(key) % span) as i32 - amplitude
 }
 
 fn noisy_pixelate(
@@ -785,6 +793,7 @@ fn noisy_pixelate(
     seed: u64,
 ) -> image::RgbaImage {
     let mut out = image::RgbaImage::new(width, height);
+    let amplitude = redact_noise_amplitude(block);
     let mut by = 0;
     while by < height {
         let bh = block.min(height - by);
@@ -805,7 +814,7 @@ fn noisy_pixelate(
             // One offset for all three colour channels: the block gets lighter
             // or darker but keeps its hue, and BGRA (preview) and RGBA (export)
             // bytes redact to the same colours.
-            let noise = redact_noise(seed, bx / block, by / block, 0);
+            let noise = redact_noise(seed, bx / block, by / block, amplitude);
             let mut color = [0u8; 4];
             for (channel, (slot, total)) in color.iter_mut().zip(sum).enumerate() {
                 let average = (total / count) as i32;
@@ -981,6 +990,24 @@ mod tests {
     }
 
     #[test]
+    fn the_noise_is_full_on_small_blocks_and_calmer_on_large_ones() {
+        for block in 1..=REDACT_NOISE_FULL_BLOCK {
+            assert_eq!(redact_noise_amplitude(block), REDACT_NOISE);
+        }
+        assert_eq!(redact_noise_amplitude(24), REDACT_NOISE / 2);
+        assert_eq!(redact_noise_amplitude(10_000), REDACT_NOISE_MIN);
+        let mut last = REDACT_NOISE;
+        for block in REDACT_NOISE_FULL_BLOCK..400 {
+            let amplitude = redact_noise_amplitude(block);
+            assert!(amplitude <= last && amplitude >= REDACT_NOISE_MIN);
+            last = amplitude;
+        }
+        for amplitude in [REDACT_NOISE_MIN, 9, REDACT_NOISE] {
+            assert!((0..256).all(|x| redact_noise(5, x, 1, amplitude).abs() <= amplitude));
+        }
+    }
+
+    #[test]
     fn the_noise_is_stable_per_seed_and_differs_between_seeds() {
         let rgba = gradient(32, 32);
         let run = |seed| {
@@ -991,7 +1018,7 @@ mod tests {
         assert_eq!(run(1), run(1));
         assert_ne!(run(1), run(2));
         let spread: std::collections::HashSet<i32> =
-            (0..64).map(|x| redact_noise(3, x, 0, 0)).collect();
+            (0..64).map(|x| redact_noise(3, x, 0, REDACT_NOISE)).collect();
         assert!(spread.len() > 16);
     }
 
