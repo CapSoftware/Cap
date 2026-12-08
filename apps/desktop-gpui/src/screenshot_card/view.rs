@@ -86,16 +86,25 @@ fn control_icon(
     size: f32,
     color: impl Into<Hsla>,
 ) -> impl IntoElement {
-    svg()
-        .path(icon)
-        .id(id)
-        .group(SharedString::from(format!("{group}-icon")))
+    // The box keeps its size, so a control sized by its content (the Get link
+    // chip) does not narrow while the glyph shrinks.
+    div()
         .size(px(size))
         .flex_shrink_0()
-        .text_color(color.into())
-        .group_active(group.clone(), move |style| {
-            style.size(px(size * PRESS_SCALE))
-        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(icon)
+                .id(id)
+                .group(SharedString::from(format!("{group}-icon")))
+                .size(px(size))
+                .text_color(color.into())
+                .group_active(group.clone(), move |style| {
+                    style.size(px(size * PRESS_SCALE))
+                }),
+        )
 }
 
 fn strip_face(
