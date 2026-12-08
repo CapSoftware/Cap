@@ -277,23 +277,27 @@ fn step_aside((aside, done): AsideRequest, cx: &mut App) {
     if aside {
         close_with(done, cx);
     } else if tray.visible {
-        // Back only once the tray has dropped the Stop item, so it never
-        // lists both.
-        let gone = gpui_tokio::Tokio::spawn(
-            cx,
-            cap_utils::linux_status_item::wait_until_unlisted(STOP_ITEM_ID),
-        );
-        cx.spawn(async move |cx| {
-            let _ = gone.await;
-            cx.update(|cx| {
-                let tray = cx.global::<Tray>();
-                if tray.visible && !tray.aside {
-                    open(cx);
-                }
-            });
-        })
-        .detach();
+        reopen(cx);
     }
+}
+
+/// Opens the item once the tray has dropped the Stop item, so it never
+/// lists both.
+fn reopen(cx: &mut App) {
+    let gone = gpui_tokio::Tokio::spawn(
+        cx,
+        cap_utils::linux_status_item::wait_until_unlisted(STOP_ITEM_ID),
+    );
+    cx.spawn(async move |cx| {
+        let _ = gone.await;
+        cx.update(|cx| {
+            let tray = cx.global::<Tray>();
+            if tray.visible && !tray.aside {
+                open(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The Id `cap_utils::linux_recording_stop` gives the recording Stop item.
@@ -357,7 +361,7 @@ fn open(cx: &mut App) {
                 // Turned off and on again while this open was pending: the
                 // icon is still wanted, so open a fresh item.
                 if wanted {
-                    open(cx);
+                    reopen(cx);
                 }
                 return;
             }
