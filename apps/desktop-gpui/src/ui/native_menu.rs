@@ -57,7 +57,8 @@ pub fn pop_up(
     }
 }
 
-/// [`pop_up`] for the plain `MenuItem` lists the selects build.
+/// [`pop_up`] for the plain `MenuItem` lists the selects build. A list with
+/// shortcut hints stays drawn: the system menu rows here carry no hints.
 pub fn pop_up_items(
     frame: Bounds<Pixels>,
     items: &[super::MenuItem],
@@ -65,13 +66,17 @@ pub fn pop_up_items(
     cx: &mut App,
     on_pick: impl Fn(&usize, &mut Window, &mut App) + 'static,
 ) -> bool {
-    pop_up(
-        frame,
-        items.iter().map(NativeEntry::from).collect(),
-        window,
-        cx,
-        on_pick,
-    )
+    let Some(entries) = native_entries(items) else {
+        return false;
+    };
+    pop_up(frame, entries, window, cx, on_pick)
+}
+
+fn native_entries(items: &[super::MenuItem]) -> Option<Vec<NativeEntry>> {
+    if items.iter().any(|item| item.keys.is_some()) {
+        return None;
+    }
+    Some(items.iter().map(NativeEntry::from).collect())
 }
 
 /// A view's pick handler for a select whose list can change while the system
@@ -127,6 +132,19 @@ mod tests {
             .iter()
             .map(|label| MenuItem::new(label.to_string(), false))
             .collect()
+    }
+
+    #[test]
+    fn rows_with_shortcut_hints_stay_in_the_drawn_menu() {
+        assert_eq!(
+            native_entries(&now(&["Auto", "Wide"])).map(|rows| rows.len()),
+            Some(2)
+        );
+        let hinted = vec![
+            MenuItem::new("Copy", false).keys("\u{21e7}\u{2318}C"),
+            MenuItem::new("Pin", false),
+        ];
+        assert_eq!(native_entries(&hinted), None);
     }
 
     #[test]
