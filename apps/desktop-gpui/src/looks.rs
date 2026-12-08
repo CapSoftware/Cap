@@ -360,7 +360,18 @@ pub fn apply_look(look: &Look, current: &ProjectConfiguration) -> ProjectConfigu
 /// `project` with every setting a look writes put back as `before` had
 /// it, and everything else (an edit made while the look was previewed) kept.
 pub fn take_off_look(project: &mut ProjectConfiguration, before: &ProjectConfiguration) {
-    project.background = before.background.clone();
+    // Where the screen sits, its crop, inset and notch are not a look's.
+    let (background, earlier) = (&mut project.background, &before.background);
+    background.source = earlier.source.clone();
+    background.blur = earlier.blur;
+    background.padding = earlier.padding;
+    background.padding_mode = earlier.padding_mode;
+    background.rounding = earlier.rounding;
+    background.rounding_type = earlier.rounding_type;
+    background.shadow = earlier.shadow;
+    background.advanced_shadow = earlier.advanced_shadow.clone();
+    background.border = earlier.border.clone();
+    background.frame = earlier.frame.clone();
     project.screen_movement_spring = before.screen_movement_spring;
     project.screen_motion_blur = before.screen_motion_blur;
     let cursor = &mut project.cursor;
@@ -597,6 +608,29 @@ mod distinct_tests {
             assert!(!shown.auto_zoom_pending);
             assert_eq!(shown.camera.size, 37.0);
             assert!(!keep_edit_under_preview(&mut shown, &mut preview));
+        }
+    }
+
+    /// Where the screen sits is not part of a look, so a move made while one
+    /// is hovered (an arrow key on the selected screen) outlives it.
+    #[test]
+    fn a_screen_move_under_a_hovered_look_outlives_the_look() {
+        let project = ProjectConfiguration::for_new_project();
+        let moved = Some(cap_project::XY::new(0.4, 0.6));
+        let mut expected = project.clone();
+        expected.background.display_position = moved;
+        for (index, look) in LOOKS.iter().enumerate() {
+            let mut shown = apply_look(look, &project);
+            let mut preview = Some((index, project.clone()));
+            shown.background.display_position = moved;
+            assert!(keep_edit_under_preview(&mut shown, &mut preview));
+            assert_eq!(shown.background.display_position, moved, "{}", look.id);
+            assert_eq!(
+                look_settings(&shown),
+                look_settings(&expected),
+                "{}",
+                look.id
+            );
         }
     }
 
