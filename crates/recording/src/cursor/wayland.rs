@@ -80,12 +80,10 @@ fn cursor_data(image: &WaylandCursorImage) -> Option<CursorData> {
     })
 }
 
-/// Turns samples into cursor moves and cursor images. Pure, so the recorder
-/// thread and the tests drive the same steps.
 struct TrackBuilder {
     position: Option<(f64, f64)>,
+    on_stream: bool,
     image: Option<WaylandCursorImage>,
-    /// The id written for the current image, once registered.
     cursor_id: Option<String>,
     hidden_id: Option<String>,
     last_written: Option<((f64, f64), String)>,
@@ -96,6 +94,7 @@ impl TrackBuilder {
     fn new() -> Self {
         Self {
             position: None,
+            on_stream: false,
             image: None,
             cursor_id: None,
             hidden_id: None,
@@ -104,8 +103,43 @@ impl TrackBuilder {
         }
     }
 
-    /// Applies one sample and writes a move when the drawn cursor changed:
-    /// the hotspot moved, the image changed, or the pointer left or came back.
+    /// Before the start cue nothing is written; only the latest state is kept.
+    fn hold(&mut self, sample: WaylandCursorSample) {
+        self.on_stream = sample.position.is_some();
+        if sample.position.is_some() {
+            self.position = sample.position;
+        }
+        if let Some(image) = sample.image
+            && self.image.as_ref() != Some(&image)
+        {
+            self.cursor_id = None;
+            self.image = Some(image);
+        }
+    }
+
+    /// The portal sends the cursor only when it changes, so the state held
+    /// before the start cue is written at time zero.
+    fn arm(
+        &mut self,
+        at: Instant,
+        response: &mut CursorActorResponse,
+        cursors_dir: &std::path::Path,
+        writer: Option<&CursorFileWriter>,
+    ) {
+        let position = self.on_stream.then_some(self.position).flatten();
+        self.apply(
+            WaylandCursorSample {
+                at,
+                position,
+                image: None,
+            },
+            0.0,
+            response,
+            cursors_dir,
+            writer,
+        );
+    }
+
     fn apply(
         &mut self,
         sample: WaylandCursorSample,
@@ -120,6 +154,7 @@ impl TrackBuilder {
             self.cursor_id = None;
             self.image = Some(image);
         }
+        self.on_stream = sample.position.is_some();
         if sample.position.is_some() {
             self.position = sample.position;
         }
@@ -226,33 +261,15 @@ pub fn spawn_wayland_cursor_recorder(
 
         let mut drain = |response: &mut CursorActorResponse, track: &mut TrackBuilder| {
             let Some(epoch) = input_epoch(start_gate.as_ref(), start_time) else {
-                // Before the start cue: keep only the latest state, so the
-                // first move lands at time zero with the pointer's place.
                 for sample in samples.try_iter() {
                     samples_seen += 1;
-                    track.position = sample.position.or(track.position);
-                    if let Some(image) = sample.image {
-                        track.image = Some(image);
-                        track.cursor_id = None;
-                    }
+                    track.hold(sample);
                 }
                 return;
             };
-            // The portal sends the cursor only when it changes, so a pointer
-            // resting at the start still needs its place at time zero.
             if !armed {
                 armed = true;
-                track.apply(
-                    WaylandCursorSample {
-                        at: epoch,
-                        position: track.position,
-                        image: None,
-                    },
-                    0.0,
-                    response,
-                    &cursors_dir,
-                    writer.as_ref(),
-                );
+                track.arm(epoch, response, &cursors_dir, writer.as_ref());
             }
             for sample in samples.try_iter() {
                 samples_seen += 1;
@@ -447,6 +464,55 @@ mod tests {
         );
         let hidden = response.cursors.values().find(|c| c.id == 1).unwrap();
         let image = image::open(dir.path().join(&hidden.file_name))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(image.dimensions(), (1, 1));
+        assert_eq!(image.get_pixel(0, 0).0[3], 0);
+    }
+
+    #[test]
+    fn the_start_writes_the_held_cursor_only_while_it_is_on_the_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut response = empty();
+        let mut track = TrackBuilder::new();
+        track.hold(sample(Some((0.4, 0.6)), Some(arrow(0))));
+        track.arm(Instant::now(), &mut response, dir.path(), None);
+        assert_eq!(response.moves.len(), 1);
+        assert_eq!(
+            (
+                response.moves[0].time_ms,
+                response.moves[0].x,
+                response.moves[0].y
+            ),
+            (0.0, 0.4, 0.6)
+        );
+        let shown = response.moves[0].cursor_id.clone();
+        assert_eq!(
+            response
+                .cursors
+                .values()
+                .find(|c| c.id.to_string() == shown)
+                .unwrap()
+                .hotspot
+                .x,
+            0.5
+        );
+
+        // The pointer came onto the stream and left again before the start:
+        // the first move draws nothing at its last place.
+        let mut response = empty();
+        let mut track = TrackBuilder::new();
+        track.hold(sample(Some((0.4, 0.6)), Some(arrow(0))));
+        track.hold(sample(None, None));
+        track.arm(Instant::now(), &mut response, dir.path(), None);
+        assert_eq!(response.moves.len(), 1);
+        let hidden = &response.moves[0].cursor_id;
+        let cursor = response
+            .cursors
+            .values()
+            .find(|c| &c.id.to_string() == hidden)
+            .unwrap();
+        let image = image::open(dir.path().join(&cursor.file_name))
             .unwrap()
             .into_rgba8();
         assert_eq!(image.dimensions(), (1, 1));

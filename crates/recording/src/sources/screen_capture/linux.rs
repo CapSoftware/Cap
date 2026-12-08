@@ -1290,7 +1290,11 @@ fn take_cursor_metadata(
     let Some(data) = buffer.datas_mut().first() else {
         return false;
     };
-    let reason = cursor_only_buffer(data.chunk().size(), data.chunk().flags());
+    let reason = cursor_only_buffer(
+        data.chunk().size(),
+        data.chunk().flags(),
+        data.type_() == spa::buffer::DataType::DmaBuf,
+    );
     match reason {
         Some(CursorOnly::Empty) => state.cursor_only_empty.fetch_add(1, Ordering::Relaxed),
         Some(CursorOnly::Corrupted) => state.cursor_only_corrupted.fetch_add(1, Ordering::Relaxed),
@@ -1329,13 +1333,19 @@ enum CursorOnly {
     Corrupted,
 }
 
-/// A buffer that carries only a cursor update: the producer leaves its frame
-/// empty or marks it corrupted (GNOME and KDE do this in metadata mode when
-/// only the pointer moved). Its memory holds an older frame, never this one.
-fn cursor_only_buffer(chunk_size: u32, chunk_flags: spa::buffer::ChunkFlags) -> Option<CursorOnly> {
+/// A buffer that carries only a cursor update: the producer marks it
+/// corrupted (GNOME, KDE and niri do this in metadata mode when only the
+/// pointer moved), or leaves a shared-memory frame empty. Its memory holds an
+/// older frame, never this one. A DMA-BUF's chunk size may be left unset on a
+/// real frame, so an empty DMA-BUF chunk is still read as a frame.
+fn cursor_only_buffer(
+    chunk_size: u32,
+    chunk_flags: spa::buffer::ChunkFlags,
+    dmabuf: bool,
+) -> Option<CursorOnly> {
     if chunk_flags.contains(spa::buffer::ChunkFlags::CORRUPTED) {
         Some(CursorOnly::Corrupted)
-    } else if chunk_size == 0 {
+    } else if chunk_size == 0 && !dmabuf {
         Some(CursorOnly::Empty)
     } else {
         None
@@ -6286,22 +6296,24 @@ mod cursor_metadata_tests {
 
     #[test]
     fn cursor_only_buffers_are_not_frames() {
+        let empty = spa::buffer::ChunkFlags::empty();
+        let corrupted = spa::buffer::ChunkFlags::CORRUPTED;
+        assert_eq!(cursor_only_buffer(0, empty, false), Some(CursorOnly::Empty));
         assert_eq!(
-            cursor_only_buffer(0, spa::buffer::ChunkFlags::empty()),
-            Some(CursorOnly::Empty)
-        );
-        assert_eq!(
-            cursor_only_buffer(0, spa::buffer::ChunkFlags::CORRUPTED),
+            cursor_only_buffer(0, corrupted, false),
             Some(CursorOnly::Corrupted)
         );
         assert_eq!(
-            cursor_only_buffer(4096, spa::buffer::ChunkFlags::CORRUPTED),
+            cursor_only_buffer(4096, corrupted, false),
             Some(CursorOnly::Corrupted)
         );
         assert_eq!(
-            cursor_only_buffer(4096, spa::buffer::ChunkFlags::empty()),
-            None
+            cursor_only_buffer(0, corrupted, true),
+            Some(CursorOnly::Corrupted)
         );
+        assert_eq!(cursor_only_buffer(4096, empty, false), None);
+        // A DMA-BUF frame with its chunk size left unset is still a frame.
+        assert_eq!(cursor_only_buffer(0, empty, true), None);
     }
 
     #[test]
