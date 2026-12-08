@@ -747,16 +747,21 @@ impl Library {
     /// Fetches the remote manifest at most every six hours. New thumbnails
     /// come down with it, so new wallpapers show up in the grid straight away.
     pub async fn refresh_remote(self: &Arc<Self>, force: bool) {
+        self.refresh_remote_manifest(force).await;
+        self.fetch_missing_thumbnails().await;
+    }
+
+    /// The remote manifest step of [`Self::refresh_remote`], without the
+    /// thumbnails, so a render waiting on the catalogue waits only for it.
+    async fn refresh_remote_manifest(self: &Arc<Self>, force: bool) {
         let checked_at = self
             .load_state()
             .map(|state| state.remote_checked_at)
             .unwrap_or(0);
         if !force && now_secs().saturating_sub(checked_at) < REMOTE_CHECK_INTERVAL.as_secs() {
-            self.fetch_missing_thumbnails().await;
             return;
         }
         let Some(bytes) = fetch_manifest(&self.remote_url).await else {
-            self.fetch_missing_thumbnails().await;
             return;
         };
         self.update_state(|state| state.remote_checked_at = now_secs());
@@ -780,7 +785,6 @@ impl Library {
             let _ = std::fs::remove_file(&staging);
         }
         self.set_catalog(catalog);
-        self.fetch_missing_thumbnails().await;
     }
 
     /// The thumbnails remote wallpapers need that are not on disk yet.
@@ -1033,8 +1037,8 @@ pub fn apply_preview_placeholder(config: &mut ProjectConfiguration) -> PreviewPl
 /// Makes sure the wallpapers a render of `project` needs are on disk. An
 /// export fails here rather than quietly rendering a white background. A
 /// wallpaper this catalogue does not list (added remotely, on another
-/// machine) refreshes the catalogue first; one that is still unknown renders
-/// as it always has. `cancel` stops the wait, not a shared download.
+/// machine) refreshes the catalogue first; one that is still unknown stops
+/// the render too. `cancel` stops the wait, not a shared download.
 pub async fn ensure_for_project(
     project: &ProjectConfiguration,
     cancel: Option<&AtomicBool>,
@@ -1045,17 +1049,20 @@ pub async fn ensure_for_project(
         let (tx, rx) = oneshot::channel();
         let remote = library.clone();
         library.spawn(async move {
-            remote.refresh_remote(true).await;
+            remote.refresh_remote_manifest(true).await;
             let _ = tx.send(());
+            remote.fetch_missing_thumbnails().await;
         });
         let _ = rx.await;
         missing = library.missing_project_wallpapers(project);
     }
+    let mut unlisted = false;
     for wallpaper in missing {
         let id = match wallpaper {
             Ok(id) => id,
             Err(tail) => {
                 tracing::warn!(tail, "a wallpaper this catalogue does not list is missing");
+                unlisted = true;
                 continue;
             }
         };
@@ -1071,6 +1078,9 @@ pub async fn ensure_for_project(
                 error_message(&error)
             )
         })?;
+    }
+    if unlisted {
+        return Err(tr::assets::error::background().to_string());
     }
     Ok(())
 }
