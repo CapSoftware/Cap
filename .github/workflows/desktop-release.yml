@@ -866,8 +866,10 @@ jobs:
           set -euo pipefail
           PACKAGES=("$GITHUB_WORKSPACE/$CAP_BUNDLE/arch/"*.pkg.tar.zst)
           test "${#PACKAGES[@]}" -eq 1
-          node --input-type=module -e 'const { signUpdaterArtifact } = await import(process.argv[1]); await signUpdaterArtifact(process.argv[2]);' \
-            "$GITHUB_WORKSPACE/scripts/finalize-linux-appimage.mjs" "${PACKAGES[0]}"
+          # Import by relative path and pass only the package: finalize-linux-appimage.mjs
+          # runs as a script when process.argv[1] is its own path.
+          node --input-type=module -e 'const { signUpdaterArtifact } = await import("./scripts/finalize-linux-appimage.mjs"); await signUpdaterArtifact(process.argv[1]);' \
+            "${PACKAGES[0]}"
           test -s "${PACKAGES[0]}.sig"
 
       - name: Verify Windows installer contents
