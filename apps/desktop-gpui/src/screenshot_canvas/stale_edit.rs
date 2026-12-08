@@ -109,18 +109,25 @@ fn write_data_mark(bundle: &Path, content: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, content)
 }
 
-/// The mark on disk, from the capture's folder or Cap's data folder: `None`
-/// when there is none, else whether its project is known not to be saved.
+/// The marks on disk, in the capture's folder and Cap's data folder, taken
+/// together: `None` when there is none, else whether any says its project is
+/// not saved (an older mark in one place never hides a newer one in the
+/// other).
 fn mark_on_disk(bundle: &Path) -> Option<bool> {
-    std::fs::read(bundle.join(SUPERSEDED))
-        .ok()
-        .or_else(|| {
-            data_marks_exist()
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .then(|| std::fs::read(data_mark(bundle)).ok())
-                .flatten()
-        })
-        .map(|content| content == UNSAVED)
+    let local = std::fs::read(bundle.join(SUPERSEDED)).ok();
+    let data = data_marks_exist()
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .then(|| std::fs::read(data_mark(bundle)).ok())
+        .flatten();
+    if local.is_none() && data.is_none() {
+        return None;
+    }
+    Some(
+        [local, data]
+            .iter()
+            .flatten()
+            .any(|content| content == UNSAVED),
+    )
 }
 
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
@@ -751,6 +758,28 @@ mod tests {
         forget_here(locked.path());
         assert!(!data_mark(locked.path()).exists());
         assert!(!is_stale(locked.path()), "a written edit clears both");
+    }
+
+    /// An older mark in the capture's folder (project saved) and a newer one
+    /// that only Cap's data folder took (project not saved): the newer one
+    /// still counts.
+    #[test]
+    fn an_older_mark_never_hides_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), true);
+        assert!(supersede(dir.path(), true));
+        write_data_mark(dir.path(), UNSAVED).unwrap();
+        forget_here(dir.path());
+        assert!(is_stale(dir.path()));
+        assert_eq!(mark_on_disk(dir.path()), Some(true));
+        assert!(
+            !can_redraw(dir.path()),
+            "the newer mark's project did not save"
+        );
+
+        clear_superseded(dir.path());
+        forget_here(dir.path());
+        assert_eq!(mark_on_disk(dir.path()), None, "a written edit clears both");
     }
 
     /// A replaced edit whose project did not save is not drawn again from the
