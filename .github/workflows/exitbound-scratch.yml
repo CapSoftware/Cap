@@ -1,0 +1,80 @@
+name: Scratch CLI test binary for a Windows rig
+
+on:
+  push:
+    branches:
+      - "ci/exitbound-*"
+
+permissions:
+  contents: read
+
+env:
+  HEAD_SHA: 83ee1ff7e10197028775a0a3d6f3759a4c5e48af
+
+jobs:
+  testexe:
+    name: cap unit test binary, Windows
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 90
+    env:
+      RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: The tree is the head's, apart from this workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD^)" = "$HEAD_SHA" ]
+          git diff --name-only "$HEAD_SHA" HEAD
+          [ "$(git diff --name-only "$HEAD_SHA" HEAD)" = ".github/workflows/exitbound-scratch.yml" ]
+          echo "TREE head $HEAD_SHA + this workflow only"
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-clippy
+          save-cache: "false"
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+      - name: Build the test binary and pack it
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p cap --no-run --message-format=json > "$RUNNER_TEMP/build.json" 2>"$RUNNER_TEMP/build.err" || { tail -40 "$RUNNER_TEMP/build.err"; exit 1; }
+          exe=$(grep '"reason":"compiler-artifact"' "$RUNNER_TEMP/build.json" | grep '"test":true' | grep '"kind":\["bin"\]' | grep '"name":"cap"' | sed -E 's/.*"executable":"([^"]+)".*/\1/' | tail -1 | sed 's/\\\\/\//g')
+          echo "unit test binary: $exe"
+          [ -f "$exe" ]
+          pkg="$RUNNER_TEMP/pkg/cap-unit-tests"
+          mkdir -p "$pkg"
+          cp "$exe" "$pkg/cap-unit-tests.exe"
+          for d in target/ffmpeg/bin target/native-deps/dxc target/native-deps/onnxruntime/lib target/native-deps/vcruntime target/debug; do
+            if [ -d "$d" ]; then find "$d" -maxdepth 1 -iname '*.dll' -exec cp {} "$pkg/" \; ; fi
+          done
+          for dll in dxcompiler.dll dxil.dll; do
+            if [ ! -f "$pkg/$dll" ]; then cp "$(find target -iname "$dll" -type f | head -1)" "$pkg/$dll"; fi
+          done
+          printf '@echo off\r\ncd /d "%%~dp0"\r\ncap-unit-tests.exe --test-threads=1 > test-output.txt 2>&1\r\necho exit code %%ERRORLEVEL%% >> test-output.txt\r\ntype test-output.txt\r\n' > "$pkg/run.cmd"
+          printf '%s\n' "commit $HEAD_SHA" "built from: cargo test --locked -p cap --no-run (unit test binary of the cap crate, debug profile)" "run: run.cmd in this folder (cap-unit-tests.exe --test-threads=1 > test-output.txt 2>&1)" > "$pkg/BUILT_FROM.txt"
+          (cd "$pkg" && sha256sum * > ../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+          ls -la "$pkg"
+          echo "EXE_SHA256 $(sha256sum "$pkg/cap-unit-tests.exe" | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the packed folder once, with nothing extra on PATH
+        shell: pwsh
+        run: |
+          $pkg = Join-Path $env:RUNNER_TEMP "pkg\cap-unit-tests"
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          & cmd /c (Join-Path $pkg "run.cmd") | Select-String -Pattern "^test tests::exit|test result|exit code|FAILED|panicked"
+          Remove-Item (Join-Path $pkg "test-output.txt")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cap-unit-tests-83ee1ff7e1
+          path: ${{ runner.temp }}\pkg
+          retention-days: 14
