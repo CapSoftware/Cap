@@ -10542,8 +10542,12 @@ mod tests {
     #[gpui::test]
     fn clean_capture_leaves_a_window_it_cannot_hide_on_screen(cx: &mut gpui::TestAppContext) {
         struct Pin;
-        impl Render for Pin {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        impl gpui::Render for Pin {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
                 gpui::Empty
             }
         }
