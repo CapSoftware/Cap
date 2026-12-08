@@ -569,6 +569,7 @@ fn frames_from_a_producer_that_shares_only_dmabufs_are_captured_after_a_discarde
             fps: 30,
             crop_bounds: None,
             video_crop_meta: false,
+            keep_shape: false,
         };
         let size = |width, height| {
             VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, width, height, 30)
