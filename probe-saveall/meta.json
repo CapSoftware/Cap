@@ -1,0 +1,10 @@
+{
+  "platform": "MacOS",
+  "pretty_name": "NAME",
+  "sharing": null,
+  "display": {
+    "path": "original.png",
+    "fps": 0,
+    "start_time": 0.0
+  }
+}

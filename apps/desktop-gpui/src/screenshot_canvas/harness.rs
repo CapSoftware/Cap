@@ -51,6 +51,11 @@ pub enum Step {
     Escape,
     /// Opens a header popover, for Esc-with-a-popover runs.
     Popover,
+    /// Probe: a redaction over the fixture's first word, then Save All Cards
+    /// in the same step, before the editor's delayed save.
+    MaskSaveAll,
+    /// Probe: Save All Cards, as the tray item does.
+    SaveAll,
     Wait(u64),
 }
 
@@ -72,6 +77,8 @@ pub fn parse(spec: &str) -> Vec<Step> {
                 "done" => Step::Done,
                 "escape" => Step::Escape,
                 "popover" => Step::Popover,
+                "masksaveall" => Step::MaskSaveAll,
+                "saveall" => Step::SaveAll,
                 "wait" => Step::Wait(value.parse().ok()?),
                 "add" if !value.is_empty() => Step::Add(PathBuf::from(value)),
                 "move" => Step::Move(match value {
@@ -221,6 +228,45 @@ impl ScreenshotEditorWindow {
             }
             Step::Popover => {
                 self.toggle_popover(crate::screenshot_editor::Popover::Border, window, cx);
+            }
+            Step::MaskSaveAll => {
+                let mask = cap_project::Annotation {
+                    id: "probe-mask".into(),
+                    annotation_type: cap_project::AnnotationType::Mask,
+                    x: 280.,
+                    y: 340.,
+                    width: 820.,
+                    height: 220.,
+                    stroke_color: "#000000".into(),
+                    stroke_width: 0.,
+                    fill_color: "transparent".into(),
+                    opacity: 1.,
+                    rotation: 0.,
+                    text: None,
+                    mask_type: Some(cap_project::MaskType::Pixelate),
+                    mask_level: Some(40.),
+                    points: None,
+                    style: None,
+                };
+                self.edit_project(
+                    move |project| {
+                        project.annotations.push(mask);
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                tracing::info!("probe mask added");
+                cx.defer(|cx| {
+                    tracing::info!("probe save all");
+                    crate::screenshot_card::save_all(cx);
+                });
+            }
+            Step::SaveAll => {
+                cx.defer(|cx| {
+                    tracing::info!("probe save all (before the redaction)");
+                    crate::screenshot_card::save_all(cx);
+                });
             }
             Step::Wait(_) => {}
         }
