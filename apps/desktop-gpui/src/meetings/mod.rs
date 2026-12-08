@@ -7013,8 +7013,10 @@ impl Meetings {
         let state = self.notes.entry(doc_id.to_string()).or_default();
         state.running = false;
         let outcome = result.and_then(|()| {
+            // An answer that held no summary would be the same answer again:
+            // it is not asked for again by itself.
             if state.markdown.trim().is_empty() {
-                return Err(NotesError::Failed("the summary was empty".into()));
+                return Err(NotesError::NothingToSummarize);
             }
             Ok((state.markdown.clone(), state.title.clone()))
         });

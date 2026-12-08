@@ -2472,6 +2472,35 @@ fn ask_leaves_out_a_summary_and_answers_older_than_the_choice(cx: &mut gpui::Tes
     ));
 }
 
+/// A summary that came back empty is no trouble with the network or the
+/// server: nothing asks for it again at the next launch.
+#[gpui::test]
+fn an_empty_summary_is_not_asked_for_again(cx: &mut gpui::TestAppContext) {
+    let (meetings, doc, _dir) = voice_choice_meeting(cx);
+    let library = meetings.read_with(cx, |m, _| m.library.clone().unwrap());
+    let title = library.load(&doc).unwrap().title;
+
+    let outcome = meetings.update(cx, |m, cx| {
+        let state = m.notes.entry(doc.clone()).or_default();
+        state.title = Some("A title with no summary under it".into());
+        state.markdown = " \n".into();
+        m.finish_notes(&doc, Ok(()), true, "default".into(), String::new(), cx)
+    });
+
+    let error = outcome.unwrap_err();
+    assert_eq!(error, NotesError::NothingToSummarize);
+    assert!(
+        !super::notes_retryable(&error),
+        "it would be the same answer again"
+    );
+    let meta = library.load(&doc).unwrap();
+    assert!(!meta.meeting.as_ref().unwrap().has_enhanced);
+    assert_eq!(meta.title, title, "a title alone is not taken");
+    let shown = meetings.read_with(cx, |m, _| m.notes.get(&doc).cloned().unwrap());
+    assert!(!shown.running);
+    assert_eq!(shown.error, Some(NotesError::NothingToSummarize));
+}
+
 /// Nemotron's after-Stop labels land on the latest names, on the documents
 /// writer: a rename made while it ran stays, and a voice choice made after
 /// builds on its labels instead of undoing them.
