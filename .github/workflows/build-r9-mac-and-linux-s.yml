@@ -1,0 +1,100 @@
+name: Build R9 Mac Bin + Linux Verify S-PRs (#5127, #5130, #5135)
+on:
+  push:
+    branches: [shots064-probe/build-r9-mac-and-linux-s]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-r9-mac-bin:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: aarch64-apple-darwin
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Build #5128 (c9e70ef854) cap-gpui macOS binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+          git checkout --force c9e70ef85404828b185c8138e0a39cdbb9a7f00a
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui
+          mkdir -p /tmp/r9-mac-bin
+          cp "target/$TARGET/debug/cap-gpui" /tmp/r9-mac-bin/cap-gpui
+          ls -lh /tmp/r9-mac-bin/cap-gpui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cap-gpui-r9-mac-c9e70ef854
+          path: /tmp/r9-mac-bin/cap-gpui
+          retention-days: 2
+
+  verify-linux-s:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pr5127-library-s2-s3
+            sha: c939bae17a5a3112cdae01b441b3355e29360bee
+            filter: "library_window"
+          - name: pr5130-settings-s5
+            sha: 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1
+            filter: "settings_window"
+          - name: pr5130-settings-i18n
+            sha: 84f11c0bdd8a1c7286cc71e0e7d2c3b94bdaeeb1
+            filter: "settings_surface_tests"
+          - name: pr5135-main-s1-s8
+            sha: bd3813f5faf001266c8735fff2ac9b6a5d6e67b4
+            filter: "x11_compositor_owner"
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/install-desktop-deps
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-unknown-linux-gnu
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Checkout PR head and run Linux compile + tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin "${{ matrix.sha }}"
+          git checkout --force "${{ matrix.sha }}"
+          RUST_TARGET_TRIPLE="$TARGET" node scripts/setup.js
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/$TARGET/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target "$TARGET" --bin cap-gpui "${{ matrix.filter }}"
