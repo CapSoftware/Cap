@@ -338,7 +338,6 @@ pub fn project_digest(bundle: &Path) -> Option<String> {
     Some(digest(&bytes))
 }
 
-/// [`project_digest`] of bytes already read.
 pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     format!("{:x}", sha2::Sha256::digest(bytes))
