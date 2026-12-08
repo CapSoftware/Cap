@@ -114,6 +114,7 @@ jobs:
             ${{ runner.temp }}/meetings/*/stub.jsonl
             ${{ runner.temp }}/meetings/*/page_started.log
             ${{ runner.temp }}/meetings/*/app.log
+            ${{ runner.temp }}/meetings/*/logs/cap-gpui.log*
             ${{ runner.temp }}/meetings/*/shots/*.png
             ${{ runner.temp }}/meetings/indicator/indicator.png
           retention-days: 7
@@ -250,6 +251,7 @@ jobs:
             ${{ runner.temp }}/meetings/*/stub.jsonl
             ${{ runner.temp }}/meetings/*/page_started.log
             ${{ runner.temp }}/meetings/*/app.log
+            ${{ runner.temp }}/meetings/*/logs/cap-gpui.log*
             ${{ runner.temp }}/meetings/*/shots/*.png
             ${{ runner.temp }}/meetings/indicator/indicator.png
           retention-days: 7
