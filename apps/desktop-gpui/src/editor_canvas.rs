@@ -514,7 +514,7 @@ pub fn switch_captions_to_manual(
 ) -> bool {
     let mut changed = false;
     // A caption that has ended is still on screen while it fades out.
-    let fading = project
+    let on_screen = project
         .captions
         .as_ref()
         .zip(project.timeline.as_ref())
@@ -524,7 +524,7 @@ pub fn switch_captions_to_manual(
     if let Some(timeline) = project.timeline.as_mut() {
         for segment in timeline.caption_segments.iter_mut().filter(|segment| {
             (segment.start <= time && time < segment.end)
-                || fading.as_deref() == Some(segment.id.as_str())
+                || on_screen.as_deref() == Some(segment.id.as_str())
         }) {
             if segment
                 .position_override

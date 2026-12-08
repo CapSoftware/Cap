@@ -1368,7 +1368,7 @@ fn find_active_caption_segment<'a>(
     None
 }
 
-/// The caption the layer draws at `time`, a fading one included.
+/// The caption the layer picks to draw at `time`, a fading one included.
 pub fn drawn_caption_id(
     captions: &cap_project::CaptionsData,
     segments: &[cap_project::CaptionTrackSegment],
