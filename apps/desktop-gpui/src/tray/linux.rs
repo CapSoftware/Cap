@@ -88,6 +88,9 @@ struct Open {
 struct Tray {
     open: Option<Open>,
     opening: bool,
+    /// Step-asides that came while an open was in progress: told once that
+    /// open has settled and its item, if any, is off the bus.
+    closing: Vec<flume::Sender<()>>,
     /// Bumped whenever the item opens or closes, so an open that lands after
     /// Settings hid the icon is closed again.
     session: u64,
@@ -111,28 +114,35 @@ struct Tray {
 
 impl Global for Tray {}
 
+impl Tray {
+    fn new(mode: Mode) -> Self {
+        Self {
+            open: None,
+            opening: false,
+            closing: Vec::new(),
+            session: 0,
+            visible: false,
+            aside: false,
+            host_shown: None,
+            ids: HashMap::new(),
+            used: HashSet::new(),
+            next_id: 1,
+            actions: HashMap::new(),
+            mode,
+            recording: false,
+            paused: false,
+            notes_recording: false,
+            previous_generation: 0,
+            meeting_title: None,
+        }
+    }
+}
+
 pub fn init(cx: &mut App) {
     if cx.has_global::<Tray>() {
         return;
     }
-    cx.set_global(Tray {
-        open: None,
-        opening: false,
-        session: 0,
-        visible: false,
-        aside: false,
-        host_shown: None,
-        ids: HashMap::new(),
-        used: HashSet::new(),
-        next_id: 1,
-        actions: HashMap::new(),
-        mode: Mode::from_store(),
-        recording: false,
-        paused: false,
-        notes_recording: false,
-        previous_generation: 0,
-        meeting_title: None,
-    });
+    cx.set_global(Tray::new(Mode::from_store()));
     let (requests, received) = flume::unbounded::<AsideRequest>();
     let _ = ASIDE.set(requests);
     cx.spawn(async move |cx| {
@@ -348,10 +358,13 @@ fn open(cx: &mut App) {
             .await
             .unwrap_or_else(|error| Err(format!("The tray task failed: {error}")));
         cx.update(|cx| {
-            cx.global_mut::<Tray>().opening = false;
+            let tray = cx.global_mut::<Tray>();
+            tray.opening = false;
+            let waiting = std::mem::take(&mut tray.closing);
             let item = match result {
                 Ok(item) => Arc::new(item),
                 Err(error) => {
+                    tell(waiting);
                     tracing::warn!("the tray is not available: {error}");
                     cx.global_mut::<Tray>().host_shown = Some(false);
                     HOST_SHOWS_ICON.store(false, Ordering::Release);
@@ -363,7 +376,7 @@ fn open(cx: &mut App) {
             let tray = cx.global::<Tray>();
             let wanted = tray.visible && !tray.aside;
             if tray.session != session || !wanted {
-                close_item(item, None, None, cx);
+                close_item(item, None, waiting, cx);
                 // Turned off and on again while this open was pending: the
                 // icon is still wanted, so open a fresh item.
                 if wanted {
@@ -371,6 +384,7 @@ fn open(cx: &mut App) {
                 }
                 return;
             }
+            tell(waiting);
             let events = item.events();
             let (updates, mut latest) = tokio::sync::watch::channel(snapshot(cx));
             let worker_item = item.clone();
@@ -425,13 +439,16 @@ fn close_with(done: Option<flume::Sender<()>>, cx: &mut App) {
         worker,
     }) = tray.open.take()
     else {
-        if let Some(done) = done {
-            let _ = done.send(());
+        // An open still in progress may list its item any moment; the step
+        // aside waits until that open has settled and closed it again.
+        match done {
+            Some(done) if tray.opening => tray.closing.push(done),
+            done => tell(done),
         }
         return;
     };
     drop(updates);
-    close_item(item, Some(worker), done, cx);
+    close_item(item, Some(worker), done.into_iter().collect(), cx);
     tracing::info!("tray item removed");
 }
 
@@ -441,7 +458,7 @@ fn close_with(done: Option<flume::Sender<()>>, cx: &mut App) {
 fn close_item(
     item: Arc<StatusItem>,
     worker: Option<tokio::task::JoinHandle<()>>,
-    done: Option<flume::Sender<()>>,
+    done: Vec<flume::Sender<()>>,
     cx: &App,
 ) {
     gpui_tokio::Tokio::handle(cx).spawn(async move {
@@ -457,10 +474,14 @@ fn close_item(
             }
             Err(item) => drop(item),
         }
-        if let Some(done) = done {
-            let _ = done.send(());
-        }
+        tell(done);
     });
+}
+
+fn tell(done: impl IntoIterator<Item = flume::Sender<()>>) {
+    for done in done {
+        let _ = done.send(());
+    }
 }
 
 fn handle_event(event: StatusItemEvent, cx: &mut App) {
@@ -927,6 +948,22 @@ pub fn menu_snapshot(cx: &App) -> Vec<Entry> {
 mod tests {
     use super::*;
     use global_hotkey::hotkey::{Code, Modifiers};
+
+    #[gpui::test]
+    fn a_step_aside_during_an_open_waits_for_that_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Tray::new(Mode::Studio));
+            cx.global_mut::<Tray>().opening = true;
+            let (done, gone) = flume::bounded(1);
+            close_with(Some(done), cx);
+            assert!(gone.try_recv().is_err(), "told before the pending open settled");
+
+            cx.global_mut::<Tray>().opening = false;
+            let (done, gone) = flume::bounded(1);
+            close_with(Some(done), cx);
+            assert!(gone.try_recv().is_ok(), "nothing open or opening: told at once");
+        });
+    }
 
     #[test]
     fn shortcuts_use_dbusmenu_key_names() {
