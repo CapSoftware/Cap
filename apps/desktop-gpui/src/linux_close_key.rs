@@ -16,7 +16,6 @@ use crate::{
     screenshot_editor::ScreenshotEditorWindow, settings_window::SettingsWindow,
 };
 
-/// Every kind of window Cap opens on Linux, as Ctrl+W sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Main,
@@ -41,11 +40,8 @@ pub(crate) enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rule {
-    /// Ctrl+W closes it here, as its own close does.
     Close,
-    /// It handles Ctrl+W itself.
     OwnHandler,
-    /// Ctrl+W leaves it open.
     Never,
 }
 
