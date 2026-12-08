@@ -1971,15 +1971,11 @@ impl ZoomTransformTimeline {
             // One stretch of one recording has to run through the whole gap:
             // across a split or inside a transition between clips the
             // pointer's path is not the picture's.
-            let mut spans = self
-                .time_map
-                .iter()
-                .filter(|clip| clip.timeline_start < starts && clip.timeline_end > ends);
             let one_clip = self.time_map.is_empty()
-                || matches!(
-                    (spans.next(), spans.next()),
-                    (Some(clip), None) if clip.timeline_start <= ends && starts <= clip.timeline_end
-                );
+                || self
+                    .time_map
+                    .iter()
+                    .any(|clip| clip.timeline_start <= ends && starts <= clip.timeline_end);
             if across <= 0.0 || !one_clip {
                 continue;
             }
@@ -1999,14 +1995,7 @@ impl ZoomTransformTimeline {
                         .is_some_and(|pointer| !picture.keeps(pointer))
                 });
             let lead = leaves.map_or(0.0, |secs| (starts - secs).clamp(0.0, across));
-            let next = &self.zoom_segments[index];
-            let chosen = next.transition_speed(ZoomSide::In);
-            if chosen < 1.0 {
-                // The move in has from where it starts to the end of the
-                // segment to land in.
-                let to_land = spring_landing_secs(spring) / (next.end - next.start + lead);
-                self.transitions[index].into = chosen.max(to_land.min(1.0)) as f32;
-            }
+            let _ = spring;
             self.transitions[index].lead_secs = lead;
         }
     }
@@ -2236,15 +2225,6 @@ fn segment_transitions(
     for index in 1..transitions.len() {
         let (before, after) = (&zoom_segments[index - 1], &zoom_segments[index]);
         if before.cuts(ZoomSide::Out) || after.cuts(ZoomSide::In) {
-            continue;
-        }
-        if after.start - before.end <= 0.0 {
-            // Zooms that touch or overlap keep the hand-over they had before
-            // zoom speeds: a zoom-out the next zoom catches runs at that
-            // zoom's speed when it is slower.
-            if transitions[index].into < transitions[index - 1].after {
-                transitions[index - 1].after = transitions[index].into;
-            }
             continue;
         }
         let mut out_rate = f64::from(transitions[index - 1].after);
