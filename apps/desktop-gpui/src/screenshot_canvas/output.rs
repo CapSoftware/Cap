@@ -371,7 +371,10 @@ pub fn copy_bundle(bundle: &Path, dest: &Path) -> Result<(), String> {
         return Err("Cannot save a project inside itself".into());
     }
     let staging = sibling(dest, "saving");
-    let built = copy_dir(bundle, &staging)
+    // A folder left by an earlier process with the same id is never merged into.
+    let _ = std::fs::remove_dir_all(&staging);
+    let built = std::fs::create_dir(&staging)
+        .and_then(|()| copy_dir(bundle, &staging))
         .map_err(|error| error.to_string())
         .and_then(|()| relink_background(bundle, &staging, dest))
         .and_then(|()| replace_with(&staging, dest));
@@ -392,12 +395,12 @@ fn sibling(dest: &Path, purpose: &str) -> PathBuf {
 /// put back if the move fails.
 fn replace_with(staging: &Path, dest: &Path) -> Result<(), String> {
     if std::fs::symlink_metadata(dest).is_err() {
-        return std::fs::rename(staging, dest).map_err(|error| error.to_string());
+        return rename(staging, dest).map_err(|error| error.to_string());
     }
     let aside = sibling(dest, "replaced");
-    std::fs::rename(dest, &aside).map_err(|error| error.to_string())?;
-    if let Err(error) = std::fs::rename(staging, dest) {
-        let _ = std::fs::rename(&aside, dest);
+    rename(dest, &aside).map_err(|error| error.to_string())?;
+    if let Err(error) = rename(staging, dest) {
+        let _ = rename(&aside, dest);
         return Err(error.to_string());
     }
     let _ = if aside.is_dir() {
@@ -406,6 +409,25 @@ fn replace_with(staging: &Path, dest: &Path) -> Result<(), String> {
         std::fs::remove_file(&aside)
     };
     Ok(())
+}
+
+/// On Windows a folder just written can be held for a moment by a virus
+/// scanner or the indexer, which refuses the rename; a few short retries.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < 5 =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50 * attempt));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// A background image inside the bundle (the Blurred tool's own screenshot)
