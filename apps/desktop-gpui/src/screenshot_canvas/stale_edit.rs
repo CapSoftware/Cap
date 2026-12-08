@@ -1262,6 +1262,12 @@ mod tests {
         }
     }
 
+    /// A time no check has settled yet however slow the run: an hour
+    /// ahead, so what the files hold is always read.
+    fn fresh() -> SystemTime {
+        SystemTime::now() + std::time::Duration::from_secs(3600)
+    }
+
     fn masked(config: &mut ProjectConfiguration, x: f32) {
         config.annotations = vec![cap_project::Annotation {
             id: "mask".into(),
@@ -1287,7 +1293,7 @@ mod tests {
     /// apart by what it holds: a mask added to it is never shown uncovered.
     #[test]
     fn a_project_changed_in_the_same_tick_is_checked_again() {
-        let tick = SystemTime::now();
+        let tick = fresh();
         // No edit yet: the capture itself is shown until a mask is added.
         let unedited = tempfile::tempdir().unwrap();
         let mut config = crate::screenshot_output::capture_config();
@@ -1335,7 +1341,7 @@ mod tests {
     /// by its head: one drawn from another project is never shown as current.
     #[test]
     fn an_edit_rewritten_in_the_same_tick_is_checked_again() {
-        let tick = SystemTime::now();
+        let tick = fresh();
         let dir = tempfile::tempdir().unwrap();
         bundle_with(dir.path(), Some(cap_project::RedactStyle::Pixelate), true);
         same_tick(dir.path(), tick);
@@ -1397,7 +1403,7 @@ mod tests {
         let mut config = ProjectConfiguration::load(dir.path()).unwrap();
         masked(&mut config, 3.);
         config.write(dir.path()).unwrap();
-        same_tick(dir.path(), SystemTime::now());
+        same_tick(dir.path(), fresh());
         assert!(is_stale(dir.path()));
         let start = reads();
         assert!(is_stale(dir.path()));
