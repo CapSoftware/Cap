@@ -3302,6 +3302,220 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    /// Gives the save fixture's bundle the recording meta a canvas reload
+    /// needs (without it every reload fails), and its canvas info.
+    fn reloadable(bundle: &Path) -> super::super::CanvasInfo {
+        cap_project::RecordingMeta {
+            platform: Some(cap_project::Platform::default()),
+            project_path: bundle.to_path_buf(),
+            pretty_name: "Shot".into(),
+            sharing: None,
+            inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                cap_project::StudioRecordingMeta::SingleSegment {
+                    segment: cap_project::SingleSegment {
+                        display: cap_project::VideoMeta {
+                            path: "original.png".into(),
+                            fps: 0,
+                            start_time: Some(0.0),
+                            device_id: None,
+                        },
+                        camera: None,
+                        audio: None,
+                        cursor: None,
+                    },
+                },
+            )),
+            upload: None,
+        }
+        .save_for_project()
+        .unwrap();
+        crate::screenshot_editor::load_source(bundle).unwrap();
+        super::super::canvas_info(bundle).unwrap()
+    }
+
+    /// A flatten that ends while another canvas reload runs (the Inset
+    /// slider here) keeps the annotations through that reload, then runs
+    /// again on its renderer: they end up drawn or baked in, never neither.
+    #[gpui::test]
+    fn a_flatten_ending_during_an_inset_reload_keeps_the_annotations(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let info = reloadable(&fixture.bundle);
+        let flattened = |bundle: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(bundle)
+                .unwrap()
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| name.starts_with("flattened"))
+                .collect();
+            names.sort();
+            names
+        };
+        let kept_or_baked = |editor: &ScreenshotEditorWindow, bundle: &std::path::Path| {
+            let base = editor
+                .canvas
+                .info
+                .as_ref()
+                .and_then(|info| info.edit.base.clone());
+            let baked = base.is_some_and(|name| bundle.join(name).exists());
+            !editor.project.annotations.is_empty() || baked
+        };
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let mut shape = redaction("box", 30.);
+            shape.annotation_type = cap_project::AnnotationType::Rectangle;
+            shape.mask_type = None;
+            shape.mask_level = None;
+            editor.project.annotations.push(shape);
+            editor.canvas.info = Some(info);
+            editor.flatten_annotations(window, cx);
+            assert!(editor.canvas.output.busy, "the flatten holds the output");
+            // The Inset slider is not held by the flatten: its reload runs
+            // while the flattened image is written.
+            editor.canvas.reloading = true;
+        });
+        cx.run_until_parked();
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+
+        // That reload ends: the project takes its inset only now.
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(!editor.canvas.output.busy);
+            editor.canvas.reloading = false;
+            editor.apply_canvas_inset(20, window, cx);
+            assert!(editor.canvas.reloading);
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.canvas.reloading);
+            assert_eq!(editor.canvas.info.as_ref().map(|info| info.inset), Some(20));
+            assert!(
+                kept_or_baked(editor, &fixture.bundle),
+                "the inset reload left the annotations neither drawn nor baked in"
+            );
+        });
+
+        // Its renderer starts (`renderer_restarted`): the flatten runs again.
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            if std::mem::take(&mut editor.canvas.flatten_after_restart) {
+                editor.flatten_annotations(window, cx);
+            }
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.canvas.reloading && !editor.canvas.output.busy);
+            assert!(editor.project.annotations.is_empty(), "the flatten ran");
+            assert!(kept_or_baked(editor, &fixture.bundle));
+            // The flattened image carries the inset; the flatten reloads at 0.
+            assert_eq!(editor.canvas.info.as_ref().map(|info| info.inset), Some(0));
+        });
+        assert_eq!(flattened(&fixture.bundle).len(), 1, "one flattened image");
+        assert_eq!(fixture.renders(), 2, "the dropped flatten and the one kept");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A canvas edit that reloads and ends inside a flatten (an expand
+    /// here, with the project reading the same) changes the source the
+    /// flatten drew: the flatten runs again rather than replacing the
+    /// newer canvas with the older image.
+    #[gpui::test]
+    fn a_flatten_outlasting_an_expand_runs_again_on_the_new_canvas(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let info = reloadable(&fixture.bundle);
+        let grown = super::super::model::IRect::new(0, 0, 240, 100);
+        let started = fixture.editor.update_in(cx, |editor, window, cx| {
+            let mut shape = redaction("box", 30.);
+            shape.annotation_type = cap_project::AnnotationType::Rectangle;
+            shape.mask_type = None;
+            shape.mask_level = None;
+            editor.project.annotations.push(shape);
+            editor.canvas.info = Some(info);
+            editor.flatten_annotations(window, cx);
+            assert!(editor.canvas.output.busy, "the flatten holds the output");
+            let mut next = editor.canvas.info.as_ref().unwrap().edit.clone();
+            next.crop = Some(grown);
+            next.fill = super::super::model::CanvasFill::White;
+            editor.apply_canvas_edit(next, false, window, cx);
+            assert!(editor.canvas.reloading);
+            super::super::apply::state_key(&editor.project)
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.canvas.reloading && editor.canvas.output.busy);
+            assert_eq!(
+                super::super::apply::state_key(&editor.project),
+                started,
+                "the expand leaves the project as it was"
+            );
+        });
+
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            let edit = &editor.canvas.info.as_ref().unwrap().edit;
+            assert_eq!(
+                edit.crop,
+                Some(grown),
+                "the older flatten replaced the expanded canvas"
+            );
+            assert_eq!(editor.project.annotations.len(), 1);
+            assert!(editor.canvas.flatten_after_restart);
+        });
+
+        // The expand's renderer starts (`renderer_restarted`).
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            if std::mem::take(&mut editor.canvas.flatten_after_restart) {
+                editor.flatten_annotations(window, cx);
+            }
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.project.annotations.is_empty(), "the flatten ran");
+            let base = editor
+                .canvas
+                .info
+                .as_ref()
+                .and_then(|info| info.edit.base.clone());
+            assert!(base.is_some_and(|name| fixture.bundle.join(name).exists()));
+        });
+        assert_eq!(fixture.renders(), 2, "the dropped flatten and the one kept");
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    /// A reload that fails restarts no renderer, so a flatten waiting on it
+    /// is dropped rather than left to run after some later edit.
+    #[gpui::test]
+    fn a_failed_reload_drops_the_flatten_waiting_on_it(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let mut shape = redaction("box", 30.);
+            shape.annotation_type = cap_project::AnnotationType::Rectangle;
+            shape.mask_type = None;
+            shape.mask_level = None;
+            editor.project.annotations.push(shape);
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: super::super::model::CanvasEdit::default(),
+                inset: 0,
+                original: (200, 100),
+                layer_sizes: Vec::new(),
+                transform: super::super::model::Affine::IDENTITY,
+            });
+            let missing = super::super::model::CanvasEdit {
+                base: Some("missing.png".into()),
+                ..super::super::model::CanvasEdit::default()
+            };
+            editor.apply_canvas_edit(missing, false, window, cx);
+            assert!(editor.canvas.reloading);
+            editor.canvas.flatten_after_restart = true;
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.canvas.reloading);
+            assert!(!editor.canvas.flatten_after_restart);
+            assert_eq!(editor.project.annotations.len(), 1);
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     /// Save As Project during a canvas reload is drawn by the new renderer:
     /// it starts once the reload ends (`renderer_restarted` drains).
     #[gpui::test]
