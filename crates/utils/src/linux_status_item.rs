@@ -745,15 +745,54 @@ impl StatusItem {
             .map_err(|error| format!("Could not update the tray: {error}"))
     }
 
+    /// Leaves the bus, then waits (at most a second) until the watcher no
+    /// longer lists the item, so a tray has dropped the icon before anything
+    /// that follows registers its own.
     pub async fn close(mut self) -> Result<(), String> {
         if let Some(watch) = self.watch.take() {
             watch.abort();
         }
+        let name = self.connection.unique_name().map(|name| name.to_string());
         tokio::time::timeout(OPERATION_TIMEOUT, self.connection.clone().close())
             .await
             .map_err(|_| "Closing the tray timed out".to_string())?
-            .map_err(|error| format!("Could not close the tray: {error}"))
+            .map_err(|error| format!("Could not close the tray: {error}"))?;
+        if let Some(name) = name {
+            let _ = tokio::time::timeout(UNLIST_TIMEOUT, wait_unlisted(&name)).await;
+        }
+        Ok(())
     }
+}
+
+const UNLIST_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Returns once no item the watcher lists belongs to `name`, or no watcher
+/// answers.
+async fn wait_unlisted(name: &str) {
+    let Ok(connection) = Connection::session().await else {
+        return;
+    };
+    let Ok(watcher) = watcher_proxy(&connection).await else {
+        return;
+    };
+    loop {
+        let Ok(items) = watcher
+            .get_property::<Vec<String>>("RegisteredStatusNotifierItems")
+            .await
+        else {
+            return;
+        };
+        if !items.iter().any(|item| listed_for(item, name)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Watchers list an item as "<bus name>/<path>" or "<bus name>@<path>".
+fn listed_for(item: &str, name: &str) -> bool {
+    item.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('@'))
 }
 
 impl Drop for StatusItem {
@@ -1076,6 +1115,14 @@ mod tests {
         // A row that is new is part of the layout, not a property change.
         let (updated, _) = property_changes(&after[..1], &after);
         assert!(updated.is_empty());
+    }
+
+    #[test]
+    fn a_listed_item_is_matched_to_its_own_bus_name_only() {
+        assert!(listed_for(":1.64/StatusNotifierItem", ":1.64"));
+        assert!(listed_for(":1.64@/StatusNotifierItem", ":1.64"));
+        assert!(!listed_for(":1.640/StatusNotifierItem", ":1.64"));
+        assert!(!listed_for(":1.65/StatusNotifierItem", ":1.64"));
     }
 
     #[test]
