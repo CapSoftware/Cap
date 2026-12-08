@@ -4093,6 +4093,39 @@ mod stub {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn linux_window_has_alpha(window: &Window) -> bool {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return false;
+        };
+        match handle.as_raw() {
+            RawWindowHandle::Wayland(_) => true,
+            RawWindowHandle::Xcb(_) | RawWindowHandle::Xlib(_) => {
+                let Ok((connection, screen_num)) = x11rb::connect(None) else {
+                    return false;
+                };
+                let atom = format!("_NET_WM_CM_S{screen_num}");
+                let Ok(cookie) = connection.intern_atom(false, atom.as_bytes()) else {
+                    return false;
+                };
+                let Ok(reply) = cookie.reply() else {
+                    return false;
+                };
+                let Ok(owner_cookie) = connection.get_selection_owner(reply.atom) else {
+                    return false;
+                };
+                let Ok(owner_reply) = owner_cookie.reply() else {
+                    return false;
+                };
+                super::x11_compositor_owner_is_active(owner_reply.owner)
+            }
+            _ => false,
+        }
+    }
+
     /// The X11 window behind a gpui window; `None` on Wayland.
     #[cfg(target_os = "linux")]
     pub fn x11_window_id(window: &Window) -> Option<u32> {
@@ -4503,8 +4536,26 @@ pub fn picker_level_for(screenshot: bool, screen_granted: bool, shielding: isize
     }
 }
 
+#[cfg(target_os = "linux")]
+const X11_NO_OWNER: u32 = x11rb::NONE;
+
+#[cfg(all(not(target_os = "linux"), test))]
+const X11_NO_OWNER: u32 = 0;
+
+#[cfg(any(target_os = "linux", test))]
+fn x11_compositor_owner_is_active(owner: u32) -> bool {
+    owner != X11_NO_OWNER
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn x11_compositor_owner_is_active_when_non_zero() {
+        assert!(!super::x11_compositor_owner_is_active(0));
+        assert!(super::x11_compositor_owner_is_active(1));
+        assert!(super::x11_compositor_owner_is_active(0x0040_0001));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn screenshot_pickers_shield_the_screen_once_screen_recording_is_granted() {
