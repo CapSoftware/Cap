@@ -89,9 +89,9 @@ fn control_icon(
     color: impl Into<Hsla>,
 ) -> impl IntoElement {
     svg()
+        .path(icon)
         .id(id)
         .group(SharedString::from(format!("{group}-icon")))
-        .path(icon)
         .size(px(size))
         .flex_shrink_0()
         .text_color(color.into())
