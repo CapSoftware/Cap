@@ -4970,7 +4970,7 @@ disabled = "Off"
 always = "Always"
 hold_command = "While holding ⌘"
 hold_windows = "While holding Win"
-hold_super = "While holding Super"
+hold_ctrl = "While holding Ctrl"
 
 [capture_overlay.timer]
 hint_title = "Timer"

@@ -103,7 +103,7 @@ pub enum CrosshairMode {
     #[default]
     Disabled,
     Always,
-    /// Shown while the platform key (⌘ on macOS) is held.
+    /// Shown while the hold key (⌘ on macOS, Ctrl on Linux) is held.
     HoldPlatformKey,
 }
 
@@ -132,20 +132,31 @@ impl CrosshairMode {
                 } else if cfg!(windows) {
                     tr::capture_overlay::crosshair::hold_windows()
                 } else {
-                    tr::capture_overlay::crosshair::hold_super()
+                    tr::capture_overlay::crosshair::hold_ctrl()
                 }
             }
         }
     }
 
     /// Whether the hairlines (and the magnifier) show with `held` the
-    /// platform key's state.
+    /// hold key's state ([`hold_key_held`]).
     pub fn shows(self, held: bool) -> bool {
         match self {
             Self::Disabled => false,
             Self::Always => true,
             Self::HoldPlatformKey => held,
         }
+    }
+}
+
+/// Whether the crosshair's hold key is down: ⌘ on macOS and the Windows key
+/// on Windows. On Linux Super opens the overview and moves windows on GNOME
+/// and KDE, so it is Ctrl, the key Cap already reads as ⌘ there.
+pub fn hold_key_held(modifiers: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "linux") {
+        modifiers.control
+    } else {
+        modifiers.platform
     }
 }
 

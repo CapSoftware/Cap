@@ -4968,7 +4968,7 @@ disabled = "Desactivado"
 always = "Siempre"
 hold_command = "Mientras mantienes ⌘"
 hold_windows = "Mientras mantienes Win"
-hold_super = "Mientras mantienes Super"
+hold_ctrl = "Mientras mantienes Ctrl"
 
 [capture_overlay.timer]
 hint_title = "Temporizador"
