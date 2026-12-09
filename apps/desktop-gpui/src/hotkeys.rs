@@ -663,9 +663,8 @@ fn reserve_wayland_stop_for(generation: u64, visible: bool, cx: &mut App) -> any
     );
     let (cancel, cancelled) = flume::bounded(1);
     let (events, received) = flume::unbounded();
-    let worker = gpui_tokio::Tokio::handle(cx).spawn(run_wayland_stop(
-        generation, visible, cancelled, events,
-    ));
+    let worker = gpui_tokio::Tokio::handle(cx)
+        .spawn(run_wayland_stop(generation, visible, cancelled, events));
     cx.set_global(WaylandStop {
         generation,
         label: tr::dialog::capture::approve_shortcut().into(),
@@ -745,31 +744,36 @@ async fn run_wayland_stop(
 ) -> Result<(), String> {
     if visible {
         // Binding the shortcut may ask the person, and no question may come
-        // up while a recording runs. A session that opens means a hidden
-        // recording would use the shortcut: none then. One the portal turns
-        // down means it would use the tray.
-        match portal_session_opens().await {
-            Ok(()) => {
-                tracing::info!(
-                    "the Stop shortcut needs the person's approval; the controls stop this recording"
-                );
-                return Ok(());
-            }
-            Err(error) => {
-                tracing::info!(%error, "Using the recording Stop tray while the controls are on screen");
-                return match run_tray_stop(generation, &cancel, &events).await {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
-                        if error.is::<StopTrayNeverRegistered>() {
-                            Ok(())
-                        } else {
-                            Err(error.to_string())
-                        }
-                    }
-                };
+        // up while a recording runs. GNOME and KDE ask; where their portal
+        // opens a session a hidden recording would use the shortcut, so none
+        // then. Everywhere else a hidden recording ends on the tray (Hyprland
+        // binds without describing the shortcut), and so does this one.
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if asks_before_binding(&desktop) {
+            match portal_session_opens().await {
+                Ok(()) => {
+                    tracing::info!(
+                        "the Stop shortcut needs the person's approval; the controls stop this recording"
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::info!(%error, "the shortcut portal is unavailable");
+                }
             }
         }
+        tracing::info!("Using the recording Stop tray while the controls are on screen");
+        return match run_tray_stop(generation, &cancel, &events).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = events.send(WaylandStopEvent::Unavailable(error.to_string()));
+                if error.is::<StopTrayNeverRegistered>() {
+                    Ok(())
+                } else {
+                    Err(error.to_string())
+                }
+            }
+        };
     }
     let mut ready = false;
     let mut fallback_safe = true;
@@ -884,6 +888,15 @@ async fn run_tray_stop(
     }.await;
     let closed = tray.close().await.map_err(anyhow::Error::msg);
     outcome.and(closed)
+}
+
+/// Whether the desktop asks the person before a GlobalShortcuts bind: GNOME
+/// and KDE do, from `XDG_CURRENT_DESKTOP` (a `:`-separated list).
+#[cfg(any(target_os = "linux", test))]
+fn asks_before_binding(current_desktop: &str) -> bool {
+    current_desktop
+        .split(':')
+        .any(|desktop| desktop.eq_ignore_ascii_case("GNOME") || desktop.eq_ignore_ascii_case("KDE"))
 }
 
 /// Whether the GlobalShortcuts portal opens a session for Cap, closed again
@@ -1614,6 +1627,16 @@ fn stored_target() -> Option<ScreenCaptureTarget> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_gnome_and_kde_ask_before_a_shortcut_bind() {
+        for desktop in ["GNOME", "ubuntu:GNOME", "KDE", "kde"] {
+            assert!(super::asks_before_binding(desktop), "{desktop}");
+        }
+        for desktop in ["Hyprland", "sway", "niri", "wlroots", ""] {
+            assert!(!super::asks_before_binding(desktop), "{desktop}");
+        }
+    }
+
     #[test]
     fn only_capture_shortcuts_cut_a_self_timer_countdown_short() {
         use super::{HotkeyAction, starts_a_capture};
