@@ -922,15 +922,27 @@ pub fn band_frame(display: Frame) -> Frame {
 }
 
 /// Where named drag copies live; each is kept long enough for a drop.
-fn drag_dir() -> PathBuf {
-    std::env::temp_dir().join("cap-recent-drag")
+#[cfg(not(target_os = "linux"))]
+fn drag_dir() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join("cap-recent-drag"))
+}
+
+#[cfg(target_os = "linux")]
+fn drag_dir() -> Option<PathBuf> {
+    match crate::linux_private_temp::subdir("recent-drag") {
+        Ok(dir) => Some(dir),
+        Err(error) => {
+            tracing::warn!(%error, "capture history: no private folder for drag copies");
+            None
+        }
+    }
 }
 
 const DRAG_COPY_KEEP: Duration = Duration::from_secs(60 * 60);
 
 /// Drops named drag copies older than [`DRAG_COPY_KEEP`]. Blocking.
 fn sweep_drag_copies() {
-    let Ok(entries) = std::fs::read_dir(drag_dir()) else {
+    let Some(Ok(entries)) = drag_dir().map(std::fs::read_dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -1004,22 +1016,24 @@ fn make_drag_copy(item: &HistoryItem) -> Option<PathBuf> {
 
 /// The folder for `bundle`'s drag copies, keyed by its full path: two
 /// captures with the same folder name never share one.
-fn bundle_drag_dir(bundle: &Path) -> PathBuf {
+fn bundle_drag_dir(bundle: &Path) -> Option<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bundle.hash(&mut hasher);
-    drag_dir().join(format!("{:016x}", hasher.finish()))
+    drag_dir().map(|dir| dir.join(format!("{:016x}", hasher.finish())))
 }
 
 /// Drops the named drag copies made for `bundle`, from this run or an
 /// earlier one. Blocking.
 pub(crate) fn drop_drag_copies(bundle: &Path) {
-    let _ = std::fs::remove_dir_all(bundle_drag_dir(bundle));
+    if let Some(dir) = bundle_drag_dir(bundle) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Blocking: copies the image.
 pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
-    let dir = bundle_drag_dir(bundle);
+    let dir = bundle_drag_dir(bundle)?;
     let named = dir.join(drag_out_name(bundle, file));
     // Each writer copies to its own file and renames it into place, so the
     // named path only ever holds a whole image, even when a drag and the
@@ -3565,6 +3579,40 @@ mod tests {
     use super::*;
 
     const HOUR: f64 = 60. * 60. * 1000.;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn drag_copies_are_whole_private_files_that_stay_after_a_drag() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+        let bundle = dir.path().join(format!("{key}.cap"));
+        std::fs::create_dir_all(&bundle).unwrap();
+        let file = bundle.join("original.png");
+        let bytes = vec![7u8; 256 * 1024];
+        std::fs::write(&file, &bytes).unwrap();
+        let copy = named_drag_copy(&bundle, &file).unwrap();
+        let again = named_drag_copy(&bundle, &file).unwrap();
+        let root = crate::linux_private_temp::root().unwrap();
+        let folder = copy.parent().unwrap().to_path_buf();
+        let listed: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let (read, root_mode) = (
+            std::fs::read(&copy).ok(),
+            std::fs::metadata(&root).map(|meta| meta.permissions().mode() & 0o777),
+        );
+        drop_drag_copies(&bundle);
+        assert!(copy.is_absolute() && copy.starts_with(&root), "{}", copy.display());
+        assert!(!copy.starts_with(std::env::temp_dir()));
+        assert_eq!(copy.file_name().unwrap().to_string_lossy(), drag_out_name(&bundle, &file));
+        assert_eq!(again, copy, "a later drag hands out the same file");
+        assert_eq!(read.as_deref(), Some(&bytes[..]), "the copy is whole and still there");
+        assert_eq!(root_mode.unwrap(), 0o700);
+        assert_eq!(listed.len(), 1, "no partial copies left beside it: {listed:?}");
+        assert!(!folder.exists());
+    }
     const NOW: f64 = 1_800_000_000_000.;
 
     fn item(kind: Kind, name: &str, hours_ago: f64) -> HistoryItem {
@@ -4437,7 +4485,7 @@ mod tests {
             std::fs::create_dir_all(bundle).unwrap();
             std::fs::write(bundle.join("edited.png"), bytes).unwrap();
         }
-        let earlier = drag_dir().join(&name);
+        let earlier = drag_dir().unwrap().join(&name);
         let earlier_copy = earlier.join(drag_out_name(&first, &first.join("edited.png")));
         std::fs::create_dir_all(&earlier).unwrap();
         std::fs::write(&earlier_copy, b"stale").unwrap();

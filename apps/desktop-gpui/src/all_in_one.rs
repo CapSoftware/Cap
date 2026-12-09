@@ -1150,14 +1150,26 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         tracing::info!("All-In-One copy is not available on Wayland");
         return;
     }
+    #[cfg(target_os = "linux")]
+    let (path, file) = match crate::linux_private_temp::create_file("Cap.png") {
+        Ok(created) => created,
+        Err(error) => {
+            tracing::error!(%error, "no private folder for the copied capture");
+            return;
+        }
+    };
     let bar_hold = crate::controls_window::hide_for_capture(cx);
     let settle = crate::app_windows::prepare_for_screenshot_capture(cx)
         | crate::pinned_screenshots::hide_chrome_for_capture(cx)
         | bar_hold.was_up;
+    #[cfg(not(target_os = "linux"))]
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    #[cfg(not(target_os = "linux"))]
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_os = "linux"))]
     let path =
         std::env::temp_dir().join(format!("cap-all-in-one-{}-{copy}.png", std::process::id()));
+    #[cfg(not(target_os = "linux"))]
     let written = path.clone();
     let task = gpui_tokio::Tokio::spawn_result(cx, async move {
         if settle {
@@ -1168,7 +1180,10 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         tokio::task::spawn_blocking(move || {
             use std::io::Write as _;
             let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
+            #[cfg(not(target_os = "linux"))]
             let file = std::io::BufWriter::new(std::fs::File::create(&written)?);
+            #[cfg(target_os = "linux")]
+            let file = std::io::BufWriter::new(file);
             let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
             image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
             out.flush()?;
@@ -1191,7 +1206,10 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
             }
             Err(error) => tracing::error!("capturing the selection to copy failed: {error:#}"),
         }
+        #[cfg(not(target_os = "linux"))]
         std::fs::remove_file(&path).ok();
+        #[cfg(target_os = "linux")]
+        crate::linux_private_temp::remove(&path);
         cx.update(|cx| {
             crate::pinned_screenshots::release_chrome_after_capture(cx);
             let windows = cx.global_mut::<crate::app_windows::AppWindows>();

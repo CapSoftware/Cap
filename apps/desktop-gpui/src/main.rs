@@ -90,6 +90,8 @@ mod linux_pick_color;
 #[cfg(target_os = "linux")]
 mod linux_portal_id;
 #[cfg(target_os = "linux")]
+mod linux_private_temp;
+#[cfg(target_os = "linux")]
 mod linux_session_end;
 #[cfg(target_os = "linux")]
 mod linux_wallpaper;
@@ -723,6 +725,10 @@ fn main() {
         #[cfg(target_os = "linux")]
         cx.background_executor()
             .spawn(async { login_item::heal_moved_entry() })
+            .detach();
+        #[cfg(target_os = "linux")]
+        cx.background_executor()
+            .spawn(async { linux_private_temp::sweep() })
             .detach();
         updates::schedule_startup_check(cx);
         app_windows::schedule_launch_render_warmup(cx);

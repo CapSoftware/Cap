@@ -1687,6 +1687,7 @@ async fn save_with_panel(
 /// Each capture writes into its own folder, so two captures with the same
 /// name never share a file; the file keeps the capture's name, which is what
 /// a drop or a share shows.
+#[cfg(not(target_os = "linux"))]
 fn write_temp_png(
     image: &RgbaImage,
     bundle: &Path,
@@ -1708,6 +1709,55 @@ fn write_temp_png(
         .collect();
     let path = dir.join(format!("{safe}.png"));
     write_image(image, SaveFormat::Png, &path, &meta)?;
+    Ok(path)
+}
+
+/// A newer file for the same capture and purpose replaces the one before, so
+/// the small runtime folder holds one file per capture.
+#[cfg(target_os = "linux")]
+fn write_temp_png(
+    image: &RgbaImage,
+    bundle: &Path,
+    name: &str,
+    purpose: &str,
+) -> Result<PathBuf, String> {
+    let root = crate::linux_private_temp::root().map_err(|error| error.to_string())?;
+    write_temp_png_in(&root, image, bundle, name, purpose)
+}
+
+#[cfg(target_os = "linux")]
+fn write_temp_png_in(
+    root: &Path,
+    image: &RgbaImage,
+    bundle: &Path,
+    name: &str,
+    purpose: &str,
+) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    static WRITTEN: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<(PathBuf, String), PathBuf>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let meta = file_meta(bundle);
+    let (width, height) = image.dimensions();
+    let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
+    let bytes = image_meta::tag_png(png, &meta);
+    let safe: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
+        .collect();
+    let (path, mut file) = crate::linux_private_temp::create_file_in(root, &format!("{safe}.png"))
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = file.write_all(&bytes) {
+        crate::linux_private_temp::remove(&path);
+        return Err(error.to_string());
+    }
+    let earlier = WRITTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((bundle.to_path_buf(), purpose.to_string()), path.clone());
+    if let Some(earlier) = earlier {
+        crate::linux_private_temp::remove(&earlier);
+    }
     Ok(path)
 }
 
@@ -4399,6 +4449,43 @@ mod tests {
         );
         assert_eq!(image::open(&first_file).unwrap().to_rgba8(), red);
         assert_eq!(image::open(&second_file).unwrap().to_rgba8(), blue);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn temporary_images_never_land_in_the_shared_temp_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Shared.cap");
+        let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let file = write_temp_png(&red, &bundle, "Shot", "drag").unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let folder = file.parent().unwrap();
+        let (dir_mode, root_mode) = (mode(folder), mode(folder.parent().unwrap()));
+        let shared = file.starts_with(std::env::temp_dir());
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(file.parent().unwrap());
+        assert!(!shared, "{} is in the shared temp folder", file.display());
+        assert_eq!((dir_mode, root_mode), (0o700, 0o700));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_newer_temporary_image_replaces_the_one_before() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let bundle = root.path().join("Shot.cap");
+        let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 255, 255]));
+        let first = write_temp_png_in(root.path(), &red, &bundle, "Shot", "drag").unwrap();
+        let print = write_temp_png_in(root.path(), &red, &bundle, "Shot", "print").unwrap();
+        let second = write_temp_png_in(root.path(), &blue, &bundle, "Shot", "drag").unwrap();
+        assert_ne!(first.parent(), second.parent());
+        assert_eq!(second.file_name().unwrap(), "Shot.png");
+        assert!(!first.exists() && !first.parent().unwrap().exists());
+        assert!(print.exists(), "another purpose keeps its file");
+        assert_eq!(image::open(&second).unwrap().to_rgba8(), blue);
     }
 
     #[test]
