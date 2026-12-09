@@ -4476,6 +4476,8 @@ words_missing = { text = "Cap couldn't transcribe part of this meeting, so some 
 [documents.ask]
 placeholder = "Ask about this meeting"
 thinking = "Thinking…"
+thought_for = { text = "Thought for {seconds}s", context = "Quiet line above an Ask answer; {seconds} is how many whole seconds Cap thought before the answer began." }
+elapsed = { text = "{seconds}s", context = "Seconds counter beside Thinking… while Ask waits for its answer; {seconds} is a whole number." }
 suggest_decisions = "Summarize the decisions"
 suggest_actions = "List action items"
 suggest_follow_up = "Draft a follow-up email"

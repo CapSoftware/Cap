@@ -4474,6 +4474,8 @@ words_missing = "Cap n'a pas pu transcrire une partie de cette réunion, certain
 [documents.ask]
 placeholder = "Poser une question sur cette réunion"
 thinking = "Réflexion…"
+thought_for = "Réflexion de {seconds} s"
+elapsed = "{seconds} s"
 suggest_decisions = "Résumer les décisions"
 suggest_actions = "Lister les actions"
 suggest_follow_up = "Rédiger un e-mail de suivi"

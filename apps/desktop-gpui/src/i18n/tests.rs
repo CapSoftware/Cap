@@ -799,6 +799,49 @@ fn recording_quality_page_names_the_modes_in_every_language() {
     init(Some(Locale::En.code()));
 }
 
+/// Ask's seconds counter and its "Thought for" line keep their number in
+/// every language.
+#[test]
+fn ask_thinking_times_show_their_seconds_in_every_language() {
+    const CHILD: &str = "CAP_GPUI_TEST_ASK_THINKING_TIMES";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "i18n::tests::ask_thinking_times_show_their_seconds_in_every_language",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove(LOCALE_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    use tr::documents::ask::{elapsed, thought_for};
+    let mut seen = std::collections::HashSet::new();
+    for locale in Locale::ALL.iter().copied().chain([Locale::En]) {
+        init(Some(locale.code()));
+        for text in [thought_for(7), elapsed(7)] {
+            assert!(
+                text.contains('7') && !text.contains('{'),
+                "{}: {text}",
+                locale.code()
+            );
+        }
+        seen.insert(thought_for(7));
+    }
+    assert!(seen.len() >= 7, "each language has its own: {seen:?}");
+    assert_eq!(thought_for(3), "Thought for 3s");
+    assert_eq!(elapsed(12), "12s");
+}
+
 #[test]
 fn language_picker_english() {
     assert_eq!(tr::settings::general::language::title(), "Language");
