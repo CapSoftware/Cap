@@ -8,10 +8,12 @@
 //! again. Nothing is open while there is nothing to draw or show. The tools
 //! live in the recording bar, which is already out of the capture.
 //!
-//! macOS only for now: a window recording there captures the one window on
-//! its own, without our canvas, so drawing is offered for display and area
-//! recordings. Windows and Linux have no proven click-through and capture
-//! inclusion for these panels yet, so the feature is not offered there.
+//! A window recording on macOS captures the one window on its own, without
+//! our canvas, so drawing is offered for display and area recordings. Linux
+//! has one window that does both jobs (`linux`), and only where it is proven:
+//! X11 with a compositing manager, while the bar is on screen away from the
+//! recording. Windows has no proven click-through and capture inclusion for
+//! these panels yet, so the feature is not offered there.
 
 use std::time::{Duration, Instant};
 
@@ -29,7 +31,10 @@ use crate::{
     session::{Phase, RecordingSession},
 };
 
-pub const SUPPORTED: bool = cfg!(target_os = "macos");
+#[cfg(target_os = "linux")]
+mod linux;
+
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -621,19 +626,23 @@ pub struct DrawMode {
     pub has_ink: bool,
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 struct InkCanvas {
     ink: Entity<Ink>,
 }
 
 impl Render for InkCanvas {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let ink = self.ink.clone();
-        canvas(
-            |_, _, _| {},
-            move |_, _, window: &mut Window, cx: &mut App| paint_ink(ink.read(cx), window),
-        )
-        .size_full()
+        ink_canvas(self.ink.clone())
     }
+}
+
+fn ink_canvas(ink: Entity<Ink>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window: &mut Window, cx: &mut App| paint_ink(ink.read(cx), window),
+    )
+    .size_full()
 }
 
 struct DrawInput {
@@ -657,12 +666,18 @@ fn pt(position: gpui::Point<gpui::Pixels>) -> Pt {
 
 impl Render for DrawInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let surface = div()
             .id("live-draw-input")
             .size_full()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    // Linux: the same window stays up with the strokes after
+                    // drawing stops, letting clicks through.
+                    #[cfg(target_os = "linux")]
+                    if !this.mode.read(cx).drawing {
+                        return;
+                    }
                     platform::set_draw_cursor();
                     let (tool, color) = {
                         let mode = this.mode.read(cx);
@@ -695,7 +710,12 @@ impl Render for DrawInput {
                 cx.listener(|this, event: &MouseUpEvent, _, cx| {
                     this.finish(pt(event.position), event.modifiers.shift, cx);
                 }),
-            )
+            );
+        // Linux: this one window also paints the strokes (see `linux`).
+        #[cfg(target_os = "linux")]
+        let surface =
+            gpui::ParentElement::child(surface.cursor_crosshair(), ink_canvas(self.ink.clone()));
+        surface
     }
 }
 
@@ -712,6 +732,9 @@ struct LiveDraw {
     ink: Entity<Ink>,
     canvas: Option<(WindowHandle<InkCanvas>, Frame)>,
     input: Option<WindowHandle<DrawInput>>,
+    /// Linux: the one window that paints and, while drawing, takes the pointer.
+    #[cfg(target_os = "linux")]
+    surface: Option<(WindowHandle<DrawInput>, Frame)>,
 }
 
 impl Global for LiveDraw {}
@@ -725,6 +748,8 @@ fn global(cx: &mut App) -> &mut LiveDraw {
             ink,
             canvas: None,
             input: None,
+            #[cfg(target_os = "linux")]
+            surface: None,
         });
     }
     cx.global_mut::<LiveDraw>()
@@ -749,13 +774,23 @@ pub fn offered(session: &RecordingSession) -> bool {
 pub enum Unavailable {
     NotRecording,
     WindowRecording,
+    /// Linux: this desktop cannot show the strokes over the recording now.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Desktop,
 }
 
-pub fn availability(session: &RecordingSession) -> Result<(), Unavailable> {
+pub fn availability(session: &RecordingSession, cx: &App) -> Result<(), Unavailable> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
     if !SUPPORTED || !matches!(session.phase, Phase::Recording { .. }) {
         return Err(Unavailable::NotRecording);
     }
     match session.capture_target() {
+        #[cfg(target_os = "linux")]
+        Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => {
+            linux::desktop_ready(cx)
+        }
+        #[cfg(not(target_os = "linux"))]
         Some(ScreenCaptureTarget::Display { .. } | ScreenCaptureTarget::Area { .. }) => Ok(()),
         Some(ScreenCaptureTarget::Window { .. }) => Err(Unavailable::WindowRecording),
         Some(ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly) | None => {
@@ -780,18 +815,29 @@ pub fn toggle(cx: &mut App) {
 fn recorded_display_frame(cx: &App) -> Option<Frame> {
     let session = RecordingSession::global(cx);
     let session = session.read(cx);
-    availability(session).ok()?;
-    let bounds = session
-        .capture_target()?
-        .display()?
-        .raw_handle()
-        .logical_bounds()?;
-    Some(Frame {
+    availability(session, cx).ok()?;
+    let target = session.capture_target()?;
+    let bounds = target.display()?.raw_handle().logical_bounds()?;
+    let display = Frame {
         x: bounds.position().x(),
         y: bounds.position().y(),
         width: bounds.size().width(),
         height: bounds.size().height(),
-    })
+    };
+    #[cfg(target_os = "linux")]
+    let display = linux::frame(
+        display,
+        match target {
+            ScreenCaptureTarget::Area { bounds, .. } => Some(Frame {
+                x: bounds.position().x(),
+                y: bounds.position().y(),
+                width: bounds.size().width(),
+                height: bounds.size().height(),
+            }),
+            _ => None,
+        },
+    );
+    Some(display)
 }
 
 pub fn start(cx: &mut App) {
@@ -801,6 +847,24 @@ pub fn start(cx: &mut App) {
     let Some(frame) = recorded_display_frame(cx) else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    let started = linux::start(frame, cx);
+    #[cfg(not(target_os = "linux"))]
+    let started = open_panels(frame, cx);
+    if !started {
+        return;
+    }
+    let mode = global(cx).mode.clone();
+    mode.update(cx, |mode, cx| {
+        mode.drawing = true;
+        cx.notify();
+    });
+    tracing::info!("drawing on screen started");
+}
+
+/// macOS: the canvas, then the input panel just above it.
+#[cfg(not(target_os = "linux"))]
+fn open_panels(frame: Frame, cx: &mut App) -> bool {
     let draw = global(cx);
     let (ink, mode) = (draw.ink.clone(), draw.mode.clone());
     if draw.canvas.is_some_and(|(_, open)| open != frame) {
@@ -818,7 +882,7 @@ pub fn start(cx: &mut App) {
             },
             cx,
         ) else {
-            return;
+            return false;
         };
         global(cx).canvas = Some((canvas, frame));
     }
@@ -834,16 +898,12 @@ pub fn start(cx: &mut App) {
         cx,
     ) else {
         ink_changed(cx);
-        return;
+        return false;
     };
     global(cx).input = Some(input);
     platform::register_escape_hotkey();
     platform::set_draw_cursor();
-    mode.update(cx, |mode, cx| {
-        mode.drawing = true;
-        cx.notify();
-    });
-    tracing::info!("drawing on screen started");
+    true
 }
 
 pub fn stop(cx: &mut App) {
@@ -857,6 +917,8 @@ pub fn stop(cx: &mut App) {
     if let Some(input) = input {
         input.update(cx, |_, window, _| window.remove_window()).ok();
     }
+    #[cfg(target_os = "linux")]
+    linux::stop(cx);
     ink.update(cx, |ink, cx| ink.commit(cx));
     mode.update(cx, |mode, cx| {
         if mode.drawing {
@@ -950,11 +1012,18 @@ fn close_canvas(cx: &mut App) {
             .update(cx, |_, window, _| window.remove_window())
             .ok();
     }
+    #[cfg(target_os = "linux")]
+    if let Some((surface, _)) = global(cx).surface.take() {
+        surface
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+    }
 }
 
 /// A borderless panel over `frame`, at `level`. The input panel is kept out
 /// of captures and takes the mouse; the canvas stays in captures and lets
 /// every click through.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn open_panel<V: Render + 'static>(
     frame: Frame,
     level: isize,

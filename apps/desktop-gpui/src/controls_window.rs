@@ -87,12 +87,11 @@ fn settings_panel_height(microphone_rows: usize, camera_rows: usize, cap: f32) -
 /// so there the bar moves down as the panel opens. Growth stays within the
 /// room measured below the window when the panel opened, and the panel
 /// scrolls instead of pushing Stop off screen.
-fn settings_panel_cap(issue: bool, room_below: f32) -> f32 {
+fn settings_panel_cap(issue: bool, draw_tools: bool, room_below: f32) -> f32 {
     if cfg!(target_os = "linux") {
         let window =
             crate::app_windows::CONTROLS_HEIGHT + room_below.max(0.) - SETTINGS_LINUX_SCREEN_MARGIN;
-        // Linux has no drawing tools.
-        (window - controls_height(issue, false, None) - SETTINGS_PANEL_GAP)
+        (window - controls_height(issue, draw_tools, None) - SETTINGS_PANEL_GAP)
             .clamp(2. * SETTINGS_ROW_HEIGHT, SETTINGS_PANEL_MAX_HEIGHT)
     } else {
         SETTINGS_PANEL_MAX_HEIGHT
@@ -246,7 +245,7 @@ impl ControlsWindow {
             settings_panel_height(
                 microphones,
                 cameras,
-                settings_panel_cap(issue, self.room_below),
+                settings_panel_cap(issue, self.draw_mode.read(cx).drawing, self.room_below),
             )
         });
         let draw_tools = self.draw_mode.read(cx).drawing;
@@ -513,13 +512,15 @@ impl ControlsWindow {
     /// its tooltip where the recording cannot carry the strokes.
     fn render_draw(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
-        let availability = live_draw::availability(self.session.read(cx));
+        let availability = live_draw::availability(self.session.read(cx), cx);
         let available = availability.is_ok();
         let drawing = self.draw_mode.read(cx).drawing;
         let (label, keys) = if drawing {
             (tr::controls::draw::stop(), vec!["Esc".to_string()])
         } else if availability == Err(live_draw::Unavailable::WindowRecording) {
             (tr::controls::draw::window_unavailable(), Vec::new())
+        } else if availability == Err(live_draw::Unavailable::Desktop) {
+            (tr::controls::draw::desktop_unavailable(), Vec::new())
         } else {
             (
                 tr::controls::draw::start(),
@@ -1106,6 +1107,7 @@ impl ControlsWindow {
             .w_full()
             .max_h(px(settings_panel_cap(
                 self.issue(cx).is_some(),
+                self.draw_mode.read(cx).drawing,
                 self.room_below,
             )))
             .mb(px(8.))
@@ -1817,15 +1819,18 @@ mod repaint_tests {
     #[test]
     fn the_linux_bar_never_grows_past_the_room_below_it() {
         for issue in [false, true] {
-            for room in [48., 120., 400.] {
-                let panel = settings_panel_height(40, 40, settings_panel_cap(issue, room));
-                let grown = controls_height(issue, false, Some(panel))
-                    .max(crate::app_windows::CONTROLS_HEIGHT)
-                    - crate::app_windows::CONTROLS_HEIGHT;
-                assert!(
-                    grown <= room || panel <= 2. * SETTINGS_ROW_HEIGHT,
-                    "issue {issue}, room {room}: grew {grown}"
-                );
+            for draw_tools in [false, true] {
+                for room in [48., 120., 400.] {
+                    let cap = settings_panel_cap(issue, draw_tools, room);
+                    let panel = settings_panel_height(40, 40, cap);
+                    let grown = controls_height(issue, draw_tools, Some(panel))
+                        .max(crate::app_windows::CONTROLS_HEIGHT)
+                        - crate::app_windows::CONTROLS_HEIGHT;
+                    assert!(
+                        grown <= room || panel <= 2. * SETTINGS_ROW_HEIGHT,
+                        "issue {issue}, drawing {draw_tools}, room {room}: grew {grown}"
+                    );
+                }
             }
         }
     }
