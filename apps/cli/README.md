@@ -52,23 +52,29 @@ is taken from `CAP_SERVER_URL`, else Cap Desktop's configured server, else `http
 
 ## Environment variables
 
-| Variable                    | Used by                             | Notes                                                                                 |
-| --------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------- |
-| `CAP_API_KEY`               | `upload`                            | Overrides auth with a Cap auth key (Settings). Optional when signed into Cap Desktop. |
-| `CAP_SERVER_URL`            | `upload`                            | Cap server base URL. Defaults to Cap Desktop's server, else `https://cap.so`.         |
-| `CAP_NO_MODIFY_PATH`        | `desktop install-cli`               | Set to skip editing shell profiles / user PATH.                                       |
-| `CAP_DESKTOP_FORCE_INSTALL` | `install-cli.sh`, `install-cli.ps1` | Force the installer script to replace Cap Desktop before linking the CLI.             |
+| Variable                    | Used by                                                                                                                      | Notes                                                                                 |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `CAP_DISABLE_STORED_AUTH`   | Set to `1` to ignore saved logins and video grants and prevent credential changes. Only environment credentials can be used. |
+| `CAP_API_KEY`               | `upload`                                                                                                                     | Overrides auth with a Cap auth key (Settings). Optional when signed into Cap Desktop. |
+| `CAP_SERVER_URL`            | `upload`                                                                                                                     | Cap server base URL. Defaults to Cap Desktop's server, else `https://cap.so`.         |
+| `CAP_NO_MODIFY_PATH`        | `desktop install-cli`                                                                                                        | Set to skip editing shell profiles / user PATH.                                       |
+| `CAP_DESKTOP_FORCE_INSTALL` | `install-cli.sh`, `install-cli.ps1`                                                                                          | Force the installer script to replace Cap Desktop before linking the CLI.             |
 
 ## Record and edit with a local agent
 
-Open **Settings → MCP & CLI** in Cap Desktop. Enable local access for Codex, Claude Code or Cursor,
-then restart the agent. Cap uses its bundled executable, so you can skip the terminal install. Only
-connect agents you trust with screen capture, your camera and microphone, and your local recordings.
-To turn off local access, disable it for that agent and restart it. Cloud tools stay available.
+Open **Settings → MCP & CLI** in Cap Desktop. Choose **Record**, **Edit** or **Record & edit**,
+turn on your agent and restart it. Only give recording access to agents you trust with your screen,
+camera and microphone. Editing can expose local files and video frames. Turn off the switch and
+restart your agent to keep just the cloud tools.
 
-For another stdio client, use `cap mcp serve --studio`. For a scripted setup, add `--studio` to both
-installer commands above. Existing cloud connections keep their current permissions unless you opt in.
-Studio works without a Cap login and respects the operating system's device permissions.
+For an unlisted client, select **Other agent → Set up**. Pick an access level and copy JSON, TOML
+or the individual command and arguments. **Test server** verifies the bundled MCP server and its
+tool list. Restart your client and list its tools to check the connection.
+
+For manual stdio setup, run `cap mcp serve` with `--studio=capture` for recording,
+`--studio=edit` for editing or `--studio` for both. All modes keep cloud tools available. With no
+flag, only cloud tools are available. The installer accepts `--studio` on both commands above for
+full local access. Local work needs no Cap login and respects OS device permissions.
 
 | Task                                | Local MCP tools                                                           |
 | ----------------------------------- | ------------------------------------------------------------------------- |

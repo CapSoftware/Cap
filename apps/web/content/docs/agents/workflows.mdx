@@ -4,7 +4,7 @@ summary: "Practical Cap scenarios with safe prompts, expected actions, and succe
 tags: "Agents"
 ---
 
-> **Agent-readable page:** Send this page with the task you want completed. The agent must run `cap guide --json`, prefer JSON output, inspect current state before changing it, and follow the confirmation boundary in each workflow.
+> **Agent-readable page:** Send this page with the task you want completed. The agent should list its Cap MCP tools or run `cap guide --json` for CLI commands. Inspect current state before changing it and follow the confirmation steps in each workflow.
 
 ## Understand a recording
 
@@ -64,17 +64,22 @@ The agent should:
 1. Check `cap doctor --json` and branch on `captureReady`.
 2. Discover inputs with `cap targets --json` and show you the selected screen, window, camera, microphone, and audio settings.
 3. Get your explicit confirmation before capture.
-4. Start a detached recording and retain its `recordingId` and `path`.
+4. Start a detached recording and retain its `recordingId` and `path`. Skip keyboard capture and desktop automations so a rule cannot upload the recording before you approve it.
 5. Stop that exact session and require `recordingMetaExists: true`.
 6. Run `cap project validate <path.cap> --json`.
 7. Export locally if needed.
 8. Show the upload plan and obtain a second confirmation before `cap upload`.
 
 ```sh
-cap record start --screen <screen-id> --detach --json
+cap record start --screen <screen-id> --detach --duration 120 --no-keyboard --no-automations --json
 cap record stop --id <recording-id> --json
 cap project validate <path.cap> --json
 cap export <path.cap> --output bug-repro.mp4 --json
+```
+
+Only after you approve the exported file should the agent upload it.
+
+```sh
 cap upload bug-repro.mp4 --json
 ```
 
@@ -84,13 +89,13 @@ cap upload bug-repro.mp4 --json
 
 > Record just my demo window for 20 seconds. Keep the microphone and camera off. Trim the idle time, zoom in on the key action and show me a contact sheet. Save an MP4 locally and leave it unshared.
 
-1. Use `studio_targets` to identify the exact window. Check `supportsWindowOnly`. If Cap cannot isolate it, stop and explain why. Never substitute a whole screen.
-2. Pass the window ID, an unused absolute `.cap` project path and `duration_seconds` to `studio_record_start`. Keep the recording ID. Use `studio_record_stop` to collect the result and `studio_validate` to check it.
-3. With the desktop editor closed, use `studio_inspect` and `studio_frame` with `samples=9` to choose cuts. Check `studio_activity` for clicks if the recording includes them.
-4. Pick effects with `studio_effects`. Preview `studio_edit` with `dry_run=true`, then apply the same changes with `if_revision` set to the revision you inspected.
-5. Check frames around each cut and zoom. Export to a new MP4 with `studio_export`. If it is still running, use `studio_export_status` on the same connection until it reports `Completed`.
+1. Check `captureReady` with `studio_doctor`. Use `studio_targets` to identify the exact window. If `supportsWindowOnly` is false, stop and explain why. Never substitute a whole screen.
+2. Pass the window ID as `window`, an unused absolute `.cap` path as `project` and `duration_seconds=20` to `studio_record_start`. Save the returned `recordingId`. After the time limit, pass it as `recording_id` to `studio_record_stop` and check the project with `studio_validate`.
+3. With the desktop editor closed, read the project with `studio_inspect`. Isolated windows omit click data, so use `studio_frame` with `samples=9` and the default tile size to find cuts and zoom points.
+4. Pick effects with `studio_effects`. Pass the inspected revision as `if_revision` to `studio_edit` and preview with `dry_run=true`. To save, repeat the same changes and revision with `dry_run=false`.
+5. Check individual frames around each cut and zoom at the export resolution and frame rate. Use `studio_export` to save a new MP4. If it returns `Running`, pass its `exportId` as `export_id` to `studio_export_status` on the same connection until it reports `Completed` or `Error`.
 
-An isolated window can stay behind another window. Keep it open and unminimized. On Wayland, the desktop portal may need you to select a window yourself.
+Keep the window open and unminimized. Other windows can cover it. This workflow is unavailable on Wayland because the desktop portal cannot guarantee capture of a specific window ID.
 
 ## Upload an existing recording
 

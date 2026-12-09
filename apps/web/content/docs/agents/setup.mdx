@@ -13,12 +13,20 @@ The prompt above performs the setup itself. You should not need to copy an insta
 ## Connect a local agent in Cap Desktop
 
 1. Open **Settings → MCP & CLI** in Cap 0.7.
-2. Select **Enable** beside Codex, Claude Code or Cursor. Only enable agents you trust with your screen, camera, microphone and videos.
-3. Restart that agent and ask it to list its Cap tools. Look for `studio_targets`, `studio_edit` and `studio_frame`.
+2. Choose **Record**, **Edit** or **Record & edit** beside Codex, Claude Code or Cursor. Turn on the switch for that agent.
+3. Restart your agent. Ask it to list its Cap tools. Look for `studio_targets` if you chose recording, or `studio_edit` and `studio_frame` if you chose editing.
 
-This uses the CLI bundled with Cap. You can skip the terminal installation below. To turn off local access, select **Disable** and restart the agent. Cloud tools remain available.
+Only give recording access to agents you trust with your screen, camera and microphone. Editing gives an agent access to local videos and frames. The switch controls Cap’s local MCP tools. It does not restrict an agent’s separate shell access. Turn it off and restart the agent to keep only Cap’s cloud tools.
 
-For another stdio client, set the command to `cap` and the arguments to `["mcp", "serve", "--studio"]`. Use the full path to the executable if the client cannot find `cap`. Leave out `--studio` for cloud tools only.
+Cap uses its bundled CLI. Local work needs no terminal installation or sign-in.
+
+### Other MCP clients
+
+Choose **Other agent → Set up** and select an access level. **Cloud only** is the default. Choose **JSON** or **TOML** to copy a server entry, or **Fields** to copy the command and arguments separately. Use stdio as the transport. Merge the entry into your client’s MCP settings and preserve your other servers.
+
+**Test server** starts the bundled Cap server and verifies which tools it offers. It does not read your client’s settings, start recording or access your account. Restart your client and ask it to list its tools to verify the connection. To change access later, replace the Cap entry and restart the client.
+
+For a client configured by hand, use `cap mcp serve` with no flag for cloud tools. Add `--studio=capture` for recording, `--studio=edit` for editing, or `--studio` for both. The bundled configuration also works when `cap` is outside your PATH.
 
 ## Install the Cap CLI
 
@@ -93,6 +101,12 @@ cap auth status --json
 The key authenticates every `cap` command and MCP tool with the scopes of the chosen profile. Revoke it at any time from the same settings page; keys minted by `cap auth login` are listed and revocable there too.
 
 Follow least privilege here as well: prefer the `creator` profile and the shortest expiry that fits the job, and use your platform's secret storage (for example CI secrets) to inject the key. Do not paste keys into an agent conversation or commit them to a project.
+
+## Choose which tools to enable
+
+The examples below give a new MCP connection cloud tools only. The setup prompt does not authorize local capture or editing.
+
+If you want a trusted agent to use Studio, add `--studio` to both the `--dry-run` and `--yes` commands for that agent. For a manual MCP configuration, append `"--studio"` after `"serve"`. Running the installer again without the flag preserves existing access.
 
 ## Codex
 
@@ -172,7 +186,9 @@ Keep `cap mcp serve` on stdio. Its stdout is reserved for MCP protocol messages.
 
 ## Verify the full setup
 
-Ask the agent to run these read-only checks:
+For a local connection through Cap Desktop, ask the agent to list its tools and call `studio_doctor`. Check `captureReady` before recording a screen or window. A failed capture check still lets you edit an existing project.
+
+If you installed the terminal command and connected your Cap account, ask the agent to run these read-only checks.
 
 ```sh
 cap version --json
