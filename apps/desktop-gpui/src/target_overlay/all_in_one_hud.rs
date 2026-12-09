@@ -257,7 +257,10 @@ impl OverlayWindow {
         // Wayland finds no window under the pointer: the click opens the
         // desktop's own window chooser, as the bar's Window mode does.
         #[cfg(target_os = "linux")]
-        if window.is_none() && crate::app_windows::uses_wayland() {
+        if window.is_none()
+            && crate::app_windows::uses_wayland()
+            && crate::capture_overlay::armed_timer(cx).is_none()
+        {
             tracing::info!("a click with no window found opens the desktop's window chooser");
             cx.defer(all_in_one::open_window_picker);
             return true;
