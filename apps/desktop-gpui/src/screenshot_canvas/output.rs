@@ -2288,6 +2288,445 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    /// A capture as it opens: one redaction inside the capture, the layout
+    /// `open` gives it published to the renderer as revision 0, and no frame
+    /// in yet. Returns the size of the frame drawn for that layout.
+    fn redacted_before_the_first_frame(
+        fixture: &SaveFixture,
+        cx: &mut gpui::VisualTestContext,
+        open: impl FnOnce(&mut cap_project::ProjectConfiguration),
+    ) -> (f32, f32) {
+        fixture
+            .editor
+            .update(cx, |editor, _| open(&mut editor.project));
+        redacted_on_screen(fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.frame.is_none());
+            let layout = crate::screenshot_editor::laid_out((200, 100), &editor.project);
+            let (offset, size) = (layout.1.offset, layout.1.size);
+            let mask = &mut editor.project.annotations[0];
+            mask.x = offset.0 + size.0 * 0.2;
+            mask.y = offset.1 + size.1 * 0.2;
+            mask.width = size.0 * 0.3;
+            mask.height = size.1 * 0.5;
+            editor.history = crate::editor_edits::ProjectHistory::new(editor.project.clone());
+            editor.schedule_save(window, cx);
+            editor.pending_save().borrow_mut().flush();
+            editor.published_layouts = vec![(0, layout)];
+            layout.0
+        })
+    }
+
+    /// A layout edit while the capture's first frame is still rendering; then
+    /// that frame, drawn for the layout the capture opened with, and the frame
+    /// for the edit. The annotations stay where the edit put them, and the
+    /// project file and every image written hide the capture pixels the mask
+    /// hid.
+    fn an_edit_before_the_first_frame_keeps_the_mask(
+        cx: &mut gpui::TestAppContext,
+        open: impl FnOnce(&mut cap_project::ProjectConfiguration),
+        edit: impl FnOnce(
+            &mut ScreenshotEditorWindow,
+            &mut Window,
+            &mut Context<ScreenshotEditorWindow>,
+        ),
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let opened = redacted_before_the_first_frame(&fixture, cx, open);
+        let before = shown_rect(&fixture, cx);
+        let (edited, project) = fixture.editor.update_in(cx, |editor, window, cx| {
+            let layout = crate::screenshot_editor::laid_out((200, 100), &editor.project);
+            edit(editor, window, cx);
+            let now = crate::screenshot_editor::laid_out((200, 100), &editor.project);
+            assert!(
+                !crate::screenshot_editor::same_layout(&now, &layout),
+                "the edit changed the layout"
+            );
+            (mask_rect(editor), editor.project.clone())
+        });
+        assert_on_pixels(shown_rect(&fixture, cx), before, "the edit");
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.frame_arrived(
+                blank_frame(opened),
+                (opened.0 as u32, opened.1 as u32),
+                0,
+                window,
+                cx,
+            );
+            assert_eq!(
+                mask_rect(editor),
+                edited,
+                "the frame for the opening layout moves nothing"
+            );
+            assert!(
+                editor.frame.is_none() && !editor.ready,
+                "no frame drawn for another layout is shown first"
+            );
+            editor.pending_save().borrow_mut().flush();
+        });
+        cx.run_until_parked();
+        let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
+        assert_same_pixels(
+            image_rect_of(&on_disk, &on_disk.annotations[0]),
+            image_rect_of(&project, &project.annotations[0]),
+            "the project file",
+        );
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        let drawn = fixture
+            .drawn
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("the write rendered");
+        assert_on_pixels(
+            image_rect_of(&drawn, &drawn.annotations[0]),
+            before,
+            "written before the edit's frame",
+        );
+        let written = image::open(edited_path(&fixture.bundle))
+            .unwrap()
+            .to_rgba8();
+        assert!(
+            written.as_raw() == &fixture.expected(&project),
+            "edited.png before the edit's frame"
+        );
+
+        frame_in(&fixture, cx);
+        assert_on_pixels(
+            shown_rect(&fixture, cx),
+            before,
+            "the mask once the edit's frame is in",
+        );
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(
+                editor.frame.is_some() && editor.ready,
+                "the frame for the edit is shown"
+            );
+            let layout = crate::screenshot_editor::laid_out((200, 100), &editor.project);
+            assert!(
+                editor
+                    .shown_layout
+                    .is_some_and(|shown| crate::screenshot_editor::same_layout(&shown, &layout)),
+                "the shown frame is drawn for the project's layout"
+            );
+            assert_eq!(
+                mask_rect(editor),
+                edited,
+                "the frame for the edit moves nothing"
+            );
+        });
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+        });
+        cx.run_until_parked();
+        let written = image::open(edited_path(&fixture.bundle))
+            .unwrap()
+            .to_rgba8();
+        assert!(
+            written.as_raw() == &fixture.expected(&project),
+            "edited.png once the edit's frame is in"
+        );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn padding_set_before_the_first_frame_keeps_the_mask(cx: &mut gpui::TestAppContext) {
+        an_edit_before_the_first_frame_keeps_the_mask(
+            cx,
+            |_| {},
+            |editor, window, cx| {
+                editor.edit_project(
+                    |project| {
+                        project.background.padding = 20.;
+                        true
+                    },
+                    window,
+                    cx,
+                );
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn an_alignment_set_before_the_first_frame_keeps_the_mask(cx: &mut gpui::TestAppContext) {
+        an_edit_before_the_first_frame_keeps_the_mask(
+            cx,
+            |project| {
+                project.background.source = cap_project::BackgroundSource::Color {
+                    value: [30, 120, 220],
+                    alpha: 255,
+                };
+                project.background.padding_mode = cap_project::PaddingMode::Proportional;
+                project.background.padding = 40.;
+            },
+            |editor, window, cx| {
+                editor.canvas.panel.alignment =
+                    super::super::background::Alignment { col: 0, row: 1 };
+                editor.realign_background(window, cx);
+            },
+        );
+    }
+
+    /// A frame whose revision has left the published layouts (33 later
+    /// publishes) and whose size matches the project's frame, drawn for the
+    /// alignment before the last one: it moves no annotation, and neither
+    /// does the frame for the latest revision after it.
+    #[gpui::test]
+    fn a_same_size_frame_of_a_forgotten_revision_moves_no_annotation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fixture, cx) = save_fixture(cx, false);
+        redacted_before_the_first_frame(&fixture, cx, |project| {
+            project.background.source = cap_project::BackgroundSource::Color {
+                value: [30, 120, 220],
+                alpha: 255,
+            };
+            project.background.padding_mode = cap_project::PaddingMode::Proportional;
+            project.background.padding = 40.;
+        });
+        frame_in(&fixture, cx);
+        let (old_revision, old_frame, aligned) =
+            fixture.editor.update_in(cx, |editor, window, cx| {
+                let (old_revision, old_frame) = (editor.revision, editor.frame_size);
+                editor.canvas.panel.alignment =
+                    super::super::background::Alignment { col: 0, row: 1 };
+                editor.realign_background(window, cx);
+                assert_eq!(
+                    editor.frame_size, old_frame,
+                    "the alignment keeps the frame's size"
+                );
+                for step in 0..33 {
+                    editor.edit_project(
+                        move |project| {
+                            project.background.source = cap_project::BackgroundSource::Color {
+                                value: [30, 120, step],
+                                alpha: 255,
+                            };
+                            true
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                assert!(
+                    !editor
+                        .published_layouts
+                        .iter()
+                        .any(|(revision, _)| *revision <= old_revision + 1),
+                    "the older revisions have left the published layouts"
+                );
+                (old_revision, old_frame, mask_rect(editor))
+            });
+
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.frame_arrived(
+                blank_frame(old_frame),
+                (old_frame.0 as u32, old_frame.1 as u32),
+                old_revision,
+                window,
+                cx,
+            );
+            assert_eq!(
+                mask_rect(editor),
+                aligned,
+                "the forgotten revision's frame moves nothing"
+            );
+            editor.pending_save().borrow_mut().flush();
+        });
+        cx.run_until_parked();
+        let on_disk = cap_project::ProjectConfiguration::load(&fixture.bundle).unwrap();
+        let mask = &on_disk.annotations[0];
+        assert_eq!(
+            (mask.x, mask.y, mask.width, mask.height),
+            aligned,
+            "the project file"
+        );
+
+        frame_in(&fixture, cx);
+        fixture.editor.read_with(cx, |editor, _| {
+            assert_eq!(
+                mask_rect(editor),
+                aligned,
+                "the latest revision's frame moves nothing"
+            );
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    mod before_the_first_frame {
+        use super::*;
+        use cap_project::{Annotation, AnnotationType};
+        use gpui::AppContext as _;
+
+        struct Shell(gpui::Entity<ScreenshotEditorWindow>);
+
+        impl gpui::Render for Shell {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                gpui::div().size_full().child(self.0.clone())
+            }
+        }
+
+        fn mask_rect(editor: &ScreenshotEditorWindow) -> (f64, f64, f64, f64) {
+            let mask = &editor.project.annotations[0];
+            (mask.x, mask.y, mask.width, mask.height)
+        }
+
+        fn blank_frame(size: (f32, f32)) -> std::sync::Arc<gpui::RenderImage> {
+            let buffer = image::RgbaImage::new(size.0 as u32, size.1 as u32);
+            std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+                image::Frame::new(buffer)
+            ]))
+        }
+
+        /// An inset set while the capture's first frame is still rendering:
+        /// the reload places the redaction on the new source, and the frame
+        /// the first renderer still sends for the opening layout, delivered
+        /// as `run_renderer` delivers it, moves nothing.
+        #[gpui::test]
+        fn an_inset_set_before_the_first_frame_keeps_the_mask(cx: &mut gpui::TestAppContext) {
+            let store = tempfile::tempdir().unwrap();
+            let store_path = store.path().join("store.json");
+            std::fs::write(&store_path, "{}").unwrap();
+            crate::store::set_test_tauri_store_path(Some(store_path));
+
+            let project = tempfile::tempdir().unwrap();
+            let bundle = project.path().join("Shot.cap");
+            std::fs::create_dir_all(&bundle).unwrap();
+            image::RgbaImage::from_fn(200, 100, |x, y| {
+                image::Rgba([x as u8, (y * 2) as u8, (x ^ y) as u8, 255])
+            })
+            .save(bundle.join("original.png"))
+            .unwrap();
+            cap_project::RecordingMeta {
+                platform: Some(cap_project::Platform::default()),
+                project_path: bundle.clone(),
+                pretty_name: "Shot".into(),
+                sharing: None,
+                inner: cap_project::RecordingMetaInner::Studio(Box::new(
+                    cap_project::StudioRecordingMeta::SingleSegment {
+                        segment: cap_project::SingleSegment {
+                            display: cap_project::VideoMeta {
+                                path: "original.png".into(),
+                                fps: 0,
+                                start_time: Some(0.0),
+                                device_id: None,
+                            },
+                            camera: None,
+                            audio: None,
+                            cursor: None,
+                        },
+                    },
+                )),
+                upload: None,
+            }
+            .save_for_project()
+            .unwrap();
+            let source = crate::screenshot_editor::load_source(&bundle).unwrap();
+            let info = crate::screenshot_canvas::canvas_info(&bundle).unwrap();
+
+            let path = bundle.clone();
+            let (shell, cx) = cx.add_window_view(move |window, cx| {
+                Shell(cx.new(|cx| ScreenshotEditorWindow::new(path.clone(), window, cx)))
+            });
+            let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+            let (opened, first_renderer) = editor.update(cx, |editor, _| {
+                let mut config = source.config.clone();
+                config.background.padding = 0.;
+                config.annotations.push(Annotation {
+                    id: "secret".into(),
+                    annotation_type: AnnotationType::Mask,
+                    x: 40.,
+                    y: 10.,
+                    width: 60.,
+                    height: 60.,
+                    stroke_color: "#000000".into(),
+                    stroke_width: 0.,
+                    fill_color: "transparent".into(),
+                    opacity: 1.,
+                    rotation: 0.,
+                    text: None,
+                    mask_type: Some(cap_project::MaskType::Pixelate),
+                    mask_level: Some(16.),
+                    points: None,
+                    style: None,
+                });
+                editor.history = crate::editor_edits::ProjectHistory::new(config.clone());
+                editor.project = config;
+                editor.image_size = Some((200, 100));
+                let layout = crate::screenshot_editor::laid_out((200, 100), &editor.project);
+                editor.frame_size = layout.0;
+                editor.previous_transform = Some(layout);
+                editor.published_layouts = vec![(0, layout)];
+                editor.canvas.info = Some(info);
+                editor.canvas.renderer_generation += 1;
+                (layout.0, editor.canvas.renderer_generation)
+            });
+
+            editor.update_in(cx, |editor, window, cx| {
+                editor.apply_canvas_inset(16, window, cx);
+            });
+            // The reload has placed the annotations on the grown source; the
+            // window here is not the editor's own, so no new renderer starts
+            // and the first one is still the one sending frames.
+            cx.run_until_parked();
+            let (placed, grown) = editor.update_in(cx, |editor, window, cx| {
+                assert_eq!(editor.canvas.info.as_ref().unwrap().inset, 16);
+                let grown = {
+                    let source =
+                        crate::screenshot_editor::load_source_with_inset(&bundle, Some(16))
+                            .unwrap();
+                    (source.width, source.height)
+                };
+                assert_ne!(grown, (200, 100), "the inset grows the source");
+                let placed = mask_rect(editor);
+                if editor.canvas.renderer_generation == first_renderer {
+                    editor.frame_arrived(
+                        blank_frame(opened),
+                        (opened.0 as u32, opened.1 as u32),
+                        0,
+                        window,
+                        cx,
+                    );
+                }
+                assert_eq!(
+                    mask_rect(editor),
+                    placed,
+                    "the first renderer's frame moves nothing"
+                );
+                assert!(editor.frame.is_none());
+                (placed, grown)
+            });
+
+            editor.update_in(cx, |editor, window, cx| {
+                // The new renderer starts (`renderer_restarted`).
+                editor.image_size = Some(grown);
+                let layout = crate::screenshot_editor::laid_out(grown, &editor.project);
+                editor.published_layouts = vec![(0, layout)];
+                editor.frame_arrived(
+                    blank_frame(layout.0),
+                    (layout.0.0 as u32, layout.0.1 as u32),
+                    0,
+                    window,
+                    cx,
+                );
+                assert!(editor.frame.is_some(), "the frame for the inset is shown");
+                assert_eq!(
+                    mask_rect(editor),
+                    placed,
+                    "the frame for the inset moves nothing"
+                );
+            });
+            crate::store::set_test_tauri_store_path(None);
+        }
+    }
+
     /// An aspect change from `from` to `to` with its frame still on its way:
     /// the preview fits the older frame inside the new frame's rect
     /// (`ObjectFit::Contain`), and the redaction overlay sampled from it is

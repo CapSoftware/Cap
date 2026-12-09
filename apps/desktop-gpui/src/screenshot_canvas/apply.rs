@@ -618,6 +618,9 @@ impl ScreenshotEditorWindow {
             self.canvas.info = Some(new);
         }
         self.canvas.panel.align_state = None;
+        // The annotations are placed for the new source now: a frame the old
+        // renderer still sends is never drawn for it.
+        self.canvas.renderer_generation += 1;
         let Some(handle) = window.window_handle().downcast::<ScreenshotEditorWindow>() else {
             return;
         };

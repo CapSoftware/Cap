@@ -982,7 +982,7 @@ pub struct ScreenshotEditorWindow {
     pub(crate) previous_transform: Option<((f32, f32), annotations::ImageTransform)>,
     /// The layout each recent revision sent to the renderer was laid out in,
     /// so a frame is known by the layout it was drawn for.
-    published_layouts: Vec<(u64, ((f32, f32), annotations::ImageTransform))>,
+    pub(crate) published_layouts: Vec<(u64, ((f32, f32), annotations::ImageTransform))>,
     /// The layout the shown frame was drawn for: where the capture sits in
     /// its pixels.
     pub(crate) shown_layout: Option<((f32, f32), annotations::ImageTransform)>,
@@ -1290,16 +1290,21 @@ impl ScreenshotEditorWindow {
             .rev()
             .find(|(published, _)| *published == revision)
             .map(|(_, layout)| *layout);
-        // A frame still drawn for an older layout is shown, but the
-        // annotations and the space pointer input maps into stay on the
-        // layout the project has ([`Self::follow_layout`]).
-        let current = self.frame.is_none()
-            || match (drawn_for, self.image_size) {
-                (Some(drawn), Some(image_size)) => {
-                    same_layout(&drawn, &laid_out(image_size, &self.project))
-                }
-                _ => self.frame_fits_layout(next),
-            };
+        // A frame still drawn for an older layout replaces one already on
+        // screen, but the annotations and the space pointer input maps into
+        // stay on the layout the project has ([`Self::follow_layout`]).
+        let current = match (drawn_for, self.image_size) {
+            (Some(drawn), Some(image_size)) => {
+                same_layout(&drawn, &laid_out(image_size, &self.project))
+            }
+            _ => self.frame_fits_layout(next),
+        };
+        // Before the first frame there is no overlay to keep over an older
+        // one: the skeleton stays until the frame for this layout.
+        if !current && self.frame.is_none() {
+            let _ = window.drop_image(image);
+            return;
+        }
         let moved = current && self.rescale_annotations_for(next);
         if current {
             self.frame_size = next;
