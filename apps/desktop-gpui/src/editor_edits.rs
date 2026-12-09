@@ -1910,6 +1910,56 @@ pub enum TrimSide {
     End,
 }
 
+impl TrimSide {
+    pub fn can_trim(self, kind: TrackKind, start: f64, end: f64, at: f64) -> bool {
+        let kept = match self {
+            Self::Start => end - at,
+            Self::End => at - start,
+        };
+        start < at && at < end && kept >= min_split_duration(kind)
+    }
+}
+
+pub fn trim_camera3d_to_playhead(
+    timeline: &mut TimelineConfiguration,
+    index: usize,
+    playhead: f64,
+    side: TrimSide,
+) -> bool {
+    let Some(segment) = timeline.camera3d_segments.get_mut(index) else {
+        return false;
+    };
+    if !side.can_trim(TrackKind::ThreeD, segment.start, segment.end, playhead) {
+        return false;
+    }
+    let old_start = segment.start;
+    let (cut_start, cut_end) = match side {
+        TrimSide::Start => {
+            segment.start = playhead;
+            (old_start, playhead)
+        }
+        TrimSide::End => {
+            let old_end = segment.end;
+            segment.end = playhead;
+            (playhead, old_end)
+        }
+    };
+    let ripple = Camera3DRipple {
+        old_start,
+        new_start: segment.start,
+        cut_start,
+        cut_end,
+        shift: 0.,
+        retains_left: side == TrimSide::End,
+        retains_right: side == TrimSide::Start,
+    };
+    for track in segment.tracks.all_tracks_mut() {
+        ripple_camera3d_keyframes(track, ripple);
+    }
+    segment.properties = crate::editor_panels::start_pose(segment);
+    true
+}
+
 /// Needs a frame of room on both sides: a playhead parked at the very end of
 /// the timeline otherwise "trims" a sliver of a few milliseconds.
 pub fn clip_at_output(timeline: &TimelineConfiguration, output_time: f64) -> Option<(usize, f64)> {

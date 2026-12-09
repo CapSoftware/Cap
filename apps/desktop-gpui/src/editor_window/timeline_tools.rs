@@ -412,7 +412,7 @@ impl EditorWindow {
         self.range_changed(window, cx);
     }
 
-    pub(super) fn trim_target(&self) -> Option<TrackKind> {
+    pub(super) fn trim_target(&self, side: TrimSide) -> Option<TrackKind> {
         let time = self.playhead;
         // Q and W never fall back to the clip while overlay segments are
         // picked: a marquee group or several segments trim nothing.
@@ -429,7 +429,9 @@ impl EditorWindow {
                 .timeline
                 .segments(selection.track)
                 .get(selection.indices[0])?;
-            return (time > segment.start && time < segment.end).then_some(selection.track);
+            return side
+                .can_trim(selection.track, segment.start, segment.end, time)
+                .then_some(selection.track);
         }
         let timeline = self.project.timeline.as_ref()?;
         edits::clip_at_output(timeline, time).map(|_| TrackKind::Clip)
@@ -442,7 +444,7 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) {
         let time = self.playhead;
-        match self.trim_target() {
+        match self.trim_target(side) {
             Some(TrackKind::Clip) => {
                 let mut outcome = (RangeCut::Empty, None);
                 self.edit(
@@ -490,52 +492,27 @@ impl EditorWindow {
         let Some(segment) = self.timeline.segments(kind).get(index) else {
             return;
         };
-        let (start, end, lane) = (segment.start, segment.end, segment.lane);
+        let (start, lane) = (segment.start, segment.lane);
         let playhead = self.playhead;
-        let kept = match side {
-            TrimSide::Start => end - playhead,
-            TrimSide::End => playhead - start,
-        };
-        if kept < edits::min_split_duration(kind) {
-            return;
-        }
-        let local = playhead - start;
-        let drop = match side {
-            TrimSide::Start => index,
-            TrimSide::End => index + 1,
-        };
-        // Moving an edge would leave a caption's word timings behind and
-        // squeeze a 3D shot's whole camera move into the shorter shot. Both
-        // cut at the playhead instead, which carries words and keyframes
-        // over correctly, and drop the far piece.
         let trimmed = match kind {
             TrackKind::Caption => {
                 let recording_durations = self.clip_display_durations.clone();
                 self.edit_caption_project(
                     |project| {
-                        let mut draft = project.clone();
-                        let done =
-                            split_caption_segment(&mut draft, index, local, &recording_durations)
-                                && delete_caption_segments(&mut draft, &[drop]);
-                        if done {
-                            *project = draft;
-                        }
-                        done
+                        cut_caption_segment(
+                            project,
+                            index,
+                            playhead - start,
+                            &recording_durations,
+                            Some(side),
+                        )
                     },
                     window,
                     cx,
                 )
             }
             TrackKind::ThreeD => self.edit(
-                |timeline| {
-                    let mut draft = timeline.clone();
-                    let done = split_camera3d_segment(&mut draft, index, local)
-                        && edits::delete_segments(&mut draft, kind, &[drop]);
-                    if done {
-                        *timeline = draft;
-                    }
-                    done
-                },
+                |timeline| edits::trim_camera3d_to_playhead(timeline, index, playhead, side),
                 window,
                 cx,
             ),
@@ -846,7 +823,8 @@ impl EditorWindow {
         let menu = self.range.menu?;
         let theme = self.theme;
         let range = self.timeline_range();
-        let trim = self.trim_target().is_some();
+        let trim_start = self.trim_target(TrimSide::Start).is_some();
+        let trim_end = self.trim_target(TrimSide::End).is_some();
         let can_split =
             self.project.timeline.as_ref().is_some_and(|timeline| {
                 edits::clip_at_output(timeline, self.split_time()).is_some()
@@ -924,10 +902,10 @@ impl EditorWindow {
                     "icons/arrow-left-to-line.svg",
                     tr::editor::window::timeline_menu::trim_start(),
                     &["Q"],
-                    trim,
+                    trim_start,
                     false,
                 )
-                .when(trim, |this| {
+                .when(trim_start, |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
                         close(this);
                         this.trim_to_playhead(TrimSide::Start, window, cx);
@@ -941,10 +919,10 @@ impl EditorWindow {
                     "icons/arrow-right-to-line.svg",
                     tr::editor::window::timeline_menu::trim_end(),
                     &["W"],
-                    trim,
+                    trim_end,
                     false,
                 )
-                .when(trim, |this| {
+                .when(trim_end, |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
                         close(this);
                         this.trim_to_playhead(TrimSide::End, window, cx);

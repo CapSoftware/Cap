@@ -7321,6 +7321,16 @@ fn split_caption_segment(
     at: f64,
     recording_durations: &[f64],
 ) -> bool {
+    cut_caption_segment(project, index, at, recording_durations, None)
+}
+
+fn cut_caption_segment(
+    project: &mut ProjectConfiguration,
+    index: usize,
+    at: f64,
+    recording_durations: &[f64],
+    trim: Option<edits::TrimSide>,
+) -> bool {
     let Some(timeline) = project.timeline.as_ref() else {
         return false;
     };
@@ -7343,6 +7353,11 @@ fn split_caption_segment(
         return false;
     };
     let split_output = track.start + at;
+    if trim.is_some_and(|side| {
+        !side.can_trim(TrackKind::Caption, track.start, track.end, split_output)
+    }) {
+        return false;
+    }
     let source_range = Some((f64::from(source.start), f64::from(source.end)));
     let Some((split_source, _)) = crate::transcription::map_edited_time_to_source(
         split_output,
@@ -7361,20 +7376,10 @@ fn split_caption_segment(
     } else {
         "cap-split"
     };
-    let tail_id = fresh_caption_source_id(project, tail_prefix);
-    let Some(timeline) = project.timeline.as_mut() else {
-        return false;
-    };
-    if !edits::split_segment(timeline, TrackKind::Caption, index, at) {
-        return false;
-    }
-    timeline.caption_segments[index + 1].id.clone_from(&tail_id);
-
     let split_source = split_source as f32;
     let mut head = source.clone();
     let mut tail = source;
     head.end = split_source;
-    tail.id = tail_id;
     tail.start = split_source;
     if !head.words.is_empty() {
         let words = std::mem::take(&mut head.words);
@@ -7398,6 +7403,34 @@ fn split_caption_segment(
         head.text = caption_text_from_words(&head.words);
         tail.text = caption_text_from_words(&tail.words);
     }
+    if let Some(side) = trim {
+        let (Some(timeline), Some(captions)) = (&mut project.timeline, &mut project.captions)
+        else {
+            return false;
+        };
+        let track = &mut timeline.caption_segments[index];
+        captions.segments[source_index] = match side {
+            edits::TrimSide::Start => {
+                track.start = split_output;
+                tail
+            }
+            edits::TrimSide::End => {
+                track.end = split_output;
+                head
+            }
+        };
+        return true;
+    }
+    let tail_id = fresh_caption_source_id(project, tail_prefix);
+    let Some(timeline) = project.timeline.as_mut() else {
+        return false;
+    };
+    if !edits::split_segment(timeline, TrackKind::Caption, index, at) {
+        return false;
+    }
+    timeline.caption_segments[index + 1].id.clone_from(&tail_id);
+
+    tail.id = tail_id;
     let Some(captions) = project.captions.as_mut() else {
         return false;
     };
@@ -17417,8 +17450,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn caption_split_and_delete_update_the_source_master() {
+    fn project_with_spoken_caption() -> ProjectConfiguration {
         let words = vec![
             cap_project::CaptionWord {
                 text: "hello".into(),
@@ -17444,7 +17476,7 @@ mod tests {
             background_color_override: None,
             font_size_override: None,
         };
-        let mut project = ProjectConfiguration {
+        ProjectConfiguration {
             timeline: Some(TimelineConfiguration {
                 segments: vec![cap_project::TimelineSegment {
                     recording_clip: 0,
@@ -17483,8 +17515,87 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
-        };
+        }
+    }
 
+    #[test]
+    fn a_caption_trim_can_discard_less_than_the_split_minimum() {
+        use edits::TrimSide::{End, Start};
+        for (side, other, at, start, end) in
+            [(Start, End, 0.25, 1.25, 4.), (End, Start, 2.75, 1., 3.75)]
+        {
+            let mut project = project_with_spoken_caption();
+            assert!(!split_caption_segment(&mut project, 0, at, &[10.]));
+            assert!(!cut_caption_segment(
+                &mut project,
+                0,
+                at,
+                &[10.],
+                Some(other)
+            ));
+            assert!(cut_caption_segment(&mut project, 0, at, &[10.], Some(side)));
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let captions = &project.captions.as_ref().unwrap().segments;
+            assert_eq!(captions.len(), 1);
+            let caption = &captions[0];
+            assert_eq!(caption.id, "spoken");
+            assert_eq!((caption.start, caption.end), (start, end));
+            assert_eq!((caption.words[0].start, caption.words[0].end), (start, 2.));
+            assert_eq!((caption.words[1].start, caption.words[1].end), (3., end));
+            let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(
+                (tracks[0].start, tracks[0].end),
+                (f64::from(start), f64::from(end))
+            );
+        }
+    }
+
+    #[test]
+    fn a_3d_trim_samples_the_cut_and_keeps_the_remaining_keyframes() {
+        use edits::TrimSide::{End, Start};
+        for (side, other, time, expected) in [
+            (Start, End, 1.25, [(0., 0.25), (0.75, 1.), (2.75, 3.)]),
+            (End, Start, 3.75, [(0., 0.), (1., 1.), (2.75, 2.75)]),
+        ] {
+            let mut timeline = project_with_spoken_caption().timeline.unwrap();
+            let mut shot = edits::default_camera3d_segment(1., 4.);
+            shot.tracks.pan_x = [0., 1., 3.]
+                .map(|t| cap_project::Camera3DKeyframe {
+                    time: t,
+                    value: t,
+                    in_easing: Some([1., 1.]),
+                    out_easing: Some([0., 0.]),
+                })
+                .into();
+            timeline.camera3d_segments.push(shot);
+            assert!(!split_camera3d_segment(&mut timeline, 0, time - 1.));
+            assert!(!edits::trim_camera3d_to_playhead(
+                &mut timeline,
+                0,
+                time,
+                other
+            ));
+            assert!(edits::trim_camera3d_to_playhead(
+                &mut timeline,
+                0,
+                time,
+                side
+            ));
+            assert_eq!(timeline.camera3d_segments.len(), 1);
+            let shot = &timeline.camera3d_segments[0];
+            assert_eq!(shot.end - shot.start, 2.75);
+            let keys = &shot.tracks.pan_x;
+            assert_eq!(keys.len(), expected.len());
+            for (key, pair) in keys.iter().zip(expected) {
+                assert_eq!((key.time, key.value), pair);
+            }
+        }
+    }
+
+    #[test]
+    fn caption_split_and_delete_update_the_source_master() {
+        let mut project = project_with_spoken_caption();
         assert!(split_caption_segment(&mut project, 0, 1.5, &[10.0]));
         cap_project::synchronize_captions(&mut project, &[10.0]);
         let captions = project.captions.as_ref().unwrap();
@@ -18717,20 +18828,26 @@ mod tests {
             let (editor, cx) = split_clip(cx);
             editor.update(cx, |editor, _| {
                 editor.playhead = 2.;
-                assert_eq!(editor.trim_target(), Some(TrackKind::Clip));
+                for side in [edits::TrimSide::Start, edits::TrimSide::End] {
+                    assert_eq!(editor.trim_target(side), Some(TrackKind::Clip));
+                }
 
                 editor.selection = Some(Selection {
                     track: TrackKind::Zoom,
                     indices: vec![0, 1],
                 });
-                assert_eq!(editor.trim_target(), None);
+                for side in [edits::TrimSide::Start, edits::TrimSide::End] {
+                    assert_eq!(editor.trim_target(side), None);
+                }
 
                 editor.selection = None;
                 editor.range.group = vec![
                     Selection::single(TrackKind::Zoom, 0),
                     Selection::single(TrackKind::Text, 0),
                 ];
-                assert_eq!(editor.trim_target(), None);
+                for side in [edits::TrimSide::Start, edits::TrimSide::End] {
+                    assert_eq!(editor.trim_target(side), None);
+                }
             });
         }
 
