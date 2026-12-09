@@ -1793,10 +1793,110 @@ struct BlurBridge {
     _pump: gpui::Task<()>,
 }
 
+/// X11: the bubble is an override-redirect window, which no window manager
+/// moves, so `start_window_move` leaves it where it is. While the button is
+/// held the bubble follows the pointer itself, kept where it was grabbed and
+/// inside the display under the pointer: Instant draws the camera where the
+/// bubble is, and refuses one outside the recorded display.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct X11Move {
+    window: u32,
+    /// Where the press landed in the window, in root window pixels.
+    grab: (i32, i32),
+    size: (u32, u32),
+    /// Display rects (x, y, width, height) in root window pixels.
+    displays: Vec<(i32, i32, u32, u32)>,
+}
+
+#[cfg(target_os = "linux")]
+impl X11Move {
+    fn new(
+        window: u32,
+        grab: (i32, i32),
+        size: (u32, u32),
+        displays: Vec<(i32, i32, u32, u32)>,
+    ) -> Self {
+        Self {
+            window,
+            grab,
+            size,
+            displays,
+        }
+    }
+
+    /// The press's own place in the window, not the pointer when the press
+    /// is handled: by then a quick drag has already moved on.
+    fn grab_at(position: (f32, f32), scale: f32) -> (i32, i32) {
+        (
+            (position.0 * scale).round() as i32,
+            (position.1 * scale).round() as i32,
+        )
+    }
+
+    fn origin_for(&self, pointer: (f64, f64)) -> (i32, i32) {
+        let (px, py) = (pointer.0.round() as i32, pointer.1.round() as i32);
+        let (x, y) = (px - self.grab.0, py - self.grab.1);
+        let inside = |&&(dx, dy, dw, dh): &&(i32, i32, u32, u32)| {
+            px >= dx
+                && py >= dy
+                && i64::from(px) < i64::from(dx) + i64::from(dw)
+                && i64::from(py) < i64::from(dy) + i64::from(dh)
+        };
+        let Some(&(dx, dy, dw, dh)) = self.displays.iter().find(inside) else {
+            return (x, y);
+        };
+        let clamp = |value: i32, start: i32, room: u32, size: u32| {
+            let end = i64::from(start) + i64::from(room) - i64::from(size);
+            i64::from(value).clamp(i64::from(start), end.max(i64::from(start))) as i32
+        };
+        (clamp(x, dx, dw, self.size.0), clamp(y, dy, dh, self.size.1))
+    }
+
+    fn start(window: &Window, press: gpui::Point<gpui::Pixels>) -> Option<Self> {
+        let id = platform::x11_window_id(window)?;
+        let frame = crate::x11_query::unmanaged_window_frame(id)?;
+        let grab = Self::grab_at(
+            (f32::from(press.x), f32::from(press.y)),
+            window.scale_factor(),
+        );
+        let displays = scap_targets::Display::list()
+            .into_iter()
+            .filter_map(|display| display.raw_handle().physical_bounds())
+            .filter_map(|bounds| {
+                let (x, y) = (bounds.position().x(), bounds.position().y());
+                let (width, height) = (bounds.size().width(), bounds.size().height());
+                (width >= 1.0 && height >= 1.0).then(|| {
+                    (
+                        x.round() as i32,
+                        y.round() as i32,
+                        width.round() as u32,
+                        height.round() as u32,
+                    )
+                })
+            })
+            .collect();
+        Some(Self::new(id, grab, (frame.2, frame.3), displays))
+    }
+
+    fn follow(&self) {
+        if let Some(pointer) = crate::x11_query::pointer() {
+            crate::x11_query::move_unmanaged_window(self.window, self.origin_for(pointer));
+        }
+    }
+
+    fn end_origin(&self, allowed: bool, pointer: Option<(f64, f64)>) -> Option<(i32, i32)> {
+        allowed.then_some(())?;
+        pointer.map(|pointer| self.origin_for(pointer))
+    }
+}
+
 pub struct CameraWindow {
     theme: Theme,
     state: CameraWindowState,
     inline: bool,
+    #[cfg(target_os = "linux")]
+    x11_move: Option<X11Move>,
     picker_size: Option<(f32, f32)>,
     size_generation: Arc<AtomicU64>,
     chrome_visible: bool,
@@ -2086,6 +2186,8 @@ impl CameraWindow {
             theme,
             state,
             inline: false,
+            #[cfg(target_os = "linux")]
+            x11_move: None,
             picker_size: None,
             size_generation: Arc::new(AtomicU64::new(0)),
             chrome_visible: false,
@@ -2131,6 +2233,10 @@ impl CameraWindow {
         self.inline = inline;
         self.invalidate_pending_resize();
         self.resizing = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.x11_move = None;
+        }
         self.chrome_visible = false;
         self.hovered_handle = None;
         self.hints.dismiss();
@@ -3230,6 +3336,37 @@ impl CameraWindow {
             cx.notify();
         }
     }
+
+    /// The window's bounds observer saves the new place, as after any move.
+    /// A recording that starts mid-drag ends the drag where it is.
+    fn follow_move(&mut self, dragging: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if dragging && crate::camera_picture::can_change(cx) {
+            if let Some(drag) = &self.x11_move {
+                drag.follow();
+            }
+        } else {
+            self.end_move(cx);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (dragging, cx);
+    }
+
+    /// The last motion can come in with the release, already without the
+    /// button: the drag ends where the pointer is.
+    fn end_move(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(drag) = self.x11_move.take() {
+            let allowed = crate::camera_picture::can_change(cx);
+            let pointer = allowed.then(crate::x11_query::pointer).flatten();
+            if let Some(origin) = drag.end_origin(allowed, pointer) {
+                crate::x11_query::move_unmanaged_window(drag.window, origin);
+            }
+            cx.notify();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
+    }
 }
 
 struct ToolbarHints {
@@ -3302,6 +3439,10 @@ impl Render for CameraWindow {
         #[cfg(not(target_os = "windows"))]
         let _ = window;
         let resizing = self.resizing.is_some();
+        #[cfg(target_os = "linux")]
+        let moving = self.x11_move.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let moving = false;
 
         div()
             .id("camera-root")
@@ -3328,12 +3469,52 @@ impl Render for CameraWindow {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    if this.resizing.is_none() && !this.inline {
-                        window.start_window_move();
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.resizing.is_some() || this.inline {
+                        return;
                     }
+                    // While a recording runs the bubble stays put: Instant
+                    // draws the camera where the bubble was at the start.
+                    #[cfg(target_os = "linux")]
+                    if crate::camera_picture::can_change(cx)
+                        && let Some(drag) = X11Move::start(window, event.position)
+                    {
+                        this.x11_move = Some(drag);
+                        cx.notify();
+                        return;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = (event, cx);
+                    window.start_window_move();
                 }),
             )
+            .when(moving, |this| {
+                let move_camera = cx.entity().downgrade();
+                let up_camera = cx.entity().downgrade();
+                this.child(gpui::canvas(
+                    |_bounds, _window, _cx| (),
+                    move |_bounds, (), window, _cx| {
+                        let camera = move_camera.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            camera
+                                .update(cx, |this, cx| this.follow_move(event.dragging(), cx))
+                                .ok();
+                        });
+                        let camera = up_camera.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble
+                                || event.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            camera.update(cx, |this, cx| this.end_move(cx)).ok();
+                        });
+                    },
+                ))
+            })
             .when(resizing, |this| {
                 let move_camera = cx.entity().downgrade();
                 let up_camera = cx.entity().downgrade();
@@ -3645,6 +3826,52 @@ fn persist_camera_position(x: f64, y: f64, capture_scale: f64) {
             "cameraWindowPositionsByMonitorName",
             Value::Object(map),
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod x11_move_tests {
+    use super::X11Move;
+
+    #[test]
+    fn the_bubble_stays_held_where_it_was_grabbed() {
+        let drag = X11Move::new(7, (115, 190), (230, 286), Vec::new());
+        assert_eq!(drag.origin_for((1477.0, 710.0)), (1362, 520));
+        assert_eq!(drag.origin_for((977.4, 409.6)), (862, 220));
+    }
+
+    #[test]
+    fn the_grab_is_where_the_press_landed() {
+        assert_eq!(X11Move::grab_at((115.0, 190.0), 1.0), (115, 190));
+        assert_eq!(X11Move::grab_at((57.5, 95.0), 2.0), (115, 190));
+        assert_eq!(X11Move::grab_at((76.6, 126.7), 1.5), (115, 190));
+    }
+
+    #[test]
+    fn a_drag_ends_at_the_pointer_unless_a_recording_started() {
+        let drag = X11Move::new(7, (115, 191), (230, 286), Vec::new());
+        assert_eq!(
+            drag.end_origin(true, Some((1175.0, 511.0))),
+            Some((1060, 320))
+        );
+        assert_eq!(drag.end_origin(false, Some((1175.0, 511.0))), None);
+        assert_eq!(drag.end_origin(true, None), None);
+    }
+
+    #[test]
+    fn the_bubble_stays_on_the_display_under_the_pointer() {
+        let displays = vec![(0, 0, 1366, 768), (1366, 0, 1920, 1080)];
+        let drag = X11Move::new(7, (115, 190), (230, 286), displays);
+        // Up and left past the corner: held at the display's edges.
+        assert_eq!(drag.origin_for((421.0, 98.0)), (306, 0));
+        assert_eq!(drag.origin_for((20.0, 5.0)), (0, 0));
+        // Past the bottom-right: the whole bubble stays on the display.
+        assert_eq!(drag.origin_for((1365.0, 767.0)), (1136, 482));
+        // On the next display, its own edges.
+        assert_eq!(drag.origin_for((1400.0, 1000.0)), (1366, 794));
+        assert_eq!(drag.origin_for((2000.0, 500.0)), (1885, 310));
+        // Off every display (a gap in the layout): the pointer alone.
+        assert_eq!(drag.origin_for((2000.0, 1500.0)), (1885, 1310));
     }
 }
 
