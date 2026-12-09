@@ -2200,6 +2200,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn canvas_output_allows_an_unchanged_window_capture(cx: &mut gpui::TestAppContext) {
+        use super::super::model::{CanvasEdit, IRect};
+        use super::super::window_shot;
+
+        let (fixture, cx) = save_fixture(cx, false);
+        let bundle = &fixture.bundle;
+        fixture
+            .original
+            .save(bundle.join(window_shot::BARE_WINDOW))
+            .unwrap();
+        std::fs::write(
+            bundle.join("window-shot.json"),
+            br#"{"background":"transparent","paddingPx":8,"shadow":false,"systemShadow":false}"#,
+        )
+        .unwrap();
+        let mut config = crate::screenshot_output::capture_config();
+        assert!(window_shot::adopt_bare_window(bundle, &mut config));
+        let mut edit = CanvasEdit::load(bundle);
+        let original = bundle.join("original.png");
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project = config.clone();
+            editor.canvas.info = Some(load_canvas(&fixture, edit.clone()));
+            assert_eq!(editor.save_edits_in_place(window, cx).try_recv(), Ok(true));
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert_eq!(fixture.renders(), 0);
+        assert!(!edited_path(bundle).exists());
+        let mut reopened = cap_project::ProjectConfiguration::load(bundle).unwrap();
+        assert!(!window_shot::adopt_bare_window(bundle, &mut reopened));
+        assert_eq!(display_image(bundle), Some(original));
+        assert!(super::super::stale_edit::supersede(bundle, true));
+        assert!(display_image(bundle).is_none());
+        super::super::stale_edit::clear_superseded(bundle);
+        edit.crop = Some(IRect::new(40, 0, 160, 100));
+        edit.save(bundle).unwrap();
+        assert!(display_image(bundle).is_none());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
     fn canvas_output_after_a_failed_first_save(cx: &mut gpui::TestAppContext) {
         let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
         fixture.editor.update_in(cx, |editor, window, cx| {

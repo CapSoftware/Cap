@@ -12,6 +12,7 @@ use cap_gpui_kernels::image_meta;
 use cap_project::{AnnotationType, ProjectConfiguration};
 use gpui::App;
 
+use super::model::CanvasEdit;
 use crate::i18n::tr;
 
 const KEYWORD: &str = "Cap render";
@@ -184,23 +185,29 @@ pub(crate) fn clear_superseded_since(bundle: &Path, generation: u64) {
     }
 }
 
-pub(super) fn needs_canvas_output(bundle: &Path) -> bool {
-    !canvas_source_matches(bundle, None)
+fn saved_canvas(bundle: &Path) -> Option<CanvasEdit> {
+    match std::fs::read(CanvasEdit::path(bundle)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(CanvasEdit::default()),
+        Err(_) => None,
+    }
 }
 
-pub(super) fn canvas_source_matches(
-    bundle: &Path,
-    loaded: Option<&super::model::CanvasEdit>,
-) -> bool {
-    use super::model::CanvasEdit;
+pub(super) fn needs_canvas_output(bundle: &Path) -> bool {
+    saved_canvas(bundle).is_none_or(|edit| {
+        edit.crop.is_some()
+            || edit
+                .base
+                .as_deref()
+                .is_some_and(|base| base != super::window_shot::BARE_WINDOW)
+    })
+}
 
-    match std::fs::read(CanvasEdit::path(bundle)) {
-        Ok(bytes) => serde_json::from_slice::<CanvasEdit>(&bytes).is_ok_and(|saved| {
-            (saved.crop.is_none() && saved.base.is_none())
-                || loaded.is_some_and(|edit| edit.crop == saved.crop && edit.base == saved.base)
-        }),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
+pub(super) fn canvas_source_matches(bundle: &Path, loaded: Option<&CanvasEdit>) -> bool {
+    saved_canvas(bundle).is_some_and(|saved| {
+        (saved.crop.is_none() && saved.base.is_none())
+            || loaded.is_some_and(|edit| edit.crop == saved.crop && edit.base == saved.base)
+    })
 }
 
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
@@ -212,7 +219,7 @@ pub(super) fn canvas_source_matches(
 /// editor writes clears it.
 pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     let missing = super::output::edited_image(bundle).is_none();
-    if missing && !needs_canvas_output(bundle) {
+    if missing && canvas_source_matches(bundle, None) {
         return true;
     }
     // A crop or flattened base lives outside the project. The canvas loader
@@ -602,6 +609,12 @@ async fn redraw(bundle: &Path) -> Result<bool, String> {
         // drew is out of date, so it is dropped and the mark stays.
         if sources(&target) != before || super::stale_edit::generation(&target) != generation {
             return Ok(false);
+        }
+        if !canvas_source_matches(
+            &target,
+            super::canvas_info(&target).as_ref().map(|info| &info.edit),
+        ) {
+            return Err("The capture's canvas source could not be loaded".into());
         }
         super::output::write_redrawn_edit_since(&image, &target, drawn_from.as_deref(), generation)
             .map(|_| true)
@@ -1257,6 +1270,51 @@ mod tests {
             write_edit(&image, bundle).unwrap();
             assert_eq!(display_image(bundle), Some(path));
         }
+    }
+
+    #[tokio::test]
+    async fn canvas_output_redraw_checks_the_loaded_source() {
+        use super::super::model::{CanvasEdit, IRect};
+        use super::super::output::{display_image, write_edit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        crate::screenshot_output::capture_config()
+            .write(bundle)
+            .unwrap();
+        let original = image::RgbaImage::from_pixel(8, 4, image::Rgba([100, 0, 0, 255]));
+        original.save(bundle.join("original.png")).unwrap();
+        let previous = image::RgbaImage::new(8, 4);
+        let path = write_edit(&previous, bundle).unwrap();
+        let flattened = bundle.join("flattened-1.png");
+        CanvasEdit {
+            base: Some("flattened-1.png".into()),
+            ..Default::default()
+        }
+        .save(bundle)
+        .unwrap();
+        assert!(supersede(bundle, true));
+        for damaged in [false, true] {
+            if damaged {
+                std::fs::write(&flattened, b"invalid").unwrap();
+            }
+            assert!(refresh(bundle.to_owned()).await.is_err());
+            assert!(display_image(bundle).is_none());
+            assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
+        }
+        let restored = image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 100, 0, 255]));
+        restored.save(&flattened).unwrap();
+        assert!(refresh(bundle.to_owned()).await.unwrap());
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), restored);
+        CanvasEdit {
+            crop: Some(IRect::new(1, 0, 6, 4)),
+            ..Default::default()
+        }
+        .save(bundle)
+        .unwrap();
+        assert!(supersede(bundle, true));
+        assert!(refresh(bundle.to_owned()).await.unwrap());
+        assert_eq!(image::image_dimensions(&path).unwrap(), (6, 4));
     }
 
     /// Sets the modification time of the bundle's project and edit to
