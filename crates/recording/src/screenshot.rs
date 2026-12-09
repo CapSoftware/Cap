@@ -1311,22 +1311,25 @@ pub async fn capture_wayland_displays() -> anyhow::Result<Vec<(scap_targets::Dis
     cut_wayland_displays(take_wayland_desktop_screenshot()).await
 }
 
-/// Every display from KWin's ScreenShot2 alone, never through the portal:
-/// Plasma answers it with no question, no flash and no file, so the display
-/// picker can keep its thumbnails live from it. An error outside Plasma, with
-/// `CAP_KWIN_SCREENSHOTS=off`, and once KWin has refused a screenshot.
+/// KWin only, never the portal: a display thumbnail must not cost a portal
+/// question, flash or file. A refusal or stall here turns KWin off for
+/// screenshots too, as one there does.
 #[cfg(target_os = "linux")]
 pub async fn capture_kwin_displays() -> anyhow::Result<Vec<(scap_targets::DisplayId, RgbImage)>> {
     anyhow::ensure!(kwin_screenshots_wanted(), "KWin screenshots are not in use");
     cut_wayland_displays(async {
-        tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot())
+        let shot = tokio::time::timeout(KWIN_SCREENSHOT_TIMEOUT, kwin_workspace_screenshot())
             .await
-            .map_err(|_| anyhow!("KWin did not answer a screenshot"))?
+            .map_err(|_| anyhow!("KWin did not answer a screenshot"))
+            .and_then(|shot| shot);
+        if shot.is_err() {
+            KWIN_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        shot
     })
     .await
 }
 
-/// Each display's part of one screenshot of the whole desktop.
 #[cfg(target_os = "linux")]
 async fn cut_wayland_displays(
     screenshot: impl std::future::Future<Output = anyhow::Result<RgbImage>>,
@@ -1632,7 +1635,6 @@ async fn take_wayland_desktop_screenshot() -> anyhow::Result<RgbImage> {
 #[cfg(target_os = "linux")]
 const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Set once KWin refused or stalled a screenshot: later ones go to the portal.
 #[cfg(target_os = "linux")]
 static KWIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

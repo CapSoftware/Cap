@@ -96,8 +96,6 @@ async fn capture_wayland_bgra(
             cap_recording::screenshot::capture_wayland_displays(),
         )
         .await;
-        // The display picker's thumbnails are cut from this grab, after the
-        // picker has its stills: they never take a screenshot of their own.
         if let Ok(Ok(images)) = &captured {
             let images = images.clone();
             tokio::task::spawn_blocking(move || {
