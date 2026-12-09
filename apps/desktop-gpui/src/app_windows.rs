@@ -9019,16 +9019,13 @@ fn hide_editor_window(project_path: &Path, cx: &mut App) {
         return;
     };
     let native = handle
-        .update(cx, |_, window, _| {
-            // X11 has no native handle here: the window is unmapped, as the
-            // main window is, so it stays out of the recording.
+        .update(cx, |_, window, cx| {
+            #[cfg(not(target_os = "linux"))]
+            let _ = cx;
+            // Linux has no native handle here: the window goes off screen
+            // the way the main window does, so it stays out of the recording.
             #[cfg(target_os = "linux")]
-            if !cap_recording::screenshot::uses_wayland_portal() {
-                match platform::set_x11_window_visible(window, false) {
-                    Ok(()) => tracing::info!("editor window hidden for picker"),
-                    Err(error) => tracing::warn!(%error, "could not hide the X11 editor window"),
-                }
-            }
+            set_linux_editor_visible(project_path, window, false, cx);
             platform::native_window(window)
         })
         .ok()
@@ -9043,6 +9040,126 @@ fn hide_editor_window(project_path: &Path, cx: &mut App) {
     .detach();
 }
 
+/// How Linux takes the editor off screen for the picker and brings it back.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorVisibilityRoute {
+    /// Wayland: hide the surface and keep the window, as the main window does.
+    Retained,
+    /// X11: map or unmap the window.
+    X11,
+    /// A Wayland window that cannot hide itself stays where it is.
+    Unchanged,
+}
+
+#[cfg(target_os = "linux")]
+fn editor_visibility_route(
+    retained: bool,
+    wayland_portal: bool,
+    visible: bool,
+) -> EditorVisibilityRoute {
+    if retained {
+        EditorVisibilityRoute::Retained
+    } else if visible || !wayland_portal {
+        EditorVisibilityRoute::X11
+    } else {
+        EditorVisibilityRoute::Unchanged
+    }
+}
+
+/// The gpui fork's error for a window closed before it acknowledged a
+/// retained visibility request.
+#[cfg(target_os = "linux")]
+const VISIBILITY_WINDOW_CLOSED: &str = "Window closed during visibility transition";
+
+/// A clip recorded from the picker reloads the editor, which closes the old
+/// window while it comes back. That is only fine when a new editor window
+/// for the same project took its place; every other error is reported.
+#[cfg(target_os = "linux")]
+fn editor_window_replaced(error: &str, replaced: bool) -> bool {
+    error == VISIBILITY_WINDOW_CLOSED && replaced
+}
+
+/// [`observe_visibility`] for an editor window, which a reload can replace.
+#[cfg(target_os = "linux")]
+fn observe_editor_visibility<F, E>(
+    receipt: F,
+    visible: bool,
+    project_path: PathBuf,
+    previous: gpui::AnyWindowHandle,
+    cx: &mut App,
+) where
+    F: std::future::Future<Output = Result<anyhow::Result<(u64, bool)>, E>> + Send + 'static,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let task = gpui_tokio::Tokio::spawn(cx, async move {
+        let (_, acknowledged) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), receipt).await???;
+        anyhow::ensure!(
+            acknowledged == visible,
+            "Unexpected retained visibility acknowledgement"
+        );
+        Ok::<_, anyhow::Error>(())
+    });
+    cx.spawn(async move |cx| {
+        let Err(error) = task
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result.map_err(|error| error.to_string()))
+        else {
+            return;
+        };
+        if error == VISIBILITY_SUPERSEDED {
+            tracing::debug!(visible, "editor window visibility request superseded");
+            return;
+        }
+        let replaced = cx.update(|cx| {
+            editor_window_handle(&project_path, cx)
+                .is_some_and(|handle| gpui::AnyWindowHandle::from(handle) != previous)
+        });
+        if editor_window_replaced(&error, replaced) {
+            tracing::info!(visible, "editor window replaced while it was coming back");
+            return;
+        }
+        tracing::error!(%error, visible, "Could not restore retained window visibility");
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn set_linux_editor_visible(
+    project_path: &Path,
+    window: &mut gpui::Window,
+    visible: bool,
+    cx: &mut App,
+) {
+    match editor_visibility_route(
+        window.retained_visibility().is_some(),
+        cap_recording::screenshot::uses_wayland_portal(),
+        visible,
+    ) {
+        EditorVisibilityRoute::Retained => match window.set_retained_visibility(visible) {
+            Ok(receipt) => {
+                let previous = window.window_handle();
+                observe_editor_visibility(receipt, visible, project_path.to_path_buf(), previous, cx);
+                if visible {
+                    tracing::info!("editor window shown");
+                } else {
+                    tracing::info!("editor window hidden for picker");
+                }
+            }
+            Err(error) => tracing::warn!(%error, visible, "could not set the editor window visibility"),
+        },
+        EditorVisibilityRoute::X11 => match platform::set_x11_window_visible(window, visible) {
+            Ok(()) if !visible => tracing::info!("editor window hidden for picker"),
+            Ok(()) => {}
+            Err(error) if visible => tracing::warn!(%error, "could not show the X11 editor window"),
+            Err(error) => tracing::warn!(%error, "could not hide the X11 editor window"),
+        },
+        EditorVisibilityRoute::Unchanged => {}
+    }
+}
+
 /// The `unminimize()/show()/set_focus()` triple both Tauri finish paths run on
 /// the target editor (`src-tauri/src/recording.rs:3231-3237, 3268-3274`) --
 /// `makeKeyAndOrderFront:` covers all three here, plus the display-link kick
@@ -9052,12 +9169,12 @@ fn reveal_editor_window(project_path: &Path, cx: &mut App) {
         return;
     };
     let native = handle
-        .update(cx, |_, window, _| {
-            // Mapping a window already on screen changes nothing.
+        .update(cx, |_, window, cx| {
+            #[cfg(not(target_os = "linux"))]
+            let _ = cx;
+            // Showing a window already on screen changes nothing.
             #[cfg(target_os = "linux")]
-            if let Err(error) = platform::set_x11_window_visible(window, true) {
-                tracing::warn!(%error, "could not show the X11 editor window");
-            }
+            set_linux_editor_visible(project_path, window, true, cx);
             platform::native_window(window)
         })
         .ok()
@@ -10431,6 +10548,35 @@ mod tests {
             false,
         ));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn editor_leaves_the_screen_for_the_picker_on_wayland() {
+        use EditorVisibilityRoute::{Retained, Unchanged, X11};
+        // Wayland hides and shows the editor the way it does the main window.
+        assert_eq!(editor_visibility_route(true, true, false), Retained);
+        assert_eq!(editor_visibility_route(true, true, true), Retained);
+        // X11 maps and unmaps it, as before.
+        assert_eq!(editor_visibility_route(false, false, false), X11);
+        assert_eq!(editor_visibility_route(false, false, true), X11);
+        // A Wayland window that cannot hide itself is left alone.
+        assert_eq!(editor_visibility_route(false, true, false), Unchanged);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_replaced_editor_window_excuses_a_visibility_error() {
+        assert!(editor_window_replaced(VISIBILITY_WINDOW_CLOSED, true));
+        // Closed with nothing in its place is still an error.
+        assert!(!editor_window_replaced(VISIBILITY_WINDOW_CLOSED, false));
+        // So is every other failure, replaced or not.
+        assert!(!editor_window_replaced(
+            "Unexpected retained visibility acknowledgement",
+            true
+        ));
+        assert!(!editor_window_replaced("deadline has elapsed", true));
+    }
+
     #[test]
     fn small_display_keeps_editor_and_minimum_size_inside_the_work_area() {
         let available = inset_work_area(Bounds {
