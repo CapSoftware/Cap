@@ -4609,7 +4609,7 @@ kind_screenshot = "スクリーンショット"
 latest = "最新"
 layout = "表示"
 layout_list = "リスト"
-layout_magazine = "マガジン"
+layout_magazine = "タイル表示"
 match_all = "すべて"
 match_any = "いずれか"
 match_count = { other = "{count}件が一致" }

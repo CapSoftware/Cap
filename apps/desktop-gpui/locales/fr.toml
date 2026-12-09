@@ -4609,7 +4609,7 @@ kind_screenshot = "Capture d'écran"
 latest = "Les plus récents"
 layout = "Disposition"
 layout_list = "Liste"
-layout_magazine = "Magazine"
+layout_magazine = "Vue en tuiles"
 match_all = "toutes"
 match_any = "au moins une"
 match_count = { one = "{count} élément correspond", other = "{count} éléments correspondent" }

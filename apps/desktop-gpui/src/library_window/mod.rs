@@ -60,6 +60,56 @@ pub const TITLE: &str = "Cap Library";
 struct LibraryWindowSlot(Option<AnyWindowHandle>);
 impl Global for LibraryWindowSlot {}
 
+#[derive(Default)]
+struct LibraryMainRestore {
+    hid_main: bool,
+    hide_settled: bool,
+}
+impl Global for LibraryMainRestore {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MainRestoreState {
+    library_hid_main: bool,
+    main_hidden_by_app: bool,
+    idle: bool,
+    editors_open: bool,
+    settings_open: bool,
+    onboarding_open: bool,
+    mode_select_open: bool,
+    notes_open: bool,
+    overlays_open: bool,
+    picker_active: bool,
+}
+
+fn main_was_visible_before_library(
+    has_app_windows: bool,
+    main_hidden_by_app: bool,
+    native_visible: bool,
+) -> bool {
+    has_app_windows && !main_hidden_by_app && native_visible
+}
+
+fn should_clear_library_hid_main(
+    window_active: bool,
+    main_hidden_by_app: bool,
+    hide_settled: bool,
+) -> bool {
+    !window_active && !main_hidden_by_app && hide_settled
+}
+
+fn should_restore_main_after_library(state: MainRestoreState) -> bool {
+    state.library_hid_main
+        && state.main_hidden_by_app
+        && state.idle
+        && !state.editors_open
+        && !state.settings_open
+        && !state.onboarding_open
+        && !state.mode_select_open
+        && !state.notes_open
+        && !state.overlays_open
+        && !state.picker_active
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// Edge-to-edge glass sidebar, a gallery home.
@@ -122,7 +172,7 @@ pub enum Section {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
-    /// Magazine: big pictures, a lead story, a balanced grid.
+    /// Tile view: big pictures, a lead story, a balanced grid.
     Grid,
     /// Calm rows grouped by day.
     List,
@@ -139,6 +189,13 @@ impl Layout {
         }
     }
 
+    fn from_saved(slug: Option<&str>) -> Self {
+        match slug {
+            Some("magazine") => Self::Grid,
+            _ => Self::List,
+        }
+    }
+
     /// The person's saved choice; list until they pick, because a calm list
     /// is the least cluttered first view.
     fn saved() -> Self {
@@ -148,10 +205,7 @@ impl Layout {
                 .get(LAYOUT_KEY)
                 .and_then(|v| v.as_str().map(str::to_string))
         });
-        match saved.as_deref() {
-            Some("magazine") => Self::Grid,
-            _ => Self::List,
-        }
+        Self::from_saved(saved.as_deref())
     }
 }
 
@@ -300,6 +354,12 @@ pub fn enabled() -> bool {
     std::env::var_os("CAP_GPUI_LIBRARY_PANEL").is_none()
 }
 
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<LibraryWindowSlot>()
+        .and_then(|slot| slot.0)
+        .is_some()
+}
+
 pub fn refresh(cx: &mut App) {
     let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) else {
         return;
@@ -313,16 +373,104 @@ pub fn refresh(cx: &mut App) {
         .ok();
 }
 
-pub fn open(cx: &mut App) {
-    crate::app_windows::hide_main_for_meeting_window(cx);
-    if let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0)
-        && handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
+fn main_visible_before_open(cx: &mut App) -> bool {
+    let Some((main_hidden_by_app, main)) = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| (windows.main_hidden_by_app, windows.main))
+    else {
+        return false;
+    };
+    let native_visible = cfg!(target_os = "linux")
+        || main
+            .update(cx, |_, window, _| platform::window_is_visible(window))
+            .unwrap_or(false);
+    main_was_visible_before_library(true, main_hidden_by_app, native_visible)
+}
+
+fn clear_hid_main_if_main_shown(cx: &mut App) {
+    let main_hidden_by_app = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| windows.main_hidden_by_app);
+    if let Some(false) = main_hidden_by_app
+        && cx
+            .try_global::<LibraryMainRestore>()
+            .is_some_and(|restore| restore.hid_main && restore.hide_settled)
     {
-        return;
+        cx.global_mut::<LibraryMainRestore>().hid_main = false;
     }
-    open_new(cx);
+}
+
+fn record_library_hid_main(cx: &mut App) {
+    cx.set_global(LibraryMainRestore {
+        hid_main: true,
+        hide_settled: false,
+    });
+    cx.defer(|cx| {
+        if cx.has_global::<LibraryMainRestore>() {
+            cx.global_mut::<LibraryMainRestore>().hide_settled = true;
+        }
+    });
+}
+
+fn restore_main_after_library_close(library_hid_main: bool, cx: &mut App) {
+    let Some(windows) = cx.try_global::<crate::app_windows::AppWindows>() else {
+        return;
+    };
+    let idle = crate::session::RecordingSession::try_global(cx)
+        .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+    let notes_open = cx
+        .try_global::<crate::meetings_ui::MeetingWindows>()
+        .is_some_and(|meetings| meetings.documents.is_some() || meetings.setup.is_some());
+    let state = MainRestoreState {
+        library_hid_main,
+        main_hidden_by_app: windows.main_hidden_by_app,
+        idle,
+        editors_open: !windows.editors.is_empty() || !windows.screenshot_editors.is_empty(),
+        settings_open: windows.settings.is_some(),
+        onboarding_open: windows.onboarding.is_some(),
+        mode_select_open: windows.mode_select.is_some(),
+        notes_open,
+        overlays_open: !windows.overlays.is_empty(),
+        picker_active: windows.main_hidden_for_picker || windows.controls.is_some(),
+    };
+    if should_restore_main_after_library(state) {
+        crate::app_windows::show_main_window(cx);
+    } else {
+        crate::menus::schedule_dock_sync(cx);
+    }
+}
+
+pub fn open(cx: &mut App) {
+    let will_hide_main = main_visible_before_open(cx);
+    crate::app_windows::hide_main_for_meeting_window(cx);
+    if let Some(handle) = cx.try_global::<LibraryWindowSlot>().and_then(|s| s.0) {
+        let revealed = handle.update(cx, |_, window, _| {
+            window.activate_window();
+            platform::native_window(window)
+        });
+        if let Ok(native) = revealed {
+            if will_hide_main {
+                record_library_hid_main(cx);
+            }
+            if let Some(native) = native {
+                cx.spawn(async move |_| platform::show_native(&native))
+                    .detach();
+            }
+            cx.activate(true);
+            crate::menus::schedule_dock_sync(cx);
+            return;
+        }
+        cx.set_global(LibraryWindowSlot(None));
+    }
+    if open_new(cx) {
+        if will_hide_main {
+            record_library_hid_main(cx);
+        } else {
+            cx.set_global(LibraryMainRestore::default());
+        }
+        cx.activate(true);
+        crate::menus::schedule_dock_sync(cx);
+    }
 }
 
 /// `CAP_GPUI_AUTO_LIBRARY=home|recordings|screenshots|notes|smart|editor|new-menu|screenshots-menu`:
@@ -360,15 +508,39 @@ pub fn auto_open_from_env(cx: &mut App) {
         .ok();
 }
 
-fn open_new(cx: &mut App) {
-    let opened_at = Instant::now();
+fn placement(cx: &App) -> (gpui::Bounds<gpui::Pixels>, Option<gpui::DisplayId>) {
     let preferred = size(px(style::DEFAULT_WIDTH), px(style::DEFAULT_HEIGHT));
-    let bounds = gpui::Bounds::centered(None, preferred, cx);
+    let target = scap_targets::Display::get_containing_cursor();
+    let display_id = crate::app_windows::gpui_display_id(target.as_ref(), cx);
+    let bounds = match crate::app_windows::display_work_area(target.as_ref(), cx) {
+        Some(available) => {
+            let inset = px(16.);
+            let width = preferred
+                .width
+                .min((available.size.width - inset * 2.).max(px(1.)));
+            let height = preferred
+                .height
+                .min((available.size.height - inset * 2.).max(px(1.)));
+            let fitted = size(
+                width.max(px(style::MIN_WIDTH)).min(available.size.width),
+                height.max(px(style::MIN_HEIGHT)).min(available.size.height),
+            );
+            gpui::Bounds::centered_at(available.center(), fitted)
+        }
+        None => gpui::Bounds::centered(display_id, preferred, cx),
+    };
+    (bounds, display_id)
+}
+
+fn open_new(cx: &mut App) -> bool {
+    let opened_at = Instant::now();
+    let (bounds, display_id) = placement(cx);
     let handle = cx.open_window(
         WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(crate::app_windows::app_id().into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(TITLE.into()),
                 appears_transparent: true,
@@ -379,7 +551,10 @@ fn open_new(cx: &mut App) {
             show: true,
             is_resizable: true,
             is_minimizable: true,
-            window_min_size: Some(size(px(style::MIN_WIDTH), px(style::MIN_HEIGHT))),
+            window_min_size: Some(size(
+                px(style::MIN_WIDTH).min(bounds.size.width),
+                px(style::MIN_HEIGHT).min(bounds.size.height),
+            )),
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
@@ -389,10 +564,24 @@ fn open_new(cx: &mut App) {
         Ok(handle) => handle,
         Err(error) => {
             tracing::error!("library window failed to open: {error:#}");
-            return;
+            return false;
         }
     };
     cx.set_global(LibraryWindowSlot(Some(handle.into())));
+    let main_handle = cx
+        .try_global::<crate::app_windows::AppWindows>()
+        .map(|windows| windows.main);
+    if let Some(main_entity) =
+        main_handle.and_then(|main| main.update(cx, |_, _, cx| cx.entity()).ok())
+    {
+        handle
+            .update(cx, |root, _, cx| {
+                root._subscriptions.push(cx.observe(&main_entity, |_, _, cx| {
+                    clear_hid_main_if_main_shown(cx);
+                }));
+            })
+            .ok();
+    }
     let native = handle
         .update(cx, |_, window, _| {
             platform::kick_display_link(window);
@@ -408,6 +597,7 @@ fn open_new(cx: &mut App) {
                     cx.set_global(platform::WindowMaterial(kind));
                 }
             });
+            platform::show_native(native);
         }
         handle
             .update(cx, |root, window, cx| {
@@ -419,6 +609,7 @@ fn open_new(cx: &mut App) {
             .ok();
     })
     .detach();
+    true
 }
 
 fn today() -> NaiveDate {
@@ -434,6 +625,118 @@ struct Rescan {
     /// A folder's members can vanish from places no scan lists, so they are
     /// checked every time; the check runs off the main thread.
     check_members: bool,
+}
+
+fn picture_image(image: std::sync::Arc<gpui::RenderImage>, radius: f32) -> gpui::Img {
+    img(image)
+        .absolute()
+        .inset_0()
+        .size_full()
+        .rounded(px(radius))
+        .object_fit(ObjectFit::Cover)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LibraryKeyAction {
+    None,
+    CloseMenu,
+    CloseEditor,
+    BlurSearch,
+    SelectSection(Section),
+    StepSidebar(isize),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LibraryKeyContext {
+    menu_open: bool,
+    editor_open: bool,
+    editor_saving: bool,
+    search_focused: bool,
+    macos: bool,
+}
+
+fn library_key_action(keystroke: &gpui::Keystroke, ctx: LibraryKeyContext) -> LibraryKeyAction {
+    let key = keystroke.key.as_str();
+    if key == "escape" {
+        if ctx.menu_open {
+            return LibraryKeyAction::CloseMenu;
+        }
+        if ctx.editor_open {
+            return if ctx.editor_saving {
+                LibraryKeyAction::None
+            } else {
+                LibraryKeyAction::CloseEditor
+            };
+        }
+        if ctx.search_focused {
+            return LibraryKeyAction::BlurSearch;
+        }
+        return LibraryKeyAction::None;
+    }
+    if ctx.menu_open || ctx.editor_open {
+        return LibraryKeyAction::None;
+    }
+    let primary_mod = if ctx.macos {
+        keystroke.modifiers.platform && !keystroke.modifiers.control
+    } else {
+        keystroke.modifiers.control && !keystroke.modifiers.platform
+    };
+    if primary_mod && !keystroke.modifiers.alt && !keystroke.modifiers.shift {
+        let section = match key {
+            "1" => Some(Section::Home),
+            "2" => Some(Section::Kind(KindView::Recordings)),
+            "3" => Some(Section::Kind(KindView::Screenshots)),
+            "4" => Some(Section::Kind(KindView::Notes)),
+            _ => None,
+        };
+        if let Some(section) = section {
+            return LibraryKeyAction::SelectSection(section);
+        }
+    }
+    if !ctx.search_focused
+        && !keystroke.modifiers.platform
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.shift
+    {
+        match key {
+            "up" => return LibraryKeyAction::StepSidebar(-1),
+            "down" => return LibraryKeyAction::StepSidebar(1),
+            _ => {}
+        }
+    }
+    LibraryKeyAction::None
+}
+
+fn section_shortcut_for(section: &Section, macos: bool) -> Option<&'static str> {
+    match section {
+        Section::Home => Some(if macos { "⌘1" } else { "Ctrl+1" }),
+        Section::Kind(KindView::Recordings) => Some(if macos { "⌘2" } else { "Ctrl+2" }),
+        Section::Kind(KindView::Screenshots) => Some(if macos { "⌘3" } else { "Ctrl+3" }),
+        Section::Kind(KindView::Notes) => Some(if macos { "⌘4" } else { "Ctrl+4" }),
+        Section::Pinned | Section::Folder(_) | Section::Smart(_) | Section::Trash => None,
+    }
+}
+
+fn section_shortcut(section: &Section) -> Option<&'static str> {
+    section_shortcut_for(section, cfg!(target_os = "macos"))
+}
+
+fn grid_columns_for_width(width: f32) -> usize {
+    (((width + style::GRID_GAP) / (style::GRID_MIN_TILE + style::GRID_GAP)).floor() as usize)
+        .clamp(1, 6)
+}
+
+fn step_nav_section(sections: &[Section], current: &Section, delta: isize) -> Option<Section> {
+    if sections.is_empty() || delta == 0 {
+        return None;
+    }
+    let index = sections
+        .iter()
+        .position(|section| section == current)
+        .unwrap_or(0);
+    let next = index.saturating_add_signed(delta).min(sections.len() - 1);
+    (next != index).then(|| sections[next].clone())
 }
 
 fn rescan_plan(same_scan: bool, evaluated_on: Option<NaiveDate>, today: NaiveDate) -> Rescan {
@@ -465,16 +768,44 @@ impl LibraryWindow {
             })
         });
         let subscriptions = vec![
-            cx.subscribe(&search, |this, input, event: &TextInputEvent, cx| {
-                if matches!(event, TextInputEvent::Changed) {
-                    this.query = text::fold(input.read(cx).text());
-                    this.refilter(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, input, event: &TextInputEvent, window, cx| match event {
+                    TextInputEvent::Changed => {
+                        this.query = text::fold(input.read(cx).text());
+                        this.refilter(cx);
+                    }
+                    TextInputEvent::Cancelled => {
+                        window.focus(&this.focus, cx);
+                    }
+                    _ => {}
+                },
+            ),
             cx.on_release(|_, cx| {
+                let hid_main = cx
+                    .try_global::<LibraryMainRestore>()
+                    .is_some_and(|restore| restore.hid_main);
                 cx.set_global(LibraryWindowSlot(None));
+                cx.set_global(LibraryMainRestore::default());
+                cx.defer(move |cx| restore_main_after_library_close(hid_main, cx));
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                let main_hidden_by_app = cx
+                    .try_global::<crate::app_windows::AppWindows>()
+                    .map(|windows| windows.main_hidden_by_app);
+                if let Some(main_hidden_by_app) = main_hidden_by_app
+                    && cx.try_global::<LibraryMainRestore>().is_some_and(|restore| {
+                        restore.hid_main
+                            && should_clear_library_hid_main(
+                                window.is_window_active(),
+                                main_hidden_by_app,
+                                restore.hide_settled,
+                            )
+                    })
+                {
+                    cx.global_mut::<LibraryMainRestore>().hid_main = false;
+                }
                 // Recordings and screenshots have no change events: look again
                 // when the person comes back, unless we just did.
                 if window.is_window_active()
@@ -1881,12 +2212,16 @@ impl LibraryWindow {
                    icon: &'static str,
                    label: SharedString,
                    count: Option<usize>,
-                   section: Section| Row::Nav {
-            id,
-            icon,
-            label,
-            count,
-            section,
+                   section: Section| {
+            let shortcut = section_shortcut(&section);
+            Row::Nav {
+                id,
+                icon,
+                label,
+                count,
+                shortcut,
+                section,
+            }
         };
         let mut rows = vec![nav(
             "nav-home".into(),
@@ -2239,16 +2574,10 @@ impl LibraryWindow {
                 } else {
                     style::thumb_well(dark)
                 })
-                .children(image.map(|image| {
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                }))
+                .children(image.map(|image| picture_image(image, radius)))
                 .children(
                     loaded
-                        .then(|| crate::streaming_mode::veil(0., style::thumb_well(dark)))
+                        .then(|| crate::streaming_mode::veil(radius, style::thumb_well(dark)))
                         .flatten(),
                 ),
         )
@@ -2997,8 +3326,7 @@ impl LibraryWindow {
     }
 
     fn columns(&self, width: f32) -> usize {
-        (((width + style::GRID_GAP) / (style::GRID_MIN_TILE + style::GRID_GAP)).floor() as usize)
-            .clamp(1, 6)
+        grid_columns_for_width(width)
     }
 
     fn grid_rows(&self, indexes: &[u32], width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -3777,17 +4105,40 @@ impl Render for LibraryWindow {
             .child(main)
             .children(editor)
             .children(menu)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                if this.menu.is_some() {
-                    this.close_menu(cx);
-                    cx.stop_propagation();
-                } else if this.editor.as_ref().is_some_and(|editor| !editor.saving) {
-                    this.editor = None;
-                    cx.notify();
-                    cx.stop_propagation();
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let ctx = LibraryKeyContext {
+                    menu_open: this.menu.is_some(),
+                    editor_open: this.editor.is_some(),
+                    editor_saving: this.editor.as_ref().is_some_and(|editor| editor.saving),
+                    search_focused: this.search.read(cx).is_focused(window),
+                    macos: cfg!(target_os = "macos"),
+                };
+                match library_key_action(&event.keystroke, ctx) {
+                    LibraryKeyAction::None => {}
+                    LibraryKeyAction::CloseMenu => {
+                        this.close_menu(cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::CloseEditor => {
+                        this.editor = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::BlurSearch => {
+                        window.focus(&this.focus, cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::SelectSection(section) => {
+                        this.show(section, cx);
+                        cx.stop_propagation();
+                    }
+                    LibraryKeyAction::StepSidebar(delta) => {
+                        let sections = this.sidebar.read(cx).nav_sections();
+                        if let Some(next) = step_nav_section(&sections, &this.section, delta) {
+                            this.show(next, cx);
+                        }
+                        cx.stop_propagation();
+                    }
                 }
             }))
     }
@@ -3993,5 +4344,360 @@ mod save_tests {
             SaveError::Failed
         );
         assert_ne!(SaveError::ReadOnly.message(), SaveError::Failed.message());
+    }
+
+    fn restorable_state() -> MainRestoreState {
+        MainRestoreState {
+            library_hid_main: true,
+            main_hidden_by_app: true,
+            idle: true,
+            editors_open: false,
+            settings_open: false,
+            onboarding_open: false,
+            mode_select_open: false,
+            notes_open: false,
+            overlays_open: false,
+            picker_active: false,
+        }
+    }
+
+    #[test]
+    fn restores_main_when_library_hid_it_and_app_is_idle() {
+        assert!(should_restore_main_after_library(restorable_state()));
+    }
+
+    #[test]
+    fn skips_restore_when_library_did_not_hide_main() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            library_hid_main: false,
+            ..restorable_state()
+        }));
+        assert!(!main_was_visible_before_library(true, true, false));
+        assert!(!main_was_visible_before_library(true, true, true));
+        assert!(!main_was_visible_before_library(true, false, false));
+        assert!(!main_was_visible_before_library(false, false, true));
+        assert!(main_was_visible_before_library(true, false, true));
+    }
+
+    #[test]
+    fn skips_restore_when_recording_or_editor_or_overlay_is_active() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            idle: false,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            editors_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            settings_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            onboarding_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            mode_select_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            notes_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            overlays_open: true,
+            ..restorable_state()
+        }));
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            picker_active: true,
+            ..restorable_state()
+        }));
+    }
+
+    #[test]
+    fn skips_restore_after_user_reopens_and_closes_main() {
+        assert!(!should_restore_main_after_library(MainRestoreState {
+            main_hidden_by_app: false,
+            ..restorable_state()
+        }));
+        assert!(!should_clear_library_hid_main(false, false, false));
+        assert!(!should_clear_library_hid_main(true, false, true));
+        assert!(!should_clear_library_hid_main(false, true, true));
+        assert!(should_clear_library_hid_main(false, false, true));
+    }
+
+    fn key(spec: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(spec).unwrap()
+    }
+
+    #[test]
+    fn cmd_or_ctrl_digits_jump_to_primary_sections() {
+        let mac = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        let other = LibraryKeyContext {
+            macos: false,
+            ..Default::default()
+        };
+        let expected = [
+            ("1", Section::Home),
+            ("2", Section::Kind(KindView::Recordings)),
+            ("3", Section::Kind(KindView::Screenshots)),
+            ("4", Section::Kind(KindView::Notes)),
+        ];
+        for (digit, section) in expected {
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-{digit}")), mac),
+                LibraryKeyAction::SelectSection(section.clone())
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("ctrl-{digit}")), mac),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("ctrl-{digit}")), other),
+                LibraryKeyAction::SelectSection(section.clone())
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-{digit}")), other),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(&key(&format!("cmd-shift-{digit}")), mac),
+                LibraryKeyAction::None
+            );
+            assert_eq!(
+                library_key_action(
+                    &key(&format!("cmd-{digit}")),
+                    LibraryKeyContext {
+                        search_focused: true,
+                        ..mac
+                    }
+                ),
+                LibraryKeyAction::SelectSection(section)
+            );
+        }
+        assert_eq!(library_key_action(&key("cmd-5"), mac), LibraryKeyAction::None);
+        assert_eq!(
+            library_key_action(
+                &key("cmd-1"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..mac
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("cmd-1"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..mac
+                }
+            ),
+            LibraryKeyAction::None
+        );
+    }
+
+    #[test]
+    fn bare_digit_keys_never_switch_sections() {
+        for macos in [true, false] {
+            let ctx = LibraryKeyContext {
+                macos,
+                ..Default::default()
+            };
+            for digit in ["1", "2", "3", "4"] {
+                assert_eq!(
+                    library_key_action(&key(digit), ctx),
+                    LibraryKeyAction::None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_and_down_step_sidebar_only_when_idle_and_unfocused() {
+        let idle = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(&key("down"), idle),
+            LibraryKeyAction::StepSidebar(1)
+        );
+        assert_eq!(
+            library_key_action(&key("up"), idle),
+            LibraryKeyAction::StepSidebar(-1)
+        );
+        assert_eq!(
+            library_key_action(
+                &key("down"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("up"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(
+                &key("down"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    ..idle
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(
+            library_key_action(&key("shift-down"), idle),
+            LibraryKeyAction::None
+        );
+
+        let sections = vec![
+            Section::Home,
+            Section::Kind(KindView::Recordings),
+            Section::Kind(KindView::Screenshots),
+            Section::Trash,
+        ];
+        assert_eq!(step_nav_section(&sections, &Section::Home, -1), None);
+        assert_eq!(
+            step_nav_section(&sections, &Section::Home, 1),
+            Some(Section::Kind(KindView::Recordings))
+        );
+        assert_eq!(
+            step_nav_section(&sections, &Section::Kind(KindView::Screenshots), -1),
+            Some(Section::Kind(KindView::Recordings))
+        );
+        assert_eq!(step_nav_section(&sections, &Section::Trash, 1), None);
+    }
+
+    #[test]
+    fn escape_blurs_search_and_respects_menu_and_editor_priority() {
+        let base = LibraryKeyContext {
+            macos: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    search_focused: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::BlurSearch
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    menu_open: true,
+                    search_focused: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::CloseMenu
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    editor_saving: false,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::CloseEditor
+        );
+        assert_eq!(
+            library_key_action(
+                &key("escape"),
+                LibraryKeyContext {
+                    editor_open: true,
+                    editor_saving: true,
+                    ..base
+                }
+            ),
+            LibraryKeyAction::None
+        );
+        assert_eq!(library_key_action(&key("escape"), base), LibraryKeyAction::None);
+    }
+
+    #[test]
+    fn saved_magazine_slug_loads_tile_view_layout() {
+        assert_eq!(Layout::Grid.slug(), "magazine");
+        assert_eq!(Layout::from_saved(Some("magazine")), Layout::Grid);
+        assert_eq!(Layout::from_saved(Some("list")), Layout::List);
+        assert_eq!(Layout::from_saved(None), Layout::List);
+        assert_eq!(Layout::from_saved(Some("unknown")), Layout::List);
+    }
+
+    #[test]
+    fn picture_image_matches_frame_corner_radius() {
+        let image = crate::library::rgba_to_render_image(image::RgbaImage::new(2, 2));
+        for radius in [style::MEDIA_RADIUS, style::LEAD_RADIUS] {
+            let mut frame = div().rounded(px(radius));
+            let mut thumb = picture_image(image.clone(), radius);
+            assert_eq!(thumb.style().corner_radii, frame.style().corner_radii);
+        }
+    }
+
+    #[test]
+    fn primary_nav_sections_have_platform_aware_shortcut_hints() {
+        let expected_mac = [
+            (Section::Home, Some("⌘1")),
+            (Section::Kind(KindView::Recordings), Some("⌘2")),
+            (Section::Kind(KindView::Screenshots), Some("⌘3")),
+            (Section::Kind(KindView::Notes), Some("⌘4")),
+        ];
+        let expected_other = [
+            (Section::Home, Some("Ctrl+1")),
+            (Section::Kind(KindView::Recordings), Some("Ctrl+2")),
+            (Section::Kind(KindView::Screenshots), Some("Ctrl+3")),
+            (Section::Kind(KindView::Notes), Some("Ctrl+4")),
+        ];
+        for (section, hint) in expected_mac {
+            assert_eq!(section_shortcut_for(&section, true), hint);
+        }
+        for (section, hint) in expected_other {
+            assert_eq!(section_shortcut_for(&section, false), hint);
+        }
+        let without_hints = [
+            Section::Pinned,
+            Section::Folder("folder-1".into()),
+            Section::Smart("smart-1".into()),
+            Section::Trash,
+        ];
+        for section in without_hints {
+            assert_eq!(section_shortcut_for(&section, true), None);
+            assert_eq!(section_shortcut_for(&section, false), None);
+        }
+        assert_eq!(
+            section_shortcut(&Section::Home),
+            section_shortcut_for(&Section::Home, cfg!(target_os = "macos"))
+        );
+    }
+
+    #[test]
+    fn min_width_keeps_two_grid_columns_for_both_sidebar_widths() {
+        for sidebar_width in [236., 244.] {
+            let content_width =
+                (style::MIN_WIDTH - sidebar_width - style::CONTENT_PAD * 2.).max(320.);
+            assert_eq!(grid_columns_for_width(content_width), 2);
+        }
     }
 }

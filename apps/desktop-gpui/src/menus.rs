@@ -1123,6 +1123,7 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
 
     let meeting_panel = !crate::meetings_ui::MeetingWindows::panel_windows(cx).is_empty();
     let meeting_dock = !crate::meetings_ui::MeetingWindows::dock_windows(cx).is_empty();
+    let library_dock = crate::library_window::is_open(cx);
     let windows = cx.global::<AppWindows>();
     let panel = windows.camera.is_some()
         || windows.controls.is_some()
@@ -1135,6 +1136,7 @@ fn visible_window_classes(cx: &mut App) -> (bool, bool) {
         || windows.mode_select.is_some()
         || !windows.editors.is_empty()
         || meeting_dock
+        || library_dock
         || screenshot_editors_dock;
     (panel, dock)
 }

@@ -4609,7 +4609,7 @@ kind_screenshot = "Bildschirmfoto"
 latest = "Neueste"
 layout = "Darstellung"
 layout_list = "Liste"
-layout_magazine = "Magazin"
+layout_magazine = "Kachelansicht"
 match_all = "allen"
 match_any = "einer"
 match_count = { one = "{count} Objekt passt", other = "{count} Objekte passen" }
