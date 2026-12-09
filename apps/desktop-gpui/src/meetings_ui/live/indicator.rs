@@ -862,7 +862,7 @@ impl Render for Indicator {
             self.linux_fit_width(window, cx);
         }
         #[cfg(target_os = "linux")]
-        let opacity = self.linux_opacity(window);
+        let opacity = self.linux_opacity(window, cx);
         #[cfg(not(target_os = "linux"))]
         let opacity = 1.;
         if !native::can_move_windows() && !moves_itself {
