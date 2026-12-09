@@ -316,7 +316,12 @@ import = "Importer une image"
 load_more = "Afficher plus"
 open_folder = "Ouvrir le dossier"
 save_as = "Enregistrer sous"
+save_hdr_original = "Enregistrer l'original HDR (non modifié)"
 title = "Captures d'écran"
+
+[settings.screenshots.hdr]
+description = "Conservez l'original HDR en plus du PNG quand il est disponible. Cap utilise la version SDR pour la modification, la copie et le partage."
+label = "Captures d'écran HDR"
 
 [settings.quality]
 save_failed = "Impossible de sauvegarder vos paramètres d'enregistrement. Veuillez réessayer."

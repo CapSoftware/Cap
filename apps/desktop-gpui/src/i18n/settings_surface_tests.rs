@@ -152,6 +152,10 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::screenshots::load_more(), "Load more"),
         (tr::settings::screenshots::copy(), "Copy to clipboard"),
         (tr::settings::screenshots::save_as(), "Save as"),
+        (
+            tr::settings::screenshots::save_hdr_original(),
+            "Save HDR original (unedited)",
+        ),
         (tr::settings::screenshots::open_folder(), "Open folder"),
         (tr::settings::screenshots::delete(), "Delete"),
         (
@@ -386,6 +390,11 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (
             tr::settings::shortcuts::after_screenshot::hint(),
             "For every screenshot, from a shortcut or from Cap",
+        ),
+        (tr::settings::screenshots::hdr::label(), "HDR screenshots"),
+        (
+            tr::settings::screenshots::hdr::description(),
+            "Keep the HDR original alongside the PNG when available. Cap uses the SDR version for editing, copying and sharing.",
         ),
         (
             tr::settings::shortcuts::after_studio::title(),

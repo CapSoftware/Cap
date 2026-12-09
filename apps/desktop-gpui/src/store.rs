@@ -1175,6 +1175,7 @@ pub struct GeneralSettings {
     pub focus_center: bool,
     pub post_studio_recording_behaviour: PostStudioBehaviour,
     pub post_screenshot_behaviour: PostScreenshotBehaviour,
+    pub capture_hdr_screenshots: bool,
     /// GPUI-only: a cancelled picker leaves the main window hidden unless it
     /// was on screen when the picker opened.
     pub keep_main_hidden_on_cancel: bool,
@@ -1231,6 +1232,7 @@ pub struct GeneralSettings {
     pub studio_sound_by_default: bool,
 }
 
+pub const CAPTURE_HDR_SCREENSHOTS_KEY: &str = "captureHdrScreenshots";
 pub const SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY: &str = "showMainWindowAfterInstantRecording";
 pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
 pub const EDITOR_PREVIEW_QUALITY_CHOSEN_KEY: &str = "editorPreviewQualityChosen";
@@ -1749,6 +1751,7 @@ impl GeneralSettings {
             focus_center: bool_at(general, "focusCenter", false),
             post_studio_recording_behaviour: enum_at(general, "postStudioRecordingBehaviour"),
             post_screenshot_behaviour: enum_at(general, "postScreenshotBehaviour"),
+            capture_hdr_screenshots: bool_at(general, CAPTURE_HDR_SCREENSHOTS_KEY, false),
             keep_main_hidden_on_cancel: bool_at(general, "keepMainHiddenOnCancel", false),
             keep_main_hidden_after_editor: bool_at(general, "keepMainHiddenAfterEditor", false),
             post_deletion_behaviour: enum_at(general, "postDeletionBehaviour"),
@@ -4070,6 +4073,32 @@ mod tests {
         ));
         assert!(keep_drawings());
         assert!(GeneralSettings::load().keep_drawings);
+    }
+
+    #[test]
+    fn hdr_screenshots_are_opt_in_and_persist_across_reloads() {
+        let store = TempStore::new(
+            "hdr-screenshots",
+            Some(r#"{ "general_settings": { "postScreenshotBehaviour": "copy" } }"#),
+        );
+        assert!(!GeneralSettings::load().capture_hdr_screenshots);
+        for enabled in [true, false] {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                CAPTURE_HDR_SCREENSHOTS_KEY,
+                Value::Bool(enabled)
+            ));
+            assert_eq!(
+                store.read()[GENERAL_SETTINGS]["captureHdrScreenshots"],
+                enabled
+            );
+            let settings = GeneralSettings::load();
+            assert_eq!(settings.capture_hdr_screenshots, enabled);
+            assert_eq!(
+                settings.post_screenshot_behaviour,
+                PostScreenshotBehaviour::Copy
+            );
+        }
     }
 
     #[test]

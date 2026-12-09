@@ -22,6 +22,7 @@ pub enum Action {
     OpenFolder,
     Copy,
     SaveAs,
+    SaveHdrOriginal,
     Delete,
 }
 
@@ -99,10 +100,16 @@ pub fn entries(target: &Target, active: Option<&Path>) -> Vec<Entry<Action>> {
                 Entry::new(tr::settings::recordings::delete(), Action::Delete).danger()
             });
         }
-        Target::Screenshot(_) => {
+        Target::Screenshot(shot) => {
             entries.push(Entry::new(tr::settings::recordings::edit(), Action::Edit));
             entries.push(Entry::new(tr::settings::screenshots::copy(), Action::Copy));
             entries.push(Entry::new(tr::library::save_as(), Action::SaveAs));
+            if shot.hdr_original.is_some() {
+                entries.push(Entry::new(
+                    tr::settings::screenshots::save_hdr_original(),
+                    Action::SaveHdrOriginal,
+                ));
+            }
             entries.push(Entry::new(
                 tr::settings::screenshots::open_folder(),
                 Action::OpenFolder,
@@ -131,7 +138,12 @@ impl LibraryWindow {
             }
             (Action::Copy, Target::Screenshot(shot)) => copy_screenshot(shot.path, cx),
             (Action::SaveAs, Target::Screenshot(shot)) => {
-                save_screenshot(shot.path, shot.pretty_name, window, cx)
+                crate::screenshot::save_original(shot.path, shot.pretty_name, window, cx);
+            }
+            (Action::SaveHdrOriginal, Target::Screenshot(shot)) => {
+                if let Some(original) = shot.hdr_original {
+                    crate::screenshot::save_original(original, shot.pretty_name, window, cx);
+                }
             }
             (Action::Delete, Target::Recording { item, in_progress }) => {
                 if !in_progress {
@@ -190,28 +202,6 @@ fn copy_screenshot(png: PathBuf, cx: &mut Context<LibraryWindow>) {
         if let Err(error) = copied.await {
             tracing::warn!("copying screenshot failed: {error}");
             crate::platform::alert_dialog(tr::main::library::copy_screenshot_failed(), &error);
-        }
-    })
-    .detach();
-}
-
-fn save_screenshot(
-    src: PathBuf,
-    name: String,
-    window: &mut Window,
-    cx: &mut Context<LibraryWindow>,
-) {
-    cx.spawn_in(window, async move |this, cx| {
-        let dest =
-            crate::platform::save_file_panel_async(&format!("{name}.png"), &["png"], cx).await;
-        if this.update(cx, |_, _| ()).is_err() {
-            return;
-        }
-        let Some(dest) = dest else {
-            return;
-        };
-        if let Err(error) = library::copy_file_to_path(&src, &dest) {
-            tracing::error!("saving screenshot failed: {error}");
         }
     })
     .detach();
@@ -353,7 +343,8 @@ mod tests {
                 Some(Action::Delete),
             ]
         );
-        let shot = Target::Screenshot(ScreenshotItem {
+        let mut shot = Target::Screenshot(ScreenshotItem {
+            hdr_original: None,
             path: "/s/a.cap/original.png".into(),
             bundle: "/s/a.cap".into(),
             pretty_name: "Shot".into(),
@@ -367,6 +358,20 @@ mod tests {
                 Some(Action::Edit),
                 Some(Action::Copy),
                 Some(Action::SaveAs),
+                Some(Action::OpenFolder),
+                Some(Action::Delete),
+            ]
+        );
+        if let Target::Screenshot(item) = &mut shot {
+            item.hdr_original = Some(item.path.with_extension("heic"));
+        }
+        assert_eq!(
+            actions(&entries(&shot, None)),
+            [
+                Some(Action::Edit),
+                Some(Action::Copy),
+                Some(Action::SaveAs),
+                Some(Action::SaveHdrOriginal),
                 Some(Action::OpenFolder),
                 Some(Action::Delete),
             ]

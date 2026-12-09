@@ -735,6 +735,7 @@ struct GpuiAutomationHost {
 struct Output {
     path: PathBuf,
     written: Option<FileFingerprint>,
+    hdr_written: Option<FileFingerprint>,
 }
 
 /// Enough of a file's identity to tell that it is still the one written: a
@@ -804,6 +805,7 @@ impl GpuiAutomationHost {
         self.set_last_output(Some(Output {
             path,
             written: None,
+            hdr_written: None,
         }));
     }
 
@@ -1130,7 +1132,22 @@ impl AutomationHost for GpuiAutomationHost {
             output.as_ref().map(|output| output.path.as_path()),
             source.map(PathBuf::as_path),
             output.as_ref().and_then(|output| output.written.as_ref()),
-        )
+        )?;
+        if ctx.image_path.is_some()
+            && let Some(output) = output
+        {
+            let original = project.join("original.heic");
+            if output.hdr_written.is_some()
+                || original.try_exists().map_err(|error| {
+                    format!("Could not check the HDR original ({error}); local files kept")
+                })?
+            {
+                let saved = output.path.with_extension("heic");
+                verify_output(&saved, project)?;
+                verify_copy(&saved, Some(&original), output.hdr_written.as_ref())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1530,6 +1547,17 @@ async fn save_to_location(
             .await
             .map_err(|error| format!("Failed to create directory: {error}"))?;
     }
+    if let Some(hdr) = ctx
+        .image_path
+        .as_deref()
+        .and_then(crate::screenshot::hdr_original_path)
+    {
+        let source = source.clone();
+        return tokio::task::spawn_blocking(move || save_hdr_pair(&source, &hdr, wanted))
+            .await
+            .map_err(|error| format!("Failed to save screenshot: {error}"))?
+            .map_err(|error| format!("Failed to save screenshot: {error}"));
+    }
     if wanted.exists()
         && is_same_file(source, &wanted)
             .map_err(|error| format!("Failed to compare source and destination: {error}"))?
@@ -1538,6 +1566,7 @@ async fn save_to_location(
         return Ok(Output {
             path: wanted,
             written: None,
+            hdr_written: None,
         });
     }
     let destination = reserve_unused_path(&wanted).await?;
@@ -1553,12 +1582,99 @@ async fn save_to_location(
         Ok(written) => Ok(Output {
             path: destination,
             written: Some(written),
+            hdr_written: None,
         }),
         Err(error) => {
             let _ = tokio::fs::remove_file(&destination).await;
             Err(error)
         }
     }
+}
+
+fn save_hdr_pair(source: &Path, hdr: &Path, mut wanted: PathBuf) -> std::io::Result<Output> {
+    if wanted
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("heic"))
+    {
+        wanted.set_extension("png");
+    }
+    #[cfg(windows)]
+    let parent = &crate::library::screenshot_staging_dir(&wanted)?;
+    #[cfg(not(windows))]
+    let parent = wanted.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let stem = wanted
+        .file_stem()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string_lossy();
+    let extension = wanted
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let reserved = extension.len().max(".heic".len());
+    let stage = |path: &Path| -> std::io::Result<tempfile::TempPath> {
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::copy(&mut std::fs::File::open(path)?, &mut file)?;
+        Ok(file.into_temp_path())
+    };
+    let mut png = stage(source)?;
+    let heic = stage(hdr)?;
+    let written = file_fingerprint(&png)?;
+    for attempt in 0..MAX_NAME_ATTEMPTS {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!(" ({attempt})")
+        };
+        let limit = 255usize
+            .checked_sub(reserved + suffix.len())
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let stem = &stem[..stem.floor_char_boundary(limit.min(stem.len()))];
+        let name = format!("{stem}{suffix}{extension}");
+        let path = parent.join(&name);
+        match path.with_extension("heic").symlink_metadata() {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match png.persist_noclobber(&path) {
+            Ok(()) => {
+                let mut output = finish_hdr_pair(path, written, heic)?;
+                output.path = wanted.with_file_name(name);
+                return Ok(output);
+            }
+            Err(error)
+                if error.error.kind() == std::io::ErrorKind::AlreadyExists
+                    || path.symlink_metadata().is_ok() =>
+            {
+                png = error.path
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("No free file name left next to {}", wanted.display()),
+    ))
+}
+
+fn finish_hdr_pair(
+    path: PathBuf,
+    written: FileFingerprint,
+    heic: tempfile::TempPath,
+) -> std::io::Result<Output> {
+    let hdr_written = file_fingerprint(&heic)?;
+    let original = path.with_extension("heic");
+    heic.persist_noclobber(&original)?;
+    if file_fingerprint(&path)? != written || file_fingerprint(&original)? != hdr_written {
+        return Err(std::io::Error::other(
+            "The saved screenshot changed during the copy",
+        ));
+    }
+    Ok(Output {
+        path,
+        written: Some(written),
+        hdr_written: Some(hdr_written),
+    })
 }
 
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
