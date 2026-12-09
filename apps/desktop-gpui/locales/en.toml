@@ -359,6 +359,7 @@ import = "Import image"
 load_more = "Load more"
 open_folder = "Open folder"
 save_as = "Export…"
+screenshot_settings = "Screenshot settings"
 title = "Screenshots"
 
 [settings.quality]

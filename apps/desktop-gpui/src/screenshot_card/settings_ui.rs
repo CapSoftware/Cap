@@ -26,10 +26,21 @@ pub(crate) struct PageState {
     size_track: Rc<Cell<Option<Bounds<Pixels>>>>,
     size_dragging: bool,
     refused: bool,
-    /// Where "After you capture" sits on the Screenshots page, for the
+    /// Where "After you capture" sits on the General page, for the
     /// Shortcuts page's link to scroll to.
     anchor: Option<ScrollAnchor>,
     scroll_request: bool,
+}
+
+impl PageState {
+    pub(crate) fn clear_scroll_request(&mut self) {
+        self.scroll_request = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_requested(&self) -> bool {
+        self.scroll_request
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +177,7 @@ fn size_at(fraction: f32) -> usize {
 impl SettingsWindow {
     /// The one place After capture is set: Settings › Shortcuts links here.
     pub(crate) fn open_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_page(Page::Screenshots, window, cx);
+        self.set_page(Page::General, window, cx);
         self.screenshot_card.anchor = Some(ScrollAnchor::for_handle(self.page_scroll.clone()));
         self.screenshot_card.scroll_request = true;
         cx.notify();
@@ -174,7 +185,7 @@ impl SettingsWindow {
 
     /// Run from the window's render, where scrolling can happen.
     pub(crate) fn scroll_to_after_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != Page::Screenshots || !self.screenshot_card.scroll_request {
+        if self.page != Page::General || !self.screenshot_card.scroll_request {
             return;
         }
         self.screenshot_card.scroll_request = false;
@@ -270,6 +281,7 @@ impl SettingsWindow {
         );
         div()
             .id("settings-after-capture")
+            .debug_selector(|| "settings-after-capture".into())
             .when_some(self.screenshot_card.anchor.clone(), |this, anchor| {
                 this.anchor_scroll(Some(anchor))
             })

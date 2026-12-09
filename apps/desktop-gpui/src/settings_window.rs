@@ -913,6 +913,8 @@ pub struct SettingsWindow {
     /// More settings opens at.
     recording_anchor: ScrollAnchor,
     recording_scroll_request: bool,
+    screenshots_anchor: ScrollAnchor,
+    screenshots_scroll_request: bool,
     has_cap_pro: bool,
     pub(crate) open_at_login: bool,
     pub(crate) plan_refresh_pending: bool,
@@ -1081,15 +1083,11 @@ impl SettingsWindow {
         let page_scroll = ScrollHandle::new();
         let capture_output = crate::settings_capture_output::CaptureOutputState::load(&page_scroll);
         #[cfg(debug_assertions)]
-        if page != Page::Meetings
-            && let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
-                .ok()
-                .and_then(|v| v.parse::<f32>().ok())
+        if let Some(y) = std::env::var("CAP_GPUI_SETTINGS_SCROLL_Y")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
         {
-            let scroll = page_scroll.clone();
-            window.on_next_frame(move |_, _| {
-                scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
-            });
+            schedule_settings_scroll_y(page, &page_scroll, y, window);
         }
         let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
             this.menu.is_some() || this.shortcut_listening()
@@ -1112,6 +1110,8 @@ impl SettingsWindow {
             screenshot_shortcuts_scroll_request: false,
             recording_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             recording_scroll_request: false,
+            screenshots_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
+            screenshots_scroll_request: false,
             page_scroll,
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
@@ -1186,11 +1186,15 @@ impl SettingsWindow {
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.screenshot_shortcuts_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.recording_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
+            self.screenshots_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.capture_output.anchor_to(&self.page_scroll);
         }
         self.quality_scroll_request = None;
         self.screenshot_shortcuts_scroll_request = false;
         self.recording_scroll_request = false;
+        self.screenshots_scroll_request = false;
+        self.capture_output.clear_wallpaper_scroll();
+        self.screenshot_card.clear_scroll_request();
         self.instant_quality_notice = None;
         self.studio_quality_save_failed = false;
         #[cfg(not(target_os = "linux"))]
@@ -1216,6 +1220,14 @@ impl SettingsWindow {
             self.set_page(Page::General, window, cx);
         }
         self.recording_scroll_request = true;
+        cx.notify();
+    }
+
+    pub fn show_screenshot_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::General {
+            self.set_page(Page::General, window, cx);
+        }
+        self.screenshots_scroll_request = true;
         cx.notify();
     }
 
@@ -2106,7 +2118,11 @@ impl Render for SettingsWindow {
             self.recording_anchor.scroll_to(window, cx);
             window.request_animation_frame();
         }
-        if self.page == Page::Screenshots
+        if self.page == Page::General && std::mem::take(&mut self.screenshots_scroll_request) {
+            self.screenshots_anchor.scroll_to(window, cx);
+            window.request_animation_frame();
+        }
+        if self.page == Page::General
             && let Some(anchor) = self.capture_output.take_wallpaper_scroll()
         {
             anchor.scroll_to(window, cx);
@@ -2780,6 +2796,17 @@ impl SettingsWindow {
         // `variant="gray" size="sm" class="h-[36px] px-3 gap-1.5"` --
         // `importVideoFromPicker` (`recordings.tsx:192-215`), through this
         // build's own remux pipeline.
+        let settings = self
+            .button(
+                "recordings-settings",
+                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                tr::recording_options::settings(),
+                false,
+                cx,
+                |this, window, cx| this.show_recording_settings(window, cx),
+            )
+            .height(px(36.))
+            .into_any_element();
         let import = self
             .button(
                 "recordings-import",
@@ -2790,6 +2817,14 @@ impl SettingsWindow {
                 |_, _, cx| crate::import::pick_and_import_video(cx),
             )
             .height(px(36.))
+            .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(settings)
+            .child(import)
             .into_any_element();
 
         // `when={recordings.data && recordings.data.length > 0}`: an empty
@@ -2817,7 +2852,7 @@ impl SettingsWindow {
             self.section(
                 tr::settings::recordings::title(),
                 Some(tr::settings::recordings::description()),
-                Some(import),
+                Some(actions),
                 children,
             )
             .into_any_element(),
@@ -2825,7 +2860,20 @@ impl SettingsWindow {
     }
 
     fn render_screenshots(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        // `importImageFromPicker` (`screenshots.tsx:154-177`).
+        let settings = div()
+            .debug_selector(|| "screenshots-settings".into())
+            .child(
+                self.button(
+                    "screenshots-settings",
+                    (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
+                    tr::settings::screenshots::screenshot_settings(),
+                    false,
+                    cx,
+                    |this, window, cx| this.show_screenshot_settings(window, cx),
+                )
+                .height(px(36.)),
+            )
+            .into_any_element();
         let import = self
             .button(
                 "screenshots-import",
@@ -2836,6 +2884,14 @@ impl SettingsWindow {
                 |_, _, cx| crate::import::pick_and_import_image(cx),
             )
             .height(px(36.))
+            .into_any_element();
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(settings)
+            .child(import)
             .into_any_element();
 
         let empty_library = self
@@ -2856,26 +2912,15 @@ impl SettingsWindow {
             ]
         };
 
-        let mut sections = vec![self.render_after_capture(cx)];
-        sections.push(self.render_files_section(cx).into_any_element());
-        sections.extend(self.render_capture_settings(cx));
-        sections.push(self.render_all_in_one_settings(cx));
-        sections.extend(self.render_capture_output(cx));
-        sections.extend(self.render_text_recognition(cx));
-        sections.extend(crate::pinned_screenshots::settings::section(self, cx));
-        sections.push(self.render_capture_history(cx).into_any_element());
-        sections.extend(self.render_screenshot_card(cx));
-        sections.push(self.render_sounds_section(cx).into_any_element());
-        sections.push(
+        vec![
             self.section(
                 tr::settings::screenshots::title(),
                 Some(tr::settings::screenshots::description()),
-                Some(import),
+                Some(actions),
                 children,
             )
             .into_any_element(),
-        );
-        sections
+        ]
     }
 
     fn render_screenshots_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3681,7 +3726,7 @@ impl SettingsWindow {
     // -- The General page --------------------------------------------------
 
     fn render_general(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut sections = Vec::with_capacity(10);
+        let mut sections = Vec::with_capacity(13);
         sections.push(self.render_appearance(cx).into_any_element());
         sections.push(self.render_language(cx).into_any_element());
         sections.push(self.render_app_section(cx).into_any_element());
@@ -3699,8 +3744,70 @@ impl SettingsWindow {
             self.render_privacy(cx).into_any_element(),
             self.render_url_api(cx),
             self.render_other(cx).into_any_element(),
+            self.render_screenshots_settings(cx),
         ]);
         sections
+    }
+
+    fn render_screenshots_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let mut sections = vec![self.render_after_capture(cx)];
+        sections.push(tag_debug(
+            "settings-screenshots-files",
+            self.render_files_section(cx).into_any_element(),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-capture",
+            self.render_capture_settings(cx),
+        ));
+        sections.push(tag_debug(
+            "settings-screenshots-all-in-one",
+            self.render_all_in_one_settings(cx),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-capture-output",
+            self.render_capture_output(cx),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-text-recognition",
+            self.render_text_recognition(cx),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-pinned",
+            crate::pinned_screenshots::settings::section(self, cx),
+        ));
+        sections.push(tag_debug(
+            "settings-screenshots-history",
+            self.render_capture_history(cx).into_any_element(),
+        ));
+        sections.extend(tag_first_debug(
+            "settings-screenshots-card",
+            self.render_screenshot_card(cx),
+        ));
+        sections.push(tag_debug(
+            "settings-screenshots-sounds",
+            self.render_sounds_section(cx).into_any_element(),
+        ));
+
+        div()
+            .id("settings-screenshots-section")
+            .debug_selector(|| "settings-screenshots-section".into())
+            .anchor_scroll(Some(self.screenshots_anchor.clone()))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .pt(px(20.))
+            .border_t_1()
+            .border_color(self.theme.settings_divider())
+            .child(
+                div()
+                    .px(px(4.))
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.settings_text())
+                    .child(tr::settings::screenshots::title()),
+            )
+            .child(div().flex().flex_col().gap(px(28.)).children(sections))
+            .into_any_element()
     }
 
     /// `AppearanceSection` -- `theme`.
@@ -6666,5 +6773,41 @@ mod tests {
     }
 }
 
+fn tag_debug(selector: &'static str, element: gpui::AnyElement) -> gpui::AnyElement {
+    div()
+        .debug_selector(move || selector.into())
+        .child(element)
+        .into_any_element()
+}
+
+fn tag_first_debug(
+    selector: &'static str,
+    elements: impl IntoIterator<Item = gpui::AnyElement>,
+) -> impl Iterator<Item = gpui::AnyElement> {
+    elements
+        .into_iter()
+        .enumerate()
+        .map(move |(index, element)| {
+            if index == 0 {
+                tag_debug(selector, element)
+            } else {
+                element
+            }
+        })
+}
+
+#[cfg(debug_assertions)]
+fn schedule_settings_scroll_y(page: Page, page_scroll: &ScrollHandle, y: f32, window: &Window) {
+    if page == Page::Meetings {
+        return;
+    }
+    let scroll = page_scroll.clone();
+    window.on_next_frame(move |_, _| {
+        scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-y)));
+    });
+}
+
 #[cfg(test)]
 pub(crate) mod recording_action_tests;
+#[cfg(test)]
+mod screenshot_settings_tests;

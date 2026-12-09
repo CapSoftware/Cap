@@ -152,6 +152,10 @@ fn settings_surfaces_match_the_literals_they_replaced() {
         (tr::settings::screenshots::load_more(), "Load more"),
         (tr::settings::screenshots::copy(), "Copy to clipboard"),
         (tr::settings::screenshots::save_as(), "Export…"),
+        (
+            tr::settings::screenshots::screenshot_settings(),
+            "Screenshot settings",
+        ),
         (tr::settings::screenshots::open_folder(), "Open folder"),
         (tr::settings::screenshots::delete(), "Delete"),
         (

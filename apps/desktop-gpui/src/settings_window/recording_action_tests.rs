@@ -29,8 +29,10 @@ pub(crate) fn settings_fixture(
         studio_quality_anchor: ScrollAnchor::for_handle(scroll.clone()),
         screenshot_shortcuts_anchor: ScrollAnchor::for_handle(scroll.clone()),
         screenshot_shortcuts_scroll_request: false,
-        recording_anchor: ScrollAnchor::for_handle(scroll),
+        recording_anchor: ScrollAnchor::for_handle(scroll.clone()),
         recording_scroll_request: false,
+        screenshots_anchor: ScrollAnchor::for_handle(scroll),
+        screenshots_scroll_request: false,
         quality_scroll_request: None,
         has_cap_pro: false,
         open_at_login: false,
@@ -166,4 +168,38 @@ fn held_recording_action_follows_the_same_recording_after_reordering(cx: &mut Te
         visual.opened_url().as_deref(),
         Some("https://cap.test/second")
     );
+}
+
+#[gpui::test]
+fn recording_settings_link_opens_general_at_recording_section(cx: &mut TestAppContext) {
+    cx.update(SignIn::init);
+    let window = cx.open_window(
+        size(px(SETTINGS_WIDTH), px(SETTINGS_HEIGHT)),
+        |window, cx| {
+            SettingsWindow::new_with_theme(Page::Recordings, Theme::light(), window, cx)
+        },
+    );
+    let settings = window.entity(cx).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    draw(&mut visual);
+    settings.update_in(&mut visual, |settings, window, cx| {
+        settings.show_recording_settings(window, cx);
+    });
+    draw(&mut visual);
+    let ran = visual.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(ran > 0);
+    draw(&mut visual);
+    settings.read_with(&visual, |settings, _| {
+        assert_eq!(settings.page, Page::General);
+        assert!(!settings.recording_scroll_request);
+        let viewport = settings.page_scroll.bounds();
+        let offset = settings.page_scroll.offset();
+        assert!(offset.y < px(0.));
+        let recording = settings
+            .page_scroll
+            .bounds_for_item(3)
+            .expect("recording section bounds");
+        let top_in_view = recording.top() + offset.y;
+        assert!(top_in_view >= viewport.top() - px(1.) && top_in_view < viewport.bottom());
+    });
 }
