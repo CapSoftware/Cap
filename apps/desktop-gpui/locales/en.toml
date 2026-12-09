@@ -74,12 +74,14 @@ discord = "Join Discord Community"
 import_media = "Import media…"
 library = { text = "Library…", context = "Menu bar menu row: opens the library of recordings and screenshots." }
 open_main_window = "Open main window"
+pause_recording = "Pause recording"
 recording_mode = "Recording mode"
 quit = "Quit Cap"
 record_area = "Record area"
 record_display = "Record display"
 record_window = "Record window"
 request_permissions = "Request permissions"
+resume_recording = "Resume recording"
 screenshot_area = "Screenshot area"
 screenshot_display = "Screenshot display"
 screenshot_window = "Screenshot window"
@@ -118,6 +120,7 @@ window = "Window"
 
 [tray.section]
 more = "More"
+notes = { text = "Notes", context = "Linux tray menu submenu holding the Notes rows: start a note, new note, open Notes and the next meeting." }
 pins = { text = "Pins", context = "Menu bar menu section header above Pin an Image and the other pinned screenshot rows." }
 recent = "Recent"
 record = "Record"
@@ -164,8 +167,11 @@ label = "Always show dock icon"
 
 [settings.general.app.menu_bar_icon]
 description = "Hide it to keep the menu bar tidy. Open Cap again to bring back the main window."
+description_linux = "Hide it to keep the panel tidy. Open Cap again to bring back the main window."
+description_linux_no_tray = "Your desktop shows no tray icons. Open Cap from your apps to bring back the main window."
 description_windows = "Hide it to keep the taskbar tidy. Open Cap again to bring back the main window."
 label = "Show menu bar icon"
+label_linux = "Show tray icon"
 label_windows = "Show icon in the taskbar"
 
 [settings.general.app.notifications]

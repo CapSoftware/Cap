@@ -83,6 +83,13 @@ with its `so.cap.Cap.desktop` entry removed and once with it in place, and
 counts the launches that registered the app id with the portals.
 `AREA=x,y,width,height` makes the start-stop scenario record that area of the
 display and check the video is its size.
+`SCENARIO=tray-menu` checks Cap's own tray item: it must be registered, and
+each menu row (open the main window, Settings, Library, Streaming mode, a mode,
+Record > Display, Quit) must run in Cap. On GNOME with `GNOME_UNSAFE=1` the
+pointer clicks the icon and the row in the menu AppIndicator draws; rows in
+submenus, and every row elsewhere, are sent from a host connection
+(`sni-menu.py`). `sni-click.py` and the start-stop scenario's tray count skip
+Cap's own item, which is always there, and click the recording Stop control.
 `SCENARIO=export` records a clip, opens it in the editor and exports it to an
 MP4 and to a GIF (`CAP_GPUI_AUTO_EXPORT`), checking the length each file
 declares.
