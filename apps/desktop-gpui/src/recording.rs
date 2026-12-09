@@ -30,12 +30,22 @@ pub enum RecordingMode {
     Instant,
 }
 
+impl RecordingMode {
+    pub(crate) fn instant_account(self) -> Option<crate::auth::UploadRequestContext> {
+        match self {
+            Self::Instant => crate::auth::UploadRequestContext::for_recording(),
+            Self::Studio => None,
+        }
+    }
+}
+
 /// Everything `start` needs, captured from UI state up front so the future is
 /// `'static` and owns its inputs. `Clone` because the session keeps the last
 /// config around for the bar's restart button.
 #[derive(Clone)]
 pub struct StartConfig {
     pub mode: RecordingMode,
+    pub(crate) instant_account: Option<crate::auth::UploadRequestContext>,
     pub(crate) instant_resolution_choice: Option<crate::upload::bandwidth::ResolutionChoice>,
     pub target: ScreenCaptureTarget,
     /// Microphone by name -- the identity `MicrophoneFeed` keys on.
@@ -84,11 +94,12 @@ impl StartConfig {
         {
             return None;
         }
-        let suggestion = crate::upload::bandwidth::recent_suggestion()?;
+        let account = self.instant_account.as_ref()?;
+        let suggestion = crate::upload::bandwidth::recent_suggestion(account)?;
         let lower = suggestion.resolution;
         let settings = crate::store::GeneralSettings::load();
         let maximum =
-            settings.instant_resolution_limit(crate::store::auth_snapshot().is_upgraded());
+            settings.instant_resolution_limit(account.recording_auth().ok()?.is_upgraded());
         if settings.instant_mode_auto_resolution || lower >= maximum {
             return None;
         }
@@ -111,7 +122,11 @@ impl StartConfig {
     }
 
     fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> anyhow::Result<u32> {
-        let auth = crate::store::auth_snapshot();
+        let account = self
+            .instant_account
+            .as_ref()
+            .context("Please sign in to use instant recording")?;
+        let auth = account.recording_auth()?;
         let maximum = settings.instant_resolution_limit(auth.is_upgraded());
         if matches!(self.target, ScreenCaptureTarget::CameraOnly) {
             return Ok(maximum);
@@ -119,7 +134,7 @@ impl StartConfig {
         let chosen = match &self.instant_resolution_choice {
             Some(choice) => choice.resolution(&auth)?,
             None if settings.instant_mode_auto_resolution => {
-                crate::upload::bandwidth::recent_resolution()
+                crate::upload::bandwidth::recent_suggestion(account).map(|prompt| prompt.resolution)
             }
             None => None,
         };
@@ -226,9 +241,16 @@ struct InstantAttemptInner {
     lifecycle: Mutex<Option<instant_recording::InstantLifecycle>>,
     /// The server video and folder of a start still being built. A cancelled
     /// start drops the build before it can clean up, so the attempt does it.
-    video: Mutex<Option<(String, PathBuf)>>,
+    video: Mutex<Option<ReservedInstantVideo>>,
     cancelled: tokio::sync::watch::Sender<bool>,
     startup: tokio::sync::watch::Sender<StartupState>,
+}
+
+#[cfg(target_os = "linux")]
+struct ReservedInstantVideo {
+    video_id: String,
+    project_dir: PathBuf,
+    account: crate::auth::UploadRequestContext,
 }
 
 #[cfg(target_os = "linux")]
@@ -2846,10 +2868,22 @@ pub async fn start(config: StartConfig) -> anyhow::Result<ActiveRecording> {
 /// which never deletes a recording that holds media.
 #[cfg(target_os = "linux")]
 async fn discard_unstarted_video(attempt: &InstantAttempt, joined: bool) {
-    use crate::upload::instant_cleanup::{self, CleanupReason};
-    let Some((video_id, project_dir)) = attempt.0.video.lock().unwrap().take() else {
+    let Some(reserved) = attempt.0.video.lock().unwrap().take() else {
         return;
     };
+    reserved
+        .account
+        .run(discard_reserved_video(
+            reserved.video_id,
+            reserved.project_dir,
+            joined,
+        ))
+        .await;
+}
+
+#[cfg(target_os = "linux")]
+async fn discard_reserved_video(video_id: String, project_dir: PathBuf, joined: bool) {
+    use crate::upload::instant_cleanup::{self, CleanupReason};
     if !joined || instant_cleanup::project_holds_media(&project_dir) {
         instant_cleanup::abandon(&video_id, CleanupReason::StartCancelled, None);
         return;
@@ -2885,11 +2919,7 @@ async fn start_internal(
     config: StartConfig,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
-    let context = config
-        .instant_resolution_choice
-        .as_ref()
-        .map(crate::upload::bandwidth::ResolutionChoice::request_context)
-        .transpose()?;
+    let context = config.instant_account.clone();
     let start = start_with_inputs(
         config,
         #[cfg(target_os = "linux")]
@@ -2931,8 +2961,12 @@ async fn start_with_inputs(
             cap_recording::studio_recording::AUDIO_ONLY_NEEDS_A_SOURCE
         ));
     }
-    if config.mode == RecordingMode::Instant && !crate::store::auth_snapshot().signed_in() {
-        return Err(anyhow!("Please sign in to use instant recording"));
+    if config.mode == RecordingMode::Instant {
+        config
+            .instant_account
+            .as_ref()
+            .context("Please sign in to use instant recording")?
+            .recording_auth()?;
     }
 
     let project_dir = create_project_dir(&config.target, config.mode)?;
@@ -2961,7 +2995,14 @@ async fn start_with_inputs(
         crate::upload::instant_cleanup::begin(&video.id, &project_dir);
         #[cfg(target_os = "linux")]
         if let Some(attempt) = &attempt {
-            *attempt.0.video.lock().unwrap() = Some((video.id.clone(), project_dir.clone()));
+            *attempt.0.video.lock().unwrap() = Some(ReservedInstantVideo {
+                video_id: video.id.clone(),
+                project_dir: project_dir.clone(),
+                account: config
+                    .instant_account
+                    .clone()
+                    .context("Missing Instant upload account")?,
+            });
         }
         Some(video)
     } else {

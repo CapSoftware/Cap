@@ -298,6 +298,32 @@ pub(crate) fn upload_identity() -> (String, Option<String>) {
 }
 
 impl UploadRequestContext {
+    pub(crate) fn for_recording() -> Option<Self> {
+        let auth = store::auth_snapshot();
+        if !auth.signed_in() {
+            return None;
+        }
+        Some(Self {
+            server_url: normalize_server_url(&auth.server_url),
+            owner_id: auth.user_id.filter(|owner| !owner.is_empty())?,
+        })
+    }
+
+    pub(crate) fn matches_identity(&self, server: &str, owner: &str) -> bool {
+        self.server_url == server && self.owner_id == owner
+    }
+
+    pub(crate) fn recording_auth(&self) -> anyhow::Result<store::AuthSnapshot> {
+        let auth = store::auth_snapshot();
+        anyhow::ensure!(
+            auth.signed_in()
+                && auth.user_id.as_deref() == Some(self.owner_id.as_str())
+                && normalize_server_url(&auth.server_url) == self.server_url,
+            "The account or server changed. Start the recording again."
+        );
+        Ok(auth)
+    }
+
     pub(crate) fn for_upload(
         server_url: &str,
         owner_id: Option<&str>,

@@ -41,12 +41,6 @@ impl ResolutionChoice {
         self.validate(auth)?;
         Ok(self.use_lower.then_some(self.prompt.resolution))
     }
-
-    pub(crate) fn request_context(&self) -> anyhow::Result<crate::auth::UploadRequestContext> {
-        self.validate(&crate::store::auth_snapshot())?;
-        crate::auth::UploadRequestContext::for_upload(&self.prompt.server, Some(&self.prompt.owner))
-            .map_err(|error| anyhow::anyhow!(error.message()))
-    }
 }
 
 static RECENT: Mutex<Option<Suggestion>> = Mutex::new(None);
@@ -79,15 +73,12 @@ impl Suggestion {
     }
 }
 
-pub(crate) fn recent_suggestion() -> Option<Suggestion> {
-    let suggestion = RECENT.lock().ok()?.clone()?;
+pub(crate) fn recent_suggestion(account: &crate::auth::UploadRequestContext) -> Option<Suggestion> {
+    let recent = RECENT.lock().ok()?;
+    let suggestion = recent.as_ref()?;
     (suggestion.fresh(SystemTime::now())
-        && suggestion.matches_account(&crate::store::auth_snapshot()))
-    .then_some(suggestion)
-}
-
-pub(crate) fn recent_resolution() -> Option<u32> {
-    recent_suggestion().map(|suggestion| suggestion.resolution)
+        && account.matches_identity(&suggestion.server, &suggestion.owner))
+    .then(|| suggestion.clone())
 }
 
 fn effective_width((width, height): (u32, u32)) -> u32 {
@@ -549,7 +540,7 @@ mod tests {
         for use_lower in [false, true] {
             scratch.sign_in(server);
             let choice = prompt.clone().choose(use_lower);
-            let context = choice.request_context().unwrap();
+            let context = crate::auth::UploadRequestContext::for_recording().unwrap();
             assert_eq!(
                 choice.resolution(&crate::store::auth_snapshot()).unwrap(),
                 use_lower.then_some(1280)
@@ -560,10 +551,10 @@ mod tests {
                 "user_id",
                 "another-owner".into()
             ));
-            assert!(choice.request_context().is_err());
+            assert!(context.recording_auth().is_err());
             assert!(choice.resolution(&crate::store::auth_snapshot()).is_err());
             scratch.sign_in("https://another.test");
-            assert!(restart.request_context().is_err());
+            assert!(context.recording_auth().is_err());
             assert!(restart.resolution(&crate::store::auth_snapshot()).is_err());
             virtual_time(context.run(async {
                 assert_eq!(
@@ -577,6 +568,10 @@ mod tests {
 
     #[test]
     fn only_video_media_counts_and_advice_stays_with_the_account_and_server() {
+        let recent_resolution = || {
+            let account = crate::auth::UploadRequestContext::for_recording()?;
+            recent_suggestion(&account).map(|suggestion| suggestion.resolution)
+        };
         let scratch = Scratch::new("instant-bandwidth");
         let server = "https://example.test";
         scratch.sign_in(server);
@@ -604,6 +599,16 @@ mod tests {
         assert_eq!(monitor.meter.lock().unwrap().pending, 5);
         monitor.remember((1920, 1080), monitor.reading().unwrap());
         assert_eq!(recent_resolution(), None);
+        let original = crate::auth::UploadRequestContext::for_recording().unwrap();
+        assert!(crate::store::set_store_setting(
+            "auth",
+            "user_id",
+            "other-owner".into()
+        ));
+        assert_eq!(recent_resolution(), Some(1280));
+        assert!(original.recording_auth().is_err());
+        assert!(recent_suggestion(&original).is_none());
+        scratch.sign_in(server);
         monitor.owner = OWNER.into();
         let at_stop = monitor.reading().unwrap();
         for index in [4, 6, 9, 11, 12] {
@@ -619,7 +624,8 @@ mod tests {
         assert_eq!(recent_resolution(), None);
         scratch.sign_in(server);
         assert_eq!(recent_resolution(), Some(1280));
-        recent_suggestion().unwrap().dismiss();
+        let account = crate::auth::UploadRequestContext::for_recording().unwrap();
+        recent_suggestion(&account).unwrap().dismiss();
         assert_eq!(recent_resolution(), None);
         monitor.owner = OWNER.into();
         monitor.remember(

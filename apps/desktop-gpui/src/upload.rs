@@ -1964,7 +1964,7 @@ impl CreatedVideo {
     fn link(&self) -> String {
         self.share_url
             .clone()
-            .unwrap_or_else(|| format!("{}/s/{}", auth::server_url(), self.config.id))
+            .unwrap_or_else(|| format!("{}/s/{}", auth::upload_identity().0, self.config.id))
     }
 }
 

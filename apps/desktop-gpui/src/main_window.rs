@@ -2925,6 +2925,7 @@ impl MainWindow {
         };
         let config = recording::StartConfig {
             mode,
+            instant_account: mode.instant_account(),
             instant_resolution_choice: None,
             target,
             device_settings,
