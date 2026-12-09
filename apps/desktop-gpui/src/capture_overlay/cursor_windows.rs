@@ -13,8 +13,8 @@
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetObjectW, HBITMAP, HDC, MONITOR_DEFAULTTONULL,
-    MonitorFromPoint, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetObjectW, HBITMAP, HDC,
+    MONITOR_DEFAULTTONULL, MonitorFromPoint, SelectObject,
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
@@ -355,35 +355,60 @@ fn draw_on(cursor: HICON, width: i32, height: i32, background: u8) -> Option<Vec
             std::ptr::null_mut(),
             0,
         );
-        if section.is_null() || bits.is_null() {
+        if section.is_null() {
             DeleteDC(dc);
             return None;
         }
-        let previous = SelectObject(dc, section);
-        std::ptr::write_bytes(bits.cast::<u8>(), background, len);
-        let drawn = DrawIconEx(
-            dc,
-            0,
-            0,
-            cursor,
-            width,
-            height,
-            0,
-            std::ptr::null_mut(),
-            DI_NORMAL,
-        );
-        let pixels =
-            (drawn != 0).then(|| std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec());
-        SelectObject(dc, previous);
-        DeleteObject(section);
-        DeleteDC(dc);
+        let pixels = std::ptr::NonNull::new(bits.cast::<u8>()).and_then(|bits| {
+            let previous = SelectObject(dc, section);
+            if previous.is_null() {
+                return None;
+            }
+            std::ptr::write_bytes(bits.as_ptr(), background, len);
+            let drawn = DrawIconEx(
+                dc,
+                0,
+                0,
+                cursor,
+                width,
+                height,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+            let flushed = GdiFlush();
+            let restored = SelectObject(dc, previous);
+            if drawn == 0 || flushed == 0 || restored != section {
+                return None;
+            }
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(len).ok()?;
+            pixels.extend_from_slice(std::slice::from_raw_parts(bits.as_ptr(), len));
+            Some(pixels)
+        });
+        // A failed restore leaves the bitmap selected until the DC is gone.
+        let deleted_dc = DeleteDC(dc);
+        let deleted_section = DeleteObject(section);
+        if deleted_dc == 0 || deleted_section == 0 {
+            return None;
+        }
         pixels
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pixel_bytes, stretched, unmix};
+    use super::{IDC_ARROW, LoadCursorW, draw_on, pixel_bytes, render, stretched, unmix};
+
+    #[test]
+    fn a_failed_draw_returns_no_pixels_and_the_next_cursor_still_draws() {
+        assert!(draw_on(std::ptr::null_mut(), 32, 32, 0).is_none());
+        let arrow = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) };
+        assert!(!arrow.is_null());
+        let pixels = render(arrow, 32, 32).unwrap();
+        assert_eq!(pixels.dimensions(), (32, 32));
+        assert!(pixels.pixels().any(|pixel| pixel[3] != 0));
+    }
 
     #[test]
     fn a_pointer_bitmap_is_sized_only_for_positive_dimensions() {
