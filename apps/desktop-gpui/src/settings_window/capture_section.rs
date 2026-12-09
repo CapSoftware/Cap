@@ -93,7 +93,7 @@ impl SettingsWindow {
             ));
         }
 
-        if capture::CURSOR_SUPPORTED {
+        if capture::cursor_supported() {
             capture_rows.push(self.setting_row(
                 tr::capture_overlay::settings::cursor_label(),
                 Some(tr::capture_overlay::settings::cursor_description()),
@@ -104,6 +104,10 @@ impl SettingsWindow {
                     cx,
                     move |_, cx| {
                         capture::set_show_cursor(!settings.show_cursor);
+                        #[cfg(target_os = "linux")]
+                        if !settings.show_cursor {
+                            crate::wayland_cursor_grant::ask(cx);
+                        }
                         cx.notify();
                     },
                 )
