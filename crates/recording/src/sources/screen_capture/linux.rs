@@ -1723,6 +1723,7 @@ mod alsa_input_backend {
             result: *mut *mut c_void,
         ) -> c_int;
         fn snd_config_get_string(config: *const c_void, result: *mut *const c_char) -> c_int;
+        fn snd_config_get_integer(config: *const c_void, result: *mut std::ffi::c_long) -> c_int;
         #[cfg(test)]
         fn snd_config_load_string(
             config: *mut *mut c_void,
@@ -1791,6 +1792,7 @@ mod alsa_input_backend {
         key: &CStr,
         side: &CStr,
         depth: usize,
+        allow_shared: bool,
     ) -> anyhow::Result<CaptureBackend> {
         let node = child(node, key).context("ALSA input slave is missing")?;
         let named = string(node)
@@ -1798,7 +1800,7 @@ mod alsa_input_backend {
             .transpose()?;
         let slave = named.as_ref().map_or(node, |config| config.raw);
         let pcm = child(slave, c"pcm").context("ALSA input slave PCM is missing")?;
-        node_capture_backend(root, pcm, side, depth + 1)
+        node_capture_backend(root, pcm, side, depth + 1, allow_shared)
     }
 
     /// `side` is the `asym` branch to follow: `capture` or `playback`.
@@ -1807,6 +1809,7 @@ mod alsa_input_backend {
         node: *mut c_void,
         side: &CStr,
         depth: usize,
+        allow_shared: bool,
     ) -> anyhow::Result<CaptureBackend> {
         ensure!(
             depth < 32,
@@ -1814,21 +1817,26 @@ mod alsa_input_backend {
         );
         if let Some(name) = string(node) {
             let resolved = definition(root, c"pcm", &name)?;
-            return node_capture_backend(root, resolved.raw, side, depth + 1);
+            return node_capture_backend(root, resolved.raw, side, depth + 1, allow_shared);
         }
         let kind = child(node, c"type")
             .and_then(string)
             .context("ALSA input plugin type is missing")?;
         match kind.as_bytes() {
             b"pulse" => Ok(CaptureBackend::Pulse),
-            b"hw" => Ok(CaptureBackend::Hardware),
-            b"asym" => nested_pcm(root, node, side, side, depth),
+            b"hw" if allow_shared || has_resolved_hardware_card(node) => {
+                Ok(CaptureBackend::Hardware)
+            }
+            b"asym" => nested_pcm(root, node, side, side, depth, allow_shared),
             b"file" if child(node, c"infile").is_some() => Ok(CaptureBackend::Other),
             b"plug" | b"rate" | b"route" | b"linear" | b"lfloat" | b"copy" | b"softvol"
-            | b"dsnoop" | b"dmix" | b"mmap_emul" | b"file" => {
-                nested_pcm(root, node, c"slave", side, depth)
+            | b"mmap_emul" => nested_pcm(root, node, c"slave", side, depth, allow_shared),
+            b"dsnoop" | b"dmix" | b"file" if allow_shared => {
+                nested_pcm(root, node, c"slave", side, depth, allow_shared)
             }
-            _ if child(node, c"slave").is_some() => nested_pcm(root, node, c"slave", side, depth),
+            _ if allow_shared && child(node, c"slave").is_some() => {
+                nested_pcm(root, node, c"slave", side, depth, allow_shared)
+            }
             b"multi" => {
                 bail!("ALSA input has multiple backends; cannot identify a single Pulse route")
             }
@@ -1836,15 +1844,41 @@ mod alsa_input_backend {
         }
     }
 
+    fn has_resolved_hardware_card(node: *mut c_void) -> bool {
+        let Some(card) = child(node, c"card") else {
+            return false;
+        };
+        if let Some(name) = string(card) {
+            return !name.as_bytes().is_empty()
+                && name
+                    .as_bytes()
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-');
+        }
+        let mut index = 0;
+        unsafe { snd_config_get_integer(card, &mut index) >= 0 && index >= 0 }
+    }
+
     pub(super) fn capture_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
-        backend(device_name, c"capture")
+        backend(device_name, c"capture", true)
     }
 
     pub(super) fn playback_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
-        backend(device_name, c"playback")
+        backend(device_name, c"playback", true)
     }
 
-    fn backend(device_name: &str, side: &CStr) -> anyhow::Result<CaptureBackend> {
+    pub(super) fn captures_exclusively_on_hardware(device_name: &str) -> bool {
+        matches!(
+            backend(device_name, c"capture", false),
+            Ok(CaptureBackend::Hardware)
+        )
+    }
+
+    fn backend(
+        device_name: &str,
+        side: &CStr,
+        allow_shared: bool,
+    ) -> anyhow::Result<CaptureBackend> {
         let name = CString::new(device_name).context("Invalid ALSA input name")?;
         let mut raw = std::ptr::null_mut();
         let status = unsafe { snd_config_update_ref(&mut raw) };
@@ -1853,7 +1887,7 @@ mod alsa_input_backend {
         }
         let root = Config { raw, shared: true };
         let input = definition(root.raw, c"pcm", &name)?;
-        node_capture_backend(root.raw, input.raw, side, 0)
+        node_capture_backend(root.raw, input.raw, side, 0, allow_shared)
     }
 
     pub(super) fn uses_pulse(device_name: &str) -> anyhow::Result<bool> {
@@ -1869,6 +1903,13 @@ mod alsa_input_backend {
         }
 
         fn configured_capture_backend(text: &str) -> anyhow::Result<CaptureBackend> {
+            configured_capture_backend_with_sharing(text, true)
+        }
+
+        fn configured_capture_backend_with_sharing(
+            text: &str,
+            allow_shared: bool,
+        ) -> anyhow::Result<CaptureBackend> {
             let text = CString::new(text)?;
             let mut raw = std::ptr::null_mut();
             let status =
@@ -1879,7 +1920,7 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let input = definition(root.raw, c"pcm", c"default")?;
-            node_capture_backend(root.raw, input.raw, c"capture", 0)
+            node_capture_backend(root.raw, input.raw, c"capture", 0, allow_shared)
         }
 
         fn configured_playback_backend(text: &str) -> anyhow::Result<CaptureBackend> {
@@ -1893,7 +1934,55 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let output = definition(root.raw, c"pcm", c"default")?;
-            node_capture_backend(root.raw, output.raw, c"playback", 0)
+            node_capture_backend(root.raw, output.raw, c"playback", 0, true)
+        }
+
+        #[test]
+        fn default_exclusive_capture_follows_only_nonsharing_hardware() {
+            for (config, expected) in [
+                ("pcm.default { type hw card 0 }", true),
+                (r#"pcm.default { type hw card "" }"#, false),
+                ("pcm.default { type hw }", false),
+                (r#"pcm.default { type hw card "$CARD" }"#, false),
+                (
+                    "pcm.hard { type hw card 0 } pcm.default { type asym playback.pcm { type pulse } capture.pcm { type plug slave.pcm hard } }",
+                    true,
+                ),
+                (
+                    r#"pcm.hard { @args [ CARD ] @args.CARD { type integer } type hw card $CARD } pcm.default { type plug slave.pcm "hard:0" }"#,
+                    true,
+                ),
+                ("pcm.default { type plug slave.pcm { type pulse } }", false),
+                ("pcm.default { type pipewire }", false),
+                ("pcm.default { type jack }", false),
+                (
+                    "pcm.default { type plug slave.pcm { type dsnoop ipc_key 1 slave.pcm { type hw card 0 } } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type dmix slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+                ("pcm.default { type multi }", false),
+                ("pcm.default { type plug slave.pcm nonexistent }", false),
+                (
+                    "pcm.hard { @args [ CARD ] @args.CARD { type integer } type hw card $CARD } pcm.default { type plug slave.pcm hard }",
+                    false,
+                ),
+                (
+                    "pcm.default { type unrecognized slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+            ] {
+                assert_eq!(
+                    matches!(
+                        configured_capture_backend_with_sharing(config, false),
+                        Ok(CaptureBackend::Hardware)
+                    ),
+                    expected,
+                    "{config}",
+                );
+            }
         }
 
         #[test]
@@ -2229,6 +2318,10 @@ pub(crate) fn microphone_input_device(label: &str) -> Option<String> {
         pactl_default_source,
     )
     .then(|| "pulse".to_string())
+}
+
+pub(crate) fn default_microphone_is_direct_alsa() -> bool {
+    alsa_input_backend::captures_exclusively_on_hardware("default")
 }
 
 /// The ALSA output Cap plays its own sounds through when ALSA "default"

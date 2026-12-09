@@ -1859,8 +1859,67 @@ fn direct_alsa_device(card_id: &str) -> Device {
 }
 
 #[cfg(target_os = "linux")]
+fn owned_alsa_capture_card(
+    root: &std::path::Path,
+    owner: std::ffi::c_int,
+) -> Option<std::ffi::c_int> {
+    let mut found = None;
+    for entry in std::fs::read_dir(root).ok()? {
+        let entry = entry.ok()?;
+        let Some(card) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("card"))
+            .and_then(|index| index.parse::<std::ffi::c_int>().ok())
+        else {
+            continue;
+        };
+        for pcm in std::fs::read_dir(entry.path()).ok()? {
+            let pcm = pcm.ok()?;
+            if !pcm
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("pcm") && name.ends_with('c'))
+            {
+                continue;
+            }
+            for sub in std::fs::read_dir(pcm.path()).ok()? {
+                let sub = sub.ok()?;
+                if !sub
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("sub"))
+                {
+                    continue;
+                }
+                let status = std::fs::read_to_string(sub.path().join("status")).ok()?;
+                let same_owner = status.lines().any(|line| {
+                    line.split_once(':').is_some_and(|(key, value)| {
+                        key.trim() == "owner_pid" && value.trim().parse() == Ok(owner)
+                    })
+                });
+                if same_owner && found.replace(card).is_some() {
+                    return None;
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn owned_alsa_capture_card_id() -> Option<String> {
+    let owner = unsafe { libc::gettid() };
+    alsa_card_id(owned_alsa_capture_card(
+        std::path::Path::new("/proc/asound"),
+        owner,
+    )?)
+}
+
+#[cfg(target_os = "linux")]
 struct DirectAlsaReopen {
     card_id: String,
+    default_pcm: bool,
     previous: Arc<StreamHealth>,
     stop: SyncSender<()>,
 }
@@ -1878,6 +1937,7 @@ impl DirectAlsaReopen {
         let previous = streams.get(&attached.id)?;
         Some(Self {
             card_id: previous.alsa_card_id.get()?.clone(),
+            default_pcm: label == "default",
             previous: previous.clone(),
             stop: attached.done_tx.clone(),
         })
@@ -2233,6 +2293,16 @@ impl MicrophoneFeed {
         settings: Option<&MicrophoneDeviceSettings>,
         identity: &std::sync::OnceLock<String>,
     ) -> Option<(Device, SupportedStreamConfig)> {
+        if label == "default" {
+            let input = Self::device_with_settings(label, settings);
+            if input.is_some()
+                && crate::sources::screen_capture::default_microphone_is_direct_alsa()
+                && let Some(card_id) = owned_alsa_capture_card_id()
+            {
+                let _ = identity.set(card_id);
+            }
+            return input;
+        }
         if !ALSA_SOFTWARE_INPUTS.contains(&label)
             && let Some(cards) = alsa_cards()
                 .into_iter()
@@ -2331,17 +2401,42 @@ impl MicrophoneFeed {
                 };
                 #[cfg(target_os = "linux")]
                 let input = if let Some(reopen) = &direct_alsa_reopen {
-                    let cancelled = || setup_cancel.is_cancelled() || ready_tx.is_canceled();
+                    let default_changed = std::cell::Cell::new(false);
+                    let cancelled = || {
+                        setup_cancel.is_cancelled() || ready_tx.is_canceled() || default_changed.get()
+                    };
                     let input = reopen_direct_alsa(
                         &reopen.card_id,
                         || reopen.close(cancelled),
-                        alsa_card_present,
+                        |card_id| {
+                            if reopen.default_pcm
+                                && (label != "default"
+                                    || !crate::sources::screen_capture::default_microphone_is_direct_alsa())
+                            {
+                                default_changed.set(true);
+                                return false;
+                            }
+                            alsa_card_present(card_id)
+                        },
                         cancelled,
                         |card_id| {
-                            get_usable_device(direct_alsa_device(card_id), settings.as_ref())
-                                .map(|(_, device, config)| (device, config))
+                            let device = if reopen.default_pcm {
+                                alsa_device("default")
+                            } else {
+                                direct_alsa_device(card_id)
+                            };
+                            let (_, device, config) = get_usable_device(device, settings.as_ref())?;
+                            // CPAL keeps the capture PCM it opened for format probing until stream construction takes it.
+                            if reopen.default_pcm && owned_alsa_capture_card_id().as_deref() != Some(card_id) {
+                                default_changed.set(true);
+                                return None;
+                            }
+                            Some((device, config))
                         },
                     );
+                    if default_changed.get() {
+                        warn!(card = %reopen.card_id, "Could not confirm ALSA default still uses the same card");
+                    }
                     if input.is_some() {
                         let _ = health.alsa_card_id.set(reopen.card_id.clone());
                     }
@@ -7551,6 +7646,7 @@ mod direct_alsa_reopen_tests {
         let (stop, _receive) = mpsc::sync_channel(0);
         let reopen = DirectAlsaReopen {
             card_id: "MicA".into(),
+            default_pcm: false,
             previous: Arc::new(StreamHealth::new(1)),
             stop,
         };
@@ -7601,6 +7697,7 @@ mod direct_alsa_reopen_tests {
         let (stop, receive) = mpsc::sync_channel(0);
         let reopen = DirectAlsaReopen {
             card_id: "MicB".into(),
+            default_pcm: false,
             previous: previous.clone(),
             stop,
         };
@@ -7647,11 +7744,36 @@ mod direct_alsa_reopen_tests {
     }
 
     #[test]
+    fn alsa_capture_owner_must_be_the_setup_worker_and_unambiguous() {
+        let proc = tempfile::tempdir().unwrap();
+        let root = proc.path();
+        let capture = root.join("card10/pcm0c/sub0");
+        let playback = root.join("card3/pcm0p/sub0");
+        let other_capture = root.join("card7/pcm0c/sub0");
+        for dir in [&capture, &playback, &other_capture] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(capture.join("status"), "state: OPEN\nowner_pid : 41\n").unwrap();
+        std::fs::write(playback.join("status"), "state: RUNNING\nowner_pid : 42\n").unwrap();
+        std::fs::write(other_capture.join("status"), "closed\n").unwrap();
+        assert_eq!(owned_alsa_capture_card(root, 42), None);
+        assert_eq!(owned_alsa_capture_card(root, 41), Some(10));
+
+        std::fs::write(
+            other_capture.join("status"),
+            "state: RUNNING\nowner_pid : 41\n",
+        )
+        .unwrap();
+        assert_eq!(owned_alsa_capture_card(root, 41), None);
+    }
+
+    #[test]
     fn a_stuck_close_returns_without_an_open() {
         let previous = Arc::new(StreamHealth::new(1));
         let (stop, _receive) = mpsc::sync_channel(0);
         let reopen = DirectAlsaReopen {
             card_id: "MicB".into(),
+            default_pcm: false,
             previous,
             stop,
         };
