@@ -2680,6 +2680,14 @@ impl TimelineConfiguration {
         {
             return None;
         }
+        self.clamp_transition(segment_index, transition)
+    }
+
+    fn clamp_transition(
+        &self,
+        segment_index: usize,
+        transition: &ClipTransition,
+    ) -> Option<ClipTransition> {
         if !transition.duration.is_finite() || transition.duration <= 0.0 {
             return None;
         }
