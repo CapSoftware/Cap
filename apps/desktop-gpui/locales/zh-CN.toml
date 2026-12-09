@@ -1906,6 +1906,19 @@ full = "全部"
 loading_frame = "正在加载画面…"
 position = "位置"
 
+[screenshot_editor.emoji]
+activities = "活动"
+flags = "旗帜"
+food = "食物和饮料"
+nature = "动物和自然"
+no_results = "未找到表情符号"
+objects = "物体"
+recent = "最近使用"
+search = "搜索表情符号"
+smileys = "笑脸和人物"
+symbols = "符号"
+travel = "旅行和地点"
+
 [screenshot_editor.error]
 encode = "无法编码导出的截图：{error}"
 load_meta = "无法加载截图元数据：{error}"

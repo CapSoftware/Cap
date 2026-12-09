@@ -1906,6 +1906,19 @@ full = "पूरा"
 loading_frame = "फ़्रेम लोड हो रहा है…"
 position = "पोज़िशन"
 
+[screenshot_editor.emoji]
+activities = "गतिविधियाँ"
+flags = "झंडे"
+food = "खाना-पीना"
+nature = "जानवर और प्रकृति"
+no_results = "कोई इमोजी नहीं मिला"
+objects = "वस्तुएँ"
+recent = "हाल ही में इस्तेमाल किए गए"
+search = "इमोजी खोजें"
+smileys = "स्माइली और लोग"
+symbols = "प्रतीक"
+travel = "यात्रा और स्थान"
+
 [screenshot_editor.error]
 encode = "स्क्रीनशॉट एक्सपोर्ट एनकोड नहीं हो सका: {error}"
 load_meta = "स्क्रीनशॉट मेटाडेटा लोड नहीं हो सका: {error}"

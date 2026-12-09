@@ -1906,6 +1906,19 @@ full = "Completo"
 loading_frame = "Cargando fotograma…"
 position = "Posición"
 
+[screenshot_editor.emoji]
+activities = "Actividades"
+flags = "Banderas"
+food = "Comida y bebida"
+nature = "Animales y naturaleza"
+no_results = "No se encontraron emojis"
+objects = "Objetos"
+recent = "Usados recientemente"
+search = "Buscar emojis"
+smileys = "Emoticonos y personas"
+symbols = "Símbolos"
+travel = "Viajes y lugares"
+
 [screenshot_editor.error]
 encode = "No se pudo codificar la captura de pantalla exportada: {error}"
 load_meta = "No se pudieron cargar los metadatos de la captura de pantalla: {error}"

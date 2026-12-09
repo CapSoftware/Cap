@@ -1906,6 +1906,19 @@ full = "Voll"
 loading_frame = "Bild wird geladen…"
 position = "Position"
 
+[screenshot_editor.emoji]
+activities = "Aktivitäten"
+flags = "Flaggen"
+food = "Essen und Trinken"
+nature = "Tiere und Natur"
+no_results = "Keine Emojis gefunden"
+objects = "Objekte"
+recent = "Zuletzt verwendet"
+search = "Emojis suchen"
+smileys = "Smileys und Personen"
+symbols = "Symbole"
+travel = "Reisen und Orte"
+
 [screenshot_editor.error]
 encode = "Das exportierte Bildschirmfoto konnte nicht kodiert werden: {error}"
 load_meta = "Metadaten des Bildschirmfotos konnten nicht geladen werden: {error}"

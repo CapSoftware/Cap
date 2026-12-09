@@ -1908,6 +1908,19 @@ full = "Full"
 loading_frame = "Loading frame…"
 position = "Position"
 
+[screenshot_editor.emoji]
+activities = "Activities"
+flags = "Flags"
+food = "Food and drink"
+nature = "Animals and nature"
+no_results = "No emoji found"
+objects = "Objects"
+recent = "Recently used"
+search = "Search emoji"
+smileys = "Smileys and people"
+symbols = "Symbols"
+travel = "Travel and places"
+
 [screenshot_editor.error]
 encode = { text = "Failed to encode screenshot export: {error}", context = "{error} is a technical error message, usually in English." }
 load_meta = { text = "Failed to load screenshot meta: {error}", context = "{error} is a technical error message, usually in English." }
