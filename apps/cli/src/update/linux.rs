@@ -241,13 +241,12 @@ async fn install_appimage(
     image: &Path,
 ) -> Result<(), String> {
     let staged = staged_path(image)?;
-    let result = download_verified(release, encoded_key, &staged, APPIMAGE_HEADER)
-        .await
-        .and_then(|()| replace_with(&staged, image));
-    if result.is_err() {
+    download_verified(release, encoded_key, &staged, APPIMAGE_HEADER).await?;
+    let replaced = replace_with(&staged, image);
+    if replaced.is_err() {
         let _ = std::fs::remove_file(&staged);
     }
-    result
+    replaced
 }
 
 /// Downloads the signed .deb into a new private folder, checks it, then has
@@ -293,7 +292,7 @@ async fn download_verified(
     use std::os::unix::fs::OpenOptionsExt as _;
     let key = trusted_key(encoded_key)?;
     let signature = decode_signature(&release.signature)?;
-    let mut verifier = Verifier::new(&key, &signature)?;
+    let verifier = Verifier::new(&key, &signature)?;
     let request = client()?
         .get(&release.url)
         .header(reqwest::header::ACCEPT, "application/octet-stream")
@@ -304,13 +303,29 @@ async fn download_verified(
         .map_err(|error| format!("Couldn't download version {}: {error}", release.version))?
         .error_for_status()
         .map_err(|error| format!("Couldn't download version {}: {error}", release.version))?;
-    let total = response.content_length();
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(staged)
         .map_err(|error| error.to_string())?;
+    let written = write_verified(response, file, verifier, &key, &signature, staged, header).await;
+    if written.is_err() {
+        let _ = std::fs::remove_file(staged);
+    }
+    written
+}
+
+async fn write_verified(
+    response: reqwest::Response,
+    mut file: std::fs::File,
+    mut verifier: Verifier<'_>,
+    key: &PublicKey,
+    signature: &Signature,
+    staged: &Path,
+    header: &[u8],
+) -> Result<(), String> {
+    let total = response.content_length();
     let mut stream = response.bytes_stream();
     let mut downloaded = 0_u64;
     loop {
@@ -330,7 +345,7 @@ async fn download_verified(
     if total.is_some_and(|total| total != downloaded) {
         return Err("The download ended early".to_string());
     }
-    verifier.finish(&key, &signature, staged)?;
+    verifier.finish(key, signature, staged)?;
     has_header(staged, header)
 }
 
@@ -548,6 +563,12 @@ mod tests {
         );
         assert_eq!(std::fs::read(&target).unwrap(), b"keep");
         assert_eq!(std::fs::read(&image).unwrap(), ORIGINAL);
+        assert!(
+            std::fs::symlink_metadata(&staged)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
