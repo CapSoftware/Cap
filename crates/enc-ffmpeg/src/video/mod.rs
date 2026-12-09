@@ -14,6 +14,8 @@ mod rgb_to_yuv;
 pub mod standin;
 #[cfg(target_os = "linux")]
 pub(crate) mod vaapi;
+#[cfg(target_os = "linux")]
+pub use vaapi::render_nodes as vaapi_render_nodes;
 #[cfg(target_os = "macos")]
 pub mod videotoolbox_hw;
 
