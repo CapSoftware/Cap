@@ -348,13 +348,11 @@ mod tests {
         .unwrap();
         let saved = CanvasEdit::load(&bundle);
         let project = std::fs::read(bundle.join(PROJECT_FILE)).unwrap();
-        assert!(stale_edit::supersede(&bundle, true));
         for change in [Change::TurnRight, Change::FlipHorizontal, Change::Scale(50)] {
             assert!(change_capture(bundle.clone(), change).await.is_err());
             assert_eq!(CanvasEdit::load(&bundle), saved);
             assert_eq!(std::fs::read(bundle.join(PROJECT_FILE)).unwrap(), project);
             assert_eq!(image::open(&path).unwrap().to_rgba8(), previous);
-            assert!(display_image(&bundle).is_none());
             std::fs::write(&source, b"invalid").unwrap();
         }
 
@@ -362,6 +360,18 @@ mod tests {
         image::RgbaImage::from_pixel(40, 20, color)
             .save(source)
             .unwrap();
+        assert!(stale_edit::supersede(&bundle, true));
+        assert!(
+            change_capture(bundle.clone(), Change::TurnRight)
+                .await
+                .is_err()
+        );
+        assert!(display_image(&bundle).is_none());
+        assert_eq!(CanvasEdit::load(&bundle), saved);
+        let restored = crate::screenshot_output::render_bundle_unedited(bundle.clone())
+            .await
+            .unwrap();
+        write_edit(&restored, &bundle).unwrap();
         for (change, size) in [
             (Change::TurnRight, (20, 32)),
             (Change::FlipHorizontal, (20, 32)),
