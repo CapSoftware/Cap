@@ -1406,7 +1406,13 @@ fn delete_screenshot_in(screenshots: &Path, path: &Path) -> Result<(), String> {
         Some("png") => path.parent().ok_or("Invalid screenshot path")?,
         _ => return Err("Invalid screenshot path".to_string()),
     };
-    if bundle.parent() != Some(screenshots) || bundle.extension().is_none_or(|ext| ext != "cap") {
+    let canonical_root = screenshots
+        .canonicalize()
+        .map_err(|error| format!("Failed to resolve screenshots directory: {error}"))?;
+    if bundle.extension().is_none_or(|ext| ext != "cap")
+        || (bundle.parent() != Some(screenshots)
+            && bundle.parent() != Some(canonical_root.as_path()))
+    {
         return Err("Path is not a screenshot bundle in this library".to_string());
     }
 
@@ -1419,9 +1425,6 @@ fn delete_screenshot_in(screenshots: &Path, path: &Path) -> Result<(), String> {
     let canonical = bundle
         .canonicalize()
         .map_err(|error| format!("Failed to resolve screenshot path: {error}"))?;
-    let canonical_root = screenshots
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve screenshots directory: {error}"))?;
     if canonical.parent() != Some(canonical_root.as_path()) {
         return Err("Path is not inside the screenshots directory".to_string());
     }
@@ -2546,7 +2549,7 @@ mod tests {
         assert!(delete_screenshot_in(root, &root.join("loose.png")).is_err());
         assert!(delete_screenshot_in(root, &keep.join("../keep.cap")).is_err());
         assert!(keep.join("shot.png").is_file());
-        delete_screenshot_in(root, &keep).unwrap();
+        delete_screenshot_in(root, &keep.canonicalize().unwrap()).unwrap();
         assert!(!keep.exists());
         assert!(root.is_dir());
     }
