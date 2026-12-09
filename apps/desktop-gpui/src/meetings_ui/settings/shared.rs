@@ -79,7 +79,11 @@ pub fn audio_access() -> Access {
     }
     #[cfg(target_os = "linux")]
     {
-        if crate::meetings::capture::system_audio_available() {
+        // Both come from pulseaudio-utils (libpulse on Arch): parec records
+        // the others, pactl notices calls.
+        if crate::meetings::capture::system_audio_available()
+            && crate::meetings::capture::sound_server_tool_available()
+        {
             Access::NotNeeded
         } else {
             Access::Unsupported

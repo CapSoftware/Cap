@@ -4083,7 +4083,7 @@ audio_denied = "Computer audio is turned off for Cap. Turn it on in System Setti
 audio_settings = "Turn on Cap under Screen & System Audio Recording, then come back here."
 allow_audio = "Allow computer audio"
 audio_old_macos = "This version of macOS cannot record the others in a call. Update to macOS 14.2 or later."
-audio_linux = "Not supported on Linux yet. Only your side is recorded."
+audio_linux = "Install pulseaudio-utils (libpulse on Arch) so Cap can hear the others and notice calls. Until then only your side is recorded."
 ax_title = "Recognise meeting pages"
 ax_body = "Optional. Lets Cap tell a meeting in your browser from other microphone use, and name it."
 ax_done = "Meeting pages recognized"
@@ -4429,6 +4429,10 @@ lid_closed = "Your Mac's lid is closed, so its built-in microphone can't hear yo
 mic_permission = "Cap doesn't have access to your microphone."
 mic_silent = "Your microphone is silent. Check that it isn't muted."
 tap_unsupported = "This computer can't capture call audio, so only your microphone is recorded."
+tap_unsupported_linux = "Install pulseaudio-utils so Cap can hear the others. Only your microphone is recorded now."
+check_again = "Check again"
+linux_tools_found = "Found it. Stop, then Record more to include the call audio."
+linux_tools_missing = "Still not found. Install pulseaudio-utils, then check again."
 no_call_audio = "No sound is arriving from the call."
 failed = { text = "Something went wrong with the audio: {reason}", context = "{reason} is a technical message, usually in English." }
 system_opening = { text = "Cap couldn't open the audio device and is trying again.", context = "Banner while recording a meeting on Windows: the computer audio device did not open in time." }

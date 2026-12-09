@@ -242,6 +242,30 @@ pub fn record_more_open(stopped_at: Option<Instant>, now: Instant) -> bool {
     stopped_at.is_none_or(|at| now.saturating_duration_since(at) >= RECORD_MORE_GUARD)
 }
 
+pub fn issue_actions(issue: &Issue) -> Vec<(&'static str, bool, u8)> {
+    match issue {
+        Issue::SystemPermission => vec![(tr::documents::health::allow(), true, 3)],
+        Issue::TapUnsupported if cfg!(target_os = "linux") => {
+            vec![(tr::documents::health::check_again(), true, 3)]
+        }
+        Issue::NoModel => vec![(tr::documents::health::open_settings(), true, 4)],
+        _ => Vec::new(),
+    }
+}
+
+pub fn keeps_check_answer(state: Option<ActiveState>) -> bool {
+    !cfg!(target_os = "linux") || state == Some(ActiveState::Recording)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn linux_tools_line(found: bool) -> &'static str {
+    if found {
+        tr::documents::health::linux_tools_found()
+    } else {
+        tr::documents::health::linux_tools_missing()
+    }
+}
+
 impl EventEmitter<BarEvent> for RecordingBar {}
 
 impl RecordingBar {
@@ -399,6 +423,9 @@ impl RecordingBar {
     }
 
     fn on_active(&mut self, cx: &mut Context<Self>) {
+        if !keeps_check_answer(self.ours(cx).map(|active| active.state)) {
+            self.permission = None;
+        }
         match self.ours(cx) {
             Some(active) if active.state == ActiveState::Recording => {
                 self.meter
@@ -441,7 +468,20 @@ impl RecordingBar {
             .ok();
         })
         .detach();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { crate::meetings::capture::system_audio_available() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.permission = Some(linux_tools_line(found));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        #[cfg(windows)]
         {
             self.permission = Some(tr::documents::health::still_denied());
             cx.notify();
@@ -525,11 +565,7 @@ impl RecordingBar {
                 Banner::Permission(line) => (line.to_string(), Vec::new(), true),
                 Banner::Issue(issue) => (
                     issue.message(),
-                    match issue {
-                        Issue::SystemPermission => vec![(tr::documents::health::allow(), true, 3)],
-                        Issue::NoModel => vec![(tr::documents::health::open_settings(), true, 4)],
-                        _ => Vec::new(),
-                    },
+                    issue_actions(issue),
                     true,
                 ),
             };
