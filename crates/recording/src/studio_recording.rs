@@ -1487,10 +1487,14 @@ impl Message<Resume> for Actor {
                 if let Some(diagnostic) = &mut self.diagnostic {
                     diagnostic.stage("resuming");
                 }
-                let pipeline = self
-                    .segment_factory
-                    .create_next(cursors, next_cursor_id)
-                    .await;
+                let pipeline = async {
+                    #[cfg(target_os = "macos")]
+                    self.segment_factory.refresh_desktop_icons().await?;
+                    self.segment_factory
+                        .create_next(cursors, next_cursor_id)
+                        .await
+                }
+                .await;
                 let pipeline = match pipeline {
                     Ok(pipeline) => pipeline,
                     Err(error) => {
@@ -4062,6 +4066,31 @@ impl SegmentPipelineFactory {
         }
 
         Ok(pipeline)
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn refresh_desktop_icons(&mut self) -> anyhow::Result<()> {
+        let Some(content) = &mut self.base_inputs.shareable_content else {
+            return Ok(());
+        };
+        if !content.hide_desktop_icons {
+            return Ok(());
+        }
+
+        // Finder can recreate its desktop windows while Studio is paused, even
+        // when an empty first segment means the next segment still has index 0.
+        let current = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            cidre::sc::ShareableContent::current(),
+        )
+        .await
+        .context("Timed out refreshing desktop windows")?
+        .map_err(|error| anyhow!("Could not refresh desktop windows: {error}"))?;
+        if current.displays().is_empty() {
+            bail!("No displays available while refreshing desktop windows");
+        }
+        *content = SendableShareableContent::from(current).with_hide_desktop_icons(true);
+        Ok(())
     }
 
     /// Only the first segment is primed behind the start gate; resumed
