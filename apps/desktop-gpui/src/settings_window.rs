@@ -4757,20 +4757,18 @@ impl SettingsWindow {
                             .into_any_element(),
                         ));
                     }
-                    if crate::desktop_icons::SUPPORTED {
-                        use tr::settings::general::recording::hide_desktop_icons;
-
+                    if cfg!(any(target_os = "macos", windows)) {
                         let description = if cfg!(target_os = "windows") {
-                            hide_desktop_icons::description_windows()
+                            tr::settings::general::recording::hide_desktop_icons::description_windows()
                         } else {
-                            hide_desktop_icons::description()
+                            tr::settings::general::recording::hide_desktop_icons::description()
                         };
                         rows.push(self.setting_row(
-                            hide_desktop_icons::label(),
+                            tr::settings::general::recording::hide_desktop_icons::label(),
                             Some(description),
                             self.toggle(
                                 "hide-desktop-icons-in-recordings",
-                                hide_desktop_icons::label(),
+                                tr::settings::general::recording::hide_desktop_icons::label(),
                                 settings.hide_desktop_icons,
                                 cx,
                                 |this, cx| {

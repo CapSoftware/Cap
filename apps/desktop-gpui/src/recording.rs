@@ -117,7 +117,7 @@ impl<A: Actor> Drop for RecordingOwnedFeed<A> {
 pub struct ActiveRecording {
     handle: Handle,
     #[cfg(windows)]
-    hidden_icons: Option<crate::desktop_icons::HiddenIcons>,
+    hidden_icons: Option<crate::desktop_icons::RecordingIcons>,
     pub project_dir: PathBuf,
     start_gate: Option<cap_recording::RecordingStartGate>,
     instant_upload: Option<SharedInstantUpload>,
@@ -1205,16 +1205,25 @@ impl ActiveRecording {
     pub fn resume_handle(
         &self,
     ) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
-        match &self.handle {
+        #[cfg(windows)]
+        let icons = self.hidden_icons.clone();
+        let resume = match &self.handle {
             Handle::Studio(handle) => {
                 let handle = handle.clone();
-                Box::pin(async move { handle.resume().await })
+                futures_util::future::Either::Left(async move { handle.resume().await })
             }
             Handle::Instant(handle) => {
                 let handle = handle.clone();
-                Box::pin(async move { handle.resume().await })
+                futures_util::future::Either::Right(async move { handle.resume().await })
             }
-        }
+        };
+        Box::pin(async move {
+            #[cfg(windows)]
+            if let Some(icons) = icons {
+                icons.check_before_resume(&crate::desktop_icons::marker_path())?;
+            }
+            resume.await
+        })
     }
 
     pub fn is_paused_handle(
@@ -1279,9 +1288,17 @@ impl ActiveRecording {
         let handle = handle.clone();
         #[cfg(windows)]
         let in_progress = self._in_progress.clone();
+        #[cfg(windows)]
+        let icons = self.hidden_icons.clone();
         Some(Box::pin(async move {
             let capture_target = handle.capture_target.clone();
             let outcome = handle.stop_with_outcome().await;
+            #[cfg(windows)]
+            if outcome.capture_stopped
+                && let Some(icons) = icons
+            {
+                icons.release();
+            }
             #[cfg(windows)]
             if let Some(finishing) = outcome.finishing.clone() {
                 let result = finish_late_studio_stop(

@@ -177,24 +177,37 @@ fn mark_painted(cx: &mut App) {
 mod windows;
 
 #[cfg(windows)]
-fn marker_path() -> std::path::PathBuf {
+pub(crate) fn marker_path() -> std::path::PathBuf {
     store::app_data_dir().join("desktop-icons-hidden")
 }
 
 #[cfg(windows)]
-pub use windows::HiddenIcons;
+pub use windows::RecordingIcons;
 
 #[cfg(windows)]
-pub fn hide_for_recording() -> std::io::Result<HiddenIcons> {
-    HiddenIcons::acquire(&marker_path())
+pub fn hide_for_recording() -> std::io::Result<RecordingIcons> {
+    RecordingIcons::acquire(&marker_path())
+}
+
+#[cfg(windows)]
+pub fn run_restore_helper() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(windows::WATCH_ARG)) {
+        windows::wait_for_parent(&marker_path());
+        std::process::exit(0);
+    }
 }
 
 #[cfg(windows)]
 fn show(cx: &mut App) {
     let state = state(cx);
-    match HiddenIcons::acquire(&marker_path()) {
+    match windows::HiddenIcons::acquire(&marker_path()) {
         Ok(icons) => state.hidden_icons = Some(icons),
-        Err(error) => tracing::warn!(%error, "Could not hide desktop icons"),
+        Err(error) => {
+            tracing::warn!(%error, "Could not hide desktop icons");
+            state.by_user = false;
+            state.waiting.clear();
+            return;
+        }
     }
     state.shown = true;
     mark_painted(cx);
