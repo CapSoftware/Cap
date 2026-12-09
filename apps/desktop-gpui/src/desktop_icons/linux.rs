@@ -269,9 +269,11 @@ async fn hide(places: &Places) -> anyhow::Result<Option<Undo>> {
         Undo::Cinnamon { .. } => gsettings_set("org.nemo.desktop", "desktop-layout", NEMO_NO_ICONS),
     };
     if let Err(error) = changed {
-        // Whatever part of the change went through is undone now.
-        let _ = restore(&undo).await;
-        forget(places, Some(&undo));
+        // Whatever part of the change went through is undone now. The note
+        // stays unless that worked, so the next launch tries again.
+        if restore(&undo).await.is_ok() {
+            forget(places, Some(&undo));
+        }
         return Err(error);
     }
     Ok(Some(undo))
