@@ -3454,20 +3454,20 @@ const PIPELINE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// not written. A stop that reaches the pipelines late therefore cannot add
 /// what was on screen or heard after the request, and what is on disk (and
 /// recovered after a crash) ends at the request too.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Clone, Debug, Default)]
 pub struct StopCut(Arc<OnceLock<Instant>>);
 
 /// How far audio may run past a stop request: one audio buffer.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) const STOP_CUT_AUDIO_TOLERANCE: Duration = Duration::from_millis(20);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 tokio::task_local! {
     static STOP_CUT: StopCut;
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl StopCut {
     /// Marks the stop request now. Only the first call counts.
     pub fn mark(&self) -> bool {
@@ -3712,7 +3712,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
     start_gate: Option<RecordingStartGate>,
 ) -> Option<oneshot::Receiver<Result<(), String>>> {
     let frame_duration_ns = estimate_video_frame_duration_ns(&video_info);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let stop_cut = StopCut::current();
     let (start_tx, started) =
         if PipelineBuildScope::current().is_some_and(|scope| scope.0.wait_for_video_start) {
@@ -3875,7 +3875,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
 
                     let mut timestamp = frame.timestamp();
 
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     if stop_cut.as_ref().is_some_and(|cut| {
                         cut.excludes(
                             timestamps.instant() + timestamp.duration_since(timestamps),
@@ -3997,7 +3997,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                         resynced || matches!(remap.outcome, SourceClockOutcome::HardReset),
                     );
                     let duration = shift_from_origin(duration, is_first_frame, origin_lead);
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     if placed_after_stop_cut(
                         stop_cut.as_ref(),
                         timestamps,
@@ -4044,7 +4044,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
         let stop_instant = Instant::now();
         // A still screen is extended to Stop, or to the stop request when Stop
         // reached the pipeline after it.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let stop_instant = stop_cut.as_ref().map_or(stop_instant, |cut| {
             cut.limit(stop_instant, Duration::from_nanos(frame_duration_ns))
         });
@@ -4071,7 +4071,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                 match tokio::time::timeout_at(drain_deadline, video_rx.next()).await {
                     Ok(Some(frame)) => {
                         let timestamp = frame.timestamp();
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if stop_cut.as_ref().is_some_and(|cut| {
                             cut.excludes(
                                 timestamps.instant() + timestamp.duration_since(timestamps),
@@ -4169,7 +4169,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
                             resynced || matches!(remap.outcome, SourceClockOutcome::HardReset),
                         );
                         let duration = shift_from_origin(duration, is_first_frame, origin_lead);
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if placed_after_stop_cut(
                             stop_cut.as_ref(),
                             timestamps,
@@ -4340,7 +4340,7 @@ fn clip_to_capture_time(
 /// request can still land after it: placed there it would carry the track past
 /// the stop. `duration` is the frame's position on the track, which starts at
 /// `first_frame_offset` on the recording's paused-time-free timeline.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn placed_after_stop_cut(
     cut: Option<&StopCut>,
     timestamps: Timestamps,
@@ -4359,7 +4359,7 @@ fn placed_after_stop_cut(
 }
 
 /// Clips `frame` at the stop request of `cut`, plus one audio buffer.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn clip_to_stop_cut(
     cut: Option<&StopCut>,
     frame: AudioFrame,
@@ -4424,7 +4424,7 @@ impl PreparedAudioSources {
         let required_scope =
             PipelineBuildScope::current().filter(PipelineBuildScope::requires_joined_stop);
         let allow_audio_degradation = has_video && required_scope.is_none();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let stop_cut = StopCut::current();
 
         if audio_anchor == AudioAnchor::PipelineEpoch && video_start_gate.is_some() {
@@ -4454,7 +4454,7 @@ impl PreparedAudioSources {
                 let res = stop_token
                     .run_until_cancelled(async {
                         while let Some(frame) = self.audio_rx.next().await {
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "linux"))]
                             let Some(frame) = clip_to_stop_cut(stop_cut.as_ref(), frame, timestamps) else {
                                 continue;
                             };
@@ -4518,7 +4518,7 @@ impl PreparedAudioSources {
                 let pause_at_stop = shared_pause.captured_pause_duration(cancelled_at);
                 // The audio is drained and filled up to Stop, or up to the
                 // stop request when Stop reached the pipeline after it.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 let cancelled_at = stop_cut
                     .as_ref()
                     .map_or(cancelled_at, |cut| cut.limit(cancelled_at, STOP_CUT_AUDIO_TOLERANCE));
@@ -4587,7 +4587,7 @@ impl PreparedAudioSources {
                             .and_then(|frame| clip_to_capture_time(frame, timestamps, cancelled_at))
                         } else {
                             let next = self.audio_rx.try_next().ok().flatten();
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "linux"))]
                             let next =
                                 next.and_then(|frame| clip_to_stop_cut(stop_cut.as_ref(), frame, timestamps));
                             next
@@ -9461,7 +9461,7 @@ mod tests {
         /// A frame captured before the stop request but handed over so late
         /// that it is stamped from the wall clock would land after the request
         /// on the track: it is not written there either.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         #[tokio::test]
         async fn late_stop_cut_drops_a_late_frame_stamped_after_the_stop_request() {
             let temp_dir = tempfile::tempdir().unwrap();
@@ -9525,7 +9525,7 @@ mod tests {
         /// keeps nothing captured after the request: frames captured before it
         /// are kept even when delivered late, later frames are dropped, and the
         /// still-screen tail ends at the request instead of at Stop.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         #[tokio::test]
         async fn late_stop_cut_keeps_no_video_captured_after_the_stop_request() {
             let temp_dir = tempfile::tempdir().unwrap();
@@ -10578,7 +10578,7 @@ mod tests {
         /// A Stop that reaches the pipeline long after the user asked to stop
         /// keeps no audio captured after the request, and the silence that
         /// carries a track out to Stop ends at the request instead.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         #[tokio::test]
         async fn late_stop_cut_keeps_no_audio_captured_after_the_stop_request() {
             let temp = tempfile::tempdir().unwrap();
@@ -11100,7 +11100,7 @@ mod tests {
 
         /// What a late Stop writes to disk ends at the stop request, so a
         /// recovery of the files reads nothing captured after it either.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         #[tokio::test]
         async fn late_stop_cut_ends_the_audio_written_to_disk_at_the_stop_request() {
             let temp = tempfile::tempdir().unwrap();
