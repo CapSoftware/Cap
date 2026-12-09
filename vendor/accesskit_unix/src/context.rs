@@ -25,7 +25,7 @@ use zbus::{Connection, connection::Builder};
 
 use crate::{
     adapter::{AdapterState, Callback, Message},
-    atspi::{Bus, map_or_ignoring_broken_pipe},
+    atspi::{Bus, map_or_ignoring_recoverable_error, zbus_error_is_unrecoverable},
     executor::Executor,
     util::block_on,
 };
@@ -58,7 +58,11 @@ pub(crate) fn get_or_init_messages() -> Sender<Message> {
                     if let Ok(session_bus) = Builder::session() {
                         if let Ok(session_bus) = session_bus.internal_executor(false).build().await
                         {
-                            run_event_loop(&executor, session_bus, rx).await.unwrap();
+                            if let Err(error) = run_event_loop(&executor, session_bus, rx).await {
+                                if zbus_error_is_unrecoverable(&error) {
+                                    panic!("Accessibility event loop failed: {error}");
+                                }
+                            }
                         }
                     }
                 }))
@@ -169,7 +173,7 @@ async fn run_event_loop(
                 atspi_bus = None;
                 if let Some(change) = change {
                     if change.get().await? {
-                        atspi_bus = map_or_ignoring_broken_pipe(Bus::new(&session_bus, executor).await, None, Some)?;
+                        atspi_bus = map_or_ignoring_recoverable_error(Bus::new(&session_bus, executor).await, None, Some)?;
                     }
                 }
                 for entry in &mut adapters {

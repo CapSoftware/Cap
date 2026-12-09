@@ -282,6 +282,13 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/accesskit_registry.rs drives AccessKit's Linux adapter against private
+# D-Bus daemons. All three are already in the tree through gpui.
+accesskit = "0.24"
+accesskit_unix = "0.21"
+zbus = { version = "5", default-features = false }
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
 # XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
