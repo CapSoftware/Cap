@@ -1,5 +1,6 @@
 "use client";
 
+import clsx from "clsx";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
@@ -925,7 +926,13 @@ export function MessengerWidget({
 			<button
 				type="button"
 				onClick={togglePanel}
-				className={`fixed bottom-5 right-5 z-[400] flex size-12 items-center justify-center rounded-full bg-gray-12 text-gray-1 shadow-app-pop outline-none transition-colors duration-150 ease-app hover:bg-gray-11 focus-visible:shadow-app-ring sm:size-14 dark:bg-app-raised dark:text-fg-1 dark:hover:bg-gray-4 ${onDashboard ? "max-lg:hidden" : ""} ${isOpen ? "max-[480px]:hidden" : ""}`}
+				className={clsx(
+					"fixed bottom-5 right-5 z-[400] flex items-center justify-center rounded-full outline-none transition-colors duration-150 ease-app focus-visible:shadow-app-ring",
+					onDashboard
+						? "size-10 border border-app-line-strong bg-app-raised text-fg-2 shadow-app-xs hover:bg-app-surface-hover hover:text-fg-1 max-lg:hidden"
+						: "size-12 bg-gray-12 text-gray-1 shadow-app-pop hover:bg-gray-11 sm:size-14 dark:bg-app-raised dark:text-fg-1 dark:hover:bg-gray-4",
+					isOpen && "max-[480px]:hidden",
+				)}
 				aria-label={isOpen ? "Close support chat" : "Open support chat"}
 				aria-expanded={isOpen}
 			>
@@ -947,15 +954,18 @@ export function MessengerWidget({
 					</svg>
 				) : (
 					<svg
-						width="22"
-						height="22"
+						width={onDashboard ? 18 : 22}
+						height={onDashboard ? 18 : 22}
 						viewBox="0 0 24 24"
 						fill="none"
 						aria-hidden="true"
 					>
 						<path
 							d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"
-							fill="currentColor"
+							fill={onDashboard ? "none" : "currentColor"}
+							stroke={onDashboard ? "currentColor" : undefined}
+							strokeWidth={1.8}
+							strokeLinejoin="round"
 						/>
 					</svg>
 				)}

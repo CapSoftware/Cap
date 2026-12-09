@@ -91,7 +91,7 @@ export const SelectedCapsBar = ({
 				<>
 					<motion.div
 						data-selection-bar=""
-						className="flex flex-wrap fixed inset-x-3 bottom-[calc(80px+env(safe-area-inset-bottom))] z-50 gap-x-3 gap-y-2 justify-between items-center p-2 mx-auto max-w-2xl rounded-2xl shadow-app-pop sm:inset-x-0 sm:bottom-10 sm:max-lg:max-w-[min(42rem,calc(100vw-200px))] bg-app-raised"
+						className="flex flex-wrap fixed inset-x-3 bottom-[calc(80px+env(safe-area-inset-bottom))] z-50 gap-x-3 gap-y-2 justify-between items-center p-2 mx-auto max-w-2xl rounded-2xl shadow-app-pop md:inset-x-0 md:bottom-10 md:max-lg:max-w-[min(42rem,calc(100vw-200px))] bg-app-raised"
 						initial={hidden}
 						animate={dragging ? hidden : { opacity: 1, y: 0, scale: 1 }}
 						aria-hidden={dragging || undefined}

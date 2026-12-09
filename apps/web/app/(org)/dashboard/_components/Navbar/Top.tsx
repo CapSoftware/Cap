@@ -18,6 +18,7 @@ import clsx from "clsx";
 import { AnimatePresence } from "framer-motion";
 import {
 	Bell,
+	ChevronLeft,
 	ExternalLink,
 	Monitor,
 	Moon,
@@ -45,9 +46,7 @@ import { openMessenger } from "@/app/Layout/messenger-events";
 import { resetUser } from "@/app/utils/analytics";
 import { AppButton } from "@/components/app-ui/button";
 import { Icon } from "@/components/app-ui/icon";
-import { LazyUpgradeModal } from "@/components/LazyUpgradeModal";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
-import { Tooltip } from "@/components/Tooltip";
 import {
 	type ThemePreference,
 	useDashboardContext,
@@ -61,7 +60,6 @@ import {
 	ReferIcon,
 	SettingsGearIcon,
 } from "../AnimatedIcons";
-import type { ReferIconHandle } from "../AnimatedIcons/Refer";
 import { dashboardTitle } from "../dashboard-titles";
 import {
 	TOP_BAR_TITLE_SLOT_ID,
@@ -86,12 +84,14 @@ const Top = () => {
 		useDashboardContext();
 	const [toggleNotifications, setToggleNotifications] = useState(false);
 	const [hasUnread, setHasUnread] = useState(anyNewNotifications);
+	const navTrigger = useRef<HTMLButtonElement>(null);
 	const bellRef = useRef<HTMLButtonElement>(null);
 	const wide = useMinWidth(1024);
 
 	const pathname = usePathname();
 
 	const crumbs = dashboardTitle(pathname);
+	const parent = crumbs.at(-2);
 	const { width: slotTitleWidth } = useTopBarTitleWidth();
 	const rowRef = useRef<HTMLDivElement>(null);
 	const titleBoxRef = useRef<HTMLDivElement>(null);
@@ -149,7 +149,7 @@ const Top = () => {
 		<div
 			ref={rowRef}
 			className={clsx(
-				"flex relative gap-2 justify-between items-center py-2 pr-2 pl-4 w-full min-h-14 border-b shrink-0 border-app-line bg-app-surface md:border-transparent md:bg-transparent lg:gap-3 lg:h-14 lg:py-0 lg:pl-8 lg:pr-3",
+				"flex relative justify-between items-center py-2 pr-2 pl-3 w-full min-h-14 border-b shrink-0 border-app-line bg-app-surface md:gap-2 md:pl-4 md:border-transparent md:bg-transparent lg:gap-3 lg:h-14 lg:py-0 lg:pl-8 lg:pr-3",
 				toggleNotifications ? "z-[60]" : "z-40",
 			)}
 		>
@@ -169,7 +169,16 @@ const Top = () => {
 						id={TOP_BAR_TITLE_SLOT_ID}
 						className="flex flex-1 items-center min-w-0 peer empty:hidden"
 					/>
-					<h1 className="flex items-center min-w-0 font-medium text-title-sm lg:text-title peer-[:not(:empty)]:hidden">
+					{!activeSpace && parent?.href && (
+						<Link
+							href={parent.href}
+							aria-label={`Back to ${parent.label}`}
+							className="hit flex shrink-0 items-center justify-center -ml-1 mr-1 size-7 rounded-md text-fg-2 hover:text-fg-1 focus-ring md:hidden peer-[:not(:empty)]:hidden"
+						>
+							<Icon icon={ChevronLeft} size={16} />
+						</Link>
+					)}
+					<h1 className="flex items-center min-w-0 font-medium text-title-sm max-[359px]:text-body lg:text-title peer-[:not(:empty)]:hidden">
 						{activeSpace ? (
 							<>
 								<Link
@@ -198,11 +207,15 @@ const Top = () => {
 									<span
 										key={crumb.label}
 										className={clsx(
-											"flex items-center",
-											isLast ? "min-w-0" : "shrink-0",
+											"items-center",
+											isLast ? "flex min-w-0" : "hidden shrink-0 md:flex",
 										)}
 									>
-										{index > 0 && <TopBarCrumbSeparator />}
+										{index > 0 && (
+											<span className="hidden md:contents">
+												<TopBarCrumbSeparator />
+											</span>
+										)}
 										{isLast || !crumb.href ? (
 											<span
 												className={clsx(
@@ -237,13 +250,12 @@ const Top = () => {
 				<DashboardSearch compact={compactSearch || !wide} />
 			</div>
 			<div className="flex gap-0.5 justify-end items-center shrink-0 lg:gap-1.5">
-				{buildEnv.NEXT_PUBLIC_IS_CAP && <ReferButton />}
 				{/* Phones have no sidebar, so its Upgrade card would never show. */}
 				{buildEnv.NEXT_PUBLIC_IS_CAP && !user.isPro && (
 					<AppButton
 						variant="primary"
 						size="sm"
-						className="mr-1 md:hidden"
+						className="hit mr-1 h-8 md:hidden"
 						onClick={() => setUpgradeModalOpen(true)}
 					>
 						Upgrade
@@ -290,8 +302,11 @@ const Top = () => {
 						)}
 					</AnimatePresence>
 				</div>
-				<MobileNavMenu />
-				<User />
+				<MobileNavMenu
+					triggerRef={navTrigger}
+					renderAccount={(close) => <User onNavigate={close} />}
+				/>
+				<User navTrigger={navTrigger} />
 			</div>
 		</div>
 	);
@@ -308,9 +323,25 @@ type AnimatedIconElement = ReactElement<{
 	size?: number;
 }>;
 
-const User = () => {
-	const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
-	const { user } = useDashboardContext();
+const User = ({
+	onNavigate,
+	navTrigger,
+}: {
+	onNavigate?: () => void;
+	navTrigger?: RefObject<HTMLButtonElement | null>;
+}) => {
+	const [open, setOpen] = useState(false);
+	const showRail = useMinWidth(768);
+	const hidden = !onNavigate && !showRail;
+	useEffect(() => {
+		if (hidden) setOpen(false);
+	}, [hidden]);
+	const {
+		user,
+		setUpgradeModalOpen,
+		referClickedState,
+		setReferClickedStateHandler,
+	} = useDashboardContext();
 	const { preference, setPreference } = useThemePreference();
 	const displayName = user.name ?? "User";
 	const themeLabel =
@@ -331,58 +362,91 @@ const User = () => {
 		}
 	};
 
+	const themeChoices = (
+		<DropdownMenuRadioGroup
+			aria-label="Theme"
+			value={preference}
+			onValueChange={chooseTheme}
+		>
+			{THEME_OPTIONS.map((option) => (
+				<DropdownMenuRadioItem
+					key={option.value}
+					value={option.value}
+					className={MENU_ROW_SIZE}
+				>
+					{option.label}
+				</DropdownMenuRadioItem>
+			))}
+		</DropdownMenuRadioGroup>
+	);
+
 	return (
-		<>
-			<LazyUpgradeModal
-				open={upgradeModalOpen}
-				onOpenChange={setUpgradeModalOpen}
-			/>
-			<DropdownMenu modal={false}>
-				<DropdownMenuTrigger asChild>
-					<button
-						type="button"
-						aria-label={`Account menu for ${displayName}`}
-						className="flex gap-1.5 justify-center items-center p-1 ml-1 h-8 rounded-full transition-colors duration-150 ease-snap min-w-8 hover:bg-app-hover data-[state=open]:bg-app-press focus-ring group sm:pr-1.5 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10"
-					>
-						<SignedImageUrl
-							image={user.imageUrl}
-							name={displayName}
-							letterClass="text-xs"
-							className="flex-shrink-0 size-6"
-						/>
-						<span className="hidden ml-0.5 font-medium truncate text-ui text-fg-1 max-w-[160px] sm:inline">
+		<DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+			<DropdownMenuTrigger asChild>
+				<button
+					type="button"
+					aria-label={`Account menu for ${displayName}`}
+					className={clsx(
+						"gap-1.5 justify-center items-center p-1 pr-1.5 ml-1 rounded-full transition-colors duration-150 ease-snap min-w-8 hover:bg-app-hover data-[state=open]:bg-app-press focus-ring group [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10",
+						onNavigate ? "flex h-10" : "hidden h-8 md:flex",
+					)}
+				>
+					<SignedImageUrl
+						image={user.imageUrl}
+						name={displayName}
+						letterClass="text-xs"
+						className="flex-shrink-0 size-6"
+					/>
+					<span className="ml-0.5 font-medium truncate text-ui text-fg-1 max-w-[160px]">
+						{displayName}
+					</span>
+					<MoreVertical
+						aria-hidden
+						className="shrink-0 transition-colors duration-150 size-4 text-fg-3 group-hover:text-fg-1 group-data-[state=open]:text-fg-1"
+					/>
+				</button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent
+				align={onNavigate ? "start" : "end"}
+				onCloseAutoFocus={(event) => {
+					if (!hidden || !navTrigger?.current) return;
+					event.preventDefault();
+					navTrigger.current.focus({ preventScroll: true });
+				}}
+				sideOffset={6}
+				className="w-60 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto"
+			>
+				<div className="flex gap-2.5 items-center px-2 py-2 min-w-0">
+					<SignedImageUrl
+						image={user.imageUrl}
+						name={displayName}
+						letterClass="text-xs"
+						className="flex-shrink-0 size-7"
+					/>
+					<div className="flex flex-col min-w-0">
+						<span className="font-medium truncate text-ui text-fg-1">
 							{displayName}
 						</span>
-						<MoreVertical
-							aria-hidden
-							className="hidden transition-colors duration-150 size-4 text-fg-3 group-hover:text-fg-1 group-data-[state=open]:text-fg-1 sm:block"
-						/>
-					</button>
-				</DropdownMenuTrigger>
-				<DropdownMenuContent align="end" sideOffset={6} className="w-60">
-					<div className="flex gap-2.5 items-center px-2 py-2 min-w-0">
-						<SignedImageUrl
-							image={user.imageUrl}
-							name={displayName}
-							letterClass="text-xs"
-							className="flex-shrink-0 size-7"
-						/>
-						<div className="flex flex-col min-w-0">
-							<span className="font-medium truncate text-ui text-fg-1">
-								{displayName}
-							</span>
-							<span className="truncate text-caption text-fg-2">
-								{user.email}
-							</span>
-						</div>
+						<span className="truncate text-caption text-fg-2">
+							{user.email}
+						</span>
 					</div>
-					<DropdownMenuSeparator />
-					<MenuRow
-						icon={<SettingsGearIcon />}
-						href="/dashboard/settings/account"
-					>
-						Account settings
-					</MenuRow>
+				</div>
+				<DropdownMenuSeparator />
+				<MenuRow
+					icon={<SettingsGearIcon />}
+					href="/dashboard/settings/account"
+					onSelect={onNavigate}
+				>
+					Account settings
+				</MenuRow>
+				{onNavigate ? (
+					<>
+						<DropdownMenuSeparator />
+						<div className="px-2 pt-1.5 pb-1 text-caption text-fg-3">Theme</div>
+						{themeChoices}
+					</>
+				) : (
 					<DropdownMenuSub>
 						<DropdownMenuSubTrigger className={MENU_ROW_SIZE}>
 							<span className="flex justify-center items-center size-4 shrink-0">
@@ -392,70 +456,76 @@ const User = () => {
 							<span className="text-caption text-fg-3">{themeLabel}</span>
 						</DropdownMenuSubTrigger>
 						<DropdownMenuSubContent sideOffset={6} className="w-40">
-							<DropdownMenuRadioGroup
-								value={preference}
-								onValueChange={chooseTheme}
-							>
-								{THEME_OPTIONS.map((option) => (
-									<DropdownMenuRadioItem
-										key={option.value}
-										value={option.value}
-										className={MENU_ROW_SIZE}
-									>
-										{option.label}
-									</DropdownMenuRadioItem>
-								))}
-							</DropdownMenuRadioGroup>
+							{themeChoices}
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
-					<DropdownMenuSeparator />
-					{buildEnv.NEXT_PUBLIC_IS_CAP && !user.isPro && (
-						<MenuRow
-							icon={<ArrowUpIcon />}
-							iconClassName="text-amber-11"
-							onSelect={() => setUpgradeModalOpen(true)}
-						>
-							Upgrade to Pro
-						</MenuRow>
-					)}
+				)}
+				<DropdownMenuSeparator />
+				{buildEnv.NEXT_PUBLIC_IS_CAP && !user.isPro && (
 					<MenuRow
-						icon={<DownloadIcon />}
-						href="https://cap.so/download"
-						external
-					>
-						Download the app
-					</MenuRow>
-					{buildEnv.NEXT_PUBLIC_IS_CAP === "true" ? (
-						<MenuRow icon={<MessageCircleMoreIcon />} onSelect={openMessenger}>
-							Chat support
-						</MenuRow>
-					) : (
-						<MenuRow
-							icon={<MessageCircleMoreIcon />}
-							href="https://cap.link/discord"
-							external
-						>
-							Chat support
-						</MenuRow>
-					)}
-					{buildEnv.NEXT_PUBLIC_IS_CAP && (
-						<MenuRow icon={<ReferIcon />} href="/dashboard/refer">
-							Earn 40% referral
-						</MenuRow>
-					)}
-					<DropdownMenuSeparator />
-					<MenuRow
-						icon={<LogoutIcon />}
+						icon={<ArrowUpIcon />}
+						iconClassName="text-amber-11"
 						onSelect={() => {
-							resetUser();
-							signOut();
+							onNavigate?.();
+							setUpgradeModalOpen(true);
 						}}
 					>
-						Sign out
+						Upgrade to Pro
 					</MenuRow>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</>
+				)}
+				<MenuRow
+					icon={<DownloadIcon />}
+					href="https://cap.so/download"
+					external
+				>
+					Download the app
+				</MenuRow>
+				{buildEnv.NEXT_PUBLIC_IS_CAP === "true" ? (
+					<MenuRow
+						icon={<MessageCircleMoreIcon />}
+						onSelect={() => {
+							onNavigate?.();
+							openMessenger();
+						}}
+					>
+						Chat support
+					</MenuRow>
+				) : (
+					<MenuRow
+						icon={<MessageCircleMoreIcon />}
+						href="https://cap.link/discord"
+						external
+					>
+						Chat support
+					</MenuRow>
+				)}
+				{buildEnv.NEXT_PUBLIC_IS_CAP && (
+					<MenuRow
+						icon={<ReferIcon />}
+						iconClassName={
+							referClickedState ? undefined : "text-app-accent-text"
+						}
+						href="/dashboard/refer"
+						onSelect={() => {
+							onNavigate?.();
+							setReferClickedStateHandler(true);
+						}}
+					>
+						Earn 40% referral
+					</MenuRow>
+				)}
+				<DropdownMenuSeparator />
+				<MenuRow
+					icon={<LogoutIcon />}
+					onSelect={() => {
+						resetUser();
+						signOut();
+					}}
+				>
+					Sign out
+				</MenuRow>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 };
 
@@ -503,6 +573,7 @@ const MenuRow = ({
 		return (
 			<DropdownMenuItem
 				asChild
+				onSelect={onSelect}
 				className={MENU_ROW_SIZE}
 				onMouseEnter={start}
 				onMouseLeave={stop}
@@ -537,40 +608,5 @@ const THEME_GLYPHS = { light: Sun, dark: Moon, system: Monitor } as const;
 const ThemeGlyph = ({ preference }: { preference: ThemePreference }) => (
 	<Icon icon={THEME_GLYPHS[preference]} size={16} />
 );
-
-const ReferButton = () => {
-	const iconRef = useRef<ReferIconHandle>(null);
-	const { setReferClickedStateHandler, referClickedState } =
-		useDashboardContext();
-
-	// Until it is visited, the referral link is marked by its tint alone, so a
-	// promotion never reads like the unread dot on the bell beside it.
-	return (
-		<Tooltip content="Earn 40% referral" position="bottom">
-			<Link
-				href="/dashboard/refer"
-				aria-label="Earn 40% referral"
-				className={clsx(
-					"hidden justify-center items-center rounded-full transition-colors duration-150 ease-snap size-8 hover:bg-app-hover hover:text-fg-1 focus-ring lg:flex",
-					referClickedState ? "text-fg-2" : "text-app-accent-text",
-				)}
-				onClick={() => {
-					setReferClickedStateHandler(true);
-				}}
-				onMouseEnter={() => {
-					iconRef.current?.startAnimation();
-				}}
-				onMouseLeave={() => {
-					iconRef.current?.stopAnimation();
-				}}
-			>
-				{cloneElement(<ReferIcon />, {
-					ref: iconRef,
-					size: 16,
-				})}
-			</Link>
-		</Tooltip>
-	);
-};
 
 export default Top;

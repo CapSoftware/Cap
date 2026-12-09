@@ -714,9 +714,11 @@ export const ImportLoomPage = ({
 					</div>
 					<div>
 						<p className="max-w-xl text-body text-fg-2">
-							{canUseCsvImport
-								? "Bring a single Loom video into Cap, or bulk import recordings for organization members and new users from a CSV."
-								: "Paste a Loom share link to bring it into Cap."}
+							{!user.isPro
+								? "Importing from Loom requires Cap Pro."
+								: canUseCsvImport
+									? "Paste a Loom share link or import several videos from a CSV."
+									: "Paste a Loom share link to bring it into Cap."}
 						</p>
 					</div>
 				</div>
@@ -886,7 +888,8 @@ export const ImportLoomPage = ({
 									variant="primary"
 									className="[@media(pointer:coarse)]:h-10"
 									disabled={
-										!isValidLoomUrl || isImporting || !destinationAvailable
+										isImporting ||
+										(user.isPro && (!isValidLoomUrl || !destinationAvailable))
 									}
 								>
 									{isImporting && (
@@ -896,7 +899,11 @@ export const ImportLoomPage = ({
 											className="motion-safe:animate-spin"
 										/>
 									)}
-									{isImporting ? "Importing…" : "Import Loom"}
+									{!user.isPro
+										? "Upgrade to Pro"
+										: isImporting
+											? "Importing…"
+											: "Import Loom"}
 								</AppButton>
 							</div>
 						</div>
@@ -972,11 +979,14 @@ export const ImportLoomPage = ({
 										</div>
 										<AppButton
 											type="button"
-											onClick={() => inputRef.current?.click()}
+											onClick={() => {
+												if (user.isPro) inputRef.current?.click();
+												else setUpgradeModalOpen(true);
+											}}
 											variant="primary"
 											className="mt-1 [@media(pointer:coarse)]:h-10"
 										>
-											Browse CSV
+											{user.isPro ? "Browse CSV" : "Upgrade to Pro"}
 										</AppButton>
 									</div>
 								</section>

@@ -8,6 +8,11 @@ import {
 	type LoomImportDestination,
 	loomImportPageHref,
 } from "@/lib/loom-import-destination";
+import {
+	canManageOrganizationSettings,
+	getEffectiveOrganizationRole,
+} from "@/lib/permissions/roles";
+import { useDashboardContext } from "../Contexts";
 
 const LoomMark = () => (
 	<svg
@@ -70,10 +75,22 @@ export const ImportPage = ({
 }: {
 	initialDestination?: LoomImportDestination;
 }) => {
+	const { user, activeOrganization } = useDashboardContext();
+	const canImportCsv = canManageOrganizationSettings(
+		getEffectiveOrganizationRole({
+			userId: user.id,
+			ownerId: activeOrganization?.organization.ownerId,
+			memberRole: activeOrganization?.members.find(
+				(member) => member.userId === user.id,
+			)?.role,
+		}),
+	);
 	return (
 		<div className="flex flex-col mx-auto w-full max-w-4xl h-full">
 			<p className="mb-6 text-ui text-fg-2">
-				Upload from your device or bring your videos over from Loom.
+				{user.isPro
+					? "Upload from your device or bring your videos over from Loom."
+					: "File uploads and Loom imports require Cap Pro."}
 			</p>
 
 			<ul className="w-full rounded-xl border divide-y border-app-line divide-app-line bg-app-surface [&>li:first-child>a]:rounded-t-xl [&>li:last-child>a]:rounded-b-xl">
@@ -87,7 +104,11 @@ export const ImportPage = ({
 					href={loomImportPageHref(initialDestination, "loom")}
 					icon={<LoomMark />}
 					title="Loom"
-					description="One share link, or many from a CSV"
+					description={
+						canImportCsv
+							? "One share link, or many from a CSV"
+							: "One share link"
+					}
 				/>
 			</ul>
 		</div>

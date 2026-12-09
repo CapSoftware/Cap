@@ -60,7 +60,7 @@ export function InviteCard() {
 			>
 				<Icon icon={X} size={14} />
 			</button>
-			<p className="pr-6 font-medium text-ui text-fg-1">
+			<p className="pr-6 font-medium truncate text-ui text-fg-1">
 				{alone
 					? "Bring your team"
 					: `${memberCount} in ${activeOrganization.organization.name}`}

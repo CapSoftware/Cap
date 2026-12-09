@@ -45,8 +45,10 @@ vi.mock("@/components/Tooltip", () => ({
 	Tooltip: ({ children }: { children: unknown }) => children,
 }));
 
+import { CapCardAnalytics } from "@/app/(org)/dashboard/caps/components/CapCard/CapCardAnalytics";
 import { CapCardContent } from "@/app/(org)/dashboard/caps/components/CapCard/CapCardContent";
 import { SharedCapCard } from "@/app/(org)/dashboard/spaces/[spaceId]/components/SharedCapCard";
+import { formatDateTime } from "@/lib/date-format";
 
 const cap = {
 	id: "video-1",
@@ -120,7 +122,7 @@ describe("SharedCapCard delete", () => {
 	});
 });
 
-describe("CapCardContent title edit", () => {
+describe("CapCardContent", () => {
 	let container: HTMLDivElement;
 	let root: Root;
 
@@ -144,6 +146,49 @@ describe("CapCardContent title edit", () => {
 		container.querySelector<HTMLButtonElement>('button[aria-label^="Rename"]');
 	const title = () => renameButton()?.textContent;
 	const editor = () => container.querySelector("textarea");
+
+	it("expands a teammate's date without replacing the relative time or activity links", () => {
+		act(() =>
+			root.render(
+				createElement(CapCardContent, {
+					cap: cap as unknown as Parameters<typeof CapCardContent>[0]["cap"],
+					userId: "member-2",
+					isOwner: false,
+					setIsSharingDialogOpen: () => {},
+					metaEnd: createElement(CapCardAnalytics, {
+						capId: cap.id,
+						displayCount: 113,
+						totalComments: 11,
+						totalReactions: 19,
+						isLoadingAnalytics: false,
+					}),
+				}),
+			),
+		);
+		const date = container.querySelector<HTMLButtonElement>(
+			"button[aria-expanded=false]",
+		);
+		if (!date) throw new Error("Missing recording date");
+		const relative = date.textContent;
+		const fullDate = formatDateTime(cap.createdAt);
+		expect(container.textContent).not.toContain(fullDate);
+		act(() => date.click());
+		expect(date.getAttribute("aria-expanded")).toBe("true");
+		expect(date.textContent).toBe(relative);
+		expect(container.textContent).toContain(fullDate);
+		expect(
+			[...container.querySelectorAll("a")].map((link) => [
+				link.getAttribute("aria-label"),
+				link.getAttribute("href"),
+			]),
+		).toEqual([
+			["113 views, view analytics", "/dashboard/analytics?capId=video-1"],
+			["11 comments, open the conversation", "/s/video-1"],
+			["19 reactions, open the conversation", "/s/video-1"],
+		]);
+		act(() => date.click());
+		expect(container.textContent).not.toContain(fullDate);
+	});
 
 	const mount = () =>
 		act(() => {

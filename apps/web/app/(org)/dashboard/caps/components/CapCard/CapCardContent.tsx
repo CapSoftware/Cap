@@ -228,7 +228,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 					aria-label="Recorded date"
 					// biome-ignore lint/a11y/noAutofocus: opened by an explicit click
 					autoFocus
-					className="flex-1 px-1 -mx-1 min-w-0 h-5 rounded-md ring-1 outline-none text-caption text-fg-1 bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent"
+					className="flex-[1_1_19ch] px-1 -mx-1 min-w-0 h-5 rounded-md ring-1 outline-none text-caption text-fg-1 bg-app-sunken ring-app-line-strong focus:ring-2 focus:ring-app-accent"
 					placeholder="YYYY-MM-DD HH:mm:ss"
 				/>
 			);
@@ -239,10 +239,10 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 					type="button"
 					onClick={handleDateClick}
 					aria-label={canEditDate ? `Edit date, ${fullDate}` : undefined}
-					aria-pressed={canEditDate ? undefined : showFullDate}
+					aria-expanded={canEditDate ? undefined : showFullDate}
 					className="inline-flex items-center shrink-0 h-5 whitespace-nowrap rounded transition-colors duration-150 ease-snap text-caption text-fg-2 hover:text-fg-1 focus-ring"
 				>
-					{showFullDate ? fullDate : formatShortAgo(effectiveDate)}
+					{formatShortAgo(effectiveDate)}
 				</button>
 			</Tooltip>
 		);
@@ -285,21 +285,21 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 				)}
 			</div>
 
-			<div className="flex gap-1.5 items-center min-w-0 h-5">
-				{sharedStatus}
-				{sharedStatus && (
-					<span aria-hidden className="text-caption text-fg-3">
-						·
-					</span>
-				)}
-				{renderDate()}
-				{metaEnd && (
-					// Inset padding keeps the stat links' focus rings inside the clip.
-					<div className="flex overflow-hidden justify-end py-0.5 pr-0.5 pl-2 -my-0.5 -mr-0.5 ml-auto min-w-0">
-						{metaEnd}
-					</div>
-				)}
+			<div className="flex flex-wrap gap-x-3 gap-y-1 items-center min-w-0">
+				<div className="flex flex-wrap grow gap-x-1.5 items-center min-w-0 min-h-5">
+					{sharedStatus}
+					{sharedStatus && !isDateEditing && (
+						<span aria-hidden className="text-caption text-fg-3">
+							·
+						</span>
+					)}
+					{renderDate()}
+				</div>
+				{metaEnd}
 			</div>
+			{showFullDate && !canEditDate && !archivedDate && (
+				<p className="text-caption text-fg-2">Recorded {fullDate}</p>
+			)}
 		</div>
 	);
 };

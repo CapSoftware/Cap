@@ -132,7 +132,9 @@ export const ImportFilePage = ({
 			onDrop={handleDrop}
 		>
 			<p className="mb-6 text-ui text-fg-2">
-				Upload a video or image from your device.
+				{user.isPro
+					? "Upload a video or image from your device."
+					: "Uploading a video or image requires Cap Pro."}
 			</p>
 
 			<button
@@ -192,7 +194,7 @@ export const ImportFilePage = ({
 							</span>
 						</span>
 						<span className="inline-flex justify-center items-center px-3 mt-1 h-8 font-medium rounded-lg border shadow-app-xs border-app-line-strong bg-app-surface text-ui text-fg-1 [@media(pointer:coarse)]:h-10">
-							Browse files
+							{user.isPro ? "Browse files" : "Upgrade to Pro"}
 						</span>
 					</span>
 				)}

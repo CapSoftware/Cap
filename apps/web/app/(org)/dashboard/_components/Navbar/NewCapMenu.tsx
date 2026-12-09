@@ -11,10 +11,12 @@ import clsx from "clsx";
 import { useCapChromeExtension } from "hooks/useCapChromeExtension";
 import { Chrome, Download, Plus, Upload } from "lucide-react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useRef } from "react";
 import { Icon } from "@/components/app-ui/icon";
 import { Tooltip } from "@/components/Tooltip";
 import { CAP_CHROME_EXTENSION_URL } from "@/lib/chrome-extension";
+import { useDashboardContext } from "../../Contexts";
 import { loadWebRecorder, openWebRecorder } from "../web-recorder-host";
 
 type Props = {
@@ -35,6 +37,10 @@ export function NewCapMenu({
 		useCapChromeExtension();
 	const openingRecorder = useRef(false);
 	const inTabBar = variant === "tabbar";
+	const pathname = usePathname();
+	const { user } = useDashboardContext();
+	const inLibrary =
+		pathname === "/dashboard/caps" || pathname.startsWith("/dashboard/folder/");
 
 	const trigger = (
 		<DropdownMenuTrigger asChild>
@@ -42,15 +48,15 @@ export function NewCapMenu({
 				type="button"
 				aria-label="New Cap"
 				className={clsx(
-					"flex items-center shadow-app-xs active:scale-[0.98] motion-reduce:active:scale-100 focus-ring",
-					// The sidebar trigger stays secondary so each page keeps a single
-					// filled primary; the phone tab bar has no other primary.
+					"flex items-center shadow-app-xs transition-[background-color,opacity,transform] duration-150 ease-app active:scale-[0.98] motion-reduce:active:scale-100 focus-ring",
+					inLibrary || inTabBar
+						? "bg-gray-12 text-gray-1 hover:opacity-90 data-[state=open]:opacity-90"
+						: "border border-app-line-strong bg-app-surface text-fg-1 hover:bg-app-sunken data-[state=open]:bg-app-sunken",
 					inTabBar
-						? "justify-center rounded-full size-10 bg-gray-12 text-gray-1 transition-[opacity,transform] duration-150 ease-app hover:opacity-90 data-[state=open]:opacity-90"
-						: clsx(
-								"rounded-lg border border-app-line-strong bg-app-surface text-fg-1 transition-[background-color,transform] duration-150 ease-app hover:bg-app-sunken data-[state=open]:bg-app-sunken",
-								collapsed ? "justify-center size-8" : "gap-2 px-2.5 w-full h-8",
-							),
+						? "justify-center rounded-full size-10"
+						: collapsed
+							? "justify-center rounded-lg size-8 [@media(pointer:coarse)]:size-10"
+							: "gap-2 px-2.5 w-full h-9 rounded-lg [@media(pointer:coarse)]:h-10",
 				)}
 			>
 				<Icon icon={Plus} size={inTabBar ? 20 : 16} />
@@ -127,6 +133,11 @@ export function NewCapMenu({
 						<Link href={importHref} onClick={onNavigate}>
 							<Icon icon={Upload} size={16} className="text-fg-3" />
 							<span className="flex-1">Upload or import</span>
+							{!user.isPro && (
+								<span className="font-medium text-caption text-app-accent-text">
+									Pro
+								</span>
+							)}
 						</Link>
 					</DropdownMenuItem>
 					<DropdownMenuSeparator />

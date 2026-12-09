@@ -1,4 +1,3 @@
-import clsx from "clsx";
 import { Eye, type LucideIcon, MessageCircle, Smile } from "lucide-react";
 import Link from "next/link";
 import {
@@ -60,7 +59,6 @@ export const CapCardAnalytics = Object.assign(
 					icon={Smile}
 					count={totalReactions}
 					label={totalReactions === 1 ? "reaction" : "reactions"}
-					className={totalComments > 0 ? "max-xl:hidden" : undefined}
 				/>
 			)}
 		</Shell>
@@ -75,7 +73,9 @@ export const CapCardAnalytics = Object.assign(
 );
 
 const Shell = (props: PropsWithChildren) => (
-	<div className="flex gap-2.5 items-center text-caption">{props.children}</div>
+	<div className="flex flex-wrap gap-x-3 gap-y-1 items-center text-caption">
+		{props.children}
+	</div>
 );
 
 const Stat = ({
@@ -84,14 +84,12 @@ const Stat = ({
 	icon,
 	count,
 	label,
-	className,
 }: {
 	href: string;
 	destination: string;
 	icon: LucideIcon;
 	count: number;
 	label: string;
-	className?: string;
 }) => (
 	<Tooltip
 		content={`${count.toLocaleString("en-US")} ${label}`}
@@ -101,10 +99,7 @@ const Stat = ({
 		<Link
 			href={href}
 			aria-label={`${count.toLocaleString("en-US")} ${label}, ${destination}`}
-			className={clsx(
-				"inline-flex rounded transition-colors duration-150 cursor-pointer text-fg-2 hover:text-fg-1 hit focus-ring",
-				className,
-			)}
+			className="inline-flex items-center justify-center min-w-7 min-h-6 rounded transition-colors duration-150 cursor-pointer text-fg-2 hover:text-fg-1 focus-ring [@media(pointer:coarse)]:min-w-10 [@media(pointer:coarse)]:min-h-10"
 		>
 			<IconItem icon={icon}>
 				<span className="tabular-nums text-caption">

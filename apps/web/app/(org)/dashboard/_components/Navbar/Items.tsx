@@ -3,7 +3,7 @@ import { buildEnv } from "@cap/env";
 import { Popover, PopoverContent, PopoverTrigger } from "@cap/ui";
 import clsx from "clsx";
 import { motion } from "framer-motion";
-import { ArrowUpRight, ChevronsUpDown, Gift } from "lucide-react";
+import { ArrowUpRight, ChevronsUpDown } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -234,7 +234,7 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 							align="start"
 							side={sidebarCollapsed ? "right" : "bottom"}
 							collisionPadding={16}
-							className="p-0 w-[300px] z-[120]"
+							className="p-0 w-[min(300px,calc(100vw-2rem))] z-[120]"
 						>
 							<OrganizationSwitcherList
 								onDone={() => setOpen(false)}
@@ -254,13 +254,13 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 					/>
 				</div>
 				<nav
-					className="flex flex-col flex-1 w-full min-h-0"
+					className="flex flex-col flex-1 w-full min-h-0 [@media(max-height:560px)]:overflow-y-auto"
 					aria-label="Sidebar"
 				>
 					<div
 						ref={scrollRef}
 						onScroll={updateScrollFades}
-						className="overflow-y-auto flex-1 min-h-0"
+						className="overflow-y-auto flex-1 min-h-0 [@media(max-height:560px)]:flex-none"
 						style={{
 							scrollbarWidth: "none",
 							msOverflowStyle: "none",
@@ -330,35 +330,6 @@ const AdminNavItems = ({ toggleMobileNav }: Props) => {
 							toggleMobileNav={() => toggleMobileNav?.()}
 							subscribed={user.isPro}
 						/>
-						{buildEnv.NEXT_PUBLIC_IS_CAP && (
-							<Tooltip
-								disable={!sidebarCollapsed}
-								position="right"
-								content="Earn 40% referral"
-							>
-								<Link
-									href="/dashboard/refer"
-									aria-current={
-										isPathActive("/dashboard/refer") ? "page" : undefined
-									}
-									className={clsx(
-										"flex relative isolate items-center mt-1 rounded-lg transition-colors duration-150 text-ui text-fg-2 hover:text-fg-1 dashboard-nav-hover",
-										sidebarRowFocus,
-										sidebarCollapsed
-											? "justify-center mx-auto size-8"
-											: "gap-2.5 px-2 w-full h-8",
-									)}
-								>
-									<span className="flex justify-center items-center size-5 shrink-0">
-										<Icon icon={Gift} size={16} className="text-fg-3" />
-									</span>
-									<span className={sidebarCollapsed ? "sr-only" : "truncate"}>
-										Earn 40% referral
-									</span>
-									<NavPendingMark spinner={!sidebarCollapsed} />
-								</Link>
-							</Tooltip>
-						)}
 					</div>
 				</nav>
 			</div>
