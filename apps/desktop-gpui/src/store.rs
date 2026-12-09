@@ -389,15 +389,12 @@ fn read_store_with(
     path: &Path,
     read: impl FnOnce() -> Option<Map<String, Value>>,
 ) -> Option<Map<String, Value>> {
-    let session = auth_session(path);
+    // A shared-store sign-out can be undone before a second read. Observe
+    // this snapshot before another recording can register its session.
+    let sessions = auth_sessions();
     let store = read();
-    if let Some(session) = &session {
+    if let Some(session) = sessions.get(path) {
         session.observe(store.as_ref());
-    }
-    if let Some(current) = auth_session(path)
-        && session.is_none_or(|before| !before.active.ptr_eq(&current.active))
-    {
-        current.observe(read_store_file(path).as_ref());
     }
     store
 }
@@ -630,7 +627,6 @@ pub fn update_store_section(
 
 // A request spanning sign-out and sign-in must stay revoked even if the same
 // account is back by the time the request runs.
-#[derive(Clone)]
 struct AuthSession {
     owner: Option<(String, String)>,
     active: Weak<AtomicBool>,
@@ -644,8 +640,8 @@ pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let path = tauri_store_path();
-    let owner = cached_store(&path).as_deref().and_then(signed_in_owner);
-    let mut sessions = AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut sessions = auth_sessions();
+    let owner = read_store_file(&path).as_ref().and_then(signed_in_owner);
     if let Some(session) = sessions.get(&path)
         && let Some(current) = session.active.upgrade()
     {
@@ -665,12 +661,8 @@ pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
     current
 }
 
-fn auth_session(path: &Path) -> Option<AuthSession> {
-    AUTH_SESSIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(path)
-        .cloned()
+fn auth_sessions() -> MutexGuard<'static, HashMap<PathBuf, AuthSession>> {
+    AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl AuthSession {
@@ -713,7 +705,7 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     if !mutate(&mut store) {
         return false;
     }
-    if let Some(session) = auth_session(&path) {
+    if let Some(session) = auth_sessions().get(&path) {
         session.observe(Some(&store));
     }
     let written = write_store(&path, &Value::Object(store));
@@ -2774,16 +2766,17 @@ mod tests {
             "user_id": "first", "secret": {"api_key":"stub"}
         }))));
         let original = std::fs::read(&store.path).unwrap();
-        let mut active = None;
+        let active = watch_auth_session();
         let logged_out = read_store_with(&store.path, || {
-            active = Some(watch_auth_session());
+            assert!(AUTH_SESSIONS.try_lock().is_err());
             std::fs::write(&store.path, b"{}").unwrap();
-            read_store_file(&store.path)
+            let observed = read_store_file(&store.path);
+            std::fs::write(&store.path, &original).unwrap();
+            observed
         })
         .unwrap();
         assert!(logged_out.is_empty());
-        std::fs::write(&store.path, original).unwrap();
-        assert!(!active.unwrap().load(Ordering::Acquire));
+        assert!(!active.load(Ordering::Acquire));
     }
 
     #[test]
@@ -2796,16 +2789,21 @@ mod tests {
             watch_auth_session()
         };
         let first = login("first");
-        let mut next = None;
         let previous = read_store_with(&store.path, || {
             let snapshot = read_store_file(&store.path);
-            next = Some(login("next"));
+            assert!(AUTH_SESSIONS.try_lock().is_err());
+            std::fs::write(
+                &store.path,
+                br#"{"auth":{"user_id":"next","secret":{"api_key":"stub"}}}"#,
+            )
+            .unwrap();
             snapshot
         })
         .unwrap();
+        let next = watch_auth_session();
         assert_eq!(previous["auth"]["user_id"], "first");
         assert!(!first.load(Ordering::Acquire));
-        assert!(next.unwrap().load(Ordering::Acquire));
+        assert!(next.load(Ordering::Acquire));
         assert_eq!(auth_snapshot().user_id.as_deref(), Some("next"));
     }
 
