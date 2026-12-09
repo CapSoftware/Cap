@@ -387,7 +387,11 @@ pub async fn bundle_pixels(bundle: PathBuf) -> Result<RgbaImage, String> {
 /// The capture as its project and canvas edit draw it, ignoring the image
 /// Done last wrote: what a change made outside the editor renders from.
 pub async fn render_bundle_unedited(bundle: PathBuf) -> Result<RgbaImage, String> {
-    let config = ProjectConfiguration::load(&bundle).ok();
+    let loaded = ProjectConfiguration::load(&bundle);
+    if crate::screenshot_canvas::stale_edit::project_lost(&bundle, &loaded) {
+        return Err("The screenshot project did not load".into());
+    }
+    let config = loaded.ok();
     if config.as_ref().is_none_or(is_unstyled) {
         let path = crate::screenshot_editor::bundle_image_path(&bundle)
             .ok_or_else(|| format!("No image in {}", bundle.display()))?;
@@ -408,7 +412,14 @@ fn canvas_untouched(bundle: &Path) -> bool {
 
 fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, String> {
     let image = image::open(path).map_err(|error| error.to_string())?;
-    if canvas_untouched(bundle) {
+    let edit = crate::screenshot_canvas::stale_edit::saved_canvas(bundle)
+        .ok_or("The canvas edit did not load")?;
+    if edit.is_identity() {
+        if crate::screenshot_canvas::canvas_info(bundle)
+            .is_some_and(|info| !info.edit.is_identity())
+        {
+            return Err("The canvas edit did not load".into());
+        }
         return Ok(image.to_rgba8());
     }
     crate::screenshot_canvas::apply_canvas(bundle, image, inset).map(|image| image.to_rgba8())
@@ -420,6 +431,9 @@ async fn render_bundle(bundle: PathBuf) -> Result<RgbaImage, String> {
     let source = tokio::task::spawn_blocking(move || crate::screenshot_editor::load_source(&bundle))
         .await
         .map_err(|error| error.to_string())??;
+    if source.project_lost || source.project_missing {
+        return Err("The screenshot project did not load".into());
+    }
     let options = RenderOptions {
         screen_size: cap_project::XY::new(source.width, source.height),
         camera_size: None,
@@ -1096,6 +1110,32 @@ mod tests {
             .unwrap();
         std::fs::write(bundle.join("project-config.json"), b"{ not json").unwrap();
         assert!(bundle_pixels(bundle).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn canvas_output_checks_the_current_file_before_rendering() {
+        use crate::screenshot_canvas::model::{CanvasEdit, IRect};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        capture_config().write(&bundle).unwrap();
+        RgbaImage::new(40, 20)
+            .save(bundle.join("original.png"))
+            .unwrap();
+        let edit = CanvasEdit {
+            crop: Some(IRect::new(8, 0, 32, 20)),
+            ..Default::default()
+        };
+        edit.save(&bundle).unwrap();
+        let image = render_bundle_unedited(bundle.clone()).await.unwrap();
+        assert_eq!(image.dimensions(), (32, 20));
+        std::fs::remove_file(CanvasEdit::path(&bundle)).unwrap();
+        assert!(render_bundle_unedited(bundle.clone()).await.is_err());
+        std::fs::write(CanvasEdit::path(&bundle), b"invalid").unwrap();
+        assert!(render_bundle_unedited(bundle.clone()).await.is_err());
+        edit.save(&bundle).unwrap();
+        let image = render_bundle_unedited(bundle).await.unwrap();
+        assert_eq!(image.dimensions(), (32, 20));
     }
 
     /// A capture turned on the canvas and then pixelated: the Done image,

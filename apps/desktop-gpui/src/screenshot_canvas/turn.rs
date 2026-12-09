@@ -103,12 +103,21 @@ struct Before {
 
 impl Before {
     fn put_back(self, bundle: &Path) {
-        let _ = self.edit.save(bundle);
+        restore_canvas(bundle, &self.edit);
         let project = bundle.join(PROJECT_FILE);
         let _ = match self.project {
             Some(bytes) => std::fs::write(&project, bytes),
             None => std::fs::remove_file(&project),
         };
+    }
+}
+
+fn restore_canvas(bundle: &Path, edit: &CanvasEdit) {
+    if edit.save(bundle).is_ok() {
+        super::infos()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(bundle);
     }
 }
 
@@ -185,7 +194,7 @@ fn change_canvas(bundle: &Path, change: Change) -> Result<Option<Before>, String
         .map_err(|error| format!("Could not save the canvas edit: {error}"))?;
     let moved = move_annotations(bundle, before.config, (before.width, before.height), &old);
     if moved.is_err() {
-        let _ = old.edit.save(bundle);
+        restore_canvas(bundle, &old.edit);
     }
     moved.map(|()| {
         Some(Before {
@@ -247,6 +256,26 @@ mod tests {
         changes.iter().fold(CanvasEdit::default(), |edit, change| {
             changed_edit(&edit, COMPOSED, *change)
         })
+    }
+
+    #[tokio::test]
+    async fn a_rolled_back_turn_can_be_exported_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        let original = image::RgbaImage::new(40, 20);
+        original.save(bundle.join("original.png")).unwrap();
+        let before = Before {
+            edit: CanvasEdit::default(),
+            project: None,
+        };
+        changed_edit(&before.edit, (40, 20), Change::TurnRight)
+            .save(bundle)
+            .unwrap();
+        let render = || crate::screenshot_output::render_bundle_unedited(bundle.to_path_buf());
+        assert_eq!(render().await.unwrap().dimensions(), (20, 40));
+        before.put_back(bundle);
+        assert!(!CanvasEdit::path(bundle).exists());
+        assert_eq!(render().await.unwrap(), original);
     }
 
     #[test]
