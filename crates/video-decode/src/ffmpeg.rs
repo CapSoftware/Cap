@@ -285,6 +285,37 @@ pub struct FFmpegDecoder {
     stream_index: usize,
     hw_device: Option<HwDevice>,
     start_time: i64,
+    /// Linux: reports a VA-API or NVDEC session as live while the decoder and
+    /// device above can run driver code, so a crash in it is blamed on it at
+    /// the next launch. Declared last so it ends after both.
+    #[cfg(target_os = "linux")]
+    _hardware_session: Option<cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession>,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_hardware_decode_session(device: AVHWDeviceType) -> Option<&'static str> {
+    match device {
+        AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI => Some("vaapi_decode"),
+        AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA => Some("cuda_decode"),
+        _ => None,
+    }
+}
+
+/// Linux: a hardware decoder that crashed Cap decodes in software until the
+/// next app version.
+#[cfg(target_os = "linux")]
+fn linux_hardware_decode_allowed(device: AVHWDeviceType) -> bool {
+    let Some(name) = linux_hardware_decode_session(device) else {
+        return true;
+    };
+    let disabled = cap_enc_ffmpeg::hardware_crash::hardware_encoder_disabled(name);
+    if disabled {
+        info!(
+            decoder = name,
+            "Skipping hardware decoder disabled after it crashed Cap"
+        );
+    }
+    !disabled
 }
 
 enum DecoderInput {
@@ -404,6 +435,8 @@ impl FFmpegDecoder {
                 input: DecoderInput::Scripted(demuxer),
                 stream_index: 0,
                 hw_device: None,
+                #[cfg(target_os = "linux")]
+                _hardware_session: None,
             });
         }
 
@@ -500,6 +533,11 @@ impl FFmpegDecoder {
         let exceeds_hw_limits =
             width > hw_caps.max_width || height > hw_caps.max_height || !hw_caps.supports_hw_decode;
 
+        #[cfg(target_os = "linux")]
+        let hw_device_type = hw_device_type.filter(|device| linux_hardware_decode_allowed(*device));
+        #[cfg(target_os = "linux")]
+        let mut hardware_session = None;
+
         let (decoder, hw_device) = match hw_device_type {
             Some(_) if exceeds_hw_limits => {
                 warn!(
@@ -519,7 +557,14 @@ impl FFmpegDecoder {
                         stream_index,
                         hw_device: None,
                         start_time,
+                        #[cfg(target_os = "linux")]
+                        _hardware_session: None,
                     });
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    hardware_session = linux_hardware_decode_session(hw_device_type)
+                        .map(cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin);
                 }
                 match decoder.try_use_hw_device(hw_device_type) {
                     Ok(device) => {
@@ -533,6 +578,10 @@ impl FFmpegDecoder {
                         warn!(
                             "Failed to enable hardware decoder: {error:?}, falling back to optimized software decode"
                         );
+                        #[cfg(target_os = "linux")]
+                        {
+                            hardware_session = None;
+                        }
                         (open(true)?, None)
                     }
                 }
@@ -546,6 +595,8 @@ impl FFmpegDecoder {
             stream_index,
             hw_device,
             start_time,
+            #[cfg(target_os = "linux")]
+            _hardware_session: hardware_session,
         })
     }
 
@@ -1208,5 +1259,125 @@ mod tests {
         let mut decoder = FFmpegDecoder::new(&path, None).unwrap();
         let frame = decoder.frames().next().unwrap().unwrap();
         assert_eq!((frame.width(), frame.height()), (width, height));
+    }
+
+    /// Linux: each case runs in a child copy of this test binary, since the
+    /// disabled list and the session observer are process-wide.
+    #[cfg(target_os = "linux")]
+    mod linux_crash_guard {
+        use super::*;
+
+        const CHILD: &str = "CAP_VIDEO_DECODE_CRASH_GUARD_CHILD";
+        const TEST: &str =
+            "ffmpeg::tests::linux_crash_guard::hardware_decode_sessions_follow_the_crash_guard";
+
+        fn observe(name: &str, active: bool) {
+            println!("session {name} {}", if active { "begin" } else { "end" });
+        }
+
+        fn child(kind: &str) {
+            // libtest has printed "test ... " with no newline yet.
+            println!();
+            cap_enc_ffmpeg::hardware_crash::set_hardware_encoder_observer(observe);
+            if kind.ends_with("-disabled") {
+                cap_enc_ffmpeg::hardware_crash::set_disabled_hardware_encoders(vec![
+                    "vaapi_decode".into(),
+                    "cuda_decode".into(),
+                ]);
+            }
+            let device = if kind.starts_with("cuda") {
+                AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA
+            } else {
+                AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI
+            };
+            let directory = tempfile::tempdir().unwrap();
+            let source = directory.path().join("segments");
+            encode_segments(&source);
+            let mut decoder = FFmpegDecoder::new(&source, Some(device)).unwrap();
+            println!(
+                "opened hardware={} live={}",
+                decoder.is_hardware_accelerated(),
+                decoder._hardware_session.is_some()
+            );
+            let frames = decoder.frames().count();
+            println!("frames={frames}");
+            drop(decoder);
+            println!("dropped");
+        }
+
+        fn run(kind: &str) -> String {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, kind)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success(), "{kind}: {stdout}");
+            stdout
+        }
+
+        fn timeline(stdout: &str) -> Vec<String> {
+            stdout
+                .lines()
+                .filter_map(|line| {
+                    if line.starts_with("session ") || line == "dropped" {
+                        Some(line.to_owned())
+                    } else if line.starts_with("opened ") {
+                        Some("opened".to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        }
+
+        #[test]
+        fn hardware_decode_sessions_follow_the_crash_guard() {
+            if let Ok(kind) = std::env::var(CHILD) {
+                child(&kind);
+                return;
+            }
+            for (kind, name) in [("vaapi", "vaapi_decode"), ("cuda", "cuda_decode")] {
+                let begin = format!("session {name} begin");
+                let end = format!("session {name} end");
+
+                // Allowed: the session is live before the device opens and
+                // until the decoder is gone; a device that does not open ends
+                // it at once and the decoder runs in software.
+                let allowed = run(kind);
+                println!("--- {kind}\n{allowed}");
+                assert!(allowed.contains("frames=120"), "{allowed}");
+                let expected = if allowed.contains("opened hardware=true live=true") {
+                    vec![
+                        begin.clone(),
+                        "opened".into(),
+                        end.clone(),
+                        "dropped".into(),
+                    ]
+                } else {
+                    assert!(
+                        allowed.contains("opened hardware=false live=false"),
+                        "{allowed}"
+                    );
+                    vec![
+                        begin.clone(),
+                        end.clone(),
+                        "opened".into(),
+                        "dropped".into(),
+                    ]
+                };
+                assert_eq!(timeline(&allowed), expected, "{allowed}");
+
+                // Disabled after a crash: software, and no session at all.
+                let disabled = run(&format!("{kind}-disabled"));
+                println!("--- {kind} disabled\n{disabled}");
+                assert!(disabled.contains("frames=120"), "{disabled}");
+                assert!(
+                    disabled.contains("opened hardware=false live=false"),
+                    "{disabled}"
+                );
+                assert_eq!(timeline(&disabled), ["opened", "dropped"], "{disabled}");
+            }
+        }
     }
 }
