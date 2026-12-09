@@ -37,6 +37,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 mod frame_scaler;
+mod portal_grants;
 
 #[cfg(test)]
 mod x11_tests;
@@ -409,8 +410,12 @@ impl PipewireCaptureState {
 async fn create_wayland_source_config(
     config: &ScreenCaptureConfig<X11Capture>,
 ) -> anyhow::Result<(VideoInfo, WaylandInputConfig)> {
-    let portal =
-        open_wayland_portal(&config.config.linux_source, config.config.show_cursor).await?;
+    let portal = open_wayland_portal(
+        &config.config.linux_source,
+        config.config.show_cursor,
+        Some(&config.config.display),
+    )
+    .await?;
     if matches!(config.config.linux_source, LinuxCaptureSource::Area) {
         let displays = Display::list();
         let selected = displays
@@ -452,20 +457,31 @@ async fn create_wayland_source_config(
 async fn open_wayland_portal(
     source: &LinuxCaptureSource,
     show_cursor: bool,
+    display: Option<&DisplayId>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let proxy: Screencast<'static> = Screencast::new()
         .await
         .context("connect to XDG Desktop Portal ScreenCast")?;
-    let session = proxy
-        .create_session()
-        .await
-        .context("create XDG Desktop Portal ScreenCast session")?;
-    let portal_session = WaylandPortalSession::new(session);
     let cursor_mode = if show_cursor {
         CursorMode::Embedded
     } else {
         CursorMode::Hidden
     };
+    portal_grants::open(&proxy, source, cursor_mode, display).await
+}
+
+async fn request_wayland_portal(
+    proxy: &Screencast<'static>,
+    source: &LinuxCaptureSource,
+    cursor_mode: CursorMode,
+    restore_token: Option<&str>,
+    persist_mode: PersistMode,
+) -> anyhow::Result<(WaylandPortalCapture, Option<String>)> {
+    let session = proxy
+        .create_session()
+        .await
+        .context("create XDG Desktop Portal ScreenCast session")?;
+    let portal_session = WaylandPortalSession::new(session);
 
     proxy
         .select_sources(
@@ -473,8 +489,8 @@ async fn open_wayland_portal(
             cursor_mode,
             wayland_source_type(source),
             false,
-            None,
-            PersistMode::DoNot,
+            restore_token,
+            persist_mode,
         )
         .await
         .context("select Wayland screen capture source")?;
@@ -495,11 +511,14 @@ async fn open_wayland_portal(
         .await
         .context("open PipeWire remote for Wayland screen capture")?;
 
-    Ok(WaylandPortalCapture {
-        stream,
-        fd,
-        portal_session,
-    })
+    Ok((
+        WaylandPortalCapture {
+            stream,
+            fd,
+            portal_session,
+        },
+        response.restore_token().map(str::to_string),
+    ))
 }
 
 pub(crate) fn prefers_wayland_portal() -> bool {
@@ -603,7 +622,7 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
         stream,
         fd,
         portal_session,
-    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false).await?;
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, None).await?;
     let node_id = stream.pipe_wire_node_id();
     tracing::info!(
         node_id,
