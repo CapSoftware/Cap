@@ -88,17 +88,33 @@ fn application_dirs(
 /// the portal loads it with, looks the program up before expanding `%%`, so
 /// `env` is the program and Cap's path its argument. With `opens_links` the
 /// entry also takes `cap-desktop://` links, which Cap reads from its
-/// arguments.
+/// arguments. That entry is also launched by `xdg-open`, whose fallback
+/// splits `Exec` on spaces and keeps quotes, so a path that needs no quotes
+/// is written without them.
 pub fn desktop_entry(exec: &Path, opens_links: bool) -> String {
-    let (link_argument, link_type) = if opens_links {
-        (" %u", format!("MimeType={LINK_MIME_TYPE};\n"))
+    let exec = exec.to_string_lossy();
+    let (program, link_argument, link_type) = if opens_links {
+        (
+            plain_exec_argument(&exec).unwrap_or_else(|| exec_argument(&exec)),
+            " %u",
+            format!("MimeType={LINK_MIME_TYPE};\n"),
+        )
     } else {
-        ("", String::new())
+        (exec_argument(&exec), "", String::new())
     };
     format!(
-        "[Desktop Entry]\nType=Application\nName=Cap\nIcon=Cap\nExec=env {}{link_argument}\nNoDisplay=true\nStartupWMClass=Cap\n{link_type}",
-        exec_argument(&exec.to_string_lossy())
+        "[Desktop Entry]\nType=Application\nName=Cap\nIcon=Cap\nExec=env {program}{link_argument}\nNoDisplay=true\nStartupWMClass=Cap\n{link_type}"
     )
+}
+
+/// `value` as an unquoted `Exec` argument, when it holds no character the
+/// spec reserves and no field code.
+fn plain_exec_argument(value: &str) -> Option<String> {
+    (!value.is_empty()
+        && value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ',' | '@' | '=')
+        }))
+    .then(|| value.to_string())
 }
 
 const LINK_MIME_TYPE: &str = "x-scheme-handler/cap-desktop";
@@ -113,26 +129,60 @@ fn declares_links(entry: &str) -> bool {
     })
 }
 
-/// Whether an entry other than Cap's own opens `cap-desktop://` links: a
-/// package's `Cap.desktop`, or an entry an AppImage integration tool wrote
+/// The ids a `mimeinfo.cache` or `mimeapps.list` line lists for the links.
+fn link_ids(file: &str) -> impl Iterator<Item = &str> {
+    file.lines()
+        .filter_map(|line| line.strip_prefix(LINK_MIME_TYPE)?.strip_prefix('='))
+        .flat_map(|ids| ids.split(';'))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// The entry other than Cap's own that opens `cap-desktop://` links, if any:
+/// a package's `Cap.desktop`, or an entry an AppImage integration tool wrote
 /// and indexed in `mimeinfo.cache`. Cap then leaves the links to it, so the
 /// desktop never has two handlers.
-fn links_open_elsewhere(dirs: &[PathBuf]) -> bool {
+fn links_open_elsewhere(dirs: &[PathBuf]) -> Option<String> {
     let own = format!("{PORTAL_APP_ID}.desktop");
-    dirs.iter().any(|dir| {
-        std::fs::read_to_string(dir.join(PACKAGED_ENTRY)).is_ok_and(|entry| declares_links(&entry))
-            || std::fs::read_to_string(dir.join("mimeinfo.cache")).is_ok_and(|cache| {
-                cache.lines().any(|line| {
-                    line.strip_prefix(LINK_MIME_TYPE)
-                        .and_then(|rest| rest.strip_prefix('='))
-                        .is_some_and(|ids| {
-                            ids.split(';').any(|id| {
-                                !id.is_empty() && id != own && dir.join(id).is_file()
-                            })
-                        })
-                })
-            })
+    dirs.iter().find_map(|dir| {
+        if std::fs::read_to_string(dir.join(PACKAGED_ENTRY)).is_ok_and(|entry| declares_links(&entry)) {
+            return Some(PACKAGED_ENTRY.to_string());
+        }
+        let cache = std::fs::read_to_string(dir.join("mimeinfo.cache")).ok()?;
+        link_ids(&cache)
+            .find(|id| *id != own && dir.join(id).is_file())
+            .map(str::to_string)
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LinkRefresh {
+    /// Index Cap's entry and make it the default.
+    Claim,
+    /// Index again and make another entry the default.
+    HandOver(String),
+}
+
+/// What the desktop's link lookups need after this launch, from whether
+/// Cap's entry opens links now and whether the user's `mimeinfo.cache` and
+/// `mimeapps.list` name it. Checked on every AppImage launch, so a refresh
+/// that could not run (a tool was missing) is tried again.
+fn link_refresh(
+    opens_links: bool,
+    cache: Option<&str>,
+    defaults: Option<&str>,
+    elsewhere: Option<String>,
+) -> Option<LinkRefresh> {
+    let own = format!("{PORTAL_APP_ID}.desktop");
+    let cached = cache.is_some_and(|cache| link_ids(cache).any(|id| id == own));
+    let default = defaults.is_some_and(|defaults| link_ids(defaults).next() == Some(own.as_str()));
+    if opens_links {
+        (!cached || !default).then_some(LinkRefresh::Claim)
+    } else if cached || default {
+        elsewhere.map(LinkRefresh::HandOver)
+    } else {
+        None
+    }
 }
 
 /// Whether this process runs from a mounted AppImage: the runtime sets
@@ -160,11 +210,11 @@ fn outside_appdir(dirs: Vec<PathBuf>, appdir: Option<&Path>) -> Vec<PathBuf> {
     }
 }
 
-/// Points link lookups at a new or moved entry. GLib and KDE read the entry
-/// itself; a plain `xdg-open` reads the directory's `mimeinfo.cache` and the
-/// default `xdg-mime` records. Off the startup path, and either tool may be
-/// missing.
-fn refresh_link_handler(user_dir: PathBuf) {
+/// Runs `refresh` off the startup path: `update-desktop-database` for the
+/// user's entries, then `xdg-mime default` for the entry that should open the
+/// links. GLib and KDE read the entries themselves; a plain `xdg-open` reads
+/// the cache and the default. Either tool may be missing.
+fn refresh_link_handler(user_dir: PathBuf, refresh: LinkRefresh) {
     let spawned = std::thread::Builder::new()
         .name("cap-link-handler".into())
         .spawn(move || {
@@ -176,15 +226,15 @@ fn refresh_link_handler(user_dir: PathBuf) {
                 ))
                 .unwrap_or(dirs)
             });
-            let own = format!("{PORTAL_APP_ID}.desktop");
+            let handler = match refresh {
+                LinkRefresh::Claim => format!("{PORTAL_APP_ID}.desktop"),
+                LinkRefresh::HandOver(id) => id,
+            };
             for (program, args) in [
-                (
-                    "update-desktop-database",
-                    vec![user_dir.into_os_string()],
-                ),
+                ("update-desktop-database", vec![user_dir.into_os_string()]),
                 (
                     "xdg-mime",
-                    vec!["default".into(), own.into(), LINK_MIME_TYPE.into()],
+                    vec!["default".into(), handler.into(), LINK_MIME_TYPE.into()],
                 ),
             ] {
                 let mut command = std::process::Command::new(program);
@@ -205,6 +255,19 @@ fn refresh_link_handler(user_dir: PathBuf) {
     if let Err(error) = spawned {
         tracing::info!(%error, "could not start the link handler refresh");
     }
+}
+
+/// The user's `mimeapps.list`, where `xdg-mime default` writes.
+fn user_mimeapps(config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    config_home
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".config"))
+        })
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("mimeapps.list"))
 }
 
 /// One quoted `Exec` argument. Inside quotes `"`, `` ` ``, `$` and `\` take a
@@ -247,7 +310,7 @@ pub fn ensure_desktop_entry(
         {
             return DesktopEntry::Found;
         }
-        let entry = desktop_entry(exec, !links_open_elsewhere(dirs));
+        let entry = desktop_entry(exec, links_open_elsewhere(dirs).is_none());
         if std::fs::read_to_string(&path).is_ok_and(|current| current == entry) {
             return DesktopEntry::Found;
         }
@@ -333,11 +396,24 @@ pub async fn register() {
     let entry = ensure_desktop_entry(&user_dir, &dirs, &exec, appimage);
     match entry {
         DesktopEntry::Unavailable => return,
-        DesktopEntry::Written { opens_links: true } => {
-            tracing::info!("Cap's entry now opens cap-desktop links");
-            refresh_link_handler(user_dir.clone());
+        DesktopEntry::Written { opens_links } => {
+            tracing::info!(opens_links, "wrote Cap's desktop entry");
         }
-        _ => {}
+        DesktopEntry::Found => {}
+    }
+    if appimage {
+        let opens_links = std::fs::read_to_string(user_dir.join(format!("{PORTAL_APP_ID}.desktop")))
+            .is_ok_and(|entry| declares_links(&entry));
+        let cache = std::fs::read_to_string(user_dir.join("mimeinfo.cache")).ok();
+        let defaults = user_mimeapps(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        let elsewhere = (!opens_links).then(|| links_open_elsewhere(&dirs)).flatten();
+        if let Some(refresh) =
+            link_refresh(opens_links, cache.as_deref(), defaults.as_deref(), elsewhere)
+        {
+            tracing::info!(?refresh, "pointing cap-desktop links at their entry");
+            refresh_link_handler(user_dir.clone(), refresh);
+        }
     }
     let Ok(app_id) = ashpd::AppID::try_from(PORTAL_APP_ID) else {
         return;
@@ -475,7 +551,7 @@ mod tests {
         );
         assert_eq!(ensure_desktop_entry(&user, &dirs, first, true), DesktopEntry::Found);
         let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
-        assert!(entry.contains("Exec=env \"/home/me/Downloads/Cap.AppImage\" %u\n"));
+        assert!(entry.contains("Exec=env /home/me/Downloads/Cap.AppImage %u\n"));
         assert!(entry.contains("MimeType=x-scheme-handler/cap-desktop;\n"));
 
         // The same AppImage, moved: the entry follows it.
@@ -485,9 +561,22 @@ mod tests {
             DesktopEntry::Written { opens_links: true }
         );
         let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
-        assert!(entry.contains("Exec=env \"/home/me/Apps/Cap.AppImage\" %u\n"));
+        assert!(entry.contains("Exec=env /home/me/Apps/Cap.AppImage %u\n"));
         assert!(!entry.contains("Downloads"));
         assert_eq!(std::fs::read_dir(&user).unwrap().count(), 1);
+
+        // A path the spec reserves characters in stays quoted.
+        let spaced = Path::new("/home/me/My Apps/Cap $1.AppImage");
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, spaced, true),
+            DesktopEntry::Written { opens_links: true }
+        );
+        let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
+        assert!(entry.contains(r#"Exec=env "/home/me/My Apps/Cap \\$1.AppImage" %u"#));
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, moved, true),
+            DesktopEntry::Written { opens_links: true }
+        );
 
         // An entry an earlier version wrote without links is brought up to date.
         std::fs::write(user.join("so.cap.Cap.desktop"), desktop_entry(moved, false)).unwrap();
@@ -574,9 +663,9 @@ mod tests {
             "[MIME Cache]\nx-scheme-handler/cap-desktop=so.cap.Cap.desktop;removed.desktop;\n",
         )
         .unwrap();
-        assert!(links_open_elsewhere(&dirs));
+        assert_eq!(links_open_elsewhere(&dirs).as_deref(), Some("Cap.desktop"));
         let dirs = outside_appdir(dirs, Some(&appdir));
-        assert!(!links_open_elsewhere(&dirs));
+        assert_eq!(links_open_elsewhere(&dirs), None);
         assert_eq!(
             ensure_desktop_entry(&user, &dirs, appimage, true),
             DesktopEntry::Written { opens_links: true }
@@ -606,6 +695,63 @@ mod tests {
             appimage_path(Some("Cap.AppImage".into()), mount, Some("/tmp/.mount_Cap1a2b/usr/bin/Cap".into())),
             None
         );
+    }
+
+    #[test]
+    fn link_lookups_follow_the_entry_that_opens_links() {
+        let cached = "[MIME Cache]\nx-scheme-handler/cap-desktop=so.cap.Cap.desktop;\n";
+        let default = "[Default Applications]\nx-scheme-handler/cap-desktop=so.cap.Cap.desktop\n";
+        // Registered: nothing to do on later launches.
+        assert_eq!(link_refresh(true, Some(cached), Some(default), None), None);
+        // First run, or a refresh that could not run: claim (again).
+        assert_eq!(link_refresh(true, None, None, None), Some(LinkRefresh::Claim));
+        assert_eq!(link_refresh(true, Some(cached), None, None), Some(LinkRefresh::Claim));
+        assert_eq!(link_refresh(true, None, Some(default), None), Some(LinkRefresh::Claim));
+        assert_eq!(
+            link_refresh(
+                true,
+                Some(cached),
+                Some("x-scheme-handler/cap-desktop=other.desktop;so.cap.Cap.desktop;\n"),
+                None
+            ),
+            Some(LinkRefresh::Claim)
+        );
+        // A package now opens the links: hand them over while anything still
+        // names Cap's entry, then leave them alone.
+        let package = Some("Cap.desktop".to_string());
+        assert_eq!(
+            link_refresh(false, Some(cached), Some(default), package.clone()),
+            Some(LinkRefresh::HandOver("Cap.desktop".into()))
+        );
+        assert_eq!(
+            link_refresh(false, None, Some(default), package.clone()),
+            Some(LinkRefresh::HandOver("Cap.desktop".into()))
+        );
+        assert_eq!(
+            link_refresh(
+                false,
+                Some("x-scheme-handler/cap-desktop=Cap.desktop;\n"),
+                Some("x-scheme-handler/cap-desktop=Cap.desktop\n"),
+                package
+            ),
+            None
+        );
+        // Never claimed: nothing to hand over.
+        assert_eq!(link_refresh(false, None, None, None), None);
+    }
+
+    #[test]
+    fn the_defaults_file_is_the_users_config_one() {
+        assert_eq!(
+            user_mimeapps(Some("/cfg".into()), Some("/home/me".into())),
+            Some(PathBuf::from("/cfg/mimeapps.list"))
+        );
+        assert_eq!(
+            user_mimeapps(None, Some("/home/me".into())),
+            Some(PathBuf::from("/home/me/.config/mimeapps.list"))
+        );
+        assert_eq!(user_mimeapps(Some("rel".into()), None), None);
+        assert_eq!(user_mimeapps(None, None), None);
     }
 
     #[test]
