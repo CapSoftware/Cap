@@ -16,11 +16,21 @@ use crate::video::HwUpload;
 use crate::video::h264_packet::H264PacketEncoder;
 use crate::video::hardware_crash::{self, HardwareEncoderSession};
 use crate::video::isolated_self_test;
+#[cfg(target_os = "linux")]
+pub use crate::video::linux_gpu_input::LinuxGpuInput;
 #[cfg(windows)]
 use crate::video::retired_encoder;
+#[cfg(target_os = "linux")]
+pub use crate::video::vaapi::DmaBufNv12;
 #[cfg(target_os = "macos")]
 use crate::video::videotoolbox_hw::VideoToolboxHwFrames;
 use std::sync::Arc;
+
+/// Render nodes `h264_vaapi` tries, in the order it tries them.
+#[cfg(target_os = "linux")]
+pub fn linux_vaapi_render_nodes() -> Vec<std::path::PathBuf> {
+    super::vaapi::render_nodes()
+}
 
 fn is_420(format: ffmpeg::format::Pixel) -> bool {
     format
@@ -120,6 +130,9 @@ pub enum H264EncoderError {
     VideoToolboxHwInput(String),
     #[error("VA-API: {0}")]
     Vaapi(String),
+    #[cfg(target_os = "linux")]
+    #[error("GPU frame input unavailable: {0}")]
+    LinuxGpuInput(String),
 }
 
 fn is_hardware_h264(codec_name: &str) -> bool {
@@ -662,6 +675,183 @@ impl H264EncoderBuilder {
         })
     }
 
+    /// The hardware encoder [`Self::build`] would open, found the same way:
+    /// the priority order without crashed encoders, the frame size limits
+    /// and the cached pre-flight self-test. `None` when `build` would use
+    /// libx264, or the first encoder that passes is not NVENC or VA-API.
+    #[cfg(target_os = "linux")]
+    pub fn linux_hardware_choice(&self) -> Option<&'static str> {
+        let (raw_width, raw_height) = self
+            .output_size
+            .unwrap_or((self.input_config.width, self.input_config.height));
+        let (width, height) = (ensure_even(raw_width), ensure_even(raw_height));
+        for (codec, options) in get_codec_and_options(
+            &self.input_config,
+            self.preset,
+            self.encoder_priority_override,
+            self.is_export,
+            self.crf,
+        ) {
+            let name = codec.name();
+            if !is_hardware_h264(name) {
+                return None;
+            }
+            if unsupported_frame_size(name, width, height).is_some() {
+                continue;
+            }
+            let _session = HardwareEncoderSession::begin(name);
+            if cached_hardware_self_test(
+                codec,
+                &options,
+                &self.input_config,
+                width,
+                height,
+                self.bpp,
+                self.crf,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            return match name {
+                "h264_nvenc" => Some("h264_nvenc"),
+                "h264_vaapi" => Some("h264_vaapi"),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    /// Builds `h264_nvenc` or `h264_vaapi` taking NV12 frames that are
+    /// already on the GPU (CUDA or DMA-BUF), with the options, rate control
+    /// and colour tags the CPU-input encoder gets. Frames come from
+    /// [`H264Encoder::linux_gpu_cuda_frame`] or
+    /// [`H264Encoder::linux_gpu_vaapi_frame`].
+    ///
+    /// Fails, so the caller can use the CPU-input path, when the input is
+    /// not NV12, scaling or CRF is asked for, the crash guard has turned the
+    /// encoder or GPU input off, or the surfaces or encoder cannot be made.
+    #[cfg(target_os = "linux")]
+    pub fn build_linux_gpu_input(
+        self,
+        output: &mut format::context::Output,
+        input: &LinuxGpuInput,
+    ) -> Result<H264Encoder, H264EncoderError> {
+        use crate::video::linux_gpu_input::{self, GpuInputFrames};
+
+        let input_config = self.input_config;
+        let unavailable = |reason: String| H264EncoderError::LinuxGpuInput(reason);
+        if input_config.pixel_format != ffmpeg::format::Pixel::NV12 {
+            return Err(unavailable(format!(
+                "input pixel format {:?} is not NV12",
+                input_config.pixel_format
+            )));
+        }
+        if let Some((width, height)) = self.output_size
+            && (width != input_config.width || height != input_config.height)
+        {
+            return Err(unavailable(format!(
+                "scaling {}x{} -> {width}x{height} needs CPU input",
+                input_config.width, input_config.height
+            )));
+        }
+        if self.crf.is_some() {
+            return Err(unavailable("CRF encoding uses libx264".to_string()));
+        }
+        let (width, height) = (input_config.width, input_config.height);
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(H264EncoderError::InvalidOutputDimensions { width, height });
+        }
+        if hardware_crash::hardware_encoder_disabled(linux_gpu_input::CRASH_GUARD_NAME) {
+            return Err(unavailable("turned off after a crash".to_string()));
+        }
+        let name = input.codec_name();
+        let priority: &'static [&'static str] = match input {
+            LinuxGpuInput::Nvenc => &["h264_nvenc"],
+            LinuxGpuInput::Vaapi(_) => &["h264_vaapi"],
+        };
+        let (codec, encoder_options) = get_codec_and_options(
+            &input_config,
+            self.preset,
+            Some(priority),
+            self.is_export,
+            None,
+        )
+        .into_iter()
+        .find(|(codec, _)| codec.name() == name)
+        .ok_or_else(|| unavailable(format!("{name} is not available")))?;
+        if let Some(reason) = unsupported_frame_size(name, width, height) {
+            return Err(unavailable(reason));
+        }
+
+        let hardware_session = HardwareEncoderSession::begin(name);
+        cached_hardware_self_test(
+            codec,
+            &encoder_options,
+            &input_config,
+            width,
+            height,
+            self.bpp,
+            None,
+        )
+        .map_err(H264EncoderError::SelfTest)?;
+        let frames = GpuInputFrames::open(input, width, height).map_err(unavailable)?;
+        let bitrate = get_bitrate(
+            width,
+            height,
+            input_config.frame_rate.0 as f32 / input_config.frame_rate.1.max(1) as f32,
+            self.bpp,
+        );
+        let encoder = linux_gpu_input::open_encoder(
+            codec,
+            encoder_options,
+            &input_config,
+            width,
+            height,
+            bitrate,
+            &frames,
+        )?;
+
+        let mut output_stream = output.add_stream(codec)?;
+        let stream_index = output_stream.index();
+        output_stream.set_time_base((1, H264Encoder::TIME_BASE));
+        output_stream.set_rate(input_config.frame_rate);
+        output_stream.set_parameters(&encoder);
+
+        info!(
+            encoder = name,
+            width,
+            height,
+            fps = input_config.frame_rate.0 as f32 / input_config.frame_rate.1.max(1) as f32,
+            "Selected hardware H264 encoder with zero-copy GPU input"
+        );
+
+        let output_format = encoder.format();
+        Ok(H264Encoder {
+            base: EncoderBase::new(stream_index),
+            encoder,
+            converter: None,
+            output_format,
+            output_width: width,
+            output_height: height,
+            input_format: input_config.pixel_format,
+            input_width: width,
+            input_height: height,
+            converted_frame_pool: None,
+            hw_upload: HwUpload {
+                gpu_input: Some(frames),
+                ..HwUpload::default()
+            },
+            software_fallback: Some(Box::new(self.clone())),
+            #[cfg(test)]
+            injected_failure: None,
+            #[cfg(test)]
+            handover_drain_failure: None,
+            hardware_session: Some(hardware_session),
+            past_ceiling_hardware: false,
+        })
+    }
+
     #[cfg(target_os = "macos")]
     fn videotoolbox_hw_input_session(
         &self,
@@ -1164,6 +1354,7 @@ fn open_on_a_vaapi_node(
         };
         let hw_upload = HwUpload {
             vaapi: Some(frames),
+            ..HwUpload::default()
         };
         match open(&hw_upload) {
             Ok(encoder) => {
@@ -1272,6 +1463,39 @@ impl H264Encoder {
 
     /// Whether the selected codec is a hardware encoder, which can fail at
     /// runtime after opening (a busy or reset media engine).
+    /// Whether this encoder takes frames that are already on the GPU
+    /// ([`H264EncoderBuilder::build_linux_gpu_input`]).
+    #[cfg(target_os = "linux")]
+    pub fn is_linux_gpu_input(&self) -> bool {
+        self.hw_upload.gpu_input.is_some()
+    }
+
+    /// An empty CUDA input frame for an NVENC GPU-input encoder, for the
+    /// caller to fill device to device before queueing it.
+    #[cfg(target_os = "linux")]
+    pub fn linux_gpu_cuda_frame(&self) -> Result<frame::Video, ffmpeg::Error> {
+        self.hw_upload
+            .gpu_input
+            .as_ref()
+            .ok_or(ffmpeg::Error::InvalidData)?
+            .cuda_frame()
+    }
+
+    /// A VA surface importing `dma_buf` for a VA-API GPU-input encoder.
+    /// `owner` keeps the memory unchanged until the encoder releases it.
+    #[cfg(target_os = "linux")]
+    pub fn linux_gpu_vaapi_frame(
+        &self,
+        dma_buf: &DmaBufNv12,
+        owner: Box<dyn Send>,
+    ) -> Result<frame::Video, ffmpeg::Error> {
+        self.hw_upload
+            .gpu_input
+            .as_ref()
+            .ok_or(ffmpeg::Error::InvalidData)?
+            .vaapi_frame(dma_buf, owner)
+    }
+
     pub fn is_hardware(&self) -> bool {
         #[cfg(test)]
         if self.injected_failure.is_some() {

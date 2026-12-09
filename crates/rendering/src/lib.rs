@@ -1950,6 +1950,10 @@ pub async fn render_video_to_channel_nv12(
     if !zero_copy_export_disabled() {
         frame_renderer.enable_nv12_surface_output();
     }
+    #[cfg(target_os = "linux")]
+    if let Some(kind) = linux_gpu::export_output_kind() {
+        frame_renderer.enable_linux_gpu_output(kind);
+    }
 
     let layers_reuse_key = LAYERS_REUSE_KEY.lock().ok().and_then(|key| key.clone());
     let mut layers = layers_reuse_key
@@ -8647,6 +8651,8 @@ pub struct FrameRenderer<'a> {
     nv12_converter: Option<frame_pipeline::RgbaToNv12Converter>,
     #[cfg(target_os = "macos")]
     nv12_surface_output: bool,
+    #[cfg(target_os = "linux")]
+    linux_gpu_output: Option<linux_gpu::SharedMemoryKind>,
     #[cfg(target_os = "macos")]
     bgra_surface_converter: Option<RgbaToBgraSurfaceConverter>,
     nv12_buffer_pool: NV12BufferPool,
@@ -8666,6 +8672,8 @@ impl<'a> FrameRenderer<'a> {
             nv12_converter: None,
             #[cfg(target_os = "macos")]
             nv12_surface_output: false,
+            #[cfg(target_os = "linux")]
+            linux_gpu_output: None,
             #[cfg(target_os = "macos")]
             bgra_surface_converter: None,
             nv12_buffer_pool: NV12BufferPool::new(6),
@@ -8693,6 +8701,17 @@ impl<'a> FrameRenderer<'a> {
     /// CPU readbacks, for zero-copy VideoToolbox encoding. Only meaningful on
     /// macOS with a hardware adapter; the converter falls back to readback
     /// output on its own if the surface machinery is unavailable.
+    /// NV12 frames stay on the GPU in a CUDA (NVENC) or DMA-BUF (VA-API)
+    /// ring instead of being read back, for zero-copy hardware encoding on
+    /// Linux. Ignored on a software adapter. If the ring cannot be made the
+    /// converter reads frames back as before.
+    #[cfg(target_os = "linux")]
+    pub fn enable_linux_gpu_output(&mut self, kind: linux_gpu::SharedMemoryKind) {
+        if !self.constants.is_software_adapter {
+            self.linux_gpu_output = Some(kind);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub fn enable_nv12_surface_output(&mut self) {
         if !self.constants.is_software_adapter {
@@ -8720,7 +8739,9 @@ impl<'a> FrameRenderer<'a> {
         #[cfg(target_os = "linux")]
         {
             let mut converter = frame_pipeline::RgbaToNv12Converter::new(&self.constants.device);
-            if crate::linux_gpu::enabled() && !self.constants.is_software_adapter {
+            if let Some(kind) = self.linux_gpu_output {
+                converter.enable_external_output_kind(kind);
+            } else if crate::linux_gpu::enabled() && !self.constants.is_software_adapter {
                 converter.enable_external_output();
             }
             converter

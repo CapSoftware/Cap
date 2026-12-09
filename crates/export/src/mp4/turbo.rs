@@ -286,6 +286,9 @@ fn fill_input(
             fill_nv12_frame_from_surface(frame, surface, input.width, input.height, pts)
                 .ok_or_else(|| "failed to lock NV12 surface for encoding".to_string())
         }
+        // Turbo export never asks for GPU frames.
+        #[cfg(target_os = "linux")]
+        ExportFramePayload::Gpu(_) => Err("turbo export cannot encode GPU frames".to_string()),
     }
 }
 

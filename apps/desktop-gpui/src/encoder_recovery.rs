@@ -173,6 +173,13 @@ fn classify_module(module: &str) -> Fault {
         .map_or(Fault::Elsewhere, |(_, fault)| *fault)
 }
 
+/// Export's GPU frame input (`cap_enc_ffmpeg::linux_gpu_input`): the
+/// renderer's frames go straight to NVENC or VA-API. While it is live, a
+/// fault in a hardware library turns it off first, so the next export reads
+/// frames back to the CPU and keeps the hardware encoder.
+#[cfg(target_os = "linux")]
+const GPU_INPUT: &str = cap_enc_ffmpeg::linux_gpu_input::CRASH_GUARD_NAME;
+
 /// Linux libraries that run hardware video code inside Cap. FFmpeg loads
 /// NVENC (`libnvidia-encode`) and NVDEC (`libnvcuvid`) itself; libva loads
 /// the VA-API driver (`*_drv_video.so`), which runs on gmmlib (Intel), Mesa
@@ -180,8 +187,8 @@ fn classify_module(module: &str) -> Fault {
 /// blame only the live sessions of their kind.
 #[cfg(target_os = "linux")]
 fn classify_linux_module(module: &str) -> Option<Fault> {
-    const VAAPI: &[&str] = &["h264_vaapi", "vaapi_decode"];
-    const NVIDIA: &[&str] = &["h264_nvenc", "cuda_decode"];
+    const VAAPI: &[&str] = &["h264_vaapi", "vaapi_decode", GPU_INPUT];
+    const NVIDIA: &[&str] = &["h264_nvenc", "cuda_decode", GPU_INPUT];
     // First match wins.
     const MODULES: &[(&str, Fault)] = &[
         ("libnvidia-encode", Fault::Encoder("h264_nvenc")),
@@ -308,7 +315,17 @@ fn blamed_encoders(previous: &UncleanEnd) -> Vec<String> {
     else {
         return Vec::new();
     };
-    match classify_module(module) {
+    let fault = classify_module(module);
+    #[cfg(target_os = "linux")]
+    if fault != Fault::Elsewhere
+        && previous
+            .hardware_encoders
+            .iter()
+            .any(|live| live == GPU_INPUT)
+    {
+        return vec![GPU_INPUT.to_owned()];
+    }
+    match fault {
         Fault::Encoder(encoder) => vec![encoder.to_owned()],
         Fault::Driver(encoders) => previous
             .hardware_encoders
@@ -437,8 +454,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_libraries_are_classified_by_session_kind() {
-        const VAAPI: Fault = Fault::Driver(&["h264_vaapi", "vaapi_decode"]);
-        const NVIDIA: Fault = Fault::Driver(&["h264_nvenc", "cuda_decode"]);
+        const VAAPI: Fault = Fault::Driver(&["h264_vaapi", "vaapi_decode", "linux_gpu_input"]);
+        const NVIDIA: Fault = Fault::Driver(&["h264_nvenc", "cuda_decode", "linux_gpu_input"]);
         assert_eq!(
             classify_module("libnvidia-encode.so.1"),
             Fault::Encoder("h264_nvenc")
@@ -496,6 +513,29 @@ mod tests {
             ["vaapi_decode"]
         );
         assert!(blamed_encoders(&crash(Some("libva.so.2"), &["h264_nvenc"])).is_empty());
+        // With export's GPU input live, a hardware fault turns off GPU input
+        // only; the encoder stays on for CPU frames.
+        assert_eq!(
+            blamed_encoders(&crash(
+                Some("iHD_drv_video.so"),
+                &["h264_vaapi", "linux_gpu_input"]
+            )),
+            ["linux_gpu_input"]
+        );
+        assert_eq!(
+            blamed_encoders(&crash(
+                Some("libnvidia-encode.so.1"),
+                &["h264_nvenc", "linux_gpu_input"]
+            )),
+            ["linux_gpu_input"]
+        );
+        assert!(
+            blamed_encoders(&crash(
+                Some("libc.so.6"),
+                &["h264_vaapi", "linux_gpu_input"]
+            ))
+            .is_empty()
+        );
         assert_eq!(
             blamed_encoders(&crash(Some("libnvidia-encode.so.1"), &[])),
             ["h264_nvenc"]
@@ -855,7 +895,13 @@ mod linux_process_tests {
             // A recording encoder with VA-API first, as a host with an Intel
             // or AMD render node orders it.
             "record" => {
-                for name in ["h264_vaapi", "vaapi_decode", "h264_nvenc", "cuda_decode"] {
+                for name in [
+                    "h264_vaapi",
+                    "vaapi_decode",
+                    "h264_nvenc",
+                    "cuda_decode",
+                    "linux_gpu_input",
+                ] {
                     if cap_enc_ffmpeg::hardware_crash::hardware_encoder_disabled(name) {
                         println!("disabled={name}");
                     }
@@ -1108,6 +1154,58 @@ mod linux_process_tests {
             );
             assert!(tried_vaapi(&next), "{label}: {}", next.trace);
         }
+    }
+
+    /// A VA-API driver fault while export's GPU input was live turns off
+    /// GPU input only. A second fault, with GPU input no longer live,
+    /// follows the normal rule and turns off the encoder.
+    #[test]
+    fn a_fault_with_gpu_input_live_turns_off_gpu_input_first() {
+        if child("record") {
+            return;
+        }
+        let test = "a_fault_with_gpu_input_live_turns_off_gpu_input_first";
+        let logs = tempfile::tempdir().unwrap();
+        let seed = |live: &str| {
+            std::fs::write(
+                logs.path().join("cap-gpui.session"),
+                format!(
+                    "pid=1 started=2026-12-08T21:00:00.000Z version={} hwenc={live}\n",
+                    env!("CARGO_PKG_VERSION")
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                logs.path().join(crate::crash_capture::CRASH_FILE),
+                "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000008 pid 1\n\
+                 native crash: pc 0x00007f3a1c2d3e4f in iHD_drv_video.so+0x0000000000023e4f\n",
+            )
+            .unwrap();
+        };
+        seed("h264_vaapi,linux_gpu_input");
+        let first = launch(test, "record", logs.path(), &[]);
+        report("after a VA-API fault with GPU input live", &first);
+        assert!(first.success, "{}\n{}", first.stdout, first.trace);
+        assert!(
+            first.stdout.contains("disabled=linux_gpu_input"),
+            "{}",
+            first.stdout
+        );
+        assert!(
+            !first.stdout.contains("disabled=h264_vaapi"),
+            "{}",
+            first.stdout
+        );
+
+        seed("h264_vaapi");
+        let second = launch(test, "record", logs.path(), &[]);
+        report("after a second VA-API fault, GPU input off", &second);
+        assert!(second.success, "{}\n{}", second.stdout, second.trace);
+        assert!(
+            second.stdout.contains("disabled=h264_vaapi"),
+            "{}",
+            second.stdout
+        );
     }
 
     /// The marker and crash record an NVENC driver fault leaves (as the

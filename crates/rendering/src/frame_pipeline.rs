@@ -248,6 +248,12 @@ pub struct RgbaToNv12Converter {
     external_ring: Option<crate::linux_gpu::SharedRing>,
     #[cfg(target_os = "linux")]
     external_output: bool,
+    #[cfg(target_os = "linux")]
+    external_kind: crate::linux_gpu::SharedMemoryKind,
+    /// Set by `enable_external_output_kind` (desktop export): the ring
+    /// comes from the export pool, not the render farm's.
+    #[cfg(target_os = "linux")]
+    external_for_export: bool,
     export_deadlines: bool,
 }
 
@@ -741,6 +747,10 @@ impl RgbaToNv12Converter {
             external_ring: None,
             #[cfg(target_os = "linux")]
             external_output: false,
+            #[cfg(target_os = "linux")]
+            external_kind: crate::linux_gpu::SharedMemoryKind::Cuda,
+            #[cfg(target_os = "linux")]
+            external_for_export: false,
             export_deadlines: false,
         }
     }
@@ -757,6 +767,68 @@ impl RgbaToNv12Converter {
         self.external_output = true;
     }
 
+    /// Keep NV12 output on the GPU in a ring of the given kind: CUDA-shared
+    /// buffers (NVENC) or DMA-BUF buffers (VA-API). DMA-BUF frames use a
+    /// 256-byte pitch and a row-padded UV plane, the layout VA-API imports.
+    #[cfg(target_os = "linux")]
+    pub fn enable_external_output_kind(&mut self, kind: crate::linux_gpu::SharedMemoryKind) {
+        self.external_output = true;
+        self.external_kind = kind;
+        self.external_for_export = true;
+    }
+
+    /// Makes the GPU output ring before the frame's layout is chosen: if it
+    /// cannot be made, the frame is converted with the read-back layout
+    /// rather than the DMA-BUF one.
+    #[cfg(target_os = "linux")]
+    fn ensure_external_ring(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        use crate::linux_gpu::SharedMemoryKind;
+        if !self.external_output {
+            return;
+        }
+        let kind = self.external_kind;
+        let nv12_size = self.nv12_size(width, height);
+        let slot_size = match kind {
+            SharedMemoryKind::Cuda => nv12_size,
+            SharedMemoryKind::DmaBuf => crate::linux_gpu::dma_buf_nv12_layout(width, height).2,
+        };
+        if self
+            .external_ring
+            .as_ref()
+            .is_some_and(|ring| ring.size() >= slot_size)
+        {
+            return;
+        }
+        // Frames in flight between renderer and encoder hold slots, so the
+        // ring covers both channels' depth. A VA-API encoder keeps the
+        // surfaces it is still encoding, so DMA-BUF rings get room for those.
+        let (label, slots) = match kind {
+            SharedMemoryKind::Cuda => ("NV12 CUDA Output", 16),
+            SharedMemoryKind::DmaBuf => ("NV12 DMA-BUF Output", 24),
+        };
+        let ring = if self.external_for_export {
+            crate::linux_gpu::SharedRing::for_export(device, slots, slot_size, label, kind)
+        } else {
+            crate::linux_gpu::SharedRing::new(device, 16, nv12_size, "NV12 CUDA Output")
+        };
+        match ring {
+            Ok(ring) => self.external_ring = Some(ring),
+            Err(error) if self.external_for_export => {
+                tracing::warn!(%error, ?kind, "GPU output unavailable, reading frames back");
+                self.external_output = false;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "CUDA output unavailable, reading frames back");
+                self.external_output = false;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dma_buf_output(&self) -> bool {
+        self.external_output && self.external_kind == crate::linux_gpu::SharedMemoryKind::DmaBuf
+    }
+
     /// Emit IOSurface-backed NV12 CVPixelBuffers instead of CPU readbacks:
     /// the same compute output is GPU-copied into imported IOSurface planes
     /// (byte-identical pixel values, 256-aligned stride for the buffer→texture
@@ -768,6 +840,10 @@ impl RgbaToNv12Converter {
     }
 
     fn aligned_stride(&self, width: u32) -> u32 {
+        #[cfg(target_os = "linux")]
+        if self.dma_buf_output() {
+            return width.next_multiple_of(crate::linux_gpu::DMA_BUF_PITCH_ALIGNMENT);
+        }
         if self.surface_output {
             width.next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT)
         } else {
@@ -948,6 +1024,8 @@ impl RgbaToNv12Converter {
             return Ok(false);
         }
 
+        #[cfg(target_os = "linux")]
+        self.ensure_external_ring(device, width, height);
         self.ensure_buffers(device, width, height);
 
         let y_stride = self.aligned_stride(width);
@@ -1065,33 +1143,57 @@ impl RgbaToNv12Converter {
 
         #[cfg(target_os = "linux")]
         if self.external_output {
+            use crate::linux_gpu::SharedMemoryKind;
             let nv12_size = self.nv12_size(width, height);
-            if self
-                .external_ring
-                .as_ref()
-                .is_none_or(|ring| ring.size() < nv12_size)
-            {
-                // Frames in flight between renderer and encoder hold slots,
-                // so the ring covers both channels' depth.
-                match crate::linux_gpu::SharedRing::new(device, 16, nv12_size, "NV12 CUDA Output") {
-                    Ok(ring) => self.external_ring = Some(ring),
-                    Err(error) => {
-                        tracing::warn!(%error, "CUDA output unavailable, reading frames back");
-                        self.external_output = false;
-                    }
-                }
-            }
+            let kind = self.external_kind;
+            // DMA-BUF slots pad the luma rows, so the UV plane starts later.
+            let uv_offset = match kind {
+                SharedMemoryKind::Cuda => u64::from(y_stride) * u64::from(height),
+                SharedMemoryKind::DmaBuf => crate::linux_gpu::dma_buf_nv12_layout(width, height).1,
+            };
             if let Some(ring) = self.external_ring.as_mut().filter(|_| self.external_output) {
                 let slot = ring
                     .acquire(device)
                     .ok_or(RenderingError::BufferMapWaitingFailed)?;
-                encoder.copy_buffer_to_buffer(nv12_buffer, 0, &slot.shared.buffer, 0, nv12_size);
+                if self.external_for_export {
+                    slot.record_external_ownership(device, encoder, false);
+                }
+                match kind {
+                    SharedMemoryKind::Cuda => encoder.copy_buffer_to_buffer(
+                        nv12_buffer,
+                        0,
+                        &slot.shared.buffer,
+                        0,
+                        nv12_size,
+                    ),
+                    SharedMemoryKind::DmaBuf => {
+                        let y_plane = u64::from(y_stride) * u64::from(height);
+                        encoder.copy_buffer_to_buffer(
+                            nv12_buffer,
+                            0,
+                            &slot.shared.buffer,
+                            0,
+                            y_plane,
+                        );
+                        encoder.copy_buffer_to_buffer(
+                            nv12_buffer,
+                            y_plane,
+                            &slot.shared.buffer,
+                            uv_offset,
+                            u64::from(y_stride) * u64::from(height / 2),
+                        );
+                    }
+                }
+                if self.external_for_export {
+                    slot.record_external_ownership(device, encoder, true);
+                }
                 self.pending = Some(PendingNv12Output::External(PendingNv12External {
                     slot: Some(slot),
                     completed: None,
                     width,
                     height,
                     y_stride,
+                    uv_offset,
                     frame_number,
                     frame_rate,
                     export_deadlines: self.export_deadlines,
@@ -1195,6 +1297,7 @@ pub struct PendingNv12External {
     width: u32,
     height: u32,
     y_stride: u32,
+    uv_offset: u64,
     frame_number: u32,
     frame_rate: u32,
     export_deadlines: bool,
@@ -1253,7 +1356,7 @@ impl PendingNv12External {
             gpu: Some(Arc::new(crate::linux_gpu::GpuNv12Output {
                 slot,
                 y_stride: self.y_stride,
-                uv_offset: u64::from(self.y_stride) * u64::from(self.height),
+                uv_offset: self.uv_offset,
                 uv_stride: self.y_stride,
             })),
         })
