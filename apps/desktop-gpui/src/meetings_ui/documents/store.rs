@@ -441,6 +441,41 @@ impl DocStore {
         }
     }
 
+    pub(super) fn trash_empty_meeting(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let (changed, saved) = flume::bounded(1);
+        writer::submit(move || {
+            let _lock = cap_meetings::library::lock_meta();
+            let Ok(mut meta) = library.load(&id) else {
+                return;
+            };
+            let Some(meeting) = meta.meeting.as_ref() else {
+                return;
+            };
+            if meta.kind != DocKind::Meeting
+                || !crate::meetings::false_start(&library, &meta, meeting.transcript_chars as usize)
+            {
+                return;
+            }
+            meta.updated_at = Utc::now();
+            meta.trashed_at = Some(meta.updated_at);
+            match library.save(&meta) {
+                Ok(()) => {
+                    let _ = changed.send(());
+                }
+                Err(error) => tracing::warn!(%error, "could not trash an empty meeting note"),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if saved.recv_async().await.is_ok() {
+                this.update(cx, |this, cx| this.refresh(cx)).ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn trash(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         let now = Utc::now();
         let open_trashed = self.open.as_ref().is_some_and(|o| ids.contains(o));

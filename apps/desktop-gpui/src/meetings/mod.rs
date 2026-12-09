@@ -7377,8 +7377,14 @@ impl Meetings {
 /// no notes, no title the person gave it. It goes to Trash when its
 /// recording finishes, so tests and false starts do not pile up on home.
 pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: usize) -> bool {
-    let has_summary = meta.meeting.as_ref().is_some_and(|m| m.has_enhanced);
-    if transcript_chars > 0 || meta.is_trashed() || has_summary {
+    if transcript_chars > 0
+        || meta.is_trashed()
+        || persist::flag(meta, persist::REPAIR_KEY)
+        || meta
+            .meeting
+            .as_ref()
+            .is_some_and(|m| m.has_enhanced || (m.started_at.is_some() && m.ended_at.is_none()))
+    {
         return false;
     }
     let event_title = meta
@@ -7392,13 +7398,21 @@ pub(crate) fn false_start(library: &Library, meta: &DocMeta, transcript_chars: u
     {
         return false;
     }
-    let typed = library
-        .read_notes(&meta.id)
-        .ok()
-        .flatten()
-        .and_then(|json| cap_notes::Document::from_json(&json).ok())
-        .is_some_and(|document| !document.to_markdown().trim().is_empty());
-    !typed
+    let Ok(path) = library.transcript_path(&meta.id) else {
+        return false;
+    };
+    let Ok((transcript, report)) = Transcript::load_jsonl(&path) else {
+        return false;
+    };
+    if !transcript.gaps().is_empty() || report.skipped > 0 || transcript.stats().total_chars > 0 {
+        return false;
+    }
+    match library.read_notes(&meta.id) {
+        Ok(None) => true,
+        Ok(Some(json)) => cap_notes::Document::from_json(&json)
+            .is_ok_and(|document| document.to_markdown().trim().is_empty()),
+        Err(_) => false,
+    }
 }
 
 /// One line spelled with `corrector`, when anything in it changes.
