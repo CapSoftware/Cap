@@ -39,6 +39,9 @@ pub(crate) fn take_wayland_window_screenshot(cx: &mut App) {
 /// [`take_screenshot`] with what this one capture adds: the keys held, a
 /// frozen frame to cut it from, the cursor.
 pub fn take_screenshot_with(target: ScreenCaptureTarget, options: CaptureOptions, cx: &mut App) {
+    // The last try's failure notice would be in this one.
+    #[cfg(target_os = "linux")]
+    crate::text_capture::close_capture_failed(cx);
     if crate::scrolling_capture::claim(&target, cx) {
         return;
     }

@@ -753,6 +753,26 @@ fn close_generation(generation: u64, cx: &mut App) {
     }
 }
 
+/// Linux: closes the notice when it is a capture failure, which the next
+/// capture would otherwise take in.
+#[cfg(target_os = "linux")]
+pub(super) fn close_failure(cx: &mut App) {
+    let failure = cx.try_global::<ToastWindow>().is_some_and(|toast| {
+        toast
+            .handle
+            .read(cx)
+            .is_ok_and(|toast| is_failure(&toast.kind))
+    });
+    if failure {
+        close(cx);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_failure(kind: &Kind) -> bool {
+    matches!(kind, Kind::ScreenshotFailed | Kind::PickerUnavailable)
+}
+
 pub(super) fn close(cx: &mut App) {
     if let Some(toast) = cx.try_global::<ToastWindow>() {
         let handle = toast.handle;
@@ -760,5 +780,19 @@ pub(super) fn close(cx: &mut App) {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod failure_notice_tests {
+    use super::{Kind, is_failure};
+
+    #[test]
+    fn only_failure_notices_close_before_a_capture() {
+        assert!(is_failure(&Kind::ScreenshotFailed));
+        assert!(is_failure(&Kind::PickerUnavailable));
+        assert!(!is_failure(&Kind::DisplayDisconnected));
+        assert!(!is_failure(&Kind::NothingFound));
+        assert!(!is_failure(&Kind::Reading));
     }
 }
