@@ -30,9 +30,15 @@ struct data {
 	struct pw_stream *stream;
 	struct spa_hook listener;
 	struct spa_source *timer;
+	/* CAP_FAKE_PRODUCER_FRAMES: stop after this many frames (a still screen). */
+	uint64_t limit;
 	int fixated;
 	uint32_t frame;
 	int announced;
+	/* CAP_FAKE_PRODUCER_RESTREAM: like mutter, send the current screen once when
+	 * the consumer makes the stream active again (the screen changed meanwhile). */
+	int restream;
+	int streamed;
 };
 
 static const struct spa_pod *video_format(struct spa_pod_builder *b, const int64_t *modifiers,
@@ -133,12 +139,17 @@ static void on_state_changed(void *userdata, enum pw_stream_state old, enum pw_s
 		fflush(stdout);
 		data->announced = 1;
 	}
+	if (state == PW_STREAM_STATE_STREAMING) {
+		if (data->restream && data->streamed)
+			pw_stream_trigger_process(data->stream);
+		data->streamed = 1;
+	}
 }
 
 static void on_timeout(void *userdata, uint64_t expirations) {
 	struct data *data = userdata;
 	(void)expirations;
-	if (data->fixated)
+	if (data->fixated && (data->limit == 0 || data->frame < data->limit))
 		pw_stream_trigger_process(data->stream);
 }
 
@@ -178,6 +189,10 @@ static const struct pw_stream_events events = {
 
 int main(int argc, char **argv) {
 	struct data data = {0};
+	const char *limit = getenv("CAP_FAKE_PRODUCER_FRAMES");
+	if (limit != NULL)
+		data.limit = strtoull(limit, NULL, 10);
+	data.restream = getenv("CAP_FAKE_PRODUCER_RESTREAM") != NULL;
 	pw_init(&argc, &argv);
 	data.loop = pw_main_loop_new(NULL);
 	data.stream = pw_stream_new_simple(pw_main_loop_get_loop(data.loop), "fake-niri-screencast",
