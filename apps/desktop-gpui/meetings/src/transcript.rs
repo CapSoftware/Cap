@@ -685,6 +685,7 @@ impl Transcript {
                     && reply
                         .split_whitespace()
                         .take(8)
+                        .filter_map(|word| word.split(['\'', '’']).next())
                         .any(|w| w.eq_ignore_ascii_case("I"))
                 {
                     answers += 1;

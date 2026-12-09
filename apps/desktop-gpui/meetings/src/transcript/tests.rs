@@ -1650,6 +1650,17 @@ fn speaker_count_is_the_voices_heard() {
 }
 
 #[test]
+fn shared_microphone_answers_can_start_with_contractions() {
+    let mut t = Transcript::new();
+    let interview = "Where do you work? I'm at the shop. Would you move? Well, I’d consider it.";
+    t.upsert(utt("one", Source::Mic, 0, 1000, interview, true));
+    assert!(t.microphone_may_be_shared());
+    let monologue = "Can you see it? It's on the left. Can you hear me? I'll turn it up.";
+    t.upsert(utt("one", Source::Mic, 0, 1000, monologue, true));
+    assert!(!t.microphone_may_be_shared());
+}
+
+#[test]
 fn a_shared_microphone_does_not_identify_an_interview_guest_as_the_owner() {
     let mut t = Transcript::new();
     let exchange = "Where did you start? I worked in a small workshop.";

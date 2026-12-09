@@ -626,10 +626,8 @@ fn the_notes_body_matches_the_server_schema() {
     assert_eq!(b["participants"][0]["name"], "Ada");
     assert_eq!(b["participants"][0]["isSelf"], true);
     assert_eq!(b["participants"][1]["email"], "bob@example.com");
-    let sections = b["template"]["sections"].as_array().unwrap();
-    assert!(!sections.is_empty() && sections.len() <= 12);
-    let count = b["headingCount"].as_u64().unwrap();
-    assert!((3..=10).contains(&count));
+    assert!(b.get("template").is_none());
+    assert!(b.get("headingCount").is_none());
     assert!(b.get("previous").is_none());
 
     let body = generate::notes_body(generate::NotesInput {
@@ -649,6 +647,9 @@ fn the_notes_body_matches_the_server_schema() {
     assert_eq!(body.body["title"], "Design review");
     assert_eq!(body.body["summaryLanguage"], "de");
     assert_eq!(body.body["previous"]["instruction"], "Shorter");
+    assert_eq!(body.body["previous"]["markdown"], "## Old");
+    assert!(body.body.get("template").is_none());
+    assert!(body.body.get("headingCount").is_none());
 
     let empty = generate::notes_body(generate::NotesInput {
         meta: &meeting_meta(true),
@@ -663,6 +664,56 @@ fn the_notes_body_matches_the_server_schema() {
         self_name: None,
     });
     assert!(matches!(empty, Err(NotesError::NothingToSummarize)));
+}
+
+#[test]
+fn topic_headings_preserve_chosen_sections_and_shared_interview_guidance() {
+    let templates = built_in_templates();
+    let mut custom = templates[0].clone();
+    custom.built_in = false;
+    custom.sections.truncate(1);
+    custom.sections[0].heading = "Risiken".into();
+    let body = |template: &cap_meetings::templates::Template, text: &str| {
+        let mut transcript = Transcript::new();
+        transcript.upsert(utterance("m1", Source::Mic, 0, text));
+        generate::notes_body(generate::NotesInput {
+            meta: &meeting_meta(false),
+            transcript: &transcript,
+            user_notes_markdown: String::new(),
+            template,
+            vocabulary: &[],
+            summary_language: Some("de"),
+            previous_markdown: None,
+            instruction: None,
+            time_zone: None,
+            self_name: Some("Ada"),
+        })
+        .unwrap()
+        .body
+    };
+    for template in [&templates[1], &custom] {
+        let fixed = body(template, "The design has one risk.");
+        assert_eq!(
+            fixed["template"]["sections"],
+            serde_json::json!(template.sections)
+        );
+        assert_eq!(fixed["summaryLanguage"], "de");
+        assert!((3..=10).contains(&fixed["headingCount"].as_u64().unwrap()));
+    }
+    let shared = body(
+        &templates[0],
+        "How do you train? I run. What do you eat? I eat oats.",
+    );
+    assert!(
+        shared["transcript"]
+            .as_str()
+            .unwrap()
+            .starts_with("Microphone:")
+    );
+    assert_eq!(
+        shared["template"]["sections"],
+        serde_json::json!(templates[0].sections)
+    );
 }
 
 #[test]
