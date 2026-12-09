@@ -52,12 +52,13 @@ fn is_executable(metadata: &std::fs::Metadata) -> bool {
 /// Shows `request` in a dialog process and blocks until it is answered.
 /// `None` when the process could not run, so the caller can fall back.
 pub fn show(request: &Request) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    let token = crate::single_instance::take_linux_activation_for_dialog().flatten();
+    #[cfg(not(target_os = "linux"))]
+    let token: Option<String> = None;
     let executable = std::env::current_exe().ok()?;
     let payload = serde_json::to_string(request).ok()?;
-    let status = std::process::Command::new(executable)
-        .arg(ARG)
-        .arg(payload)
-        .stdin(std::process::Stdio::null())
+    let status = command(executable, payload, token.as_deref())
         .status()
         .map_err(|error| tracing::warn!(%error, "could not start the Cap dialog process"))
         .ok()?;
@@ -69,6 +70,34 @@ pub fn show(request: &Request) -> Option<bool> {
             None
         }
     }
+}
+
+/// zenity runs from rfd with Cap's own environment, so it cannot be handed a
+/// token. Taking the `activate_app` request still matters: the dialog was
+/// what Cap meant to bring forward, so no window is raised behind it.
+pub fn zenity_opens() {
+    #[cfg(target_os = "linux")]
+    let _ = crate::single_instance::take_linux_activation_for_dialog();
+}
+
+/// The dialog process. `activation` is a token for the compositor (a link's
+/// launcher gave it to Cap): gpui activates the dialog's first window with
+/// `XDG_ACTIVATION_TOKEN`, so it comes to the front where the desktop only
+/// lets a new window take focus with a valid activation.
+fn command(
+    executable: std::path::PathBuf,
+    payload: String,
+    activation: Option<&str>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg(ARG)
+        .arg(payload)
+        .stdin(std::process::Stdio::null());
+    if let Some(token) = activation {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    command
 }
 
 pub fn run_from_args() -> Option<i32> {
@@ -202,6 +231,24 @@ mod tests {
         };
         let payload = serde_json::to_string(&request).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&payload).unwrap(), request);
+    }
+
+    /// The token reaches the dialog process as gpui reads it; without one
+    /// the process gets none, not an empty one.
+    #[test]
+    fn the_dialog_process_gets_the_activation_token() {
+        let token_of = |command: &std::process::Command| {
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "XDG_ACTIVATION_TOKEN")
+                .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+        };
+        let with = command("cap-gpui".into(), "{}".into(), Some("launcher-token"));
+        assert_eq!(token_of(&with), Some(Some("launcher-token".to_string())));
+        let args: Vec<_> = with.get_args().collect();
+        assert_eq!(args, [ARG, "{}"]);
+        let without = command("cap-gpui".into(), "{}".into(), None);
+        assert_eq!(token_of(&without), None);
     }
 
     #[test]
