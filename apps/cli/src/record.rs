@@ -235,7 +235,7 @@ pub(crate) fn salvage_failed_studio(project_path: &Path) -> Result<bool, String>
     let Some(incomplete) = RecoveryManager::inspect_recording(project_path) else {
         return Ok(false);
     };
-    if !incomplete.has_recorded_picture() {
+    if !incomplete.is_audio_only() && !incomplete.has_recorded_picture() {
         return Ok(false);
     }
     if let Ok(storage) = disk_space::recording_storage(project_path, FinalizationKind::Studio)

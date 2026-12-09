@@ -571,6 +571,8 @@ fn recover_incomplete_recording_in(
     let meta = RecordingMeta::load_for_project(&canonical_path)
         .map_err(|error| format!("Failed to load recording metadata: {error}"))?;
     if matches!(meta.inner, RecordingMetaInner::Instant(_)) {
+        cap_recording::recovery::validate_recovery_paths(project_path)
+            .map_err(|error| recovery_failure_message(&error, project_path))?;
         let _upload_lock = UploadLock::acquire(&canonical_path).map_err(|error| {
             format!("Could not lock the instant recording for recovery: {error}")
         })?;
@@ -584,7 +586,7 @@ fn recover_incomplete_recording_in(
         return Ok(canonical_path);
     }
 
-    let incomplete = RecoveryManager::inspect_recording(&canonical_path).ok_or_else(|| {
+    let incomplete = RecoveryManager::inspect_recording(project_path).ok_or_else(|| {
         tr::main::recovery::error::nothing_saved(canonical_path.display()).to_string()
     })?;
     crate::recording::ensure_finalization_storage(
@@ -695,12 +697,10 @@ fn recover_interrupted_for_editing_in(
     let Some(library_path) = library_path.filter(|_| !active) else {
         return Ok(false);
     };
-    let project_path = library_path.as_path();
     // A recovery an earlier run left part way (or an older build stranded)
     // is put back first, so everything below sees the original layout.
-    if let Err(error) = RecoveryManager::restore_interrupted_recovery(project_path) {
-        tracing::warn!(path = %project_path.display(), %error, "could not settle an interrupted recovery before editing");
-    }
+    RecoveryManager::restore_interrupted_recovery(project_path)
+        .map_err(|error| recovery_failure_message(&error, project_path))?;
     let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
         return Ok(false);
     };
@@ -717,7 +717,9 @@ fn recover_interrupted_for_editing_in(
         // The editor reads only the top-level fragments, so footage from a
         // restarted muxer or a pending fragment needs recovery to join it.
         StudioRecordingStatus::NeedsRemux => {
-            RecoveryManager::has_media_beyond_direct_read(project_path, studio)
+            (studio.is_audio_only()
+                && RecoveryManager::audio_only_needs_recovery(project_path, &meta))
+                || RecoveryManager::has_media_beyond_direct_read(project_path, studio)
                 || !opens_as_is(project_path)
         }
         StudioRecordingStatus::Failed { .. } | StudioRecordingStatus::InProgress => true,
@@ -735,12 +737,14 @@ fn recover_interrupted_for_editing_in(
             StudioRecordingMeta::SingleSegment { .. } => true,
         };
         return match studio.status() {
-            StudioRecordingStatus::Failed { .. } if has_segments => Ok(false),
+            StudioRecordingStatus::Failed { .. } if has_segments && !studio.is_audio_only() => {
+                Ok(false)
+            }
             _ => Err(tr::main::recovery::error::nothing_saved(project_path.display()).to_string()),
         };
     }
     tracing::info!(path = %project_path.display(), "recovering an interrupted recording before editing");
-    recover_incomplete_recording_in(dirs, project_path).map(|_| true)
+    recover_incomplete_recording_in(dirs, &library_path).map(|_| true)
 }
 
 struct HeldProject {
@@ -1979,16 +1983,17 @@ pub fn create_screenshot(
         Some(jpeg) => jpeg,
         None => encode_rgb_jpeg(&frame, size)?,
     };
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let parent = output.parent().ok_or("Missing screenshot directory")?;
+    if is_bundle_display(output) {
+        let project = parent.parent().ok_or("Missing recording directory")?;
+        cap_recording::recovery::validate_recording_thumbnail(project)
+            .map_err(|e| e.to_string())?;
     }
-    let staged = output.with_extension(format!("jpg.tmp-{}", crate::store::new_uuid_v4()));
-    std::fs::write(&staged, jpeg)
-        .and_then(|()| std::fs::rename(&staged, output))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&staged);
-            e.to_string()
-        })
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut staged, &jpeg).map_err(|e| e.to_string())?;
+    staged.persist(output).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Skips a near-black first frame (camera warm-up, fade in) for one a tenth
