@@ -2362,6 +2362,10 @@ impl MicrophoneFeed {
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
                 }
+                #[cfg(target_os = "linux")]
+                let previous_input = previous_input.filter(|_| direct_alsa_reopen.is_none());
+                #[cfg(target_os = "linux")]
+                drop(direct_alsa_reopen);
                 let sample_format = config.sample_format();
                 let (stream_config, buffer_size_frames) =
                     stream_config_with_latency(&config, Some(&label));
@@ -2481,8 +2485,6 @@ impl MicrophoneFeed {
                 if setup_cancel.is_cancelled() || ready_tx.is_canceled() {
                     return;
                 }
-                #[cfg(target_os = "linux")]
-                let previous_input = previous_input.filter(|_| direct_alsa_reopen.is_none());
                 if let Some(previous_input) = previous_input {
                     let _ = previous_input.send(());
                 }
@@ -3751,8 +3753,18 @@ impl Message<RemoveInput> for MicrophoneFeed {
         }
         state.connecting = None;
 
-        if let Some(AttachedState { done_tx, .. }) = state.attached.take() {
-            let _ = done_tx.send(());
+        if let Some(attached) = state.attached.take() {
+            #[cfg(target_os = "linux")]
+            if self
+                .stream_health
+                .get(&attached.id)
+                .is_some_and(|health| health.alsa_card_id.get().is_some())
+            {
+                let _ = self.stream_health.remove(&attached.id);
+                drop(attached.done_tx);
+                return Ok(());
+            }
+            let _ = attached.done_tx.send(());
         }
 
         Ok(())
@@ -7409,6 +7421,179 @@ mod steady_delivery_clock_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod direct_alsa_reopen_tests {
     use super::*;
+
+    struct HasInput;
+
+    impl Message<HasInput> for MicrophoneFeed {
+        type Reply = (bool, bool);
+
+        async fn handle(&mut self, _: HasInput, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+            let attached = self.state.try_as_open().unwrap().attached.is_some();
+            (attached, self.stream_health.contains_key(&1))
+        }
+    }
+
+    fn attached_feed(
+        done_tx: SyncSender<()>,
+        label: &str,
+        card_id: Option<&str>,
+    ) -> MicrophoneFeed {
+        let (errors, _receiver) = flume::unbounded();
+        let mut feed = MicrophoneFeed::new(errors);
+        let health = Arc::new(StreamHealth::new(1));
+        if let Some(card_id) = card_id {
+            health.alsa_card_id.set(card_id.into()).unwrap();
+        }
+        let _ = feed.stream_health.insert(1, health);
+        feed.state.try_as_open().unwrap().attached = Some(AttachedState {
+            id: 1,
+            label: label.into(),
+            config: SupportedStreamConfig::new(
+                1,
+                cpal::SampleRate(48_000),
+                cpal::SupportedBufferSize::Unknown,
+                SampleFormat::F32,
+            ),
+            buffer_size_frames: None,
+            done_tx,
+        });
+        feed
+    }
+
+    #[test]
+    fn only_same_label_with_a_saved_card_reopens_directly() {
+        for (active, requested, card_id, direct) in [
+            ("Loopback", "Loopback", Some("MicA"), true),
+            ("Loopback", "Another card", Some("MicA"), false),
+            ("pulse", "pulse", None, false),
+            ("Loopback", "Loopback", None, false),
+        ] {
+            let (done_tx, _done_rx) = mpsc::sync_channel(0);
+            let mut feed = attached_feed(done_tx, active, card_id);
+            let attached = feed.state.try_as_open().unwrap().attached.as_ref().unwrap();
+            assert_eq!(
+                DirectAlsaReopen::for_attachment(&feed.stream_health, attached, requested)
+                    .is_some(),
+                direct
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_does_not_wait_for_an_already_stopping_worker() {
+        let (done_tx, done_rx) = mpsc::sync_channel(0);
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            drop(done_rx);
+        });
+        done_tx.send(()).unwrap();
+        let actor = MicrophoneFeed::spawn(attached_feed(done_tx, "Loopback", Some("MicA")));
+        let removed =
+            tokio::time::timeout(Duration::from_millis(250), actor.ask(RemoveInput)).await;
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        removed.unwrap().unwrap();
+        assert_eq!(actor.ask(HasInput).await.unwrap(), (false, false));
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_before_the_worker_waits_still_closes_the_input() {
+        let (done_tx, done_rx) = mpsc::sync_channel(0);
+        let staged_sender = done_tx.clone();
+        let mut feed = attached_feed(done_tx, "Loopback", Some("MicA"));
+        feed.state.try_as_open().unwrap().connecting = Some(ConnectingState {
+            id: 2,
+            _cancel_setup: None,
+            ready: futures::future::pending()
+                .map(move |result| {
+                    drop(staged_sender);
+                    result
+                })
+                .boxed(),
+        });
+        let actor = MicrophoneFeed::spawn(feed);
+        tokio::time::timeout(Duration::from_millis(250), actor.ask(RemoveInput))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(actor.ask(HasInput).await.unwrap(), (false, false));
+        actor.kill();
+        actor.wait_for_stop().await;
+    }
+
+    #[tokio::test]
+    async fn normal_deselect_stops_direct_and_software_streams() {
+        for (label, card_id, want) in [
+            (
+                "Loopback",
+                Some("MicA"),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+            ),
+            ("pulse", None, Ok(())),
+        ] {
+            let (done_tx, done_rx) = mpsc::sync_channel(0);
+            let worker = std::thread::spawn(move || done_rx.recv_timeout(Duration::from_secs(2)));
+            let actor = MicrophoneFeed::spawn(attached_feed(done_tx, label, card_id));
+            actor.ask(RemoveInput).await.unwrap();
+            assert_eq!(worker.join().unwrap(), want);
+            actor.kill();
+            actor.wait_for_stop().await;
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_a_close_wait_and_prevents_the_next_open() {
+        let (stop, _receive) = mpsc::sync_channel(0);
+        let reopen = DirectAlsaReopen {
+            card_id: "MicA".into(),
+            previous: Arc::new(StreamHealth::new(1)),
+            stop,
+        };
+        let cancelled = std::cell::Cell::new(false);
+        assert!(!reopen.close(|| cancelled.replace(true)));
+        assert!(!reopen.previous.closed.is_cancelled());
+
+        let open_calls = std::cell::Cell::new(0);
+        assert_eq!(
+            reopen_direct_alsa(
+                &reopen.card_id,
+                || true,
+                |_| true,
+                || open_calls.get() != 0,
+                |_| {
+                    open_calls.set(open_calls.get() + 1);
+                    None::<()>
+                },
+            ),
+            None,
+        );
+        assert_eq!(open_calls.get(), 1);
+    }
+
+    #[test]
+    fn retries_are_limited_to_four_spaced_probes() {
+        let mut attempts = Vec::new();
+        let result = reopen_direct_alsa(
+            "MicA",
+            || true,
+            |_| true,
+            || false,
+            |_| {
+                attempts.push(Instant::now());
+                None::<()>
+            },
+        );
+        assert_eq!(result, None);
+        assert_eq!(attempts.len(), 4);
+        for pair in attempts.windows(2) {
+            assert!(pair[1].saturating_duration_since(pair[0]) >= Duration::from_millis(25));
+        }
+    }
 
     #[test]
     fn releases_exclusive_input_before_opening_the_same_card() {
