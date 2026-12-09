@@ -2534,17 +2534,16 @@ impl ScreenshotEditorWindow {
                 && let Ok(Some(link)) = shared
             {
                 let source = bundle.clone();
-                let image = cx
+                let saved = cx
                     .background_executor()
-                    .spawn(async move { crate::screenshot_card::saved_share_image(&source, &link) })
+                    .spawn(async move { crate::screenshot_card::SavedShare::load(&source, &link) })
                     .await;
-                if let Some(image) = image
+                if let Some(saved) = saved
                     && !gpui::AsyncApp::update(cx, |cx| {
                         crate::app_windows::screenshot_editor_open(&bundle, cx)
                     })
-                    && !crate::screenshot_canvas::stale_edit::is_stale(&bundle)
                 {
-                    crate::automation::upload_completed(&bundle, Some(image), None);
+                    saved.run_rules(&bundle);
                 }
             }
         })

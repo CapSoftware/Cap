@@ -744,7 +744,7 @@ struct Output {
 /// Enough of a file's identity to tell that it is still the one written: a
 /// different file put in its place, or a change to it, moves one of these.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileFingerprint {
+pub(crate) struct FileFingerprint {
     len: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
@@ -756,7 +756,7 @@ struct FileFingerprint {
     file_id: (u32, u64),
 }
 
-fn file_fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
+pub(crate) fn file_fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
     let metadata = std::fs::symlink_metadata(path)?;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;

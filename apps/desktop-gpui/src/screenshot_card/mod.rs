@@ -1142,11 +1142,51 @@ fn current_edit_fingerprint(bundle: &Path) -> Result<Option<String>, String> {
     Ok(fingerprint)
 }
 
-pub(crate) fn saved_share_image(bundle: &Path, link: &str) -> Option<PathBuf> {
-    let sharing = RecordingMeta::load_for_project(bundle).ok()?.sharing?;
-    let hash = current_edit_fingerprint(bundle).ok()??;
-    (sharing.link == link && sharing.content_hash.as_deref() == Some(hash.as_str()))
-        .then(|| crate::screenshot_canvas::output::edited_path(bundle))
+pub(crate) struct SavedShare {
+    image: PathBuf,
+    version: crate::automation::FileFingerprint,
+    sharing: cap_project::SharingMeta,
+}
+
+impl SavedShare {
+    pub(crate) fn load(bundle: &Path, link: &str) -> Option<Self> {
+        let sharing = RecordingMeta::load_for_project(bundle).ok()?.sharing?;
+        let image = crate::screenshot_canvas::output::edited_path(bundle);
+        let version = crate::automation::file_fingerprint(&image).ok()?;
+        let hash = current_edit_fingerprint(bundle).ok()??;
+        (sharing.link == link && sharing.content_hash.as_deref() == Some(hash.as_str())).then_some(
+            Self {
+                image,
+                version,
+                sharing,
+            },
+        )
+    }
+
+    fn is_current(&self, bundle: &Path) -> bool {
+        let Some(sharing) = RecordingMeta::load_for_project(bundle)
+            .ok()
+            .and_then(|meta| meta.sharing)
+        else {
+            return false;
+        };
+        sharing.id == self.sharing.id
+            && sharing.link == self.sharing.link
+            && sharing.content_hash == self.sharing.content_hash
+            && !crate::screenshot_canvas::stale_edit::is_stale(bundle)
+            && crate::automation::file_fingerprint(&self.image)
+                .is_ok_and(|file| file == self.version)
+    }
+
+    pub(crate) fn run_rules(self, bundle: &Path) {
+        if self.is_current(bundle) {
+            crate::automation::upload_completed(
+                bundle,
+                Some(self.image),
+                Some((self.sharing.link, self.sharing.id)),
+            );
+        }
+    }
 }
 
 /// How many times a turn uploads again because the capture's edit changed
@@ -6192,13 +6232,42 @@ mod share_turn_tests {
             link.into(),
             edit_fingerprint(&image),
         );
-        assert_eq!(saved_share_image(bundle, link), Some(image));
-        assert!(saved_share_image(bundle, "another link").is_none());
+        let saved = SavedShare::load(bundle, link).unwrap();
+        assert_eq!(saved.image, image);
+        assert!(saved.is_current(bundle));
+        assert!(SavedShare::load(bundle, "another link").is_none());
         edit(bundle, 60);
-        assert!(saved_share_image(bundle, link).is_none());
+        assert!(SavedShare::load(bundle, link).is_none());
         edit(bundle, 20);
-        assert!(crate::screenshot_canvas::stale_edit::supersede(bundle, false));
-        assert!(saved_share_image(bundle, link).is_none());
+        assert!(crate::screenshot_canvas::stale_edit::supersede(
+            bundle, false
+        ));
+        assert!(SavedShare::load(bundle, link).is_none());
+    }
+
+    #[test]
+    fn a_saved_share_tracks_the_image_and_record_until_rules_start() {
+        let (dir, _) = capture();
+        let bundle = dir.path();
+        let image = edit(bundle, 20);
+        let link = "https://example.invalid/saved";
+        let save = |id: &str, url: &str, hash: Option<String>| {
+            crate::recordings_overlay::save_share_link(bundle, id.into(), url.into(), hash);
+        };
+        save("saved", link, edit_fingerprint(&image));
+        let saved = SavedShare::load(bundle, link).unwrap();
+        save("another", link, edit_fingerprint(&image));
+        assert!(!saved.is_current(bundle));
+        save("saved", "another link", edit_fingerprint(&image));
+        assert!(!saved.is_current(bundle));
+        save("saved", link, None);
+        assert!(!saved.is_current(bundle));
+        save("saved", link, edit_fingerprint(&image));
+        assert!(saved.is_current(bundle));
+        let next = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 60, 255]));
+        crate::screenshot_canvas::output::write_edit(&next, bundle).unwrap();
+        assert!(!crate::screenshot_canvas::stale_edit::is_stale(bundle));
+        assert!(!saved.is_current(bundle));
     }
 
     fn saved(bundle: &Path) -> cap_project::SharingMeta {
