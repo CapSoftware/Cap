@@ -183,6 +183,106 @@ fn first_edit_undo_restores_an_absent_config_and_edit_locks_are_exclusive() {
 }
 
 #[test]
+fn desktop_editor_lock_blocks_config_edit_and_undo_but_allows_preview() {
+    let dir = project();
+    let project = dir.path();
+    let first = Snapshot::read(project, None).unwrap();
+    let next = first.with_config(Some("{}"));
+    first.save(project, "{}", next.clone()).unwrap();
+    let editor = ProjectEditLock::try_acquire(&project.canonicalize().unwrap()).unwrap();
+    let original_undo = fs::read(project.join(UNDO)).unwrap();
+    let snapshot = Snapshot::read(project, Some(&next)).unwrap();
+    let edited = r#"{"background":{"padding":8}}"#;
+    let after = snapshot.with_config(Some(edited));
+    for error in [
+        crate::project::config_set(project.to_owned(), edited, OutputFormat::Text).unwrap_err(),
+        snapshot.save(project, edited, after).unwrap_err(),
+        undo(project, Some(&next), false).unwrap_err(),
+    ] {
+        assert!(error.contains("Close its Cap desktop editor"), "{error}");
+    }
+    undo(project, Some(&next), true).unwrap();
+    assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), "{}");
+    assert_eq!(fs::read(project.join(UNDO)).unwrap(), original_undo);
+    drop(editor);
+    undo(project, Some(&next), false).unwrap();
+    assert!(!project.join(CONFIG).exists());
+}
+
+fn stage_second_edit(project: &Path) -> PendingEdit<'_> {
+    let first = Snapshot::read(project, None).unwrap();
+    let next = first.with_config(Some("{}"));
+    first.save(project, "{}", next.clone()).unwrap();
+    let second = Snapshot::read(project, Some(&next)).unwrap();
+    let edited = r#"{"background":{"padding":7}}"#;
+    let after = second.with_config(Some(edited));
+    second.stage_edit(project, edited, after).unwrap()
+}
+
+#[test]
+fn failed_config_commit_keeps_the_previous_undo() {
+    let dir = project();
+    let project = dir.path();
+    let pending = stage_second_edit(project);
+    fs::remove_file(pending.config.path()).unwrap();
+    assert!(pending.commit().unwrap_err().contains("Cannot commit"));
+    assert!(!project.join(PENDING_UNDO).exists());
+    assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), "{}");
+    undo(project, None, false).unwrap();
+    assert!(!project.join(CONFIG).exists());
+}
+
+#[test]
+fn revision_change_after_staging_keeps_the_previous_undo() {
+    let dir = project();
+    let project = dir.path();
+    let pending = stage_second_edit(project);
+    let previous = fs::read(project.join(UNDO)).unwrap();
+    fs::write(project.join("captions.json"), "[]").unwrap();
+    assert!(pending.commit().unwrap_err().contains("Project changed"));
+    assert!(!project.join(PENDING_UNDO).exists());
+    assert_eq!(fs::read(project.join(UNDO)).unwrap(), previous);
+    assert!(undo(project, None, false).is_err());
+    fs::remove_file(project.join("captions.json")).unwrap();
+    undo(project, None, false).unwrap();
+    assert!(!project.join(CONFIG).exists());
+}
+
+#[test]
+fn interrupted_undo_promotion_recovers_only_the_committed_edit() {
+    let dir = project();
+    let project = dir.path();
+    {
+        let mut pending = stage_second_edit(project);
+        persist(pending.config, &project.join(CONFIG)).unwrap();
+        pending.backup.disable_cleanup(true);
+    }
+    let previous = fs::read(project.join(UNDO)).unwrap();
+    undo(project, None, true).unwrap();
+    assert_eq!(fs::read(project.join(UNDO)).unwrap(), previous);
+    assert!(project.join(PENDING_UNDO).exists());
+    undo(project, None, false).unwrap();
+    assert!(!project.join(PENDING_UNDO).exists());
+    assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), "{}");
+    assert!(undo(project, None, false).is_err());
+}
+
+#[test]
+fn unrecognized_undo_files_are_never_replaced() {
+    for name in [UNDO, PENDING_UNDO] {
+        let dir = project();
+        let project = dir.path();
+        let path = project.join(name);
+        fs::write(&path, "unrelated").unwrap();
+        let snapshot = Snapshot::read(project, None).unwrap();
+        let next = snapshot.with_config(Some("{}"));
+        assert!(snapshot.save(project, "{}", next).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "unrelated");
+        assert!(!project.join(CONFIG).exists());
+    }
+}
+
+#[test]
 fn exact_aspect_ratios_survive_compatible_saves_and_further_edits() {
     for (exact, legacy) in [
         ("fiveByFour", "classic"),

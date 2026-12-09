@@ -27,7 +27,7 @@ use cap_project::{
     InstantRecordingMeta, RecordingMeta, RecordingMetaInner, StudioRecordingMeta,
     StudioRecordingStatus,
 };
-use cap_recording::{recovery::RecoveryManager, upload_resume::UploadLock};
+use cap_recording::{ProjectEditLock, recovery::RecoveryManager, upload_resume::UploadLock};
 use gpui::{App, RenderImage};
 
 use crate::i18n::tr;
@@ -930,21 +930,35 @@ pub fn ensure_not_recording_in_progress(path: &Path) -> Result<(), String> {
 /// folder, so the library refuses to delete it from under the window. The
 /// editor's own Delete and a delete from the Settings recordings row or a
 /// library card close the window, which lets go, before they delete.
-pub struct ProjectOpenInEditor(u64);
+pub struct ProjectOpenInEditor {
+    id: u64,
+    _edit_lock: Option<ProjectEditLock>,
+}
 
 impl ProjectOpenInEditor {
-    /// `None` while the library is deleting the folder: the editor must not
-    /// open on a project that is on its way out.
     pub fn begin(project_dir: &Path) -> Option<Self> {
         let _claim = editor_or_delete();
-        (!DELETING_PROJECTS.holds_resolved(project_dir))
-            .then(|| Self(EDITOR_PROJECTS.hold(project_dir)))
+        if DELETING_PROJECTS.holds_resolved(project_dir) {
+            return None;
+        }
+        let edit_lock = match ProjectEditLock::try_acquire(project_dir) {
+            Ok(guard) => Some(guard),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return None,
+            Err(error) => {
+                tracing::warn!(path = %project_dir.display(), %error, "Opening editor without a project edit lock");
+                None
+            }
+        };
+        Some(Self {
+            id: EDITOR_PROJECTS.hold(project_dir),
+            _edit_lock: edit_lock,
+        })
     }
 }
 
 impl Drop for ProjectOpenInEditor {
     fn drop(&mut self) {
-        EDITOR_PROJECTS.release(self.0);
+        EDITOR_PROJECTS.release(self.id);
     }
 }
 
@@ -4949,6 +4963,35 @@ mod tests {
         assert!(!marked.exists());
         assert!(!is_fresh_blank(&marked));
         assert!(unmarked.exists());
+    }
+
+    #[test]
+    fn editor_and_external_edits_exclude_each_other_until_released() {
+        let root = tempfile::tempdir().unwrap();
+        let project = write_blank_bundle(root.path(), "blank");
+        let writer = ProjectEditLock::try_acquire(&project).unwrap();
+        assert!(ProjectOpenInEditor::begin(&project).is_none());
+        drop(writer);
+        let editor = ProjectOpenInEditor::begin(&project).unwrap();
+        assert_eq!(
+            ProjectEditLock::try_acquire(&project.canonicalize().unwrap())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(editor);
+        assert!(ProjectEditLock::try_acquire(&project).is_ok());
+    }
+
+    #[test]
+    fn unavailable_filesystem_lock_keeps_the_desktop_editor_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("blank.cap");
+        let editor = ProjectOpenInEditor::begin(&project).unwrap();
+        assert!(ensure_not_open_in_editor(&project).is_err());
+        assert!(!project.exists());
+        drop(editor);
+        assert!(ensure_not_open_in_editor(&project).is_ok());
     }
 
     /// A recording an editor window has open is not deletable through any

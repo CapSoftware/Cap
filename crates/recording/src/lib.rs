@@ -12,6 +12,7 @@ pub mod markers;
 pub mod memory_profiling;
 mod output_pipeline;
 pub mod output_validation;
+mod project_edit_lock;
 pub mod recovery;
 mod resolution_limits;
 pub mod screenshot;
@@ -27,6 +28,7 @@ pub mod upload_verification;
 
 #[cfg(target_os = "linux")]
 pub use capture_pipeline::target_to_display_and_crop;
+pub use project_edit_lock::ProjectEditLock;
 pub use resolution_limits::{H264_MAX_DIMENSION, calculate_gpu_compatible_size};
 
 #[cfg(any(test, feature = "test-utils"))]

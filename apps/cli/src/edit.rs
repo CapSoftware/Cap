@@ -6,6 +6,7 @@ use std::{
 };
 
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingStatus};
+use cap_recording::ProjectEditLock;
 use cap_rendering::ProjectRecordingsMeta;
 use clap::{ArgGroup, Args};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ mod validate;
 
 const CONFIG: &str = "project-config.json";
 const UNDO: &str = ".project-edit-undo.json";
+const PENDING_UNDO: &str = ".project-edit-undo.pending.json";
 
 #[derive(Args)]
 pub struct EffectsArgs {
@@ -51,6 +53,9 @@ pub struct EditArgs {
 
 #[derive(Args)]
 pub struct UndoArgs {
+    #[arg(
+        help = "Studio .cap project path. Close its desktop editor first to avoid losing changes"
+    )]
     project_path: PathBuf,
     #[arg(
         long,
@@ -481,6 +486,53 @@ struct Backup {
     previous_config: Option<String>,
 }
 
+impl Backup {
+    fn read(path: &Path) -> Result<Option<Self>, String> {
+        read_file(path)?
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map_err(|e| format!("Unrecognized undo file at {}: {e}", path.display()))
+            })
+            .transpose()
+    }
+
+    fn current(project: &Path, revision: &str, recover: bool) -> Result<Option<Self>, String> {
+        let path = project.join(UNDO);
+        let pending = project.join(PENDING_UNDO);
+        let saved = Self::read(&path)?;
+        if let Some(backup) = Self::read(&pending)?
+            && backup.after_revision == revision
+        {
+            if recover {
+                fs::rename(pending, path).map_err(|e| format!("Cannot recover undo file: {e}"))?;
+            }
+            return Ok(Some(backup));
+        }
+        Ok(saved)
+    }
+}
+
+struct PendingEdit<'a> {
+    project: &'a Path,
+    revision: String,
+    config: tempfile::NamedTempFile,
+    backup: tempfile::TempPath,
+    _lock: ProjectEditLock,
+}
+
+impl PendingEdit<'_> {
+    fn commit(mut self) -> Result<(), String> {
+        Snapshot::read(self.project, Some(&self.revision))?;
+        persist(self.config, &self.project.join(CONFIG))?;
+        // A crash or Windows sharing violation here leaves the new undo recoverable by revision.
+        self.backup.disable_cleanup(true);
+        if let Err(error) = fs::rename(&self.backup, self.project.join(UNDO)) {
+            tracing::warn!(%error, "Saved the edit with its undo in the pending file");
+        }
+        Ok(())
+    }
+}
+
 struct Snapshot {
     config: Option<String>,
     context: Sha256,
@@ -537,51 +589,44 @@ impl Snapshot {
     }
 
     fn save(self, project: &Path, next: &str, after_revision: String) -> Result<(), String> {
-        let _lock = lock(project)?;
+        self.stage_edit(project, next, after_revision)?.commit()
+    }
+
+    fn stage_edit<'a>(
+        self,
+        project: &'a Path,
+        next: &str,
+        after_revision: String,
+    ) -> Result<PendingEdit<'a>, String> {
+        let guard = lock(project)?;
         Self::read(project, Some(&self.revision))?;
+        let _ = Backup::current(project, &self.revision, true)?;
         let backup = Backup {
             after_revision,
             previous_config: self.config,
         };
         let contents = serde_json::to_vec(&backup).map_err(|e| e.to_string())?;
-        let pending = stage(project, next.as_bytes())?;
-        let path = project.join(UNDO);
-        if let Some(raw) = read_file(&path)? {
-            serde_json::from_str::<Backup>(&raw)
-                .map_err(|e| format!("Refusing to replace an unrecognized undo file: {e}"))?;
-        }
+        let config = stage(project, next.as_bytes())?;
+        let path = project.join(PENDING_UNDO);
         persist(stage(project, &contents)?, &path)?;
-        Self::read(project, Some(&self.revision))?;
-        persist(pending, &project.join(CONFIG))
+        Ok(PendingEdit {
+            project,
+            revision: self.revision,
+            config,
+            backup: tempfile::TempPath::from_path(path),
+            _lock: guard,
+        })
     }
 }
 
-#[cfg(unix)]
-pub fn lock(project: &Path) -> Result<fs::File, String> {
-    use std::os::fd::AsRawFd;
-
-    let file = fs::File::open(project).map_err(|e| e.to_string())?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(format!(
-            "Cannot acquire project edit lock: {}",
-            io::Error::last_os_error()
-        ));
-    }
-    Ok(file)
-}
-
-#[cfg(windows)]
-pub fn lock(project: &Path) -> Result<fs::File, String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
-
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
-        .open(project.join(".project-edit.lock"))
-        .map_err(|e| format!("Cannot acquire project edit lock: {e}"))
+pub fn lock(project: &Path) -> Result<ProjectEditLock, String> {
+    ProjectEditLock::try_acquire(project).map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            "Project is being edited. Close its Cap desktop editor or wait for the other edit to finish, then try again.".into()
+        } else {
+            format!("Cannot acquire project edit lock: {error}")
+        }
+    })
 }
 
 fn stage(project: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
@@ -603,11 +648,11 @@ pub(crate) fn undo(
     if_revision: Option<&str>,
     dry_run: bool,
 ) -> Result<Value, String> {
+    let _lock = (!dry_run).then(|| lock(project)).transpose()?;
     let snapshot = Snapshot::read(project, if_revision)?;
     load_meta(project)?;
-    let raw = read_file(&project.join(UNDO))?.ok_or("No CLI edit to undo")?;
-    let backup: Backup =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid undo file: {e}"))?;
+    let backup =
+        Backup::current(project, &snapshot.revision, !dry_run)?.ok_or("No CLI edit to undo")?;
     if backup.after_revision != snapshot.revision {
         return Err("Cannot undo because the project changed after the last CLI edit".into());
     }
@@ -618,7 +663,6 @@ pub(crate) fn undo(
     }
     let next = snapshot.with_config(backup.previous_config.as_deref());
     if !dry_run {
-        let _lock = lock(project)?;
         let pending = backup
             .previous_config
             .as_ref()

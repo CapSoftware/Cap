@@ -8190,7 +8190,8 @@ fn open_editor_window(
     let (bounds, display_id) = opening_window_placement(preferred, cx);
 
     let Some(open_project) = crate::library::ProjectOpenInEditor::begin(&key) else {
-        tracing::info!(path = %key.display(), "recording is being deleted; editor remains closed");
+        crate::library::release_fresh_blank(&key, cx);
+        tracing::info!(path = %key.display(), "project is being edited or deleted; editor remains closed");
         return None;
     };
 
