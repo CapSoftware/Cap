@@ -3722,7 +3722,7 @@ impl Stack {
             return;
         };
         let then = if keep { Then::Stay } else { Then::Close };
-        let copied = crate::screenshot_output::copy_bundle(bundle, cx);
+        let copied = crate::screenshot_output::copy_card_bundle(bundle, cx);
         let task = cx.spawn(async move |this, cx| {
             let result = copied.await;
             this.update(cx, |stack, cx| stack.finish(id, Job::Copy, result, then, cx))
