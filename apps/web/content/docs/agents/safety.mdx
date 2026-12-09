@@ -130,7 +130,7 @@ The installed binary is the source of truth.
 
 ### MCP is unavailable
 
-Verify that the client launches the local command `cap mcp serve`, that `cap` is on the client's PATH, and that stdout is not wrapped or logged by another process. Use direct CLI commands as the fallback, not browser automation or computer-use tools. A newly installed MCP server may require an agent restart before it appears in the current process.
+In Cap 0.7, check **Settings → MCP & CLI** for your agent and restart it after any change. For a manual setup, check that the client can find `cap` and runs `cap mcp serve` over stdio. Only add `--studio` if you want local capture and editing. Keep logs off stdout. Use direct CLI commands as the fallback, not browser automation or computer-use tools. A newly installed MCP server may require an agent restart before it appears in the current process.
 
 ### A Cap is password protected
 

@@ -10,13 +10,23 @@ tags: "Agents"
 
 The prompt above performs the setup itself. You should not need to copy an installer command or approve the same local setup twice. It installs the persistent skill and MCP configuration before starting browser login, so a delayed login does not leave the agent unconfigured. The rest of this page documents the underlying steps for manual installation and troubleshooting.
 
+## Connect a local agent in Cap Desktop
+
+1. Open **Settings → MCP & CLI** in Cap 0.7.
+2. Select **Enable** beside Codex, Claude Code or Cursor. Only enable agents you trust with your screen, camera, microphone and videos.
+3. Restart that agent and ask it to list its Cap tools. Look for `studio_targets`, `studio_edit` and `studio_frame`.
+
+This uses the CLI bundled with Cap. You can skip the terminal installation below. To turn off local access, select **Disable** and restart the agent. Cloud tools remain available.
+
+For another stdio client, set the command to `cap` and the arguments to `["mcp", "serve", "--studio"]`. Use the full path to the executable if the client cannot find `cap`. Leave out `--studio` for cloud tools only.
+
 ## Install the Cap CLI
 
 The CLI ships with Cap Desktop, so both stay on the same version.
 
 ### From Cap Desktop
 
-Open **Settings → Command Line → Install CLI**.
+In Cap 0.7, open **Settings → MCP & CLI → Install CLI**. In earlier versions, use **Settings → Command Line → Install CLI**.
 
 ### macOS or Linux
 

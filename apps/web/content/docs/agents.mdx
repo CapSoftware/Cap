@@ -8,6 +8,10 @@ Cap can be used end to end from an AI agent. Your agent can record your screen, 
 
 <CopyablePrompt />
 
+## Connect Cap Desktop
+
+In Cap 0.7, open **Settings → MCP & CLI**. Enable local access for Codex, Claude Code or Cursor and restart the agent. You can now ask it to record a window, trim a Studio project, add effects and check individual frames before exporting. You can do this without signing in or installing a terminal command.
+
 ## The fastest way to start
 
 1. Select **Copy Agent Setup Prompt** above.
@@ -52,7 +56,7 @@ The Cap skill teaches a compatible agent to reach for Cap CLI or MCP before brow
 
 ### Local MCP
 
-`cap mcp serve` exposes structured Cap tools over local stdio. MCP works well for library reads, safe writes, resources, and browser handoffs. Secure input and local file actions intentionally stay in the CLI.
+`cap mcp serve` exposes cloud tools over local stdio. For an agent you trust with your screen, devices and files, `cap mcp serve --studio` also provides local recording and editing tools. Enter passwords and storage credentials only in a secure terminal.
 
 [Set up your agent](/docs/agents/setup) covers Codex, Claude Code, OpenCode, Cursor, and generic MCP clients.
 

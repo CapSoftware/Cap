@@ -80,6 +80,18 @@ cap upload bug-repro.mp4 --json
 
 **Success check:** The validated recording corresponds to the session that was started, export reaches a terminal completion event, and upload returns a Cap ID and share link.
 
+## Record a covered window and edit the result
+
+> Record just my demo window for 20 seconds. Keep the microphone and camera off. Trim the idle time, zoom in on the key action and show me a contact sheet. Save an MP4 locally and leave it unshared.
+
+1. Use `studio_targets` to identify the exact window. Check `supportsWindowOnly`. If Cap cannot isolate it, stop and explain why. Never substitute a whole screen.
+2. Pass the window ID, an unused absolute `.cap` project path and `duration_seconds` to `studio_record_start`. Keep the recording ID. Use `studio_record_stop` to collect the result and `studio_validate` to check it.
+3. With the desktop editor closed, use `studio_inspect` and `studio_frame` with `samples=9` to choose cuts. Check `studio_activity` for clicks if the recording includes them.
+4. Pick effects with `studio_effects`. Preview `studio_edit` with `dry_run=true`, then apply the same changes with `if_revision` set to the revision you inspected.
+5. Check frames around each cut and zoom. Export to a new MP4 with `studio_export`. If it is still running, use `studio_export_status` on the same connection until it reports `Completed`.
+
+An isolated window can stay behind another window. Keep it open and unminimized. On Wayland, the desktop portal may need you to select a window yourself.
+
 ## Upload an existing recording
 
 **Ask your agent:**
