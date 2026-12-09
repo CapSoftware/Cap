@@ -2495,6 +2495,14 @@ impl TimelineConfiguration {
         if transition.segment_index as usize != segment_index {
             return None;
         }
+        self.clamp_transition(segment_index, transition)
+    }
+
+    fn clamp_transition(
+        &self,
+        segment_index: usize,
+        transition: &ClipTransition,
+    ) -> Option<ClipTransition> {
         if !transition.duration.is_finite() || transition.duration <= 0.0 {
             return None;
         }
@@ -2649,6 +2657,11 @@ impl TimelineConfiguration {
             );
         }
 
+        debug_assert!(
+            self.transitions
+                .is_sorted_by_key(|transition| transition.segment_index)
+        );
+        let mut remaining_transitions = self.transitions.as_slice();
         let mut segment_start = 0.0;
         let mut incoming: Option<ClipTransition> = None;
 
@@ -2684,7 +2697,21 @@ impl TimelineConfiguration {
                 }
             }
 
-            let next_transition = self.effective_transition(segment_index + 1);
+            let next_index = segment_index + 1;
+            let mut next_transition = None;
+            while let Some((transition, rest)) = remaining_transitions.split_first() {
+                let index = transition.segment_index as usize;
+                if index > next_index {
+                    break;
+                }
+                remaining_transitions = rest;
+                if index == next_index {
+                    next_transition = Some(transition);
+                }
+            }
+            let next_transition = next_transition
+                .filter(|_| next_index < self.segments.len())
+                .and_then(|transition| self.clamp_transition(next_index, transition));
             let next_duration = next_transition.as_ref().map_or(0.0, |value| value.duration);
             let single_start = segment_start + incoming_duration;
             let output_end = segment_start + (segment.duration() - next_duration);
