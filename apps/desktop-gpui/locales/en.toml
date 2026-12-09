@@ -1244,9 +1244,9 @@ no_displays = "No displays found"
 no_matching_displays = "No matching displays"
 no_matching_windows = "No matching windows"
 no_windows = "No windows found"
-notes = { text = "Notes", max_px = 84, size = 12 }
 read_text = { text = "Copy text", max_px = 100, size = 12 }
 scrolling = { text = "Scrolling", max_px = 100, size = 12 }
+start_note = { text = "Start note", max_px = 84, size = 12 }
 timer = { text = "Timer", max_px = 100, size = 12 }
 window = { text = "Window", max_px = 82, size = 12 }
 
