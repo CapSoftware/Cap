@@ -1478,6 +1478,8 @@ pub struct AnnotationState {
     tool_slider: Option<tool_bar::ToolSlider>,
     tool_slider_tracks: HashMap<tool_bar::ToolSlider, ui::SliderTrack>,
     emoji_button: BoundsCell,
+    #[cfg(target_os = "linux")]
+    emoji_picker: Option<emoji_picker::EmojiPicker>,
     tool_group: BoundsCell,
     group_menu: Option<crate::screenshot_tools::ToolGroup>,
     slot_anchors: [BoundsCell; 6],
@@ -1496,6 +1498,9 @@ pub struct AnnotationState {
     caret_task: Option<gpui::Task<()>>,
 }
 
+#[cfg(target_os = "linux")]
+#[path = "screenshot_annotations/emoji_picker.rs"]
+mod emoji_picker;
 #[path = "screenshot_annotations/tool_bar.rs"]
 mod tool_bar;
 pub(crate) use tool_bar::PROPERTIES_ROW_HEIGHT;
@@ -1804,6 +1809,10 @@ impl ScreenshotEditorWindow {
         // outside the open editor commits it; one inside belongs to the field.
         let ended_edit = self.annotation_state.editing.is_some();
         if ended_edit {
+            #[cfg(target_os = "linux")]
+            if self.emoji_picker_contains(event.position) {
+                return true;
+            }
             if self
                 .text_editor_bounds()
                 .is_some_and(|bounds| bounds.contains(&event.position))
@@ -2876,6 +2885,10 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if self.emoji_picker_takes_text_event(event, window, cx) {
+            return;
+        }
         match event {
             // `onInput` (`:690-693`): the annotation follows the field live, so
             // the box the handles wrap keeps up. No history, no save -- the
@@ -2937,6 +2950,10 @@ impl ScreenshotEditorWindow {
     /// `onBlur` (`:694-713`): empty text deletes the annotation, and history
     /// only records when the text actually moved.
     fn commit_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.annotation_state.emoji_picker = None;
+        }
         let Some(edit) = self.annotation_state.editing.take() else {
             return;
         };
@@ -3320,7 +3337,7 @@ impl ScreenshotEditorWindow {
         let width = (annotation.width.abs() as f32 * scale).max(font_size * 2.) + font_size;
         let top = baseline - font_size * 0.87;
 
-        let emoji = cfg!(target_os = "macos").then(|| {
+        let emoji = cfg!(any(target_os = "macos", target_os = "linux")).then(|| {
             let cell = self.annotation_state.emoji_button.clone();
             let theme = self.theme;
             let center = left + (annotation.width.abs() as f32 * scale) / 2.;
@@ -3389,11 +3406,16 @@ impl ScreenshotEditorWindow {
     }
 
     fn open_emoji_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = self.annotation_state.text_input.clone() {
-            let focus = input.read(cx).focus_handle();
-            window.focus(&focus, cx);
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Some(input) = self.annotation_state.text_input.clone() {
+                let focus = input.read(cx).focus_handle();
+                window.focus(&focus, cx);
+            }
+            crate::screenshot_annotations::tool_bar::show_character_palette();
         }
-        crate::screenshot_annotations::tool_bar::show_character_palette();
+        #[cfg(target_os = "linux")]
+        self.toggle_emoji_picker(window, cx);
     }
 
     /// The drag layers and the colour popover, which have to hang off the
@@ -3449,6 +3471,8 @@ impl ScreenshotEditorWindow {
         }
         layers.extend(self.render_annotation_color_popover(window, cx));
         layers.extend(self.render_tool_overlays(window, cx));
+        #[cfg(target_os = "linux")]
+        layers.extend(self.render_emoji_picker(window, cx));
         layers
     }
 
@@ -4336,6 +4360,10 @@ impl ScreenshotEditorWindow {
             .is_some_and(|edit| edit.id == id)
         {
             self.annotation_state.editing = None;
+            #[cfg(target_os = "linux")]
+            {
+                self.annotation_state.emoji_picker = None;
+            }
         }
         self.annotation_state.reorder = None;
         self.commit_annotations(window, cx);

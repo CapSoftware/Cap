@@ -1906,6 +1906,19 @@ full = "Entier"
 loading_frame = "Chargement de l'image…"
 position = "Position"
 
+[screenshot_editor.emoji]
+activities = "Activités"
+flags = "Drapeaux"
+food = "Nourriture et boissons"
+nature = "Animaux et nature"
+no_results = "Aucun emoji trouvé"
+objects = "Objets"
+recent = "Utilisés récemment"
+search = "Rechercher un emoji"
+smileys = "Smileys et personnes"
+symbols = "Symboles"
+travel = "Voyages et lieux"
+
 [screenshot_editor.error]
 encode = "Impossible d'encoder l'export de la capture d'écran : {error}"
 load_meta = "Impossible de charger les métadonnées de la capture d'écran : {error}"

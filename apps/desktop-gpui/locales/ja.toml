@@ -1906,6 +1906,19 @@ full = "全体"
 loading_frame = "フレームを読み込み中…"
 position = "位置"
 
+[screenshot_editor.emoji]
+activities = "アクティビティ"
+flags = "旗"
+food = "食べ物と飲み物"
+nature = "動物と自然"
+no_results = "絵文字が見つかりません"
+objects = "物"
+recent = "最近使った項目"
+search = "絵文字を検索"
+smileys = "スマイリーと人々"
+symbols = "記号"
+travel = "旅行と場所"
+
 [screenshot_editor.error]
 encode = "スクリーンショットの書き出しをエンコードできませんでした：{error}"
 load_meta = "スクリーンショットのメタデータを読み込めませんでした：{error}"
