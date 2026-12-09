@@ -7,6 +7,10 @@
 //! falls back to the tray. `org.freedesktop.host.portal.Registry` lets the app
 //! name itself instead, once, before its first portal call, and only with an
 //! id a `.desktop` file carries.
+//!
+//! An AppImage that no tool integrated has no entry for `cap-desktop://`
+//! links either, so for an AppImage the same entry also opens them, and it is
+//! rewritten when the AppImage moves.
 
 use std::{
     ffi::OsString,
@@ -82,12 +86,125 @@ fn application_dirs(
 /// A hidden entry for [`PORTAL_APP_ID`]: the portal needs one to accept the
 /// id, and GNOME names the app from it in the shortcut dialog. GLib, which
 /// the portal loads it with, looks the program up before expanding `%%`, so
-/// `env` is the program and Cap's path its argument.
-pub fn desktop_entry(exec: &Path) -> String {
+/// `env` is the program and Cap's path its argument. With `opens_links` the
+/// entry also takes `cap-desktop://` links, which Cap reads from its
+/// arguments.
+pub fn desktop_entry(exec: &Path, opens_links: bool) -> String {
+    let (link_argument, link_type) = if opens_links {
+        (" %u", format!("MimeType={LINK_MIME_TYPE};\n"))
+    } else {
+        ("", String::new())
+    };
     format!(
-        "[Desktop Entry]\nType=Application\nName=Cap\nIcon=Cap\nExec=env {}\nNoDisplay=true\nStartupWMClass=Cap\n",
+        "[Desktop Entry]\nType=Application\nName=Cap\nIcon=Cap\nExec=env {}{link_argument}\nNoDisplay=true\nStartupWMClass=Cap\n{link_type}",
         exec_argument(&exec.to_string_lossy())
     )
+}
+
+const LINK_MIME_TYPE: &str = "x-scheme-handler/cap-desktop";
+
+/// The entry a package installs, which declares the link scheme itself.
+const PACKAGED_ENTRY: &str = "Cap.desktop";
+
+fn declares_links(entry: &str) -> bool {
+    entry.lines().any(|line| {
+        line.strip_prefix("MimeType=")
+            .is_some_and(|types| types.split(';').any(|kind| kind.trim() == LINK_MIME_TYPE))
+    })
+}
+
+/// Whether an entry other than Cap's own opens `cap-desktop://` links: a
+/// package's `Cap.desktop`, or an entry an AppImage integration tool wrote
+/// and indexed in `mimeinfo.cache`. Cap then leaves the links to it, so the
+/// desktop never has two handlers.
+fn links_open_elsewhere(dirs: &[PathBuf]) -> bool {
+    let own = format!("{PORTAL_APP_ID}.desktop");
+    dirs.iter().any(|dir| {
+        std::fs::read_to_string(dir.join(PACKAGED_ENTRY)).is_ok_and(|entry| declares_links(&entry))
+            || std::fs::read_to_string(dir.join("mimeinfo.cache")).is_ok_and(|cache| {
+                cache.lines().any(|line| {
+                    line.strip_prefix(LINK_MIME_TYPE)
+                        .and_then(|rest| rest.strip_prefix('='))
+                        .is_some_and(|ids| {
+                            ids.split(';').any(|id| {
+                                !id.is_empty() && id != own && dir.join(id).is_file()
+                            })
+                        })
+                })
+            })
+    })
+}
+
+/// Whether this process runs from a mounted AppImage: the runtime sets
+/// `APPIMAGE` to the image and `APPDIR` to its mount, which holds the binary.
+/// A program Cap starts inherits both but does not run from `APPDIR`.
+fn appimage_path(
+    appimage: Option<OsString>,
+    appdir: Option<OsString>,
+    executable: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let appimage = PathBuf::from(appimage?);
+    let appdir = PathBuf::from(appdir?);
+    (appimage.is_absolute()
+        && appdir.is_absolute()
+        && executable.is_some_and(|executable| executable.starts_with(&appdir)))
+    .then_some(appimage)
+}
+
+/// The data directories outside the AppImage: its launcher puts the image's
+/// own `usr/share`, whose `Cap.desktop` declares the links, on the data path.
+fn outside_appdir(dirs: Vec<PathBuf>, appdir: Option<&Path>) -> Vec<PathBuf> {
+    match appdir {
+        Some(appdir) => dirs.into_iter().filter(|dir| !dir.starts_with(appdir)).collect(),
+        None => dirs,
+    }
+}
+
+/// Points link lookups at a new or moved entry. GLib and KDE read the entry
+/// itself; a plain `xdg-open` reads the directory's `mimeinfo.cache` and the
+/// default `xdg-mime` records. Off the startup path, and either tool may be
+/// missing.
+fn refresh_link_handler(user_dir: PathBuf) {
+    let spawned = std::thread::Builder::new()
+        .name("cap-link-handler".into())
+        .spawn(move || {
+            let data_dirs = std::env::var_os("XDG_DATA_DIRS").map(|dirs| {
+                let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+                std::env::join_paths(outside_appdir(
+                    std::env::split_paths(&dirs).collect(),
+                    appdir.as_deref(),
+                ))
+                .unwrap_or(dirs)
+            });
+            let own = format!("{PORTAL_APP_ID}.desktop");
+            for (program, args) in [
+                (
+                    "update-desktop-database",
+                    vec![user_dir.into_os_string()],
+                ),
+                (
+                    "xdg-mime",
+                    vec!["default".into(), own.into(), LINK_MIME_TYPE.into()],
+                ),
+            ] {
+                let mut command = std::process::Command::new(program);
+                command
+                    .args(args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Some(dirs) = &data_dirs {
+                    command.env("XDG_DATA_DIRS", dirs);
+                }
+                match command.status() {
+                    Ok(status) => tracing::info!(program, %status, "refreshed the link handler"),
+                    Err(error) => tracing::info!(program, %error, "could not refresh the link handler"),
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::info!(%error, "could not start the link handler refresh");
+    }
 }
 
 /// One quoted `Exec` argument. Inside quotes `"`, `` ` ``, `$` and `\` take a
@@ -107,22 +224,52 @@ fn exec_argument(value: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum DesktopEntry {
     Found,
-    Written,
+    Written { opens_links: bool },
     Unavailable,
 }
 
-/// Finds or writes the `.desktop` file for [`PORTAL_APP_ID`].
-pub fn ensure_desktop_entry(user_dir: &Path, dirs: &[PathBuf], exec: &Path) -> DesktopEntry {
+/// Finds or writes the `.desktop` file for [`PORTAL_APP_ID`]. For an AppImage
+/// the user's entry is kept equal to the one this launch would write, so it
+/// opens links unless another entry does, and follows the AppImage when it
+/// moves; any other launch writes the entry only when none exists.
+pub fn ensure_desktop_entry(
+    user_dir: &Path,
+    dirs: &[PathBuf],
+    exec: &Path,
+    appimage: bool,
+) -> DesktopEntry {
     let file = format!("{PORTAL_APP_ID}.desktop");
-    if dirs.iter().any(|dir| dir.join(&file).is_file()) {
-        return DesktopEntry::Found;
-    }
     let path = user_dir.join(&file);
-    let written =
-        std::fs::create_dir_all(user_dir).and_then(|()| std::fs::write(&path, desktop_entry(exec)));
+    let entry = if appimage {
+        if dirs
+            .iter()
+            .any(|dir| dir != user_dir && dir.join(&file).is_file())
+        {
+            return DesktopEntry::Found;
+        }
+        let entry = desktop_entry(exec, !links_open_elsewhere(dirs));
+        if std::fs::read_to_string(&path).is_ok_and(|current| current == entry) {
+            return DesktopEntry::Found;
+        }
+        entry
+    } else {
+        if dirs.iter().any(|dir| dir.join(&file).is_file()) {
+            return DesktopEntry::Found;
+        }
+        desktop_entry(exec, false)
+    };
+    // Written beside the entry and renamed over it, so the desktop never
+    // reads half of a rewrite.
+    let staged = user_dir.join(format!(".{file}.{}", std::process::id()));
+    let written = std::fs::create_dir_all(user_dir)
+        .and_then(|()| std::fs::write(&staged, &entry))
+        .and_then(|()| std::fs::rename(&staged, &path));
     match written {
-        Ok(()) => DesktopEntry::Written,
+        Ok(()) => DesktopEntry::Written {
+            opens_links: declares_links(&entry),
+        },
         Err(error) => {
+            let _ = std::fs::remove_file(&staged);
             tracing::info!(path = %path.display(), %error, "could not write the portal app id's desktop entry");
             DesktopEntry::Unavailable
         }
@@ -171,15 +318,32 @@ pub async fn register() {
     ) else {
         return;
     };
-    let entry = ensure_desktop_entry(&user_dir, &dirs, &exec);
-    if entry == DesktopEntry::Unavailable {
-        return;
+    let appdir = std::env::var_os("APPDIR");
+    let appimage = appimage_path(
+        std::env::var_os("APPIMAGE"),
+        appdir.clone(),
+        std::env::current_exe().ok(),
+    )
+    .is_some();
+    let dirs = if appimage {
+        outside_appdir(dirs, appdir.as_deref().map(Path::new))
+    } else {
+        dirs
+    };
+    let entry = ensure_desktop_entry(&user_dir, &dirs, &exec, appimage);
+    match entry {
+        DesktopEntry::Unavailable => return,
+        DesktopEntry::Written { opens_links: true } => {
+            tracing::info!("Cap's entry now opens cap-desktop links");
+            refresh_link_handler(user_dir.clone());
+        }
+        _ => {}
     }
     let Ok(app_id) = ashpd::AppID::try_from(PORTAL_APP_ID) else {
         return;
     };
     let mut retries = match entry {
-        DesktopEntry::Written => NEW_ENTRY_RETRY_DELAYS.as_slice(),
+        DesktopEntry::Written { .. } => NEW_ENTRY_RETRY_DELAYS.as_slice(),
         _ => &[],
     }
     .iter();
@@ -263,10 +427,14 @@ mod tests {
         .unwrap();
         assert_eq!(user, root.path().join("home/.local/share/applications"));
         let exec = Path::new(r#"/opt/100% Cap/"beta" $HOME `x`\.AppImage"#);
-        assert_eq!(ensure_desktop_entry(&user, &dirs, exec), DesktopEntry::Written);
-        assert_eq!(ensure_desktop_entry(&user, &dirs, exec), DesktopEntry::Found);
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, exec, false),
+            DesktopEntry::Written { opens_links: false }
+        );
+        assert_eq!(ensure_desktop_entry(&user, &dirs, exec, false), DesktopEntry::Found);
         let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
         assert!(entry.contains("NoDisplay=true"));
+        assert!(!entry.contains("MimeType="));
         assert!(entry.contains(
             r#"Exec=env "/opt/100%% Cap/\\"beta\\" \\$HOME \\`x\\`\\\\.AppImage""#
         ));
@@ -282,12 +450,162 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(ensure_desktop_entry(&user, &dirs, exec), DesktopEntry::Found);
+        assert_eq!(ensure_desktop_entry(&user, &dirs, exec, false), DesktopEntry::Found);
+        assert_eq!(ensure_desktop_entry(&user, &dirs, exec, true), DesktopEntry::Found);
         assert!(!user.join("so.cap.Cap.desktop").exists());
 
         // Without a home there is nowhere safe to write.
         assert!(application_dirs(None, None, None).is_none());
         assert!(application_dirs(Some("relative".into()), None, None).is_none());
+    }
+
+    #[test]
+    fn an_appimage_entry_opens_cap_links_and_follows_a_move() {
+        let root = tempfile::tempdir().unwrap();
+        let (user, dirs) = application_dirs(
+            None,
+            Some(root.path().join("system").into_os_string()),
+            Some(root.path().join("home").into_os_string()),
+        )
+        .unwrap();
+        let first = Path::new("/home/me/Downloads/Cap.AppImage");
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, first, true),
+            DesktopEntry::Written { opens_links: true }
+        );
+        assert_eq!(ensure_desktop_entry(&user, &dirs, first, true), DesktopEntry::Found);
+        let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
+        assert!(entry.contains("Exec=env \"/home/me/Downloads/Cap.AppImage\" %u\n"));
+        assert!(entry.contains("MimeType=x-scheme-handler/cap-desktop;\n"));
+
+        // The same AppImage, moved: the entry follows it.
+        let moved = Path::new("/home/me/Apps/Cap.AppImage");
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, moved, true),
+            DesktopEntry::Written { opens_links: true }
+        );
+        let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
+        assert!(entry.contains("Exec=env \"/home/me/Apps/Cap.AppImage\" %u\n"));
+        assert!(!entry.contains("Downloads"));
+        assert_eq!(std::fs::read_dir(&user).unwrap().count(), 1);
+
+        // An entry an earlier version wrote without links is brought up to date.
+        std::fs::write(user.join("so.cap.Cap.desktop"), desktop_entry(moved, false)).unwrap();
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, moved, true),
+            DesktopEntry::Written { opens_links: true }
+        );
+
+        // Any other launch leaves an existing entry as it is.
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, Path::new("/usr/bin/Cap"), false),
+            DesktopEntry::Found
+        );
+        let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
+        assert!(entry.contains("/home/me/Apps/Cap.AppImage"));
+    }
+
+    #[test]
+    fn links_stay_with_an_entry_that_already_opens_them() {
+        let appimage = Path::new("/home/me/Cap.AppImage");
+
+        // A package's Cap.desktop declares the scheme.
+        let root = tempfile::tempdir().unwrap();
+        let system = root.path().join("system/applications");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(
+            system.join("Cap.desktop"),
+            "[Desktop Entry]\nExec=Cap %U\nMimeType=application/x-cap-project;x-scheme-handler/cap-desktop\n",
+        )
+        .unwrap();
+        let (user, dirs) = application_dirs(
+            None,
+            Some(root.path().join("system").into_os_string()),
+            Some(root.path().join("home").into_os_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, appimage, true),
+            DesktopEntry::Written { opens_links: false }
+        );
+        let entry = std::fs::read_to_string(user.join("so.cap.Cap.desktop")).unwrap();
+        assert!(!entry.contains("MimeType="));
+        assert!(!entry.contains("%u"));
+
+        // An integration tool's entry, indexed for the scheme.
+        let root = tempfile::tempdir().unwrap();
+        let (user, dirs) = application_dirs(
+            None,
+            Some(root.path().join("system").into_os_string()),
+            Some(root.path().join("home").into_os_string()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("appimagekit_1f-Cap.desktop"), "x").unwrap();
+        std::fs::write(
+            user.join("mimeinfo.cache"),
+            "[MIME Cache]\nx-scheme-handler/cap-desktop=so.cap.Cap.desktop;appimagekit_1f-Cap.desktop;\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, appimage, true),
+            DesktopEntry::Written { opens_links: false }
+        );
+
+        // A cache that names only Cap's own entry, or an entry that is gone,
+        // or the AppImage's own data directory, does not count.
+        let root = tempfile::tempdir().unwrap();
+        let appdir = root.path().join("mount");
+        std::fs::create_dir_all(appdir.join("usr/share/applications")).unwrap();
+        std::fs::write(
+            appdir.join("usr/share/applications/Cap.desktop"),
+            "[Desktop Entry]\nMimeType=x-scheme-handler/cap-desktop\n",
+        )
+        .unwrap();
+        let (user, dirs) = application_dirs(
+            None,
+            Some(std::env::join_paths([appdir.join("usr/share"), root.path().join("system")]).unwrap()),
+            Some(root.path().join("home").into_os_string()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(
+            user.join("mimeinfo.cache"),
+            "[MIME Cache]\nx-scheme-handler/cap-desktop=so.cap.Cap.desktop;removed.desktop;\n",
+        )
+        .unwrap();
+        assert!(links_open_elsewhere(&dirs));
+        let dirs = outside_appdir(dirs, Some(&appdir));
+        assert!(!links_open_elsewhere(&dirs));
+        assert_eq!(
+            ensure_desktop_entry(&user, &dirs, appimage, true),
+            DesktopEntry::Written { opens_links: true }
+        );
+    }
+
+    #[test]
+    fn only_a_process_running_from_the_mount_is_the_appimage() {
+        let image = Some(OsString::from("/home/me/Cap.AppImage"));
+        let mount = Some(OsString::from("/tmp/.mount_Cap1a2b"));
+        assert_eq!(
+            appimage_path(
+                image.clone(),
+                mount.clone(),
+                Some("/tmp/.mount_Cap1a2b/usr/bin/Cap".into())
+            ),
+            Some(PathBuf::from("/home/me/Cap.AppImage"))
+        );
+        // A program Cap started inherits the variables.
+        assert_eq!(
+            appimage_path(image.clone(), mount.clone(), Some("/usr/bin/Cap".into())),
+            None
+        );
+        assert_eq!(appimage_path(None, mount.clone(), Some("/tmp/.mount_Cap1a2b/usr/bin/Cap".into())), None);
+        assert_eq!(appimage_path(image.clone(), None, Some("/usr/bin/Cap".into())), None);
+        assert_eq!(
+            appimage_path(Some("Cap.AppImage".into()), mount, Some("/tmp/.mount_Cap1a2b/usr/bin/Cap".into())),
+            None
+        );
     }
 
     #[test]
