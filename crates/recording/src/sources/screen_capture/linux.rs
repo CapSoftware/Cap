@@ -1703,6 +1703,7 @@ pub(crate) enum PulseInputRole {
 }
 
 mod alsa_input_backend {
+    use super::AlsaHardwareCard;
     use anyhow::{Context as _, anyhow, bail, ensure};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -1776,12 +1777,13 @@ mod alsa_input_backend {
     }
 
     /// Where an ALSA device's capture (or playback) chain ends.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
     pub(super) enum CaptureBackend {
         /// The PulseAudio ALSA plugin (PulseAudio or PipeWire's pulse server).
         Pulse,
         /// A sound card opened directly, which a running sound server cannot share.
         Hardware,
+        ExclusiveHardware(AlsaHardwareCard),
         /// Any other plugin: PipeWire's own ALSA plugin, JACK, a file, a null device.
         Other,
     }
@@ -1824,9 +1826,9 @@ mod alsa_input_backend {
             .context("ALSA input plugin type is missing")?;
         match kind.as_bytes() {
             b"pulse" => Ok(CaptureBackend::Pulse),
-            b"hw" if allow_shared || has_resolved_hardware_card(node) => {
-                Ok(CaptureBackend::Hardware)
-            }
+            b"hw" if allow_shared => Ok(CaptureBackend::Hardware),
+            b"hw" => Ok(resolved_hardware_card(node)
+                .map_or(CaptureBackend::Other, CaptureBackend::ExclusiveHardware)),
             b"asym" => nested_pcm(root, node, side, side, depth, allow_shared),
             b"file" if child(node, c"infile").is_some() => Ok(CaptureBackend::Other),
             b"plug" | b"rate" | b"route" | b"linear" | b"lfloat" | b"copy" | b"softvol"
@@ -1844,19 +1846,38 @@ mod alsa_input_backend {
         }
     }
 
-    fn has_resolved_hardware_card(node: *mut c_void) -> bool {
-        let Some(card) = child(node, c"card") else {
-            return false;
-        };
+    fn resolved_hardware_card(node: *mut c_void) -> Option<AlsaHardwareCard> {
+        let card = child(node, c"card")?;
         if let Some(name) = string(card) {
-            return !name.as_bytes().is_empty()
-                && name
-                    .as_bytes()
-                    .iter()
-                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-');
+            let name = name.to_str().ok()?;
+            if name.is_empty() {
+                return None;
+            }
+            if name
+                .strip_prefix('-')
+                .unwrap_or(name)
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+            {
+                return name
+                    .parse()
+                    .ok()
+                    .filter(|index| *index >= 0)
+                    .map(AlsaHardwareCard::Index);
+            }
+            return name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+                .then(|| AlsaHardwareCard::Id(name.to_owned()));
         }
         let mut index = 0;
-        unsafe { snd_config_get_integer(card, &mut index) >= 0 && index >= 0 }
+        if unsafe { snd_config_get_integer(card, &mut index) } < 0 {
+            return None;
+        }
+        i32::try_from(index)
+            .ok()
+            .filter(|index| *index >= 0)
+            .map(AlsaHardwareCard::Index)
     }
 
     pub(super) fn capture_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
@@ -1867,11 +1888,11 @@ mod alsa_input_backend {
         backend(device_name, c"playback", true)
     }
 
-    pub(super) fn captures_exclusively_on_hardware(device_name: &str) -> bool {
-        matches!(
-            backend(device_name, c"capture", false),
-            Ok(CaptureBackend::Hardware)
-        )
+    pub(super) fn exclusive_hardware_card(device_name: &str) -> Option<AlsaHardwareCard> {
+        match backend(device_name, c"capture", false).ok()? {
+            CaptureBackend::ExclusiveHardware(card) => Some(card),
+            _ => None,
+        }
     }
 
     fn backend(
@@ -1941,6 +1962,21 @@ mod alsa_input_backend {
         fn default_exclusive_capture_follows_only_nonsharing_hardware() {
             for (config, expected) in [
                 ("pcm.default { type hw card 0 }", true),
+                ("pcm.default { type hw card -1 }", false),
+                (r#"pcm.default { type hw card "-1" }"#, false),
+                (r#"pcm.default { type hw card "not a card ID" }"#, false),
+                (
+                    "pcm.default { type asym playback.pcm { type hw card 0 } capture.pcm { type pulse } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type file file /dev/null slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type rate slave.pcm { type hw card 0 } }",
+                    true,
+                ),
                 (r#"pcm.default { type hw card "" }"#, false),
                 ("pcm.default { type hw }", false),
                 (r#"pcm.default { type hw card "$CARD" }"#, false),
@@ -1977,12 +2013,25 @@ mod alsa_input_backend {
                 assert_eq!(
                     matches!(
                         configured_capture_backend_with_sharing(config, false),
-                        Ok(CaptureBackend::Hardware)
+                        Ok(CaptureBackend::ExclusiveHardware(_))
                     ),
                     expected,
                     "{config}",
                 );
             }
+            assert_eq!(
+                configured_capture_backend_with_sharing(
+                    r#"pcm.default { type hw card "MicA" }"#,
+                    false,
+                )
+                .unwrap(),
+                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Id("MicA".to_owned())),
+            );
+            assert_eq!(
+                configured_capture_backend_with_sharing("pcm.default { type hw card 10 }", false)
+                    .unwrap(),
+                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Index(10)),
+            );
         }
 
         #[test]
@@ -2320,8 +2369,14 @@ pub(crate) fn microphone_input_device(label: &str) -> Option<String> {
     .then(|| "pulse".to_string())
 }
 
-pub(crate) fn default_microphone_is_direct_alsa() -> bool {
-    alsa_input_backend::captures_exclusively_on_hardware("default")
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AlsaHardwareCard {
+    Index(i32),
+    Id(String),
+}
+
+pub(crate) fn default_microphone_alsa_card() -> Option<AlsaHardwareCard> {
+    alsa_input_backend::exclusive_hardware_card("default")
 }
 
 /// The ALSA output Cap plays its own sounds through when ALSA "default"
