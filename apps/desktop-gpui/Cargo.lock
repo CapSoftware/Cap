@@ -79,8 +79,6 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b016ca8db0ea0ea2ceff29a9d6240391492d960716aa471967c00e8cc8cb197c"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -1568,6 +1566,8 @@ dependencies = [
 name = "cap-desktop-gpui"
 version = "0.7.0"
 dependencies = [
+ "accesskit",
+ "accesskit_unix",
  "anyhow",
  "ashpd 0.11.1",
  "base64 0.22.1",
@@ -1671,6 +1671,7 @@ dependencies = [
  "windows 0.60.0",
  "windows-sys 0.59.0",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
