@@ -75,6 +75,112 @@ fn cuts_speeds_and_caption_projection_use_the_same_clocks_as_export() {
 }
 
 #[test]
+fn caption_updates_invalidate_old_words_and_keep_explicit_replacements() {
+    let before = change(
+        &config(),
+        json!({"append":{"captionSegments":[{
+            "id":"caption","start":1,"end":3,"text":"PRIVATE",
+            "words":[{"start":1,"end":3,"text":"PRIVATE"}]
+        }]}}),
+    );
+    for (fields, start, end, text) in [
+        (json!({"text":"REDACTED"}), 1.0, 3.0, "REDACTED"),
+        (json!({"start":2}), 2.0, 3.0, "PRIVATE"),
+        (json!({"end":2}), 1.0, 2.0, "PRIVATE"),
+    ] {
+        let after = change(
+            &before,
+            json!({"update":{"captionSegments":[{"index":0,"set":fields}]}}),
+        );
+        let source = &after.captions.as_ref().unwrap().segments[0];
+        let rendered = &after.timeline.as_ref().unwrap().caption_segments[0];
+        assert!(source.words.is_empty() && rendered.words.is_empty());
+        assert_eq!(
+            (rendered.start, rendered.end, rendered.text.as_str()),
+            (start, end, text)
+        );
+    }
+    let replaced = change(
+        &before,
+        json!({"update":{"captionSegments":[{"index":0,"set":{
+            "text":"PUBLIC","start":1.5,
+            "words":[{"start":1.5,"end":3,"text":"PUBLIC"}]
+        }}]}}),
+    );
+    let rendered = &replaced.timeline.as_ref().unwrap().caption_segments[0];
+    assert_eq!(rendered.words[0].text, "PUBLIC");
+    assert_eq!(rendered.text, "PUBLIC");
+    assert_eq!(rendered.start, 1.5);
+    let cleared = change(&before, json!({"set":{"captions":null}}));
+    let master = cleared.captions.unwrap();
+    assert!(!master.settings.enabled && master.segments.is_empty());
+    assert!(cleared.timeline.unwrap().caption_segments.is_empty());
+}
+
+#[test]
+fn explicit_caption_words_cannot_override_new_text_or_timing() {
+    let segment = json!({
+        "id":"caption","start":1,"end":3,"text":"PRIVATE",
+        "words":[{"start":1,"end":3,"text":"PRIVATE"}]
+    });
+    let before = change(&config(), json!({"append":{"captionSegments":[segment]}}));
+    for (key, value) in [
+        ("text", json!("REDACTED")),
+        ("start", json!(0.5)),
+        ("end", json!(4)),
+    ] {
+        let mut stale = segment.clone();
+        stale[key] = value;
+        for changes in [
+            json!({"set":{"captions":{"segments":[stale]}}}),
+            json!({"update":{"captionSegments":[{"index":0,"set":stale}]}}),
+        ] {
+            let error = prepare(&before, changes, &[8.0], &[8.0]).unwrap_err();
+            assert!(error.contains("words would override"), "{error}");
+        }
+        let changes = json!({"append":{"captionSegments":[stale]}});
+        assert!(prepare(&config(), changes, &[8.0], &[8.0]).is_err());
+    }
+}
+
+#[test]
+fn explicit_caption_words_round_trip_punctuation_spacing_and_legacy_bounds() {
+    let segment = json!({
+        "id":"spoken","start":1,"end":3,"text":"Hello,  Café!",
+        "words":[
+            {"start":1,"end":1.5,"text":" Hello"},
+            {"start":1.5,"end":1.75,"text":","},
+            {"start":1.75,"end":2.75,"text":" Café"},
+            {"start":2.75,"end":3,"text":"!"}
+        ]
+    });
+    let mut original = change(&config(), json!({"append":{"captionSegments":[segment]}}));
+    assert_eq!(
+        original.timeline.as_ref().unwrap().caption_segments[0].text,
+        "Hello, Café!"
+    );
+    let restored = change(
+        &original,
+        json!({"set":{"captions":{"segments":[segment]}}}),
+    );
+    assert_eq!(json!(restored), json!(original));
+    let old = &mut original.captions.as_mut().unwrap().segments[0];
+    old.text = " Hello , Café ! ".into();
+    old.end = 3.125;
+    let legacy = json!(old);
+    let replayed = change(
+        &original,
+        json!({"update":{"captionSegments":[{"index":0,"set":legacy}]}}),
+    );
+    assert_eq!(json!(replayed.captions), json!(original.captions));
+    let restyled = change(
+        &original,
+        json!({"set":{"captions":{"settings":{"size":45}}}}),
+    );
+    assert_eq!(json!(restyled.captions.unwrap().segments[0]), legacy);
+}
+
+#[test]
 fn sparse_changes_preserve_other_settings_and_untouched_track_items() {
     let before = change(
         &config(),

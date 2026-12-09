@@ -1781,6 +1781,106 @@ fn project_edit_cli_handles_stdin_and_rejects_silent_typos() {
     assert!(!project.join("project-config.json").exists());
 }
 
+fn check_caption_edits(mut observe: impl FnMut(&Path, &str)) {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("captions.cap");
+    write_single_segment_meta(&project);
+    write_sized_test_media(&project.join("content/display.mp4"), 640, 360);
+    let path = project.to_str().unwrap();
+    let edit = |changes: Value| {
+        let saved = run(&[
+            "project",
+            "edit",
+            path,
+            "--changes-json",
+            &changes.to_string(),
+            "--json",
+        ]);
+        assert!(saved.status.success(), "{}", stderr(&saved));
+        let saved = parse_json(&saved);
+        assert_eq!(saved["changed"], true, "{changes}");
+        let inspected = run(&["project", "inspect", path, "--json"]);
+        assert!(inspected.status.success(), "{}", stderr(&inspected));
+        let mut inspected = parse_json(&inspected);
+        assert_eq!(inspected["revision"], saved["revision"]);
+        inspected["config"].take()
+    };
+
+    edit(json!({"set":{"background":{"padding":7.25}}}));
+    observe(&project, "empty");
+    let original = edit(json!({"set":{"captions":{
+        "settings":{"enabled":true,"fadeDuration":0,"lingerDuration":0,"activeWordHighlight":false},
+        "segments":[{"id":"test","text":"PRIVATE","start":0.125,"end":0.875,
+            "words":[{"text":"PRIVATE","start":0.125,"end":0.875}]}]
+    }}}));
+    let legacy = serde_json::to_vec(&original["captions"]).unwrap();
+    let sidecar = project.join("captions.json");
+    std::fs::write(&sidecar, &legacy).unwrap();
+    observe(&project, "private");
+
+    let redacted =
+        edit(json!({"update":{"captionSegments":[{"index":0,"set":{"text":"REDACTED"}}]}}));
+    assert_eq!(redacted["captions"]["segments"][0]["text"], "REDACTED");
+    assert_eq!(
+        redacted["timeline"]["captionSegments"][0]["text"],
+        "REDACTED"
+    );
+    assert!(!redacted.to_string().contains("PRIVATE"));
+    observe(&project, "redacted");
+
+    edit(json!({"set":{"captions":original["captions"]}}));
+    let retimed = edit(json!({"update":{"captionSegments":[{"index":0,"set":{"start":0.75}}]}}));
+    assert_eq!(retimed["captions"]["segments"][0]["start"], 0.75);
+    assert_eq!(retimed["timeline"]["captionSegments"][0]["start"], 0.75);
+    observe(&project, "retimed");
+
+    let cleared = edit(json!({"set":{"captions":null}}));
+    assert_eq!(cleared["captions"]["settings"]["enabled"], false);
+    assert_eq!(cleared["captions"]["segments"], json!([]));
+    assert_eq!(cleared["timeline"]["captionSegments"], json!([]));
+    assert_eq!(std::fs::read(sidecar).unwrap(), legacy);
+    observe(&project, "cleared");
+}
+
+#[test]
+fn caption_edits_survive_reopen_with_a_legacy_sidecar() {
+    check_caption_edits(|_, _| {});
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn caption_frames_follow_text_timing_and_clear_edits() {
+    let output = tempfile::tempdir().unwrap();
+    let mut frames = std::collections::HashMap::new();
+    check_caption_edits(|project, label| {
+        let path = output.path().join(format!("{label}.png"));
+        let result = cap()
+            .args(["project", "frame"])
+            .arg(project)
+            .args([
+                "--time",
+                "0.5",
+                "--resolution",
+                "640x360",
+                "--force-ffmpeg-decoder",
+                "--json",
+                "--output",
+            ])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{label}: {}", stderr(&result));
+        frames.insert(label.to_owned(), std::fs::read(path).unwrap());
+    });
+    assert!(frames["private"] != frames["empty"]);
+    assert!(frames["redacted"] != frames["private"]);
+    assert!(frames["redacted"] != frames["empty"]);
+    assert!(frames["retimed"] == frames["empty"]);
+    assert!(frames["cleared"] == frames["empty"]);
+}
+
 #[test]
 fn mcp_cancellation_stops_wait_polling() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -2109,6 +2209,10 @@ fn auth_login_defaults_to_the_creator_profile() {
 }
 
 fn write_test_media(path: &Path) {
+    write_sized_test_media(path, 32, 32);
+}
+
+fn write_sized_test_media(path: &Path, width: u32, height: u32) {
     use ffmpeg::format::Pixel;
     ffmpeg::init().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2118,8 +2222,8 @@ fn write_test_media(path: &Path) {
         .encoder()
         .video()
         .unwrap();
-    encoder.set_width(32);
-    encoder.set_height(32);
+    encoder.set_width(width);
+    encoder.set_height(height);
     encoder.set_format(Pixel::YUV420P);
     encoder.set_time_base((1, 30));
     encoder.set_frame_rate(Some((30, 1)));
@@ -2147,7 +2251,7 @@ fn write_test_media(path: &Path) {
             }
         };
         for index in 0..30 {
-            let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, 32, 32);
+            let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, width, height);
             frame.data_mut(0).fill(32 + index as u8);
             frame.data_mut(1).fill(128);
             frame.data_mut(2).fill(128);

@@ -279,9 +279,14 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
     if changes.set.contains_key("overlayOrder") {
         document["overlayOrderWithShapes"] = json!([]);
     }
-    if changes.set.get("captions").is_some_and(Value::is_object) && document["captions"].is_null() {
-        document["captions"] =
-            json!({"segments":[], "settings":{"enabled":true}, "sourceTimed":true});
+    if let Some(captions) = changes.set.get_mut("captions") {
+        if captions.is_null() {
+            // A missing master makes the editor load the old captions.json again.
+            *captions = json!({"segments":[], "settings":{"enabled":false}, "sourceTimed":true});
+        } else if captions.is_object() && document["captions"].is_null() {
+            document["captions"] =
+                json!({"segments":[], "settings":{"enabled":true}, "sourceTimed":true});
+        }
     }
     for segments in [
         changes
@@ -310,6 +315,15 @@ fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
                 .ok_or_else(|| format!("{name}[{}] must be an object", edit.index))?;
             if name == "transitions" && edit.set.contains_key("type") {
                 fields.remove("effect");
+            }
+            if name == "captionSegments"
+                && !edit.set.contains_key("words")
+                && ["text", "start", "end"]
+                    .iter()
+                    .any(|key| edit.set.contains_key(*key))
+            {
+                // Projection derives both the text and the range from words when present.
+                fields.remove("words");
             }
             if name == "segments" {
                 expand_voice_eq(&mut edit.set, Some(item));
@@ -400,7 +414,7 @@ fn prepare(
     let mut document = json!(config);
     patch(&mut document, changes)?;
     let mut edited = decode(&document)?;
-    validate::check(&document, &edited, durations)?;
+    validate::check(&document, config, &edited, durations)?;
     edited.set_overlay_order(edited.overlay_order().to_vec());
     cap_project::synchronize_captions(&mut edited, display_durations);
     Ok(edited)

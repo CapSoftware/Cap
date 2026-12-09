@@ -1,6 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use cap_project::{BackgroundSource, ClipTransitionType, ProjectConfiguration, ZoomMode};
+use cap_project::{
+    BackgroundSource, CaptionSegment, ClipTransitionType, MAX_CAPTION_WORD_DURATION,
+    ProjectConfiguration, ZoomMode, caption_text_from_words,
+};
 use serde_json::{Value, json};
 
 use super::effects::TIMELINE_TRACKS;
@@ -80,8 +83,56 @@ fn check_source(source: &BackgroundSource) -> Result<(), String> {
     }
 }
 
+fn caption_words(
+    index: usize,
+    caption: &CaptionSegment,
+    previous: Option<&CaptionSegment>,
+) -> Result<(), String> {
+    let (Some(first), Some(last)) = (caption.words.first(), caption.words.last()) else {
+        return Ok(());
+    };
+    if previous.is_some_and(|old| {
+        old.text == caption.text
+            && old.start == caption.start
+            && old.end == caption.end
+            && old.words.len() == caption.words.len()
+            && old
+                .words
+                .iter()
+                .zip(&caption.words)
+                .all(|(a, b)| a.text == b.text && a.start == b.start && a.end == b.end)
+    }) {
+        return Ok(());
+    }
+    let rendered_text = caption_text_from_words(&caption.words);
+    if !caption
+        .text
+        .split_whitespace()
+        .eq(rendered_text.split_whitespace())
+    {
+        return Err(format!(
+            "captions.segments[{index}].words would override the supplied text. Supply matching words or omit them"
+        ));
+    }
+    let rendered_end = last.end.min(last.start + MAX_CAPTION_WORD_DURATION);
+    if (caption.start - first.start).abs() > 0.001
+        || (caption.end - rendered_end).abs() > 0.001
+        || caption.words.iter().any(|word| {
+            !(word.start >= caption.start - 0.001
+                && word.start < word.end
+                && word.end <= caption.end + 0.001)
+        })
+    {
+        return Err(format!(
+            "captions.segments[{index}].words would override the supplied time range. Supply matching word timings or omit words"
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     document: &Value,
+    original: &ProjectConfiguration,
     config: &ProjectConfiguration,
     durations: &[f64],
 ) -> Result<(), String> {
@@ -244,6 +295,12 @@ pub(super) fn check(
         }
     }
     if let Some(captions) = &config.captions {
+        let previous = original
+            .captions
+            .iter()
+            .flat_map(|data| &data.segments)
+            .map(|segment| (segment.id.as_str(), segment))
+            .collect::<HashMap<_, _>>();
         let mut ids = HashSet::new();
         let source_duration = durations.iter().sum::<f64>() as f32;
         for (i, caption) in captions.segments.iter().enumerate() {
@@ -257,6 +314,7 @@ pub(super) fn check(
                     "captions.segments[{i}] requires a unique id and a valid source range"
                 ));
             }
+            caption_words(i, caption, previous.get(caption.id.as_str()).copied())?;
         }
     }
     Ok(())

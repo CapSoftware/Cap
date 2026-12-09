@@ -147,7 +147,8 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
             json!({"id":"caption-1","start":0,"end":1,"text":"Welcome"}),
             json!({
                 "time":"Source seconds across concatenated takes. Edits target captions.segments. Cap derives timeline.captionSegments after cuts and speed changes.",
-                "words":[{"text":"Welcome","start":0,"end":1}]
+                "words":[{"text":"Welcome","start":0,"end":1}],
+                "update":"Setting text, start or end clears previous word timings. To keep word highlighting, include replacement words that match the caption text and time range."
             }),
         ),
         entry(
@@ -215,7 +216,8 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
         entry(
             "captions",
             json!({"set":{"captions":{"settings":{"enabled":true,"position":"bottom-center"}}}}),
-            json!({"settings":CaptionSettings::default(),"position":["top-left","top-center","top-right","bottom-left","bottom-center","bottom-right"],"fillerLanguage":"en","showFillerWords":false}),
+            json!({"settings":CaptionSettings::default(),"position":["top-left","top-center","top-right","bottom-left","bottom-center","bottom-right"],"fillerLanguage":"en","showFillerWords":false,
+                "clear":"Set captions to null to clear and disable captions. Set captions.settings.enabled to false to hide them while keeping the text."}),
         ),
         entry(
             "keyboard",
