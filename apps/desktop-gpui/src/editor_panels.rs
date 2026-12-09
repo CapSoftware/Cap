@@ -4240,6 +4240,10 @@ impl EditorWindow {
 // Rendering
 // ---------------------------------------------------------------------------
 
+const SELECTION_SCROLL_INSET: f32 = 16.;
+const SELECTION_SCROLL_PADDING_TOP: f32 = 14.;
+const SELECTION_SCROLL_PADDING_BOTTOM: f32 = 16.;
+
 impl EditorWindow {
     /// The selection panel region (`:1077-1093`): `custom-scroll p-4 top-16
     /// left-0 right-0 bottom-0 text-[0.875rem] space-y-4`.
@@ -4421,12 +4425,21 @@ impl EditorWindow {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar.scroll)
-            .pt(px(14.))
-            .px(px(16.))
-            .pb(px(16.))
+            .pt(px(SELECTION_SCROLL_PADDING_TOP))
+            .px(px(SELECTION_SCROLL_INSET))
+            .pb(px(SELECTION_SCROLL_PADDING_BOTTOM))
             .gap(px(14.))
             .text_size(px(13.))
             .child(body)
+            .child(crate::editor_sidebar::scroll_edge_fade_layer(
+                self.sidebar.scroll.clone(),
+                gpui::point(px(SELECTION_SCROLL_INSET), px(SELECTION_SCROLL_PADDING_TOP)),
+                (
+                    SELECTION_SCROLL_PADDING_TOP,
+                    SELECTION_SCROLL_PADDING_BOTTOM,
+                ),
+                self.panel_bg(),
+            ))
             .into_any_element()
     }
 
@@ -8660,6 +8673,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_selection_panel_fades_an_edge_only_once_its_content_runs_past_it() {
+        let top = SELECTION_SCROLL_PADDING_TOP;
+        let bottom = SELECTION_SCROLL_PADDING_BOTTOM;
+        let height = crate::editor_sidebar::SCROLL_FADE_HEIGHT;
+        let fades = |scrolled, max| {
+            crate::editor_sidebar::padded_scroll_edge_fades(scrolled, max, (top, bottom))
+        };
+        assert_eq!(fades(0., 400.), (0., 1.));
+        assert_eq!(fades(top, 400.), (0., 1.));
+        assert_eq!(fades(400. - bottom, 400.), (1., 0.));
+        assert_eq!(fades(400., 400.), (1., 0.));
+        assert_eq!(fades(0., bottom), (0., 0.));
+        assert_eq!(fades(top, top + bottom), (0., 0.));
+        assert_eq!(fades(0., bottom + height / 2.), (0., 0.5));
+        assert_eq!(fades(top + height / 4., 400.), (0.25, 1.));
+    }
 
     #[test]
     fn keyboard_start_field_preserves_keypress_times() {

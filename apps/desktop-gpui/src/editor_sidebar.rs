@@ -2878,26 +2878,17 @@ impl EditorWindow {
             .child(
                 div()
                     .block()
-                    .pt(px(18.))
+                    .pt(px(SIDEBAR_SCROLL_PADDING_TOP))
                     .px(px(SIDEBAR_INSET))
-                    .pb(px(20.))
+                    .pb(px(SIDEBAR_SCROLL_PADDING_BOTTOM))
                     .child(content),
             )
-            // Painted, not built: the scroll's own repaint reads the handle
-            // after this frame's clamp, so the fades follow the offset with
-            // no rebuild of their own. Sized to nothing so the scrolled
-            // content's extent is unchanged, and with no hitbox, so clicks
-            // and the wheel pass through.
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, window, _| paint_scroll_edge_fades(&scroll, fade, window),
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_0(),
-            )
+            .child(scroll_edge_fade_layer(
+                scroll,
+                gpui::point(px(0.), px(0.)),
+                (SIDEBAR_SCROLL_PADDING_TOP, SIDEBAR_SCROLL_PADDING_BOTTOM),
+                fade,
+            ))
             .into_any_element()
     }
 
@@ -2937,7 +2928,7 @@ fn settle_caption_style_scroll(
             let offset = scroll.offset();
             let content_top = drawn_top - offset.y;
             // Leave the title the breathing room the tab's first section gets.
-            let target = (scroll.bounds().top() + px(18.) - content_top)
+            let target = (scroll.bounds().top() + px(SIDEBAR_SCROLL_PADDING_TOP) - content_top)
                 .max(-scroll.max_offset().y)
                 .min(px(0.));
             if (offset.y - target).abs() > px(0.5) {
@@ -2957,7 +2948,10 @@ fn settle_caption_style_scroll(
     });
 }
 
-const SCROLL_FADE_HEIGHT: f32 = 24.;
+const SIDEBAR_SCROLL_PADDING_TOP: f32 = 18.;
+const SIDEBAR_SCROLL_PADDING_BOTTOM: f32 = 20.;
+
+pub(crate) const SCROLL_FADE_HEIGHT: f32 = 24.;
 
 /// How far content has to run past an edge before that edge fades: the
 /// scroll's own extent is rounded, so less than this is at the edge.
@@ -2978,13 +2972,51 @@ fn scroll_edge_fades(scrolled: f32, max: f32) -> (f32, f32) {
     (strength(scrolled), strength(max - scrolled))
 }
 
-/// The sidebar's scroll region meets the card's bottom edge, so the bottom
+/// [`scroll_edge_fades`] for a scroll region that pads its content above and
+/// below by `padding`: scrolling through that padding hides none of the
+/// content, so an edge fades only once the content itself runs past it, and a
+/// heading or a last control resting at an edge keeps its full strength.
+pub(crate) fn padded_scroll_edge_fades(scrolled: f32, max: f32, padding: (f32, f32)) -> (f32, f32) {
+    let (above, below) = padding;
+    scroll_edge_fades(scrolled - above, max - above - below)
+}
+
+/// The fades of a scroll region of the sidebar card, as a child of that
+/// region. Painted, not built: the scroll's own repaint reads the handle
+/// after this frame's clamp, so the fades follow the offset with no rebuild
+/// of their own. It sits on the content's own corner (`content_origin`, the
+/// region's left and top padding) and is sized to nothing, so the scrolled
+/// extent is unchanged, and it has no hitbox, so clicks and the wheel pass
+/// through.
+pub(crate) fn scroll_edge_fade_layer(
+    scroll: gpui::ScrollHandle,
+    content_origin: gpui::Point<Pixels>,
+    padding: (f32, f32),
+    color: Hsla,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| paint_scroll_edge_fades(&scroll, padding, color, window),
+    )
+    .absolute()
+    .left(content_origin.x)
+    .top(content_origin.y)
+    .size_0()
+}
+
+/// The sidebar's scroll regions meet the card's bottom edge, so the bottom
 /// fade takes the card's inner corners; the top one sits under the tab rail.
-fn paint_scroll_edge_fades(scroll: &gpui::ScrollHandle, color: Hsla, window: &mut Window) {
+fn paint_scroll_edge_fades(
+    scroll: &gpui::ScrollHandle,
+    padding: (f32, f32),
+    color: Hsla,
+    window: &mut Window,
+) {
     let bounds = scroll.bounds();
-    let (top, bottom) = scroll_edge_fades(
+    let (top, bottom) = padded_scroll_edge_fades(
         f32::from(-scroll.offset().y),
         f32::from(scroll.max_offset().y),
+        padding,
     );
     let size = gpui::size(bounds.size.width, px(SCROLL_FADE_HEIGHT));
     if top > 0. {
@@ -4669,6 +4701,8 @@ mod tests {
         assert_eq!(shown(SCROLL_FADE_EPSILON, 400.), (false, true));
         assert_eq!(shown(400. - SCROLL_FADE_EPSILON, 400.), (true, false));
         assert_eq!(shown(0., SCROLL_FADE_EPSILON), (false, false));
+        assert_eq!(shown(-10., 400.), (false, true));
+        assert_eq!(shown(410., 400.), (true, false));
     }
 
     #[test]
@@ -4677,6 +4711,24 @@ mod tests {
         assert_eq!(scroll_edge_fades(SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
         assert_eq!(
             scroll_edge_fades(400. - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
+    }
+
+    #[test]
+    fn the_sidebar_fades_an_edge_only_once_the_tab_runs_past_it() {
+        let top = SIDEBAR_SCROLL_PADDING_TOP;
+        let bottom = SIDEBAR_SCROLL_PADDING_BOTTOM;
+        let fades = |scrolled, max| padded_scroll_edge_fades(scrolled, max, (top, bottom));
+        assert_eq!(fades(0., 400.), (0., 1.));
+        assert_eq!(fades(top, 400.), (0., 1.));
+        assert_eq!(fades(400. - bottom, 400.), (1., 0.));
+        assert_eq!(fades(400., 400.), (1., 0.));
+        assert_eq!(fades(0., bottom), (0., 0.));
+        assert_eq!(fades(top, top + bottom), (0., 0.));
+        assert_eq!(fades(top + SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
+        assert_eq!(
+            fades(400. - bottom - SCROLL_FADE_HEIGHT / 4., 400.),
             (1., 0.25)
         );
     }
