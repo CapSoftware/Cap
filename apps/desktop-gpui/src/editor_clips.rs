@@ -3521,7 +3521,7 @@ pub(crate) fn append_cap_project_to_editor(
     }
 
     let mut source_config = source_meta.project_config_read_only();
-    let source_timeline = source_timeline_segments_for_import(
+    let mut source_timeline = source_timeline_segments_for_import(
         &source_meta,
         source_studio_meta,
         &source_segments,
@@ -3597,6 +3597,60 @@ pub(crate) fn append_cap_project_to_editor(
         return Err(tr::editor::clips::error::source_unimportable().to_string());
     }
 
+    add_clip_configs(&mut config, base_index, &copied_segments);
+    if let StudioRecordingMeta::MultipleSegments { inner } = source_studio_meta.as_ref() {
+        for (&source_index, &index) in &source_to_target_index {
+            let source = &inner.segments[source_index as usize];
+            let copied = &copied_segments[(index - base_index) as usize];
+            if !source.has_late_audio() {
+                continue;
+            }
+            let Some((old_start, new_start)) =
+                source.latest_start_time().zip(copied.latest_start_time())
+            else {
+                continue;
+            };
+            // An optional track dropped during copying may have set the segment start.
+            let shift = old_start - new_start;
+            let lost_audio = (source.mic.is_some() && copied.mic.is_none())
+                || (source.system_audio.is_some() && copied.system_audio.is_none());
+            if shift != 0.0 || lost_audio {
+                let duration = get_source_video_duration_secs(&target_meta, &copied.display)?;
+                for cut in source_timeline
+                    .iter_mut()
+                    .filter(|cut| cut.recording_clip == source_index)
+                {
+                    cut.start += shift;
+                    cut.end += shift;
+                    if cut.end > duration + cap_project::MAX_CLIP_OVERRUN_SECS {
+                        check_held_tail_media(&target_meta, copied, duration, cut.end)?;
+                    }
+                }
+                for marker in source_config
+                    .markers
+                    .iter_mut()
+                    .filter(|m| m.recording_clip == source_index)
+                {
+                    marker.time += shift;
+                }
+            }
+            if let Some(saved) = source_config
+                .clips
+                .iter()
+                .find(|clip| clip.index == source_index)
+                && let Some(clip) = config.clips.iter_mut().find(|clip| clip.index == index)
+            {
+                if copied.mic.is_some() {
+                    clip.offsets.mic = saved.offsets.mic - shift as f32;
+                }
+                if copied.system_audio.is_some() {
+                    clip.offsets.system_audio = saved.offsets.system_audio - shift as f32;
+                }
+                clip.offsets_auto_calculated = saved.offsets_auto_calculated;
+            }
+        }
+    }
+
     {
         let timeline =
             ensure_project_timeline(&mut config, target_project_path, &existing_segments)?;
@@ -3620,28 +3674,6 @@ pub(crate) fn append_cap_project_to_editor(
         }
     }
 
-    add_clip_configs(&mut config, base_index, &copied_segments);
-    for (&source_index, &index) in &source_to_target_index {
-        let segment = &copied_segments[(index - base_index) as usize];
-        if matches!(
-            source_studio_meta.as_ref(),
-            StudioRecordingMeta::MultipleSegments { .. }
-        ) && segment.has_late_audio()
-            && let Some(saved) = source_config
-                .clips
-                .iter()
-                .find(|clip| clip.index == source_index)
-            && let Some(clip) = config.clips.iter_mut().find(|clip| clip.index == index)
-        {
-            if segment.mic.is_some() {
-                clip.offsets.mic = saved.offsets.mic;
-            }
-            if segment.system_audio.is_some() {
-                clip.offsets.system_audio = saved.offsets.system_audio;
-            }
-            clip.offsets_auto_calculated = saved.offsets_auto_calculated;
-        }
-    }
     config.markers.extend(imported_markers(
         &source_config.markers,
         &source_to_target_index,
@@ -5089,6 +5121,30 @@ mod tests {
                 .clips
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn importing_a_late_mic_keeps_the_edit_when_a_missing_camera_set_the_start() {
+        let target = ImportFixture::new(MP4_WITH_AUDIO);
+        let source = late_mic_source(&target, 2.0, true);
+        let path = source.join("recording-meta.json");
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        meta["segments"][0]["camera"]["path"] = "missing.mp4".into();
+        meta["segments"][0]["camera"]["start_time"] = 0.5.into();
+        std::fs::write(path, meta.to_string()).unwrap();
+        let mut config = target.config.clone();
+        config.clip_alignment_version = 0;
+        config.markers = vec![cap_project::TimelineMarker::new(0, 0.25)];
+        config.write(&source).unwrap();
+
+        append_cap_project_to_editor(&target.project, &source).unwrap();
+
+        let imported = ProjectConfiguration::load(&target.project).unwrap();
+        assert_eq!(imported.clips[1].offsets.mic, -2.0);
+        let cut = &imported.timeline.as_ref().unwrap().segments[1];
+        assert_eq!((cut.start, cut.end), (2.0, 2.5));
+        assert_eq!(imported.markers[0].time, 2.25);
     }
 
     #[test]
