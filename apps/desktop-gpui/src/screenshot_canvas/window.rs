@@ -34,7 +34,14 @@ fn set_always_on_top(window: &Window, on_top: bool) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// X11 asks the window manager; Wayland has no such request, so the setting
+/// is not offered there and this does nothing.
+#[cfg(target_os = "linux")]
+fn set_always_on_top(window: &Window, on_top: bool) {
+    crate::platform::set_x11_always_on_top(window, on_top);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn set_always_on_top(_window: &Window, on_top: bool) {
     tracing::debug!(on_top, "always-on-top for screenshot editors is macOS only");
 }
@@ -63,23 +70,52 @@ pub fn editors_want_dock(cx: &App) -> bool {
         && EditorSettings::load().show_dock_icon
 }
 
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// A press on an empty top bar that waits for the pointer to move before
+    /// the desktop takes the window: a move started on the press itself
+    /// would swallow the second click of a double-click.
+    static MOVE_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The empty part of a top bar: drags the window, and a double-click does
-/// the system title-bar action. Controls above it occlude it.
+/// the system title-bar action (on Linux, maximize and restore). Controls
+/// above it occlude it.
 pub(crate) fn title_drag_layer() -> gpui::Div {
     use gpui::{InteractiveElement as _, Styled as _};
-    gpui::div().absolute().inset_0().on_mouse_down(
+    let layer = gpui::div().absolute().inset_0().on_mouse_down(
         gpui::MouseButton::Left,
         |event: &gpui::MouseDownEvent, window, _| {
-            if !cfg!(target_os = "macos") {
+            if !cfg!(any(target_os = "macos", target_os = "linux")) {
                 return;
             }
-            if event.click_count == 2 {
-                window.titlebar_double_click();
-            } else {
-                window.start_window_move();
+            #[cfg(target_os = "linux")]
+            {
+                MOVE_ARMED.set(event.click_count == 1);
+                if event.click_count == 2 {
+                    window.zoom_window();
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
             }
         },
-    )
+    );
+    #[cfg(target_os = "linux")]
+    let layer = layer
+        .on_mouse_move(|event: &gpui::MouseMoveEvent, window, _| {
+            if event.pressed_button == Some(gpui::MouseButton::Left) && MOVE_ARMED.replace(false) {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_up(gpui::MouseButton::Left, |_, _, _| MOVE_ARMED.set(false))
+        .on_mouse_up_out(gpui::MouseButton::Left, |_, _, _| MOVE_ARMED.set(false));
+    layer
 }
 
 /// How long a new editor stays hidden waiting for its first image.

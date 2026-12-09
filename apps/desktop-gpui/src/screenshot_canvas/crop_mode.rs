@@ -568,10 +568,13 @@ impl ScreenshotEditorWindow {
             .into_iter()
             .map(|fill| ui::MenuItem::new(fill_label(fill), current == Some(fill)))
             .collect();
-        items.push(ui::MenuItem::new(
-            tr::screenshot_canvas::fill::custom(),
-            matches!(current, Some(CanvasFill::Custom { .. })),
-        ));
+        // Linux has no system colour panel to open (`output::pick_color`).
+        if cfg!(not(target_os = "linux")) {
+            items.push(ui::MenuItem::new(
+                tr::screenshot_canvas::fill::custom(),
+                matches!(current, Some(CanvasFill::Custom { .. })),
+            ));
+        }
         items
     }
 
@@ -1646,5 +1649,30 @@ mod tests {
             editor.cancel_crop_mode(window, cx);
         });
         drop(project);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn crop_fill_lists_no_custom_colour_without_a_colour_panel(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let bundle = project.path().to_path_buf();
+        let (shell, cx) = cx.add_window_view(move |window, cx| {
+            CropShell(cx.new(|cx| ScreenshotEditorWindow::new(bundle.clone(), window, cx)))
+        });
+        let editor = shell.read_with(cx, |shell, _| shell.0.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(super::super::CanvasInfo {
+                edit: CanvasEdit::default(),
+                inset: 0,
+                original: (400, 200),
+                layer_sizes: Vec::new(),
+                transform: model::Affine::IDENTITY,
+            });
+            editor.enter_crop_mode(window, cx);
+            let items = editor.crop_fill_menu_items();
+            assert_eq!(items.len(), CanvasFill::MENU.len());
+            let custom = tr::screenshot_canvas::fill::custom();
+            assert!(items.iter().all(|item| item.label.as_ref() != custom));
+        });
     }
 }
