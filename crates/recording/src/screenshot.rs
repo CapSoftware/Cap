@@ -1639,7 +1639,7 @@ const KWIN_SCREENSHOT_TIMEOUT: std::time::Duration = std::time::Duration::from_m
 static KWIN_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "linux")]
-fn kwin_screenshots_wanted() -> bool {
+pub fn kwin_screenshots_wanted() -> bool {
     is_kde_session()
         && !KWIN_REFUSED.load(std::sync::atomic::Ordering::Relaxed)
         && std::env::var_os("CAP_KWIN_SCREENSHOTS").is_none_or(|value| value != "off")
