@@ -52,16 +52,52 @@ pub fn scratch_dir(doc_id: &str) -> PathBuf {
     scratch_dir_in(&scratch_root(), doc_id)
 }
 
-/// The file suffix for the next session of a resumed meeting. Kept and
-/// scratch parts both count, so a meeting that does not keep its audio never
-/// reuses (and truncates) a file an earlier session wrote.
-pub fn resume_suffix(meeting: &cap_meetings::library::MeetingDetails) -> String {
-    let parts: usize = [AUDIO_PARTS_KEY, SCRATCH_PARTS_KEY]
-        .iter()
-        .filter_map(|key| meeting.extra.get(*key).and_then(|v| v.as_array()))
-        .map(Vec::len)
-        .sum();
-    format!("-{}", parts.max(1) + 1)
+// A capture can open its files before the metadata save. Rollovers use
+// the same session number, even when the first file is no longer present.
+pub fn resume_suffix(
+    meeting: &cap_meetings::library::MeetingDetails,
+    dirs: &[&Path],
+) -> io::Result<String> {
+    let mut occupied = std::collections::HashSet::<usize>::new();
+    let mut reserve = |file: &str| {
+        let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        if let Some((stem, rest)) = name.split_once('-')
+            && (stem.eq_ignore_ascii_case("you") || stem.eq_ignore_ascii_case("others"))
+            && let Some((number, _)) = rest.split_once('.')
+            && let Ok(number) = number.parse::<usize>()
+        {
+            occupied.insert(number);
+        }
+    };
+    let mut count = 0;
+    for key in [AUDIO_PARTS_KEY, SCRATCH_PARTS_KEY] {
+        if let Some(parts) = meeting.extra.get(key).and_then(|v| v.as_array()) {
+            count += parts.len();
+            for file in parts.iter().filter_map(part_file) {
+                reserve(file);
+            }
+        }
+    }
+    for track in &meeting.audio {
+        reserve(&track.file);
+    }
+    for dir in dirs {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            if let Some(file) = entry?.file_name().to_str() {
+                reserve(file);
+            }
+        }
+    }
+    let mut next = count.max(1) + 1;
+    while occupied.contains(&next) {
+        next += 1;
+    }
+    Ok(format!("-{next}"))
 }
 
 /// Deletes a meeting's scratch copy and forgets it.
@@ -869,6 +905,12 @@ fn holding_scratch(library: &Library) -> Vec<String> {
         .collect()
 }
 
+pub fn ready_to_repair(meta: &DocMeta) -> bool {
+    flag(meta, REPAIR_KEY)
+        && !flag(meta, FINISH_KEY)
+        && meta.meeting.as_ref().is_some_and(|m| m.ended_at.is_some())
+}
+
 /// Meetings whose ledger still holds audio to transcribe again.
 pub fn pending_repairs(library: &Library) -> Vec<String> {
     let Ok(listing) = library.list(&ListFilter {
@@ -881,7 +923,7 @@ pub fn pending_repairs(library: &Library) -> Vec<String> {
     listing
         .docs
         .into_iter()
-        .filter(|meta| flag(meta, REPAIR_KEY) && !flag(meta, FINISH_KEY))
+        .filter(ready_to_repair)
         .map(|meta| meta.id)
         .collect()
 }
@@ -1037,9 +1079,9 @@ pub fn migrate_repair_tries(library: &Library, meta: &DocMeta, existing: &[Gap])
     library.save(&current).is_ok()
 }
 
-pub fn seed_repair_tries(meta: &mut DocMeta, existing: &[Gap]) {
+pub fn seed_repair_tries(meta: &mut DocMeta, existing: &[Gap]) -> bool {
     let Some(meeting) = meta.meeting.as_mut() else {
-        return;
+        return false;
     };
     if !meeting.extra.contains_key(GAP_TRIES_KEY)
         && let Some(tries) = meeting.extra.get(REPAIR_TRIES_KEY).and_then(|v| v.as_u64())
@@ -1049,7 +1091,9 @@ pub fn seed_repair_tries(meta: &mut DocMeta, existing: &[Gap]) {
             .map(|gap| (gap.id.clone(), tries.into()))
             .collect();
         meeting.extra.insert(GAP_TRIES_KEY.into(), counts.into());
+        return true;
     }
+    false
 }
 
 pub fn exhausted(meta: &DocMeta, gap: &Gap) -> bool {
@@ -1294,7 +1338,14 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
             continue;
         };
         let finishing = flag(&meta, FINISH_KEY) || scan_pending(&meta);
-        seed_repair_tries(&mut meta, transcript.gaps());
+        // If the final save fails, the next launch must still distinguish
+        // earlier attempts from the gaps about to enter the ledger.
+        if seed_repair_tries(&mut meta, transcript.gaps())
+            && !tail.is_empty()
+            && library.save(&meta).is_err()
+        {
+            continue;
+        }
         let Some(meeting) = meta
             .meeting
             .as_mut()

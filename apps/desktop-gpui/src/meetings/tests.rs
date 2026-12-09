@@ -2667,6 +2667,171 @@ fn trash_older_than_thirty_days_goes_unless_it_is_open() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn recovery_saves_earlier_attempts_before_adding_new_gaps() {
+    use cap_meetings::transcript::Gap;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), false);
+    meta.meeting
+        .as_mut()
+        .unwrap()
+        .extra
+        .insert(persist::REPAIR_TRIES_KEY.into(), 2.into());
+    library.save(&meta).unwrap();
+    let path = library.transcript_path(&meta.id).unwrap();
+    let old = Gap {
+        id: Gap::id_for(Source::Mic, 0),
+        source: Source::Mic,
+        start_sample: 0,
+        end_sample: 16_000,
+        ..Gap::default()
+    };
+    append_jsonl(&path, &[LogLine::Gap { gap: old.clone() }]).unwrap();
+    let folder = library.doc_dir(&meta.id).unwrap();
+    let scan =
+        || persist::recover_unfinished_in(&library, &persist::OpenedHere::default(), dir.path());
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = scan();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed.is_empty());
+    assert_eq!(
+        Transcript::load_jsonl(&path).unwrap().0.gaps(),
+        std::slice::from_ref(&old)
+    );
+    assert_eq!(scan(), vec![meta.id.clone()]);
+    let transcript = Transcript::load_jsonl(&path).unwrap().0;
+    let mut saved = library.load(&meta.id).unwrap();
+    assert_eq!(transcript.gaps().len(), 2);
+    let new = transcript.gaps().iter().find(|g| g.id != old.id).unwrap();
+    assert_eq!(
+        persist::after_drain(
+            &mut saved,
+            &[(old.id.clone(), true), (new.id.clone(), true)],
+            false,
+            None
+        ),
+        (true, false)
+    );
+    assert!(persist::exhausted(&saved, &old));
+    assert!(!persist::exhausted(&saved, new));
+}
+
+#[gpui::test]
+fn recovery_rechecks_a_queued_repair_before_opening_a_worker(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), true);
+    meta.meeting.as_mut().unwrap().ended_at = Some(Utc::now());
+    persist::set_flag(&mut meta, persist::REPAIR_KEY, true);
+    library.save(&meta).unwrap();
+    let queued = persist::pending_repairs(&library);
+    assert_eq!(queued, vec![meta.id.clone()]);
+    meetings.update(cx, |m, cx| {
+        m.library = Some(library.clone());
+        for (pending, finishing, ended) in [
+            (true, true, true),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            persist::set_flag(&mut meta, persist::REPAIR_KEY, pending);
+            persist::set_flag(&mut meta, persist::FINISH_KEY, finishing);
+            meta.meeting.as_mut().unwrap().ended_at = ended.then(Utc::now);
+            library.save(&meta).unwrap();
+            m.repair_queue.extend(queued.clone());
+            m.next_repair(cx);
+            assert!(
+                m.finishing.is_empty(),
+                "queued repair bypassed the latest state"
+            );
+            assert_eq!(library.load(&meta.id).unwrap(), meta);
+        }
+        persist::recover_unfinished_in(&library, &persist::OpenedHere::default(), dir.path());
+        assert_eq!(persist::pending_repairs(&library), queued);
+        assert!(
+            !Transcript::load_jsonl(&library.transcript_path(&meta.id).unwrap())
+                .unwrap()
+                .0
+                .gaps()
+                .is_empty()
+        );
+    });
+}
+
+#[gpui::test]
+fn recovery_avoids_a_single_existing_recording_and_unlisted_rollovers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let mut meta = interrupted_take(&library, dir.path(), true);
+    let meeting = meta.meeting.as_mut().unwrap();
+    meeting.ended_at = Some(Utc::now());
+    meeting.extra.insert(
+        persist::AUDIO_PARTS_KEY.into(),
+        serde_json::json!([{"file":"audio/others-2.ogg","source":"system","offsetMs":0}]),
+    );
+    library.save(&meta).unwrap();
+    let audio = library.audio_dir(&meta.id).unwrap();
+    std::fs::write(audio.join("others-2.ogg"), b"first").unwrap();
+    std::fs::write(audio.join("YOU-3.r2.ogg"), b"later").unwrap();
+    meetings.update(cx, |m, _| {
+        m.library = Some(library.clone());
+        let origin = super::Origin {
+            resume_doc: Some(meta.id.clone()),
+            ..Default::default()
+        };
+        let opened = m.open_doc(&origin).unwrap();
+        assert_eq!(opened.3, "-4");
+        assert_eq!(std::fs::read(audio.join("others-2.ogg")).unwrap(), b"first");
+    });
+}
+
+#[test]
+fn each_resume_reserves_both_sources_and_rollovers_in_either_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("audio");
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mut meeting = MeetingDetails::default();
+    meeting.extra.insert(
+        persist::SCRATCH_PARTS_KEY.into(),
+        serde_json::json!([{"file":"others-2.ogg"}]),
+    );
+    assert_eq!(
+        persist::resume_suffix(&meeting, &[&kept, &scratch]).unwrap(),
+        "-3"
+    );
+    meeting.extra.insert(
+        persist::AUDIO_PARTS_KEY.into(),
+        serde_json::json!([{"file":"audio\\you-3.r1.ogg"}]),
+    );
+    for (folder, file) in [
+        (&kept, "others-4.r2.ogg"),
+        (&scratch, "you-5.ogg"),
+        (&scratch, "others-7.ogg"),
+    ] {
+        let path = folder.join(file);
+        std::fs::write(&path, b"prior").unwrap();
+        assert!(OpusOggWriter::create(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"prior");
+    }
+    assert_eq!(
+        persist::resume_suffix(&meeting, &[&kept, &scratch]).unwrap(),
+        "-6"
+    );
+    assert!(persist::resume_suffix(&meeting, &[&scratch.join("you-5.ogg")]).is_err());
+}
+
 #[test]
 fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
     let mut meeting = MeetingDetails::default();
@@ -2678,7 +2843,7 @@ fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
         (persist::AUDIO_PARTS_KEY, 2),
         (persist::SCRATCH_PARTS_KEY, 2),
     ] {
-        let suffix = persist::resume_suffix(&meeting);
+        let suffix = persist::resume_suffix(&meeting, &[]).unwrap();
         assert!(!seen.contains(&suffix), "{suffix} reused after {seen:?}");
         seen.push(suffix);
         let parts = meeting.extra.entry(key.to_string()).or_insert_with(|| serde_json::json!([]));
@@ -2686,7 +2851,10 @@ fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
             parts.as_array_mut().unwrap().push(serde_json::json!({ "file": "x.ogg" }));
         }
     }
-    assert_eq!(persist::resume_suffix(&MeetingDetails::default()), "-2");
+    assert_eq!(
+        persist::resume_suffix(&MeetingDetails::default(), &[]).unwrap(),
+        "-2"
+    );
 }
 
 /// Accepting a meeting prompt whose start fails reports why to the caller,

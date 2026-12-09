@@ -3977,7 +3977,11 @@ impl Meetings {
                 .duration_ms
                 .max(transcript.stats().last_speech_end_ms.unwrap_or(0))
                 .max(persist::ledger_end_ms(transcript.gaps()));
-            let suffix = persist::resume_suffix(meeting);
+            let kept = library
+                .audio_dir(doc_id)
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
+            let suffix = persist::resume_suffix(meeting, &[&kept, &persist::scratch_dir(doc_id)])
+                .map_err(|e| MeetingError::Library(e.to_string()))?;
             if meeting.started_at.is_none() {
                 meeting.started_at = Some(Utc::now());
             }
@@ -5196,6 +5200,9 @@ impl Meetings {
         let Ok(path) = library.transcript_path(doc_id) else {
             return false;
         };
+        if !persist::ready_to_repair(&meta) {
+            return false;
+        }
         let Ok((transcript, _)) = Transcript::load_jsonl(&path) else {
             return false;
         };
