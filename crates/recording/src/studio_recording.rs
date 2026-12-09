@@ -4205,6 +4205,12 @@ async fn create_segment_pipeline(
         screen_capture::ScreenCaptureTarget::CameraOnly
     );
     let audio_only = base_inputs.capture_target.is_audio_only();
+    // On Wayland the cursor is recorded as its own track only when the portal
+    // sends it as metadata; otherwise it stays drawn into the video.
+    #[cfg(target_os = "linux")]
+    let wayland_cursor_wanted = custom_cursor_capture && screen_capture::prefers_wayland_portal();
+    #[cfg(target_os = "linux")]
+    let mut wayland_cursor = None;
     #[cfg(target_os = "linux")]
     let custom_cursor_capture = custom_cursor_capture && !screen_capture::prefers_wayland_portal();
     #[cfg(target_os = "linux")]
@@ -4363,6 +4369,16 @@ async fn create_segment_pipeline(
             H264_MAX_DIMENSION,
         );
 
+        #[cfg(target_os = "linux")]
+        let (capture_source, system_audio) = {
+            let (samples_tx, samples_rx) = crate::cursor::wayland::channel();
+            let (capture_source, system_audio, cursor_track) = screen_config
+                .to_sources_with_wayland_cursor(wayland_cursor_wanted.then_some(samples_tx))
+                .await?;
+            wayland_cursor = cursor_track.then_some(samples_rx);
+            (capture_source, system_audio)
+        };
+        #[cfg(not(target_os = "linux"))]
         let (capture_source, system_audio) = screen_config.to_sources().await?;
         #[cfg(target_os = "linux")]
         {
@@ -4578,6 +4594,9 @@ async fn create_segment_pipeline(
         None
     };
 
+    #[cfg(target_os = "linux")]
+    let custom_cursor_capture = custom_cursor_capture || wayland_cursor.is_some();
+
     let cursor = if camera_only || audio_only {
         None
     } else {
@@ -4602,6 +4621,26 @@ async fn create_segment_pipeline(
                 };
 
                 let cursor_display = cursor_display.ok_or(CreateSegmentPipelineError::NoDisplay)?;
+
+                #[cfg(target_os = "linux")]
+                if let Some(samples) = wayland_cursor {
+                    return Ok(CursorPipeline {
+                        output_path: Some(cursor_output_path),
+                        keyboard_output_path: keyboard_capture.then_some(keyboard_output_path),
+                        actor: crate::cursor::wayland::spawn_wayland_cursor_recorder(
+                            samples,
+                            cursors_dir.to_path_buf(),
+                            prev_cursors,
+                            next_cursors_id,
+                            start_time,
+                            start_gate.clone(),
+                            IncrementalCaptureOutputs {
+                                cursor: incremental_output,
+                                keyboard: keyboard_incremental_output,
+                            },
+                        ),
+                    });
+                }
 
                 let cursor = spawn_cursor_recorder(
                     crate::cursor::CursorCaptureTarget {

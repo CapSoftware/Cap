@@ -1,5 +1,5 @@
 use super::{
-    LinuxCaptureSource, WaylandPortalCapture,
+    LinuxCaptureSource, WaylandPortalCapture, portal_cursor_mode,
     portal_grants::{self, open_wayland_portal_with, wayland_stream_output},
 };
 use crate::output_pipeline::PipelineBuildScope;
@@ -16,7 +16,7 @@ use std::{
     process::Command,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -36,6 +36,8 @@ enum Behavior {
     /// A start with a restore token is cancelled, as when the dialog the
     /// refused token brings up is dismissed.
     CancelToken,
+    /// Offers the cursor as metadata (cursor modes hidden, embedded, metadata).
+    CursorMetadata,
 }
 
 struct PortalSession {
@@ -85,6 +87,8 @@ struct Portal {
     /// The output name the stream reports, as xdg-desktop-portal-hyprland and
     /// KDE do.
     mapping_id: Option<&'static str>,
+    /// The `cursor_mode` the last SelectSources asked for.
+    cursor_mode: Arc<AtomicU32>,
 }
 
 fn request_path(header: &Header<'_>, token: &str, kind: &str) -> OwnedObjectPath {
@@ -177,6 +181,10 @@ impl Portal {
             .lock()
             .unwrap()
             .push((restore_token, persist_mode));
+        if let Some(mode) = options.get("cursor_mode") {
+            self.cursor_mode
+                .store(mode.downcast_ref::<u32>().unwrap(), Ordering::SeqCst);
+        }
         respond(
             connection,
             &header,
@@ -247,7 +255,9 @@ impl Portal {
         self.peers.lock().unwrap().push(peer);
         Ok(OwnedFd::from(fd).into())
     }
-    #[zbus(property)]
+    // The portal spells this property in lower case; ashpd reads it to
+    // decide which other properties it may ask for.
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         5
     }
@@ -257,7 +267,11 @@ impl Portal {
     }
     #[zbus(property)]
     fn available_cursor_modes(&self) -> u32 {
-        3
+        if self.behavior == Behavior::CursorMetadata {
+            7
+        } else {
+            3
+        }
     }
 }
 
@@ -268,6 +282,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         "close-error" => Behavior::CloseRejected,
         "already-closed-object" => Behavior::MissingObject,
         "already-closed-method" => Behavior::MissingMethod,
+        "cursor-metadata" | "cursor-other-desktop" => Behavior::CursorMetadata,
         _ => Behavior::Capture,
     };
     let closes = Arc::new(AtomicUsize::new(0));
@@ -275,6 +290,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
     let peers = Arc::new(Mutex::new(Vec::new()));
     let started = Arc::new(tokio::sync::Notify::new());
     let closed = Arc::new(tokio::sync::Notify::new());
+    let cursor_mode = Arc::new(AtomicU32::new(0));
     let connection = zbus::connection::Builder::session()?
         .name("org.freedesktop.portal.Desktop")?
         .serve_at(
@@ -290,12 +306,53 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 issued: Arc::default(),
                 stream_at: (0, 0),
                 mapping_id: None,
+                cursor_mode: cursor_mode.clone(),
             },
         )?
         .build()
         .await?;
     let proxy = ashpd::desktop::screencast::Screencast::new().await?;
     let proxy = &proxy;
+    if case == "cursor-metadata" || case == "cursor-embedded" || case == "cursor-other-desktop" {
+        // A cursor track asks for metadata only where the portal offers it on
+        // a measured desktop, and keeps the cursor drawn in elsewhere.
+        let metadata = case == "cursor-metadata";
+        let scope = PipelineBuildScope::new_lifetime();
+        let mode = portal_cursor_mode(proxy, true, true).await;
+        let capture = scope
+            .run(open_wayland_portal_with(
+                proxy,
+                &LinuxCaptureSource::Display,
+                mode,
+                None,
+                &[],
+                None,
+            ))
+            .await?;
+        assert_eq!(capture.cursor_metadata, metadata);
+        assert_eq!(
+            cursor_mode.load(Ordering::SeqCst),
+            if metadata { 4 } else { 2 }
+        );
+        drop(capture);
+        // Without a cursor track the cursor stays drawn in.
+        let mode = portal_cursor_mode(proxy, true, false).await;
+        let capture = scope
+            .run(open_wayland_portal_with(
+                proxy,
+                &LinuxCaptureSource::Display,
+                mode,
+                None,
+                &[],
+                None,
+            ))
+            .await?;
+        assert!(!capture.cursor_metadata);
+        assert_eq!(cursor_mode.load(Ordering::SeqCst), 2);
+        drop(capture);
+        scope.cancel_and_join().await.map_err(anyhow::Error::msg)?;
+        return Ok(());
+    }
     if case == "cancel-start" {
         let scope = PipelineBuildScope::new_lifetime();
         scope.run(async {
@@ -370,6 +427,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
             stream,
             fd,
             portal_session,
+            ..
         } = capture;
         drop(stream);
         drop(fd);
@@ -444,12 +502,23 @@ fn portal_sessions_end_with_capture() {
         "close-error",
         "already-closed-object",
         "already-closed-method",
+        "cursor-metadata",
+        "cursor-embedded",
+        "cursor-other-desktop",
     ] {
         let output = Command::new("dbus-run-session")
             .arg("--")
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", &test, "--nocapture", "--test-threads=1"])
             .env(CHILD_CASE, case)
+            .env(
+                "XDG_CURRENT_DESKTOP",
+                if case == "cursor-other-desktop" {
+                    "niri"
+                } else {
+                    "ubuntu:GNOME"
+                },
+            )
             .output()
             .expect("the Wayland portal regression requires dbus-run-session");
         assert!(
@@ -489,6 +558,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
     let live = Arc::new(AtomicUsize::new(0));
     let selects = Arc::new(Mutex::new(Vec::new()));
     let peers = Arc::new(Mutex::new(Vec::new()));
+    let cursor_mode = Arc::new(AtomicU32::new(0));
     let _connection = zbus::connection::Builder::session()?
         .name("org.freedesktop.portal.Desktop")?
         .serve_at(
@@ -507,6 +577,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                 // "mapping-id": the stream names output 2, as xdph does for its
                 // second monitor while still reporting (0, 0).
                 mapping_id: matches!(case, "mapping-id" | "mismatch-named").then_some("OUT-2"),
+                cursor_mode: cursor_mode.clone(),
             },
         )?
         .build()
@@ -691,6 +762,39 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
             );
             assert_eq!(sent().last().cloned(), Some((Some("token-1".into()), 2)));
         }
+        // A cursor track's grant (cursor as metadata) and a drawn-in cursor's
+        // grant are kept apart: each mode only gets its own token back.
+        "cursor-metadata" => {
+            let metadata = portal_grants::display_key("A", CursorMode::Metadata);
+            let embedded = portal_grants::display_key("A", CursorMode::Embedded);
+            let open_as = |cursor| {
+                open_with_cursor(
+                    LinuxCaptureSource::Display,
+                    cursor,
+                    Some("A"),
+                    layout(&["A"]),
+                )
+            };
+            assert_eq!(open_as(CursorMode::Metadata).await?, None);
+            assert_eq!(cursor_mode.load(Ordering::SeqCst), 4);
+            assert_eq!(
+                portal_grants::load(&grants, &metadata).as_deref(),
+                Some("token-1")
+            );
+            assert_eq!(open_as(CursorMode::Embedded).await?, None);
+            assert_eq!(cursor_mode.load(Ordering::SeqCst), 2);
+            assert_eq!(sent(), vec![(None, 2), (None, 2)]);
+            assert_eq!(
+                portal_grants::load(&grants, &embedded).as_deref(),
+                Some("token-2")
+            );
+            assert_eq!(open_as(CursorMode::Metadata).await?, None);
+            assert_eq!(cursor_mode.load(Ordering::SeqCst), 4);
+            assert_eq!(sent().last().cloned(), Some((Some("token-1".into()), 2)));
+            assert_eq!(open_as(CursorMode::Embedded).await?, None);
+            assert_eq!(cursor_mode.load(Ordering::SeqCst), 2);
+            assert_eq!(sent().last().cloned(), Some((Some("token-2".into()), 2)));
+        }
         // A stream that names its output is kept under that output, even
         // when its position is another display's.
         "mapping-id" => {
@@ -825,6 +929,7 @@ fn display_grants_skip_the_dialog() {
         "refused",
         "cancelled",
         "cursor-mode",
+        "cursor-metadata",
         "mapping-id",
         "window",
     ] {
