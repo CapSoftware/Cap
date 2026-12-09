@@ -90,10 +90,9 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
         && let Some(before) = before
     {
         // The card still shows the image from before, so the editor must too.
-        let _ = tokio::task::spawn_blocking(move || {
-            before.put_back(&bundle, drawn_from.as_deref())
-        })
-        .await;
+        let _ =
+            tokio::task::spawn_blocking(move || before.put_back(&bundle, drawn_from.as_deref()))
+                .await;
     }
     written
 }
@@ -103,31 +102,77 @@ pub async fn change_capture(bundle: PathBuf, change: Change) -> Result<PathBuf, 
 struct Before {
     edit: CanvasEdit,
     project: Option<Vec<u8>>,
+    inverse: Option<super::stale_edit::CanvasSource>,
 }
 
 impl Before {
     fn put_back(self, bundle: &Path, written: Option<&str>) {
-        restore_canvas(bundle, &self.edit);
-        if self.project.as_deref().map(super::output::digest).as_deref() == written
-            || check_project(bundle, written).is_err()
-        {
+        let original = self.project.as_deref().map(super::output::digest);
+        if original.as_deref() == written {
+            if !restore_canvas(bundle, &self.edit) {
+                block_incomplete_change(bundle, self.inverse);
+            }
             return;
         }
-        let project = bundle.join(PROJECT_FILE);
-        let _ = match self.project {
-            Some(bytes) => std::fs::write(&project, bytes),
-            None => std::fs::remove_file(&project),
+        // An unreadable project may still contain the transformed mask coordinates.
+        let Ok(Some(current)) = read_project(bundle) else {
+            block_incomplete_change(bundle, self.inverse);
+            return;
         };
+        if Some(super::output::digest(&current).as_str()) != written {
+            if !restore_canvas(bundle, &self.edit) {
+                block_incomplete_change(bundle, None);
+            }
+            return;
+        }
+        if replace_project(bundle, self.project.as_deref(), written).is_err() {
+            block_incomplete_change(bundle, self.inverse);
+            return;
+        }
+        if !restore_canvas(bundle, &self.edit) {
+            let paired = replace_project(bundle, Some(&current), original.as_deref()).is_ok();
+            block_incomplete_change(bundle, self.inverse.filter(|_| paired));
+        }
     }
 }
 
-fn restore_canvas(bundle: &Path, edit: &CanvasEdit) {
-    if edit.save(bundle).is_ok() {
-        super::infos()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(bundle);
+fn replace_project(
+    bundle: &Path,
+    bytes: Option<&[u8]>,
+    expected: Option<&str>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let path = bundle.join(PROJECT_FILE);
+    let Some(bytes) = bytes else {
+        check_project(bundle, expected).map_err(std::io::Error::other)?;
+        return std::fs::remove_file(path);
+    };
+    let mut staged = tempfile::NamedTempFile::new_in(bundle)?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    check_project(bundle, expected).map_err(std::io::Error::other)?;
+    staged.persist(path)?;
+    Ok(())
+}
+
+fn block_incomplete_change(bundle: &Path, inverse: Option<super::stale_edit::CanvasSource>) {
+    super::stale_edit::supersede_attempt(
+        bundle,
+        false,
+        Some(inverse.unwrap_or(super::stale_edit::CanvasSource::Edited)),
+    );
+}
+
+fn restore_canvas(bundle: &Path, edit: &CanvasEdit) -> bool {
+    if edit.save(bundle).is_err() {
+        return false;
     }
+    super::infos()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(bundle);
+    true
 }
 
 const PROJECT_FILE: &str = "project-config.json";
@@ -196,19 +241,29 @@ fn loaded_canvas(bundle: &Path) -> Result<super::CanvasInfo, String> {
 /// Saves the new canvas edit and the project with its annotations moved,
 /// returning the previous state and the digest that the image must match.
 /// On a failure the canvas edit is put back.
-fn change_canvas(bundle: &Path, change: Change) -> Result<(Option<Before>, Option<String>), String> {
+fn change_canvas(
+    bundle: &Path,
+    change: Change,
+) -> Result<(Option<Before>, Option<String>), String> {
     if !super::stale_edit::canvas_source_matches(bundle, Some(&CanvasEdit::load(bundle))) {
         return Err("The canvas edit did not load".into());
     }
     let mut project = read_project(bundle)?;
-    let mut before = crate::screenshot_editor::load_source(bundle)?;
+    let load = |bytes: Option<&[u8]>| {
+        let expected = bytes.map(super::output::digest);
+        crate::screenshot_editor::load_canvas_source(bundle, None, expected.as_deref())
+    };
+    let mut before = load(project.as_deref())?;
     if before.project_lost {
         return Err("The screenshot project did not load".into());
     }
     let loaded = read_project(bundle)?;
+    if project.is_some() && loaded.is_none() {
+        return Err("The screenshot project changed".into());
+    }
     if loaded != project {
         project = loaded;
-        before = crate::screenshot_editor::load_source(bundle)?;
+        before = load(project.as_deref())?;
         if before.project_lost || read_project(bundle)? != project {
             return Err("The screenshot project changed".into());
         }
@@ -236,14 +291,17 @@ fn change_canvas(bundle: &Path, change: Change) -> Result<(Option<Before>, Optio
         &old,
         digest,
     );
-    if moved.is_err() {
-        restore_canvas(bundle, &old.edit);
+    if moved.is_err() && !restore_canvas(bundle, &old.edit) {
+        block_incomplete_change(bundle, None);
     }
     moved.map(|written| {
         (
             Some(Before {
                 edit: old.edit,
                 project,
+                inverse: written
+                    .as_deref()
+                    .and_then(|digest| super::stale_edit::inverse_source(&next, digest)),
             }),
             written,
         )
@@ -260,10 +318,9 @@ fn move_annotations(
     digest: Option<String>,
 ) -> Result<Option<String>, String> {
     let (frame_size, _) = apply::frame_layout(old_size, &project);
-    let after = crate::screenshot_editor::load_source_with_inset(bundle, Some(old.inset))?;
-    if after.project_lost
-        || project.to_file_json().ok() != after.config.to_file_json().ok()
-    {
+    let after =
+        crate::screenshot_editor::load_canvas_source(bundle, Some(old.inset), digest.as_deref())?;
+    if after.project_lost || project.to_file_json().ok() != after.config.to_file_json().ok() {
         return Err("The screenshot project did not load".into());
     }
     let new = loaded_canvas(bundle)?;
@@ -333,6 +390,7 @@ mod tests {
         let before = Before {
             edit: CanvasEdit::default(),
             project: None,
+            inverse: None,
         };
         changed_edit(&before.edit, (40, 20), Change::TurnRight)
             .save(bundle)

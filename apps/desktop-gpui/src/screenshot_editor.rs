@@ -204,6 +204,9 @@ pub(crate) fn load_canvas_source(
             }
         }
     }
+    if !crate::screenshot_canvas::stale_edit::inverse_project_matches(bundle, &loaded) {
+        return Err("The screenshot project changed".into());
+    }
     let project_lost = crate::screenshot_canvas::stale_edit::project_lost(bundle, &loaded);
     let missing = loaded.is_err() && !project_lost;
     let mut config = loaded.unwrap_or_default();
@@ -215,6 +218,17 @@ pub(crate) fn load_canvas_source(
         image,
         inset.unwrap_or(config.background.inset),
     )?;
+    if crate::screenshot_canvas::stale_edit::pending_inverse(bundle)
+        && !crate::screenshot_canvas::stale_edit::editor_source_matches(
+            bundle,
+            crate::screenshot_canvas::canvas_info(bundle)
+                .as_ref()
+                .map(|info| &info.edit),
+            false,
+        )
+    {
+        return Err("The canvas edit did not load".into());
+    }
     let (width, height) = (image.width(), image.height());
 
     Ok(LoadedSource {
@@ -606,11 +620,19 @@ impl PendingConfigSave {
         }
     }
 
+    pub(crate) fn pending_inverse(&self) -> bool {
+        self.config.is_some()
+            && self
+                .path
+                .as_deref()
+                .is_some_and(crate::screenshot_canvas::stale_edit::pending_inverse)
+    }
+
     fn write(&mut self) {
         let (Some(path), Some(config)) = (self.path.as_ref(), self.config.as_ref()) else {
             return;
         };
-        match config.write(path) {
+        match crate::screenshot_canvas::stale_edit::write_project(path, config) {
             Ok(()) => {
                 self.written = config
                     .to_file_json()
@@ -1466,7 +1488,10 @@ impl ScreenshotEditorWindow {
         let pending = self.pending_save.clone();
         self.save_task = Some(cx.spawn_in(window, async move |_, cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
-            pending.borrow_mut().flush();
+            let mut pending = pending.borrow_mut();
+            if !pending.pending_inverse() {
+                pending.flush();
+            }
         }));
     }
 

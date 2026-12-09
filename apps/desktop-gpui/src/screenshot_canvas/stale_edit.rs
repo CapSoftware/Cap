@@ -56,6 +56,7 @@ fn head_text(edited: &Path, keyword: &str) -> Option<String> {
 pub(super) enum CanvasSource {
     Window,
     Edited,
+    Inverse([u8; 32]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +110,7 @@ fn set_here(bundle: &Path, state: Here) {
 const UNSAVED: &[u8] = b"unsaved";
 const UNSAVED_WINDOW: &[u8] = b"unsaved window";
 const UNSAVED_CANVAS: &[u8] = b"unsaved canvas";
+const UNSAVED_INVERSE: &[u8] = b"unsaved inverse ";
 
 /// Where the mark goes when the capture's own folder cannot take it: Cap's
 /// data folder, one file per capture, named by a stable hash of its path as
@@ -156,10 +158,23 @@ fn mark_on_disk(bundle: &Path) -> Option<Here> {
         return None;
     }
     let marks = [local.as_deref(), data.as_deref()];
+    let inverse = marks
+        .iter()
+        .flatten()
+        .find_map(|mark| mark.strip_prefix(UNSAVED_INVERSE));
     Some(Here::Replaced {
         redraw: marks.iter().flatten().all(|mark| mark.is_empty()),
         canvas: if marks.contains(&Some(UNSAVED_CANVAS)) {
             Some(CanvasSource::Edited)
+        } else if let Some(key) = inverse {
+            let matching = marks
+                .iter()
+                .flatten()
+                .all(|mark| mark.strip_prefix(UNSAVED_INVERSE) == Some(key));
+            Some(match key.try_into() {
+                Ok(key) if matching => CanvasSource::Inverse(key),
+                _ => CanvasSource::Edited,
+            })
         } else if marks.contains(&Some(UNSAVED_WINDOW)) {
             Some(CanvasSource::Window)
         } else {
@@ -233,11 +248,75 @@ pub(super) fn canvas_source(edit: &CanvasEdit) -> Option<CanvasSource> {
     }
 }
 
+pub(super) fn inverse_source(edit: &CanvasEdit, project: &str) -> Option<CanvasSource> {
+    use sha2::Digest as _;
+
+    canvas_baseline(edit).then(|| {
+        let key = sha2::Sha256::new()
+            .chain_update(project)
+            .chain_update([u8::from(edit.base.is_some())])
+            .finalize();
+        CanvasSource::Inverse(key.into())
+    })
+}
+
 fn pending_canvas(bundle: &Path) -> Option<CanvasSource> {
     match edit_state(bundle) {
         Here::Replaced { canvas, .. } => canvas,
         Here::Cleared => None,
     }
+}
+
+pub(crate) fn pending_inverse(bundle: &Path) -> bool {
+    matches!(pending_canvas(bundle), Some(CanvasSource::Inverse(_)))
+}
+
+pub(crate) fn inverse_project_matches(
+    bundle: &Path,
+    loaded: &std::io::Result<ProjectConfiguration>,
+) -> bool {
+    let Some(required @ CanvasSource::Inverse(_)) = pending_canvas(bundle) else {
+        return true;
+    };
+    let Some(json) = loaded
+        .as_ref()
+        .ok()
+        .and_then(|config| config.to_file_json().ok())
+    else {
+        return false;
+    };
+    let digest = super::output::digest(json.as_bytes());
+    if saved_canvas(bundle).and_then(|edit| inverse_source(&edit, &digest)) != Some(required) {
+        return false;
+    }
+    let verified = Here::Replaced {
+        redraw: false,
+        canvas: Some(required),
+    };
+    let key = editor_key(bundle);
+    let mut states = superseded_here()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *states.entry(key).or_insert(verified) == verified
+}
+
+pub(crate) fn write_project(bundle: &Path, config: &ProjectConfiguration) -> std::io::Result<()> {
+    let Some(required @ CanvasSource::Inverse(_)) = pending_canvas(bundle) else {
+        return config.write(bundle);
+    };
+    let changed = || std::io::Error::other("The screenshot project changed");
+    let edit = saved_canvas(bundle).ok_or_else(changed)?;
+    let current = super::output::project_digest(bundle).ok_or_else(changed)?;
+    if inverse_source(&edit, &current) != Some(required) {
+        return Err(changed());
+    }
+    let digest = super::output::digest(config.to_file_json()?.as_bytes());
+    let next = inverse_source(&edit, &digest).ok_or_else(changed)?;
+    config.write(bundle)?;
+    if next != required && !supersede_attempt(bundle, false, Some(next)) {
+        return Err(std::io::Error::other("Could not save the canvas state"));
+    }
+    Ok(())
 }
 
 pub(super) fn needs_editor_save(bundle: &Path) -> bool {
@@ -256,18 +335,23 @@ pub(super) fn canvas_source_matches(bundle: &Path, loaded: Option<&CanvasEdit>) 
     !needs_editor_save(bundle) && editor_source_matches(bundle, loaded, false)
 }
 
-pub(super) fn editor_source_matches(
+pub(crate) fn editor_source_matches(
     bundle: &Path,
     loaded: Option<&CanvasEdit>,
     reverting: bool,
 ) -> bool {
     saved_canvas(bundle).is_some_and(|saved| {
-        if !reverting && let Some(required) = pending_canvas(bundle) {
-            match required {
-                CanvasSource::Window if saved.base.is_none() => return false,
-                CanvasSource::Edited if canvas_baseline(&saved) => return false,
-                _ => {}
+        match pending_canvas(bundle) {
+            Some(required @ CanvasSource::Inverse(_)) => {
+                let current = super::output::project_digest(bundle)
+                    .and_then(|digest| inverse_source(&saved, &digest));
+                if current != Some(required) {
+                    return false;
+                }
             }
+            Some(CanvasSource::Window) if !reverting && saved.base.is_none() => return false,
+            Some(CanvasSource::Edited) if !reverting && canvas_baseline(&saved) => return false,
+            _ => {}
         }
         loaded.map_or_else(|| saved.is_identity(), |edit| *edit == saved)
     })
@@ -292,8 +376,13 @@ pub(super) fn supersede_attempt(
 ) -> bool {
     let missing = super::output::edited_image(bundle).is_none();
     let saved = saved_canvas(bundle);
+    let pending = pending_canvas(bundle);
     let canvas = attempted_canvas
-        .or_else(|| pending_canvas(bundle))
+        .filter(|source| {
+            !matches!(source, CanvasSource::Window)
+                || !matches!(pending, Some(CanvasSource::Inverse(_)))
+        })
+        .or(pending)
         .or_else(|| {
             saved
                 .as_ref()
@@ -312,18 +401,38 @@ pub(super) fn supersede_attempt(
         .entry(key)
         .or_default() += 1;
     set_here(bundle, Here::Replaced { redraw, canvas });
+    let inverse;
     let content: &[u8] = match canvas {
+        Some(CanvasSource::Inverse(key)) => {
+            inverse = [UNSAVED_INVERSE, &key].concat();
+            &inverse
+        }
         Some(CanvasSource::Window) => UNSAVED_WINDOW,
         Some(CanvasSource::Edited) => UNSAVED_CANVAS,
         None if redraw => b"",
         None => UNSAVED,
     };
-    let written = std::fs::write(bundle.join(SUPERSEDED), content).or_else(|error| {
+    let local = bundle.join(SUPERSEDED);
+    let written = std::fs::write(&local, content).map(|()| None).or_else(|error| {
         tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
-        write_data_mark(bundle, content)
+        write_data_mark(bundle, content).map(|()| Some(local))
     });
     match written {
-        Ok(()) => true,
+        Ok(other) => {
+            if let (Some(CanvasSource::Inverse(old)), Some(CanvasSource::Inverse(new))) =
+                (pending, canvas)
+                && old != new
+            {
+                let other = other.unwrap_or_else(|| data_mark(bundle));
+                if std::fs::read(&other)
+                    .is_ok_and(|bytes| bytes.strip_prefix(UNSAVED_INVERSE) == Some(&old))
+                    && std::fs::remove_file(other).is_err()
+                {
+                    return false;
+                }
+            }
+            true
+        }
         Err(error) => {
             tracing::error!(bundle = %bundle.display(), %error, "could not mark the older edit as replaced");
             false

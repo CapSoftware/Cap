@@ -723,7 +723,16 @@ pub(crate) fn flush_pending_editor_saves(cx: &mut App) -> Result<(), String> {
 
     for handle in screenshot_editors {
         if let Ok(pending) = handle.update(cx, |editor, _, _| editor.pending_save()) {
-            pending.borrow_mut().flush();
+            let mut pending = pending.borrow_mut();
+            pending.flush();
+            if pending.pending_inverse()
+                && !matches!(
+                    pending.project_state(),
+                    crate::screenshot_editor::ProjectState::Replaced
+                )
+            {
+                return Err(crate::i18n::tr::screenshot_canvas::save::failed().to_string());
+            }
         }
     }
     Ok(())
