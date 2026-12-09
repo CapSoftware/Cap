@@ -1598,6 +1598,9 @@ fn save_hdr_pair(source: &Path, hdr: &Path, mut wanted: PathBuf) -> std::io::Res
     {
         wanted.set_extension("png");
     }
+    #[cfg(windows)]
+    let parent = &crate::library::screenshot_staging_dir(&wanted)?;
+    #[cfg(not(windows))]
     let parent = wanted.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let stem = wanted
         .file_stem()
@@ -1626,14 +1629,19 @@ fn save_hdr_pair(source: &Path, hdr: &Path, mut wanted: PathBuf) -> std::io::Res
             .checked_sub(reserved + suffix.len())
             .ok_or(std::io::ErrorKind::InvalidInput)?;
         let stem = &stem[..stem.floor_char_boundary(limit.min(stem.len()))];
-        let path = parent.join(format!("{stem}{suffix}{extension}"));
+        let name = format!("{stem}{suffix}{extension}");
+        let path = parent.join(&name);
         match path.with_extension("heic").symlink_metadata() {
             Ok(_) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         match png.persist_noclobber(&path) {
-            Ok(()) => return finish_hdr_pair(path, written, heic),
+            Ok(()) => {
+                let mut output = finish_hdr_pair(path, written, heic)?;
+                output.path = wanted.with_file_name(name);
+                return Ok(output);
+            }
             Err(error)
                 if error.error.kind() == std::io::ErrorKind::AlreadyExists
                     || path.symlink_metadata().is_ok() =>

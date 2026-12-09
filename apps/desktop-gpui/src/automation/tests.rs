@@ -883,6 +883,7 @@ fn hdr_pairs_fit_both_extensions_and_numbering_at_the_filename_limit() {
     let second = save_hdr_pair(&png, &heic, wanted).unwrap();
     assert_ne!(first.path, second.path);
     for output in [first, second] {
+        assert_eq!(output.path.parent(), Some(dir.path()));
         assert_eq!(std::fs::read(&output.path).unwrap(), b"standard");
         let companion = output.path.with_extension("heic");
         assert!(companion.file_name().unwrap().len() <= 255);

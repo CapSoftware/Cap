@@ -1200,6 +1200,23 @@ pub fn open_with_system(path: &Path, cx: &App) {
     cx.open_with_system(dunce::simplified(path));
 }
 
+#[cfg(windows)]
+pub(crate) fn screenshot_staging_dir(dest: &Path) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let parent = dest.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    // tempfile passes both paths directly to Win32. Leave room for the
+    // temporary name, a numbered collision and the longer HEIC extension.
+    if dest.is_absolute() && dest.as_os_str().encode_wide().count() < 248 {
+        return Ok(parent.to_owned());
+    }
+    if parent.as_os_str().is_empty() {
+        Path::new(".").canonicalize()
+    } else {
+        parent.canonicalize()
+    }
+}
+
 pub fn copy_file_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
     let mut source = std::fs::File::open(src)?;
     if src == dest {
@@ -1207,6 +1224,10 @@ pub fn copy_file_to_path(src: &Path, dest: &Path) -> std::io::Result<()> {
     }
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
+    #[cfg(windows)]
+    let parent = &screenshot_staging_dir(dest)?;
+    #[cfg(windows)]
+    let dest = &parent.join(dest.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
     #[cfg(unix)]
     if dest.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         use std::os::unix::fs::OpenOptionsExt;
@@ -2613,6 +2634,21 @@ mod tests {
         assert_eq!(std::fs::read(&export).unwrap(), b"hdr original");
         assert_eq!(std::fs::read(&original).unwrap(), b"hdr original");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn screenshot_save_stages_and_replaces_files_in_deep_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let folder = dir.path().join("a".repeat(135)).join("b".repeat(135));
+        let destination = folder.join("copy.png");
+        std::fs::write(&original, b"first").unwrap();
+        copy_file_to_path(&original, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"first");
+        std::fs::write(&original, b"next").unwrap();
+        copy_file_to_path(&original, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"next");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
     }
 
     #[test]
