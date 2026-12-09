@@ -408,7 +408,14 @@ fn canvas_untouched(bundle: &Path) -> bool {
 
 fn unstyled_pixels(bundle: &Path, path: &Path, inset: u32) -> Result<RgbaImage, String> {
     let image = image::open(path).map_err(|error| error.to_string())?;
-    if canvas_untouched(bundle) {
+    let edit = crate::screenshot_canvas::stale_edit::saved_canvas(bundle)
+        .ok_or("The canvas edit did not load")?;
+    if edit.is_identity() {
+        if crate::screenshot_canvas::canvas_info(bundle)
+            .is_some_and(|info| !info.edit.is_identity())
+        {
+            return Err("The canvas edit did not load".into());
+        }
         return Ok(image.to_rgba8());
     }
     crate::screenshot_canvas::apply_canvas(bundle, image, inset).map(|image| image.to_rgba8())
@@ -1100,6 +1107,32 @@ mod tests {
 
     /// A capture turned on the canvas and then pixelated: the Done image,
     /// which carries both, wins over re-applying the turn to the original.
+    #[tokio::test]
+    async fn canvas_output_checks_the_current_file_before_rendering() {
+        use crate::screenshot_canvas::model::{CanvasEdit, IRect};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().to_path_buf();
+        capture_config().write(&bundle).unwrap();
+        RgbaImage::new(40, 20)
+            .save(bundle.join("original.png"))
+            .unwrap();
+        let edit = CanvasEdit {
+            crop: Some(IRect::new(8, 0, 32, 20)),
+            ..Default::default()
+        };
+        edit.save(&bundle).unwrap();
+        let image = render_bundle_unedited(bundle.clone()).await.unwrap();
+        assert_eq!(image.dimensions(), (32, 20));
+        std::fs::remove_file(CanvasEdit::path(&bundle)).unwrap();
+        assert!(render_bundle_unedited(bundle.clone()).await.is_err());
+        std::fs::write(CanvasEdit::path(&bundle), b"invalid").unwrap();
+        assert!(render_bundle_unedited(bundle.clone()).await.is_err());
+        edit.save(&bundle).unwrap();
+        let image = render_bundle_unedited(bundle).await.unwrap();
+        assert_eq!(image.dimensions(), (32, 20));
+    }
+
     #[tokio::test]
     async fn a_rotated_redacted_capture_exports_its_edit() {
         let dir = tempfile::tempdir().unwrap();

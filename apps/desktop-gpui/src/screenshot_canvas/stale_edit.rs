@@ -53,10 +53,19 @@ fn head_text(edited: &Path, keyword: &str) -> Option<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CanvasSource {
+    Window,
+    Edited,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Here {
     /// Replaced; `redraw` when the project on disk is the one the editor
     /// showed, so drawing from it gives the edit that failed to save.
-    Replaced { redraw: bool, canvas: bool },
+    Replaced {
+        redraw: bool,
+        canvas: Option<CanvasSource>,
+    },
     /// Written again since.
     Cleared,
 }
@@ -98,7 +107,7 @@ fn set_here(bundle: &Path, state: Here) {
 /// The mark's content when the project on disk is older than the edit that
 /// failed to save: nothing is drawn again from it.
 const UNSAVED: &[u8] = b"unsaved";
-const CANVAS: &[u8] = b"canvas";
+const UNSAVED_WINDOW: &[u8] = b"unsaved window";
 const UNSAVED_CANVAS: &[u8] = b"unsaved canvas";
 
 /// Where the mark goes when the capture's own folder cannot take it: Cap's
@@ -148,11 +157,14 @@ fn mark_on_disk(bundle: &Path) -> Option<Here> {
     }
     let marks = [local.as_deref(), data.as_deref()];
     Some(Here::Replaced {
-        redraw: marks
-            .iter()
-            .flatten()
-            .all(|mark| mark.is_empty() || *mark == CANVAS),
-        canvas: marks.contains(&Some(CANVAS)) || marks.contains(&Some(UNSAVED_CANVAS)),
+        redraw: marks.iter().flatten().all(|mark| mark.is_empty()),
+        canvas: if marks.contains(&Some(UNSAVED_CANVAS)) {
+            Some(CanvasSource::Edited)
+        } else if marks.contains(&Some(UNSAVED_WINDOW)) {
+            Some(CanvasSource::Window)
+        } else {
+            None
+        },
     })
 }
 
@@ -193,7 +205,7 @@ fn edit_state(bundle: &Path) -> Here {
         .unwrap_or(Here::Cleared)
 }
 
-fn saved_canvas(bundle: &Path) -> Option<CanvasEdit> {
+pub(crate) fn saved_canvas(bundle: &Path) -> Option<CanvasEdit> {
     match std::fs::read(CanvasEdit::path(bundle)) {
         Ok(bytes) => serde_json::from_slice(&bytes).ok(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(CanvasEdit::default()),
@@ -211,8 +223,25 @@ pub(super) fn canvas_baseline(edit: &CanvasEdit) -> bool {
     }
 }
 
+pub(super) fn canvas_source(edit: &CanvasEdit) -> Option<CanvasSource> {
+    if edit.is_identity() {
+        None
+    } else if canvas_baseline(edit) {
+        Some(CanvasSource::Window)
+    } else {
+        Some(CanvasSource::Edited)
+    }
+}
+
+fn pending_canvas(bundle: &Path) -> Option<CanvasSource> {
+    match edit_state(bundle) {
+        Here::Replaced { canvas, .. } => canvas,
+        Here::Cleared => None,
+    }
+}
+
 pub(super) fn needs_editor_save(bundle: &Path) -> bool {
-    matches!(edit_state(bundle), Here::Replaced { canvas: true, .. })
+    pending_canvas(bundle).is_some()
 }
 
 pub(super) fn needs_canvas_output(bundle: &Path) -> bool {
@@ -233,21 +262,20 @@ pub(super) fn editor_source_matches(
     reverting: bool,
 ) -> bool {
     saved_canvas(bundle).is_some_and(|saved| {
-        if canvas_baseline(&saved) && !reverting && needs_editor_save(bundle) {
-            return false;
+        if !reverting && let Some(required) = pending_canvas(bundle) {
+            match required {
+                CanvasSource::Window if saved.base.is_none() => return false,
+                CanvasSource::Edited if canvas_baseline(&saved) => return false,
+                _ => {}
+            }
         }
-        loaded.map_or_else(
-            || saved.is_identity(),
-            |edit| {
-                edit.crop == saved.crop && edit.base == saved.base && edit.layers == saved.layers
-            },
-        )
+        loaded.map_or_else(|| saved.is_identity(), |edit| *edit == saved)
     })
 }
 
 #[cfg(test)]
 pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
-    supersede_attempt(bundle, project_saved, false)
+    supersede_attempt(bundle, project_saved, None)
 }
 
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
@@ -260,19 +288,23 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
 pub(super) fn supersede_attempt(
     bundle: &Path,
     project_saved: bool,
-    attempted_canvas: bool,
+    attempted_canvas: Option<CanvasSource>,
 ) -> bool {
     let missing = super::output::edited_image(bundle).is_none();
     let saved = saved_canvas(bundle);
     let canvas = attempted_canvas
-        || needs_editor_save(bundle)
-        || saved.as_ref().is_none_or(|edit| !canvas_baseline(edit));
-    if missing && !canvas && saved.as_ref().is_some_and(CanvasEdit::is_identity) {
+        .or_else(|| pending_canvas(bundle))
+        .or_else(|| {
+            saved
+                .as_ref()
+                .map_or(Some(CanvasSource::Edited), canvas_source)
+        });
+    if missing && canvas.is_none() {
         return true;
     }
     // A project does not identify the canvas or the files it referenced
     // when the write failed. Only an editor save can confirm those pixels.
-    let redraw = project_saved && !missing && !canvas;
+    let redraw = project_saved && !missing && canvas.is_none();
     let key = editor_key(bundle);
     *generations()
         .lock()
@@ -280,12 +312,11 @@ pub(super) fn supersede_attempt(
         .entry(key)
         .or_default() += 1;
     set_here(bundle, Here::Replaced { redraw, canvas });
-    let content: &[u8] = if canvas {
-        UNSAVED_CANVAS
-    } else if redraw {
-        b""
-    } else {
-        UNSAVED
+    let content: &[u8] = match canvas {
+        Some(CanvasSource::Window) => UNSAVED_WINDOW,
+        Some(CanvasSource::Edited) => UNSAVED_CANVAS,
+        None if redraw => b"",
+        None => UNSAVED,
     };
     let written = std::fs::write(bundle.join(SUPERSEDED), content).or_else(|error| {
         tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
@@ -331,7 +362,7 @@ pub(crate) fn can_redraw(bundle: &Path) -> bool {
     }
     match edit_state(bundle) {
         Here::Replaced { redraw, canvas } => {
-            redraw && !canvas && ProjectConfiguration::load(bundle).is_ok()
+            redraw && canvas.is_none() && ProjectConfiguration::load(bundle).is_ok()
         }
         Here::Cleared => hides_anything(bundle, false) == Some(true),
     }

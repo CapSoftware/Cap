@@ -116,6 +116,7 @@ pub struct OutputState {
     /// Writes asked for while one was on its way (or a render or export held
     /// the output). They run as one write of the edit as it is once that ends.
     queued_writes: Vec<(bool, QueuedWrite)>,
+    queued_in_place: Vec<tokio::sync::oneshot::Sender<bool>>,
     /// Save As Project requests made while a render, canvas reload or another
     /// copy was on its way; each starts once the one before it has ended.
     queued_projects: std::collections::VecDeque<ProjectDest>,
@@ -743,12 +744,24 @@ impl ScreenshotEditorWindow {
             self.save_project(dest, window, cx);
         }
         let output = &self.canvas.output;
-        if output.queued_writes.is_empty() || output.writing || output.busy {
+        if output.writing || output.busy {
             return;
         }
+        let mut in_place = std::mem::take(&mut self.canvas.output.queued_in_place);
+        if !in_place.is_empty() && super::stale_edit::needs_editor_save(&self.bundle) {
+            for done in in_place.drain(..) {
+                let _ = done.send(false);
+            }
+        }
         let queued = std::mem::take(&mut self.canvas.output.queued_writes);
+        if queued.is_empty() && in_place.is_empty() {
+            return;
+        }
         let hide = queued.iter().any(|(hide, _)| *hide);
         self.write_edit(hide, window, cx, move |this, path, window, cx| {
+            for done in in_place {
+                let _ = done.send(true);
+            }
             for (_, then) in queued {
                 then(this, path.clone(), window, cx);
             }
@@ -803,11 +816,14 @@ impl ScreenshotEditorWindow {
             && !super::stale_edit::needs_editor_save(&self.bundle)
             && (self.canvas.reloading || self.write_pending() || self.canvas_source_loaded())
         {
-            // A write, render or canvas reload on its way: this one queues
-            // behind it and still writes the edit as it is then.
-            self.commit_edit(false, window, cx, move |_, _, _, _| {
-                let _ = done.send(true);
-            });
+            let output = &mut self.canvas.output;
+            if output.writing || output.busy || self.canvas.reloading {
+                output.queued_in_place.push(done);
+            } else {
+                self.commit_edit(false, window, cx, move |_, _, _, _| {
+                    let _ = done.send(true);
+                });
+            }
         } else {
             let _ = done.send(false);
         }
@@ -882,7 +898,7 @@ impl ScreenshotEditorWindow {
         let bundle = self.bundle.clone();
         let canvas = self.canvas.info.as_ref().map(|info| &info.edit);
         let edit = edit_key(&self.project, canvas);
-        let attempted_canvas = canvas.is_some_and(|edit| !super::stale_edit::canvas_baseline(edit));
+        let attempted_canvas = canvas.and_then(super::stale_edit::canvas_source);
         // The project just written above is the one this render draws.
         let drawn_from = project_digest(&bundle);
         self.canvas.output.writing = true;
@@ -939,7 +955,7 @@ impl ScreenshotEditorWindow {
     fn edit_write_failed(
         &mut self,
         edit: Option<u64>,
-        attempted_canvas: bool,
+        attempted_canvas: Option<super::stale_edit::CanvasSource>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1561,7 +1577,10 @@ impl ScreenshotEditorWindow {
         // queues behind it (`write_edit`). A write still on its way is also
         // followed by one of the edit as it is now, so the file never ends on
         // an edit that was undone after it started.
-        (self.canvas_has_changes() || self.write_pending())
+        (self.canvas_has_changes()
+            || self.write_pending()
+            || (self.canvas.output.failed_edit.is_some()
+                && super::stale_edit::needs_editor_save(&self.bundle)))
             && self.export_tx.is_some()
             && !self.canvas.reloading
             && !self.retrying_failed_edit()
@@ -1580,7 +1599,9 @@ impl ScreenshotEditorWindow {
 
     /// A write of `edited.png` on its way or waiting to start.
     pub(crate) fn write_pending(&self) -> bool {
-        self.canvas.output.writing || !self.canvas.output.queued_writes.is_empty()
+        self.canvas.output.writing
+            || !self.canvas.output.queued_writes.is_empty()
+            || !self.canvas.output.queued_in_place.is_empty()
     }
 
     /// Whether closing goes through [`Self::close_saving_edits`] rather than
@@ -2290,12 +2311,33 @@ mod tests {
 
     #[gpui::test]
     fn canvas_output_allows_undo_after_a_failed_crop(cx: &mut gpui::TestAppContext) {
+        close_after_undo(cx, false);
+    }
+
+    #[gpui::test]
+    fn canvas_output_allows_undo_after_a_failed_flatten(cx: &mut gpui::TestAppContext) {
+        close_after_undo(cx, true);
+    }
+
+    fn close_after_undo(cx: &mut gpui::TestAppContext, flatten: bool) {
         let (fixture, cx) = save_fixture(cx, false);
         let path = edited_path(&fixture.bundle);
         std::fs::create_dir(&path).unwrap();
         fixture.editor.update_in(cx, |editor, window, cx| {
-            editor.history.record(&editor.project);
-            editor.canvas.info = Some(load_crop(&fixture, 160));
+            if flatten {
+                editor.project.annotations.push(redaction("mark", 25.));
+            }
+            editor.history = crate::editor_edits::ProjectHistory::new(editor.project.clone());
+            editor.canvas.info = Some(if flatten {
+                fixture
+                    .original
+                    .save(fixture.bundle.join("flattened-1.png"))
+                    .unwrap();
+                editor.project.annotations.clear();
+                load_flattened(&fixture)
+            } else {
+                load_crop(&fixture, 160)
+            });
             editor.history.record(&editor.project);
             editor.write_edit(false, window, cx, |_, _, _, _| panic!());
         });
@@ -2306,11 +2348,66 @@ mod tests {
             assert!(editor.canvas.output.failed_edit.is_some());
             editor.project = editor.history.undo().unwrap().clone();
             editor.canvas.info = Some(load_canvas(&fixture, Default::default()));
-            editor.save_and_close(window, cx);
+            assert!(!editor.canvas_has_changes());
+            editor.close_saving_edits(window, cx);
         });
         cx.run_until_parked();
         assert_eq!(fixture.renders(), 2);
+        assert!(cx.windows().is_empty());
+        if flatten {
+            assert_ne!(image::open(&path).unwrap().to_rgba8(), fixture.original);
+        }
         assert_eq!(display_image(&fixture.bundle), Some(path));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_rechecks_a_queued_request(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, true, Some(1));
+        let mut waiting = fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(load_crop(&fixture, 160));
+            editor.write_edit(false, window, cx, |_, _, _, _| panic!());
+            editor.save_edits_in_place(window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        assert_eq!(waiting.try_recv(), Ok(false));
+        assert!(display_image(&fixture.bundle).is_none());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_retries_a_window_edit_with_its_source(cx: &mut gpui::TestAppContext) {
+        use super::super::{model::CanvasEdit, stale_edit, window_shot};
+
+        let (fixture, cx) = save_fixture_answering(cx, true, Some(1));
+        let bundle = &fixture.bundle;
+        let edit = CanvasEdit {
+            base: Some(window_shot::BARE_WINDOW.into()),
+            ..Default::default()
+        };
+        fixture
+            .original
+            .save(bundle.join(window_shot::BARE_WINDOW))
+            .unwrap();
+        write_edit(&fixture.original, bundle).unwrap();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("mark", 25.));
+            editor.canvas.info = Some(load_canvas(&fixture, edit.clone()));
+            editor.write_edit(false, window, cx, |_, _, _, _| panic!());
+        });
+        cx.run_until_parked();
+        std::fs::remove_file(CanvasEdit::path(bundle)).unwrap();
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert!(!stale_edit::can_redraw(bundle));
+        assert!(!stale_edit::editor_source_matches(bundle, Some(&CanvasEdit::default()), false));
+        let restored = load_canvas(&fixture, edit);
+        assert!(stale_edit::editor_source_matches(bundle, Some(&restored.edit), false));
+        assert!(display_image(bundle).is_none());
         crate::store::set_test_tauri_store_path(None);
     }
 
