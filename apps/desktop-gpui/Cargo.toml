@@ -287,6 +287,13 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # (`src/screenshot_output/encode.rs`). Already in the tree through `image`.
 moxcms = "0.8"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/accesskit_registry.rs drives AccessKit's Linux adapter against private
+# D-Bus daemons. All three are already in the tree through gpui.
+accesskit = "0.24"
+accesskit_unix = "0.21"
+zbus = { version = "5", default-features = false }
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 raw-window-handle = "0.6"
 # XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
@@ -375,6 +382,10 @@ ort = { version = "2.0.0-rc.12", default-features = false, features = ["std"] }
 # and tested against the vendored wgpu-hal, not the crates.io release.
 [patch.crates-io]
 wgpu-hal = { path = "../../vendor/wgpu-hal" }
+# 0.21.1 plus the upstream fix that stops a registry which cannot start from
+# panicking AccessKit's D-Bus thread (accesskit #741, in 0.22.1, which needs a
+# newer accesskit than gpui pins).
+accesskit_unix = { path = "../../vendor/accesskit_unix" }
 
 # Local checkout of the pinned wingleeio/zed rev plus one commit: paint_surface
 # accepts 32BGRA CVPixelBuffers, which the editor preview's zero-copy path
