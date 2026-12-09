@@ -3795,6 +3795,15 @@ mod mac {
     }
 
     pub fn alert_dialog(title: &str, message: &str) {
+        show_alert(title, Some(message), "OK", None);
+    }
+
+    pub fn alert_above_pins(title: &str, button: &str) {
+        activate_app();
+        show_alert(title, None, button, Some(under_picker_level() + 1));
+    }
+
+    fn show_alert(title: &str, message: Option<&str>, button: &str, level: Option<isize>) {
         use objc2::{class, msg_send};
         use objc2_foundation::NSString;
 
@@ -3803,11 +3812,35 @@ mod mac {
         unsafe {
             let alert: Retained<AnyObject> = msg_send![class!(NSAlert), new];
             let _: () = msg_send![&*alert, setMessageText: &*NSString::from_str(title)];
-            let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            if let Some(message) = message {
+                let _: () = msg_send![&*alert, setInformativeText: &*NSString::from_str(message)];
+            }
             let _: () = msg_send![&*alert, setAlertStyle: NS_ALERT_STYLE_INFORMATIONAL];
             let _: *mut AnyObject =
-                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str("OK")];
+                msg_send![&*alert, addButtonWithTitle: &*NSString::from_str(button)];
+            let timer = level.map(|level| {
+                use objc2_foundation::{NSRunLoop, NSTimer};
+                use std::ptr::NonNull;
+
+                // AppKit resets the window level as runModal begins.
+                let alert = alert.clone();
+                let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
+                    let window: *mut AnyObject = msg_send![&*alert, window];
+                    let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                    let modal: *mut AnyObject = msg_send![app, modalWindow];
+                    if !window.is_null() && window == modal {
+                        let _: () = msg_send![window, setLevel: level];
+                    }
+                });
+                let timer = NSTimer::timerWithTimeInterval_repeats_block(0., false, &block);
+                let mode = NSString::from_str("NSModalPanelRunLoopMode");
+                NSRunLoop::currentRunLoop().addTimer_forMode(&timer, &mode);
+                timer
+            });
             let _: isize = msg_send![&*alert, runModal];
+            if let Some(timer) = timer {
+                timer.invalidate();
+            }
         }
     }
 

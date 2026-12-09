@@ -203,6 +203,14 @@ fn pin_level() -> isize {
     1
 }
 
+async fn show_save_error() {
+    let message = tr::pinned_screenshots::error_save();
+    #[cfg(target_os = "macos")]
+    platform::alert_above_pins(message, tr::common::ok());
+    #[cfg(not(target_os = "macos"))]
+    platform::alert_dialog_async(tr::recordings_overlay::progress::save_failed(), message).await;
+}
+
 /// Settings > General > Pinned screenshots. Kept in `gpui-state.json`
 /// under `pinned_screenshots`; a file without it reads as these defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2434,10 +2442,7 @@ impl PinView {
                 .await;
             if let Err(error) = result {
                 tracing::error!("saving a pinned screenshot failed: {error}");
-                platform::alert_dialog(
-                    tr::pinned_screenshots::error_title(),
-                    tr::pinned_screenshots::error_save(),
-                );
+                show_save_error().await;
             }
         })
         .detach();
@@ -2500,10 +2505,7 @@ impl PinView {
             };
             if let Err(error) = saved.await {
                 tracing::error!("saving a pinned screenshot failed: {error}");
-                platform::alert_dialog(
-                    tr::pinned_screenshots::error_title(),
-                    tr::pinned_screenshots::error_save(),
-                );
+                show_save_error().await;
             }
         })
         .detach();
