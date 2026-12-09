@@ -2403,6 +2403,13 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    pub(crate) fn link_edit(&self) -> Result<Option<u64>, String> {
+        if self.write_pending() || self.canvas.reloading || !self.edits_on_disk() {
+            return Err(tr::screenshot_card::editor_busy().to_string());
+        }
+        Ok(self.written_edit)
+    }
+
     /// `copy_screenshot_share_link`: the link onto the clipboard, the loading
     /// toast flipped to "Link copied to clipboard".
     fn finish_share_success(
@@ -2474,11 +2481,24 @@ impl ScreenshotEditorWindow {
         cx.spawn_in(window, async move |this, cx| {
             let shared =
                 crate::screenshot_card::share_link(bundle.clone(), shown.clone(), cx).await;
+            let shared_edit = this.update(cx, |this, _| this.written_edit).ok().flatten();
             if let Ok(Some(_)) = &shared {
                 crate::automation::upload_completed(&bundle, Some(shown), None);
             }
             this.update_in(cx, |this, window, cx| match shared {
-                Ok(Some(link)) => this.finish_share_success(toast, link, window, cx),
+                Ok(Some(link))
+                    if shared_edit.is_some()
+                        && this.link_edit() == Ok(shared_edit)
+                        && !crate::screenshot_canvas::stale_edit::is_stale(&this.bundle) =>
+                {
+                    this.finish_share_success(toast, link, window, cx)
+                }
+                Ok(Some(_)) => this.finish_share_error(
+                    toast,
+                    tr::screenshot_card::editor_busy().to_string(),
+                    window,
+                    cx,
+                ),
                 Ok(None) => this.finish_share_superseded(toast, window, cx),
                 Err(error) => this.finish_share_error(toast, error, window, cx),
             })

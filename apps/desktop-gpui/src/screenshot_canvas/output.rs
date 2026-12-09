@@ -769,16 +769,7 @@ impl ScreenshotEditorWindow {
         });
     }
 
-    /// A card about to hand the capture on (Get link, Copy, Save, a drag):
-    /// the edits on screen go into the capture as Done writes them, and the
-    /// editor stays open. `true` once they are on disk or when there is
-    /// nothing to write; `false` while a render or export holds the output.
-    pub(crate) fn save_edits_in_place(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> tokio::sync::oneshot::Receiver<bool> {
-        let (done, written) = tokio::sync::oneshot::channel();
+    pub(crate) fn edits_on_disk(&self) -> bool {
         let edit = edit_key(
             &self.project,
             self.canvas.info.as_ref().map(|info| &info.edit),
@@ -789,7 +780,20 @@ impl ScreenshotEditorWindow {
         // Undone back to the capture after an earlier write: the capture
         // is written again, as shown, rather than keeping the undone edit.
         let nothing_written = edited_image(&self.bundle).is_none();
-        if on_disk || (!self.canvas_has_changes() && nothing_written) {
+        on_disk || (!self.canvas_has_changes() && nothing_written)
+    }
+
+    /// A card about to hand the capture on (Get link, Copy, Save, a drag):
+    /// the edits on screen go into the capture as Done writes them, and the
+    /// editor stays open. `true` once they are on disk or when there is
+    /// nothing to write; `false` while a render or export holds the output.
+    pub(crate) fn save_edits_in_place(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<bool> {
+        let (done, written) = tokio::sync::oneshot::channel();
+        if self.edits_on_disk() {
             let _ = done.send(true);
         } else if self.export_tx.is_some() {
             // A write, render or canvas reload on its way: this one queues

@@ -1187,6 +1187,7 @@ fn update_stage(
 /// written for people pass through.
 pub fn failure_message(kind: ActionKind, error: String) -> String {
     if error == tr::editor::export::sign_in_required()
+        || error == tr::screenshot_card::editor_busy()
         || error == tr::editor::export::upgrade_message()
         || cap_utils::export_resources::is_resource_stop(&error)
     {
