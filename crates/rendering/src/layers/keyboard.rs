@@ -547,16 +547,7 @@ impl KeyboardLayer {
                     active.segment.start + offset / 1000.0
                 });
             let since_press = current_time - first_key;
-            // With typing shown, what is not a shortcut is typed text, from
-            // its first letter on.
-            let typed = |segment: &cap_project::KeyboardTrackSegment| {
-                // Text typed into the composer is typing, shown or not; a
-                // space struck on its own there is the space bar.
-                let manual = cap_project::is_manual_keyboard_segment(segment);
-                (settings.show_typing || manual)
-                    && !is_shortcut(segment)
-                    && !(manual && segment.display_text == "␣")
-            };
+            let typed = |segment| is_typed_text(segment, settings.show_typing);
             // What the keys showed just before the latest key went down, when
             // that key changed them (a typed letter, a key added).
             let before_strike = (struck > first_key + 1e-6)
@@ -1822,6 +1813,12 @@ fn build_visible_text(segment: &cap_project::KeyboardTrackSegment, current_time:
         .collect()
 }
 
+fn is_typed_text(segment: &cap_project::KeyboardTrackSegment, show_typing: bool) -> bool {
+    (show_typing || cap_project::is_manual_keyboard_segment(segment))
+        && segment.display_text != "␣"
+        && !is_shortcut(segment)
+}
+
 /// A shortcut shows whole from the start, however many times it was struck:
 /// its keys are presses of one combination, not letters typed one by one.
 /// Made by hand, Shift alone makes one too.
@@ -1986,6 +1983,25 @@ mod tests {
             (100.0, 100.0, 1.0)
         );
         assert!(leaving.is_empty());
+    }
+
+    #[test]
+    fn a_recorded_space_is_a_key_even_when_typing_is_shown() {
+        use cap_project::{KeyPressEvent, KeyboardEvents, group_key_events, group_shortcuts};
+
+        let events = KeyboardEvents {
+            presses: vec![KeyPressEvent {
+                key: "Space".into(),
+                key_code: "Space".into(),
+                time_ms: 1000.0,
+                down: true,
+            }],
+        };
+        let segments = group_key_events(&events, 500.0, 800.0, true, true);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].display_text, "␣");
+        assert!(!super::is_typed_text(&segments[0], true));
+        assert!(group_shortcuts(&events, 800.0, false).is_empty());
     }
 
     #[test]
