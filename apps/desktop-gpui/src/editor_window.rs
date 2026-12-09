@@ -18757,6 +18757,32 @@ mod tests {
         }
 
         #[gpui::test]
+        fn marking_or_dragging_a_range_releases_the_selected_marker(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                let marker = cap_project::TimelineMarker::new(0, 5.);
+                let id = marker.id.clone();
+                editor.project.markers.push(marker);
+
+                editor.markers.selected = Some(id.clone());
+                editor.playhead = 1.;
+                editor.mark_in(window, cx);
+                assert!(editor.markers.selected.is_none());
+
+                editor.markers.selected = Some(id.clone());
+                editor.playhead = 3.;
+                editor.mark_out(window, cx);
+                assert!(editor.markers.selected.is_none());
+                assert_eq!(editor.timeline_range(), Some((1., 3.)));
+
+                editor.markers.selected = Some(id);
+                editor.begin_range_drag(1., None, cx);
+                assert!(editor.markers.selected.is_none());
+                assert_eq!(editor.project.markers.len(), 1);
+            });
+        }
+
+        #[gpui::test]
         fn a_mouse_wheel_pans_through_time_when_the_tracks_fit(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = split_clip(cx);
             editor.update(cx, |editor, _| {

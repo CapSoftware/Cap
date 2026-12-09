@@ -232,6 +232,12 @@ Everything below is real, not mocked.
   share and the eight per-segment panels, all writing `project-config.json`
   through the same debounced path. The controls the later units own render in
   place, disabled. See below.
+- **Timeline tools.** Use Pointer, Select (R), Split (S) or Marker. Press Esc
+  to return to Pointer. Drag across the video to select a time range, or
+  across effects to select several segments. I and O mark the range at the
+  playhead. Delete cuts the range and closes the gap. Q and W trim the start
+  or end to the playhead. Shift+Z fits the full recording in the timeline.
+  Press it again to return to the previous view.
 - **The teleprompter.** 560×320, resizable to 420×220, native level 101 on all
   Spaces, on the `"teleprompter"` material at radius 22 with the traffic lights
   at (14, 14). A typed script, word-count-driven auto-scroll, WPM / opacity /

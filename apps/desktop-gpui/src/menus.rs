@@ -678,7 +678,11 @@ fn request_x11_close(window: &gpui::Window) -> bool {
     };
     let send = || -> anyhow::Result<bool> {
         let (connection, _) = x11rb::connect(None)?;
-        if connection.get_window_attributes(id)?.reply()?.override_redirect {
+        if connection
+            .get_window_attributes(id)?
+            .reply()?
+            .override_redirect
+        {
             return Ok(false);
         }
         let atom = |name: &[u8]| -> anyhow::Result<u32> {

@@ -436,8 +436,9 @@ impl Transform {
         transform
     }
 
-    /// The source zoomed in to 80 px per second here (`TL/index.tsx:689-703`),
-    /// which opened a long recording on its first few seconds.
+    /// The on-mount clamp: a project whose whole duration fits in fewer than
+    /// 80 px per second is zoomed in until it does not
+    /// (`TL/index.tsx:689-703`). `desiredZoom = timelineBounds.width / 80`.
     pub fn fit_on_mount(&mut self, content_width: f32, total_duration: f64) {
         if content_width <= 0. {
             return;
@@ -446,6 +447,10 @@ impl Transform {
         // the viewport uninitialized even after the project is ready.
         if self.zoom <= 0. {
             *self = Self::initial(total_duration);
+        }
+        let desired = content_width as f64 / 80.;
+        if self.zoom > desired {
+            self.update_zoom(desired, 0., total_duration);
         }
     }
 
@@ -5141,12 +5146,15 @@ mod tests {
     }
 
     #[test]
-    fn a_project_opens_on_the_whole_recording() {
-        for total in [5.0, 15.9, 2_520.0, 8_637.0] {
+    fn opening_zoom_keeps_the_editing_scale_and_fit_shows_the_whole_recording() {
+        for total in [0.5_f64, 5.0, 15.9, 2_520.0, 8_637.0] {
             let mut transform = Transform::initial(total);
             transform.fit_on_mount(1111., total);
-            assert_eq!(transform.zoom, total, "duration {total}");
-            assert_eq!(transform.position, 0.0, "duration {total}");
+            assert_eq!(transform.zoom, total.min(1111. / 80.), "duration {total}");
+            assert_eq!(transform.position, 0., "duration {total}");
+            let fitted = Transform::fit_all(total);
+            assert_eq!(fitted.zoom, total);
+            assert_eq!(fitted.position, 0.);
         }
     }
 
