@@ -1817,7 +1817,8 @@ preview. Press Escape to cancel.
   into view. If the playhead is inside a zoom, the click moves its focus.
   Otherwise Cap adds a zoom of up to three seconds in the available gap.
   Choose **Follow cursor** to use the recorded pointer instead.
-- **Hide sensitive information** covers the rectangle you drag.
+- **Hide sensitive information** pixelates the rectangle you drag. You can
+  switch to Blur or Solid in the mask settings.
   **Highlight an area** dims everything outside it. Trim the segment in the
   timeline to set how long it stays visible.
 - **Add text** places an editable label where you click. Drag to draw an arrow

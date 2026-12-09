@@ -9105,7 +9105,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_mask_keeps_its_style_and_a_new_one_is_solid() {
+    fn a_stored_mask_keeps_its_style_and_a_new_one_is_pixelated() {
         let stored = |pixelation: Option<f64>| -> MaskSegment {
             let mut value = serde_json::json!({
                 "start": 0.0,
@@ -9125,7 +9125,7 @@ mod tests {
         assert_eq!(mask_effect(&stored(Some(2016.))), MaskEffect::Solid);
         assert_eq!(
             mask_effect(&crate::editor_edits::default_mask_segment(0., 1., 0)),
-            MaskEffect::Solid
+            MaskEffect::Pixelate
         );
     }
 

@@ -2085,7 +2085,7 @@ pub fn default_mask_segment(start: f64, end: f64, track: u32) -> MaskSegment {
         size: XY::new(0.35, 0.35),
         feather: 0.1,
         opacity: 1.0,
-        pixelation: contract.solid_encoding_offset + contract.default_amount,
+        pixelation: contract.default_amount,
         darkness: 0.5,
         fade_duration: 0.0,
         keyframes: Default::default(),
