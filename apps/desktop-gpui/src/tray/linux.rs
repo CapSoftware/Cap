@@ -860,12 +860,18 @@ mod tests {
             cx.global_mut::<Tray>().opening = true;
             let (done, gone) = flume::bounded(1);
             close_with(Some(done), cx);
-            assert!(gone.try_recv().is_err(), "told before the pending open settled");
+            assert!(
+                gone.try_recv().is_err(),
+                "told before the pending open settled"
+            );
 
             cx.global_mut::<Tray>().opening = false;
             let (done, gone) = flume::bounded(1);
             close_with(Some(done), cx);
-            assert!(gone.try_recv().is_ok(), "nothing open or opening: told at once");
+            assert!(
+                gone.try_recv().is_ok(),
+                "nothing open or opening: told at once"
+            );
         });
     }
 
