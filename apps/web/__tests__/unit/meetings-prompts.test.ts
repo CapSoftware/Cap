@@ -148,6 +148,10 @@ describe("buildNotesPrompt", () => {
 			expect(system).toContain("shared microphone");
 			expect(system).toContain("only when someone committed");
 			expect(system).toContain("Keep any condition attached");
+			expect(system).toContain(
+				'Leave out invitations such as "feel free to reach out"',
+			);
+			expect(system).toContain("unless someone agreed to follow up");
 			expect(system).toContain("Omit unknown owners and dates silently");
 			expect(system).not.toContain("Kubernetes");
 			expect(system).not.toContain(INJECTION);

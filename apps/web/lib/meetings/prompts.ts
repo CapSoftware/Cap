@@ -175,7 +175,7 @@ export type NotesPromptInput = MeetingNotesRequest & {
 const TRANSCRIPT_EVIDENCE = `- Speech recognition can mishear names and terms. Check repeated mentions against the surrounding discussion, participants and vocabulary. Use one spelling throughout when they identify the same person, company or product. Keep distinct names separate. Leave out unclear details.
 - A shared microphone or a quoted conversation can put both sides of an exchange under one speaker label. Use roles when clear or describe the exchange without attribution. Never assign a guest's words to the note-taker just because they share a microphone.`;
 
-const COMMITMENTS = `- Include a task only when someone committed to it or accepted a request. Keep any condition attached. An offer, estimate, suggestion or hope alone creates no task. An agreement to try an option does not imply a decision to adopt it.
+const COMMITMENTS = `- Include a task only when someone committed to it or accepted a request. Keep any condition attached. An offer, estimate, suggestion or hope alone creates no task. Leave out invitations such as "feel free to reach out" unless someone agreed to follow up. An agreement to try an option does not imply a decision to adopt it.
 - Keep the stated time frame for each task. Use a deadline only if it was given for that task. Omit unknown owners and dates silently.`;
 
 export function buildNotesPrompt(input: NotesPromptInput): {
