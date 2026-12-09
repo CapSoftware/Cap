@@ -316,7 +316,12 @@ import = "画像を読み込む"
 load_more = "さらに読み込む"
 open_folder = "フォルダを開く"
 save_as = "名前を付けて保存"
+save_hdr_original = "HDRの原本を保存（未編集）"
 title = "スクリーンショット"
+
+[settings.screenshots.hdr]
+description = "HDRで撮影できる場合は、PNGと一緒にHDRの原本も保存します。編集、コピー、共有にはSDR版を使います。"
+label = "HDRスクリーンショット"
 
 [settings.quality]
 save_failed = "録画設定を保存できませんでした。もう一度お試しください。"

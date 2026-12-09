@@ -316,7 +316,12 @@ import = "इमेज इम्पोर्ट करें"
 load_more = "और लोड करें"
 open_folder = "फ़ोल्डर खोलें"
 save_as = "इस रूप में सेव करें"
+save_hdr_original = "मूल HDR इमेज सेव करें (बिना एडिट किए)"
 title = "स्क्रीनशॉट"
+
+[settings.screenshots.hdr]
+description = "उपलब्ध होने पर PNG के साथ मूल HDR इमेज भी सेव करें। एडिट, कॉपी और शेयर करने के लिए Cap, SDR वर्शन का इस्तेमाल करता है।"
+label = "HDR स्क्रीनशॉट"
 
 [settings.quality]
 save_failed = "आपकी रिकॉर्डिंग सेटिंग्स सेव नहीं हो सकीं। कृपया फिर से कोशिश करें।"

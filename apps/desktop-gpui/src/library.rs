@@ -1280,6 +1280,7 @@ pub struct ScreenshotItem {
     /// The PNG inside the `.cap` bundle -- the listed path the Tauri command
     /// returns, and what copy / save / the screenshot editor take.
     pub path: PathBuf,
+    pub hdr_original: Option<PathBuf>,
     /// The `.cap` directory itself -- what delete and reveal operate on.
     pub bundle: PathBuf,
     pub pretty_name: String,
@@ -1337,6 +1338,7 @@ fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
             let meta = RecordingMeta::load_for_project(&bundle).ok()?;
             Some(ScreenshotItem {
                 path: png.clone(),
+                hdr_original: crate::screenshot::hdr_original_path(&png),
                 pretty_name: meta.pretty_name,
                 sort_time_millis,
                 thumbnail_version: source_version(&png),
@@ -1351,6 +1353,7 @@ pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
     let meta = RecordingMeta::load_for_project(bundle).ok()?;
     Some(ScreenshotItem {
         path: png.clone(),
+        hdr_original: crate::screenshot::hdr_original_path(&png),
         pretty_name: meta.pretty_name,
         sort_time_millis,
         thumbnail_version: source_version(&png),
@@ -2563,6 +2566,26 @@ mod tests {
     }
 
     #[test]
+    fn hdr_original_is_optional_and_keeps_the_png_as_the_library_source() {
+        let root = temp_dir("hdr-screenshot");
+        let bundle = write_screenshot_bundle(&root, "shot");
+        let png = bundle.join("original.png");
+        let heic = bundle.join("original.heic");
+        std::fs::rename(bundle.join("shot.png"), &png).unwrap();
+        let before = list_screenshots_in(&root).pop().unwrap();
+        assert_eq!(before.path, png);
+        assert_eq!(before.thumbnail.as_ref(), Some(&png));
+        assert!(before.hdr_original.is_none());
+
+        std::fs::write(&heic, b"hdr original").unwrap();
+        let mut after = list_screenshots_in(&root).pop().unwrap();
+        assert_eq!(screenshot_at(&bundle).as_ref(), Some(&after));
+        assert_eq!(after.hdr_original.take(), Some(heic));
+        assert_eq!(after, before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn saving_a_screenshot_over_an_alias_preserves_the_original() {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("original.heic");
@@ -2684,6 +2707,7 @@ mod tests {
                 };
                 out.push(ScreenshotItem {
                     path: png.clone(),
+                    hdr_original: None,
                     pretty_name: meta.pretty_name,
                     sort_time_millis: media_sort_time_millis(&png),
                     thumbnail_version: source_version(&png),
@@ -4862,6 +4886,7 @@ mod tests {
     fn screenshot_thumbnail_reuse_tracks_the_png_version() {
         let item = ScreenshotItem {
             path: PathBuf::from("/lib/shot.cap/original.png"),
+            hdr_original: None,
             bundle: PathBuf::from("/lib/shot.cap"),
             pretty_name: "shot".into(),
             sort_time_millis: 1.,

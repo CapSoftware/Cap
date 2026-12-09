@@ -919,6 +919,7 @@ type BoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 pub struct ScreenshotEditorWindow {
     pub(crate) theme: Theme,
     pub(crate) bundle: PathBuf,
+    hdr_original: Option<PathBuf>,
     pretty_name: String,
     error: Option<String>,
     /// The live config, published to the render loop on every edit.
@@ -1011,6 +1012,7 @@ impl ScreenshotEditorWindow {
         let mut this = Self {
             theme: Theme::for_window(window, cx, false),
             bundle,
+            hdr_original: None,
             pretty_name,
             error: None,
             project: ProjectConfiguration::default(),
@@ -2523,10 +2525,23 @@ impl ScreenshotEditorWindow {
     fn menu_items(&self, kind: MenuKind) -> Vec<ui::MenuItem> {
         match kind {
             MenuKind::Aspect => self.aspect_menu_items(),
-            MenuKind::More => vec![
-                ui::MenuItem::new(tr::screenshot_editor::menu::open_folder(), false),
-                ui::MenuItem::new(tr::screenshot_editor::menu::delete(), false),
-            ],
+            MenuKind::More => {
+                let mut items = vec![ui::MenuItem::new(
+                    tr::screenshot_editor::menu::open_folder(),
+                    false,
+                )];
+                if self.hdr_original.is_some() {
+                    items.push(ui::MenuItem::new(
+                        tr::settings::screenshots::save_hdr_original(),
+                        false,
+                    ));
+                }
+                items.push(ui::MenuItem::new(
+                    tr::screenshot_editor::menu::delete(),
+                    false,
+                ));
+                items
+            }
             MenuKind::CornerStyle => Self::CORNER_STYLES
                 .iter()
                 .map(|style| {
@@ -2547,9 +2562,15 @@ impl ScreenshotEditorWindow {
             MenuKind::Aspect => self.choose_aspect(index, window, cx),
             MenuKind::More => {
                 self.menu = None;
-                match index {
-                    0 => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
-                    1 => self.delete_screenshot(window, cx),
+                match (index, self.hdr_original.as_ref()) {
+                    (0, _) => crate::library::reveal_path(&self.bundle.join("original.png"), cx),
+                    (1, Some(original)) => crate::screenshot::save_original(
+                        original.clone(),
+                        self.pretty_name.clone(),
+                        window,
+                        cx,
+                    ),
+                    (1, None) | (2, Some(_)) => self.delete_screenshot(window, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -2587,6 +2608,10 @@ impl ScreenshotEditorWindow {
             self.menu = None;
             cx.notify();
             return;
+        }
+        if kind == MenuKind::More {
+            self.hdr_original =
+                crate::screenshot::hdr_original_path(&self.bundle.join("original.png"));
         }
         let items = self.menu_items(kind);
         let origin = self
