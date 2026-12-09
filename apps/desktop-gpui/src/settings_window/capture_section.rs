@@ -93,7 +93,7 @@ impl SettingsWindow {
             ));
         }
 
-        if capture::CURSOR_SUPPORTED {
+        if capture::cursor_supported() {
             capture_rows.push(self.setting_row(
                 tr::capture_overlay::settings::cursor_label(),
                 Some(tr::capture_overlay::settings::cursor_description()),
