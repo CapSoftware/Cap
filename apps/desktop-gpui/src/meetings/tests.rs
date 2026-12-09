@@ -18,6 +18,49 @@ use super::{
     timeline::{self, Aligner, RATE, decode_interleaved},
 };
 
+#[test]
+fn only_an_untouched_new_plain_note_can_start_automatic_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path().join("documents")).unwrap();
+    let scratch = dir.path().join("scratch");
+    let created = library.create(DocKind::Note, Utc::now(), 1).unwrap();
+    let mut meta = library.load(&created.id).unwrap();
+    let origin = super::Origin {
+        resume_doc: Some(meta.id.clone()),
+        ..super::Origin::default()
+    };
+    assert!(!origin.fresh_for_summary(&library, &meta, &scratch));
+    let origin = super::Origin {
+        new_plain_note: true,
+        ..origin
+    };
+    let fresh = |meta: &DocMeta| origin.fresh_for_summary(&library, meta, &scratch);
+    assert!(fresh(&meta));
+    meta.title = "Earlier title".into();
+    assert!(!fresh(&meta));
+    meta.title.clear();
+    meta.meeting = Some(MeetingDetails::default());
+    assert!(!fresh(&meta));
+    meta.meeting = None;
+    std::fs::create_dir(&scratch).unwrap();
+    assert!(!fresh(&meta));
+    std::fs::remove_dir(&scratch).unwrap();
+    let doc = library.doc_dir(&meta.id).unwrap();
+    for name in [
+        "notes.json",
+        "enhanced.json",
+        "transcript.jsonl",
+        "audio",
+        "unknown",
+    ] {
+        let path = doc.join(name);
+        std::fs::write(&path, b"unreadable").unwrap();
+        assert!(!fresh(&meta), "{name}");
+        std::fs::remove_file(path).unwrap();
+    }
+    assert!(fresh(&meta));
+}
+
 struct SimSource {
     aligner: Aligner,
     device_rate_scale: f64,

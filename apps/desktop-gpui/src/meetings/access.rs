@@ -339,9 +339,30 @@ impl Meetings {
         }
         let access = self.ai_access();
         let settled = self.access_settled();
+        let Some(permission) = self
+            .library()
+            .and_then(|library| library.load(&doc_id).ok())
+            .filter(|meta| !meta.is_trashed())
+            .and_then(|meta| meta.meeting)
+            .and_then(|meeting| {
+                super::cloud::RepairAccess::for_summary(
+                    &meeting,
+                    &crate::store::auth_snapshot(),
+                    &self.auto_notes_enabled,
+                    false,
+                )
+            })
+        else {
+            return;
+        };
         match self.ai.decide(&doc_id, access, settled) {
             AutoDecision::Start => {
-                let task = self.generate_notes(&doc_id, GenerateOptions::default(), cx);
+                let task = self.generate_notes_for(
+                    Some(permission),
+                    &doc_id,
+                    GenerateOptions::default(),
+                    cx,
+                );
                 if self.notes.get(&doc_id).is_some_and(|s| s.running) {
                     self.auto_notes.insert(doc_id, task);
                 }
