@@ -3661,6 +3661,7 @@ unresponsive_title = "Cap isn't responding"
 [dialog.update]
 already_getting = { text = "Cap is already getting version {version} ready.", context = "{version} is a version number such as 0.6.2." }
 available = { text = "Version {version} of Cap is available. Cap will download it in the background and let you know when it's ready to install.", context = "{version} is a version number such as 0.6.2." }
+available_elsewhere = { text = "Version {version} of Cap is available. {reason}", context = "{version} is a version number such as 0.6.2. {reason} is a sentence that says how to update this kind of Linux install." }
 busy = "Finish your recording, export, upload, import, or transcription task before updating Cap."
 busy_title = "Cap is busy"
 check_failed = { text = "Couldn't check for updates: {error}", context = "{error} is a technical reason, usually in English." }
@@ -3672,6 +3673,7 @@ later = "Later"
 no_update = "You're already using the latest version of Cap."
 no_update_title = "No update available"
 not_now = "Not now"
+open_download_page = { text = "Open download page", context = "Button: open Cap.so/download in the browser." }
 package_not_installed = "The package wasn't installed. Approve the system prompt, or install it from Cap.so/download."
 ready = { text = "Cap {version} is ready. Restart Cap to finish updating.", context = "{version} is a version number such as 0.6.2." }
 restart_now = "Restart now"
