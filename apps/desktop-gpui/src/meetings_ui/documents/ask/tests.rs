@@ -219,3 +219,195 @@ fn escape_still_closes_ask_from_a_focused_answer(cx: &mut TestAppContext) {
     assert!(!ask.read_with(cx, |a, _| a.is_open()), "Escape still dismisses Ask");
     assert_eq!(ask.read_with(cx, |a, _| a.selected_text()), None);
 }
+
+#[test]
+fn the_dots_wave_inside_their_range_and_hold_still_with_reduced_motion() {
+    use super::thinking::{DOT_MAX, DOT_MIN, DOT_STILL, dot_alpha};
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for step in 0..600 {
+        let t = step as f32 / 60.;
+        for row in 0..3 {
+            for col in 0..3 {
+                let alpha = dot_alpha(row, col, t, false);
+                assert!((DOT_MIN..=DOT_MAX).contains(&alpha), "{alpha} at {t}s");
+                low = low.min(alpha);
+                high = high.max(alpha);
+                assert_eq!(dot_alpha(row, col, t, true), DOT_STILL);
+            }
+        }
+    }
+    assert!(high - low > 0.6, "the wave moves: {low}..{high}");
+    assert_ne!(
+        dot_alpha(0, 0, 0.3, false),
+        dot_alpha(2, 2, 0.3, false),
+        "the wave runs across the grid"
+    );
+}
+
+#[test]
+fn the_light_crosses_the_word_and_is_off_with_reduced_motion() {
+    use super::thinking::shimmer;
+    let count = "Thinking…".chars().count();
+    let mut brightest = 0f32;
+    for step in 0..360 {
+        let t = step as f32 / 60.;
+        let lit: Vec<f32> = (0..count).map(|i| shimmer(i, count, t, false)).collect();
+        for value in &lit {
+            assert!((0.0..=1.0).contains(value), "{value} at {t}s");
+        }
+        assert!(
+            lit.iter().filter(|value| **value > 0.5).count() < count,
+            "the light is a band, never the whole word at {t}s"
+        );
+        brightest = brightest.max(lit.iter().copied().fold(0., f32::max));
+        for i in 0..count {
+            assert_eq!(shimmer(i, count, t, true), 0.);
+        }
+    }
+    assert!(brightest > 0.9, "the light reaches full ink: {brightest}");
+    assert_eq!(shimmer(0, 0, 1., false), 0.);
+}
+
+#[test]
+fn the_counter_starts_after_a_second() {
+    use std::time::Duration;
+
+    use super::thinking::elapsed_label;
+    assert_eq!(elapsed_label(Duration::from_millis(900)), None);
+    let label = |millis| elapsed_label(Duration::from_millis(millis));
+    assert_eq!(label(1400).as_deref(), Some("1s"));
+    assert_eq!(label(12_000).as_deref(), Some("12s"));
+}
+
+#[test]
+fn an_answer_notes_how_long_it_thought_once() {
+    use std::time::{Duration, Instant};
+
+    use super::Exchange;
+    let start = Instant::now();
+    let mut exchange = Exchange {
+        question: "What did we decide?".into(),
+        started_at: Some(start),
+        ..Default::default()
+    };
+    assert!(exchange.thinking());
+    exchange.first_words(start + Duration::from_secs(1));
+    assert_eq!(exchange.thought_for, None, "nothing has arrived yet");
+
+    exchange.answer = "Ana".into();
+    exchange.first_words(start + Duration::from_millis(2400));
+    assert!(!exchange.thinking());
+    assert_eq!(exchange.thought_for, Some(Duration::from_millis(2400)));
+    assert_eq!(exchange.thought_secs(), Some(2));
+
+    exchange.answer = "Ana ships the designs.".into();
+    exchange.first_words(start + Duration::from_secs(5));
+    exchange.done = true;
+    exchange.first_words(start + Duration::from_secs(6));
+    assert_eq!(
+        exchange.thought_for,
+        Some(Duration::from_millis(2400)),
+        "later words never move it"
+    );
+
+    let mut quick = Exchange {
+        started_at: Some(start),
+        ..Default::default()
+    };
+    quick.answer = "Yes.".into();
+    quick.first_words(start + Duration::from_millis(600));
+    assert_eq!(quick.thought_secs(), None, "under a second says nothing");
+
+    let failed = Exchange {
+        thought_for: Some(Duration::from_secs(3)),
+        error: Some(crate::meetings::NotesError::NotFound),
+        answer: "Ana".into(),
+        ..Default::default()
+    };
+    assert_eq!(failed.thought_secs(), None);
+}
+
+#[test]
+fn frames_run_only_while_a_question_thinks() {
+    use super::{Exchange, Lock, animates};
+    let thinking = Exchange {
+        started_at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    let alone = std::slice::from_ref(&thinking);
+    assert!(animates(alone, false));
+    assert!(!animates(alone, true), "reduced motion");
+    assert!(!animates(&[], false));
+    let ended = [
+        Exchange {
+            answer: "Ana".into(),
+            ..thinking.clone()
+        },
+        Exchange {
+            done: true,
+            ..thinking.clone()
+        },
+        Exchange {
+            canceled: true,
+            ..thinking.clone()
+        },
+        Exchange {
+            error: Some(crate::meetings::NotesError::NotFound),
+            ..thinking.clone()
+        },
+        Exchange {
+            locked: Some(Lock::Upgrade),
+            ..thinking.clone()
+        },
+    ];
+    for exchange in &ended {
+        let alone = std::slice::from_ref(exchange);
+        assert!(!animates(alone, false), "{exchange:?}");
+    }
+    assert!(ended[1].completed());
+    assert!(!ended[2].completed());
+    assert!(
+        !animates(&[thinking.clone(), ended[0].clone()], false),
+        "only the latest exchange drives frames"
+    );
+}
+
+#[test]
+fn software_renderers_keep_thinking_still() {
+    use super::stays_still;
+    let specs = |software: bool, name: &str| gpui::GpuSpecs {
+        is_software_emulated: software,
+        device_name: name.into(),
+        driver_name: String::new(),
+        driver_info: String::new(),
+    };
+    assert!(!stays_still(false, None));
+    assert!(stays_still(true, None));
+    assert!(stays_still(false, Some(&specs(true, "llvmpipe (LLVM 20.1.2, 256 bits)"))));
+    assert!(stays_still(false, Some(&specs(false, "Microsoft Basic Render Driver"))));
+    assert!(!stays_still(false, Some(&specs(false, "Apple M3 Max"))));
+}
+
+#[gpui::test]
+fn thinking_asks_for_frames_until_words_arrive_or_ask_closes(cx: &mut TestAppContext) {
+    fn frames(cx: &mut VisualTestContext) -> usize {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx))
+    }
+    let (ask, cx) = ask_panel(cx);
+    ask.update(cx, |a, cx| a.waiting("What did we decide?", cx));
+    assert!(frames(cx) > 0, "it moves while it thinks");
+
+    ask.update(cx, |a, cx| a.close(cx));
+    frames(cx);
+    assert_eq!(frames(cx), 0, "closing Ask stops it");
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    ask.update(cx, |a, cx| a.waiting("What did we decide?", cx));
+    assert_eq!(frames(cx), 0, "reduced motion holds it still");
+
+    ask.update(cx, |a, cx| a.progress("Ana ships the designs.", cx));
+    assert_eq!(frames(cx), 0);
+    let thought = ask.read_with(cx, |a, _| a.thread[0].thought_for);
+    assert!(thought.is_some(), "the first words note the wait");
+}
