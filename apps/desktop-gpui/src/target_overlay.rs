@@ -1767,6 +1767,16 @@ impl OverlayWindow {
     ) -> Self {
         crate::theme::bind_window(window, cx);
         let theme = Theme::for_window(window, cx, false);
+        #[cfg(target_os = "linux")]
+        {
+            let specs = window.gpu_specs();
+            tracing::info!(
+                device = specs.as_ref().map(|specs| specs.device_name.as_str()),
+                software = specs.as_ref().map(|specs| specs.is_software_emulated),
+                glass = crate::overlay_backdrop::glass_drawn(specs.as_ref()),
+                "picker overlay renderer"
+            );
+        }
         cx.observe_in(&select, window, |_, _, window, cx| repaint(window, cx))
             .detach();
         // Activating an overlay (a click, or the focus hand-off when it opens)
@@ -2155,6 +2165,7 @@ impl OverlayWindow {
         let screenshot_window =
             select.recording_mode == Mode::Screenshot && select.mode == Some(TargetType::Window);
         let showing = crate::overlay_backdrop::enabled()
+            && crate::overlay_backdrop::glass_drawn(window.gpu_specs().as_ref())
             && !crate::scrolling_capture::picker_armed()
             && !self.recording_area
             && !screenshot_window
@@ -2190,15 +2201,24 @@ impl OverlayWindow {
             && let Some(opening) = crate::capture_overlay::opening_backdrop(&self.display_id, cx)
         {
             let size = self.display_size;
-            self.backdrop.set_image(
-                Some(opening),
-                gpui::Bounds::new(
-                    gpui::point(px(0.), px(0.)),
-                    gpui::size(px(size.0), px(size.1)),
-                ),
+            let bounds = gpui::Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(size.0), px(size.1)),
             );
+            if crate::overlay_backdrop::STILL_ONLY {
+                // Linux's magnifier, and on GNOME with more than one display
+                // the picker itself, paint the same still: the glass only
+                // borrows it.
+                self.backdrop.lend_image(opening, bounds);
+            } else {
+                self.backdrop.set_image(Some(opening), bounds);
+            }
             self.backdrop_at = Some(Instant::now());
             self.backdrop_crop = self.crop;
+            return;
+        }
+        // Linux's glass keeps that still: a capture now would hold the overlay.
+        if !crate::overlay_backdrop::SUPPORTED {
             return;
         }
         if self.backdrop_crop != self.crop {
