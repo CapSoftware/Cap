@@ -329,7 +329,7 @@ impl RecordingMeta {
         // Imports have no config until their first edit, so a missing file is
         // a new project. One that exists but fails to parse keeps reading as
         // the plain default.
-        let mut config = match ProjectConfiguration::read_file(&self.project_path, allow_writes) {
+        let config = match ProjectConfiguration::read_file(&self.project_path, allow_writes) {
             Ok(config) => config,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 ProjectConfiguration::for_new_project()
@@ -337,6 +337,21 @@ impl RecordingMeta {
             Err(_) => ProjectConfiguration::default(),
         };
 
+        self.with_legacy_captions(config)
+    }
+
+    pub fn try_project_config_read_only(&self) -> std::io::Result<ProjectConfiguration> {
+        let config = match ProjectConfiguration::load_read_only(&self.project_path) {
+            Ok(config) => config,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ProjectConfiguration::for_new_project()
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(self.with_legacy_captions(config))
+    }
+
+    fn with_legacy_captions(&self, mut config: ProjectConfiguration) -> ProjectConfiguration {
         let captions_path = self.project_path.join("captions.json");
         debug!("Checking for captions at: {:?}", captions_path);
 

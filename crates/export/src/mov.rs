@@ -102,7 +102,7 @@ impl MovExportSettings {
             );
             let mut frame_count = 0;
 
-            while let Some((frame, frame_number)) = video_rx.blocking_recv() {
+            while let Some((frame, _)) = video_rx.blocking_recv() {
                 if !on_progress(frame_count) {
                     return Err(ExportError::Other("Export cancelled".to_string()));
                 }
@@ -112,7 +112,7 @@ impl MovExportSettings {
                 let encoded_frame = if sample_timing.is_some() {
                     frame_count
                 } else {
-                    frame_number
+                    frame.frame_number
                 };
                 let timestamp = Duration::from_secs_f64(encoded_frame as f64 / fps as f64);
 

@@ -4210,6 +4210,10 @@ impl ProjectConfiguration {
         Self::read_file(project_path.as_ref(), true)
     }
 
+    pub fn load_read_only(project_path: &Path) -> std::io::Result<Self> {
+        Self::read_file(project_path, false)
+    }
+
     pub(crate) fn read_file(project_path: &Path, allow_writes: bool) -> std::io::Result<Self> {
         let config_path = project_path.join("project-config.json");
         let keep_unreadable = |bytes: &[u8]| {

@@ -139,8 +139,6 @@ impl ExporterBuilder {
         cancellation: Option<Arc<AtomicBool>>,
         include_audio: bool,
     ) -> Result<ExporterBase, ExporterBuildError> {
-        type Error = ExporterBuildError;
-
         if !self.keep_playback_audio {
             cap_editor::release_playback_audio_caches();
         }
@@ -152,9 +150,20 @@ impl ExporterBuilder {
                 Default::default()
             };
         }
+        let recording_meta = RecordingMeta::load_for_project(&self.project_path)
+            .map_err(ExporterBuildError::MetaLoad)?;
+        self.build_from_media(recording_meta, project_config, cancellation, include_audio)
+            .await
+    }
 
-        let recording_meta =
-            RecordingMeta::load_for_project(&self.project_path).map_err(Error::MetaLoad)?;
+    async fn build_from_media(
+        self,
+        recording_meta: RecordingMeta,
+        mut project_config: ProjectConfiguration,
+        cancellation: Option<Arc<AtomicBool>>,
+        include_audio: bool,
+    ) -> Result<ExporterBase, ExporterBuildError> {
+        type Error = ExporterBuildError;
         let studio_meta = recording_meta
             .studio_meta()
             .ok_or(Error::NotStudioRecording)?;

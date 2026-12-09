@@ -4,9 +4,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use cap_editor::EditorInstance;
 use cap_project::{CursorEvents, ProjectConfiguration, RecordingMeta, TimelineFrameMapping, XY};
 use cap_rendering::{
-    FrameRenderer, PrecomputedCursorTimeline, ProjectUniforms, RecordingSegmentDecoders,
-    RenderQuality, RenderVideoConstants, RenderedFrame, RendererLayers, TransitionRenderInput,
-    ZoomTransformTimeline,
+    FrameRenderer, FrameWindows, PrecomputedCursorTimeline, ProjectUniforms,
+    RecordingSegmentDecoders, RenderQuality, RenderSegment, RenderVideoConstants, RenderedFrame,
+    RendererLayers, TransitionRenderInput, ZoomTransformTimeline,
 };
 use image::{
     ImageFormat, Rgba, RgbaImage,
@@ -22,6 +22,119 @@ use crate::{
 };
 
 const GIF_PREVIEW_JPEG_QUALITY: u8 = 95;
+
+impl ExporterBase {
+    pub async fn for_timeline_frame(
+        recording_meta: RecordingMeta,
+        config: ProjectConfiguration,
+        output_path: PathBuf,
+        force_ffmpeg_decoder: bool,
+    ) -> Result<Self, crate::ExporterBuildError> {
+        Self::builder(recording_meta.project_path.clone())
+            .with_force_ffmpeg_decoder(force_ffmpeg_decoder)
+            .with_output_path(output_path)
+            .build_from_media(recording_meta, config, None, false)
+            .await
+    }
+
+    pub fn render_config(&self) -> &ProjectConfiguration {
+        &self.project_config
+    }
+
+    pub async fn render_timeline_frame(
+        &self,
+        frame_number: u32,
+        fps: u32,
+        resolution_base: XY<u32>,
+    ) -> Result<RenderedFrame, ExportError> {
+        self.render_timeline_frames(&[frame_number], fps, resolution_base)
+            .await?
+            .pop()
+            .ok_or_else(|| ExportError::Other(format!("Could not render frame {frame_number}")))
+    }
+
+    pub async fn render_timeline_frames(
+        &self,
+        frame_numbers: &[u32],
+        fps: u32,
+        resolution_base: XY<u32>,
+    ) -> Result<Vec<RenderedFrame>, ExportError> {
+        if fps == 0 || resolution_base.x == 0 || resolution_base.y == 0 {
+            return Err(ExportError::Other(
+                "FPS and resolution must be positive".into(),
+            ));
+        }
+        let windows = timeline_frame_windows(frame_numbers, self.total_frames(fps))?;
+        let (sender, mut frames) = tokio::sync::mpsc::channel(1);
+        let render = Box::pin(cap_rendering::render_video_to_channel(
+            &self.render_constants,
+            &self.project_config,
+            sender,
+            &self.recording_meta,
+            &self.studio_meta,
+            self.segments
+                .iter()
+                .map(|segment| RenderSegment {
+                    cursor: segment.cursor.clone(),
+                    hover_changes: segment.hover_changes.clone(),
+                    keyboard: segment.keyboard.clone(),
+                    decoders: segment.decoders.clone(),
+                    render_display: true,
+                })
+                .collect(),
+            fps,
+            resolution_base,
+            &self.recordings,
+            Some(windows),
+            true,
+        ));
+        let collect = async move {
+            let mut rendered = Vec::with_capacity(frame_numbers.len());
+            for &expected in frame_numbers {
+                let (frame, _) = frames.recv().await.ok_or_else(|| {
+                    ExportError::Other(format!("Could not render frame {expected}"))
+                })?;
+                if frame.frame_number != expected {
+                    return Err(ExportError::Other(format!(
+                        "Expected frame {expected}, received {}",
+                        frame.frame_number
+                    )));
+                }
+                rendered.push(frame);
+            }
+            if frames.recv().await.is_some() {
+                return Err(ExportError::Other("Renderer returned extra frames".into()));
+            }
+            Ok(rendered)
+        };
+        let ((), rendered) =
+            tokio::try_join!(async { render.await.map_err(ExportError::from) }, collect)?;
+        Ok(rendered)
+    }
+}
+
+fn timeline_frame_windows(
+    frame_numbers: &[u32],
+    total_frames: u32,
+) -> Result<FrameWindows, ExportError> {
+    if !(1..=16).contains(&frame_numbers.len()) {
+        return Err(ExportError::Other("Select between 1 and 16 frames".into()));
+    }
+    if !frame_numbers.is_sorted_by(|a, b| a < b) {
+        return Err(ExportError::Other(
+            "Frame numbers must be unique and in ascending order".into(),
+        ));
+    }
+    if frame_numbers.iter().any(|&frame| frame >= total_frames) {
+        return Err(ExportError::Other("Frame is outside the timeline".into()));
+    }
+    Ok(FrameWindows::new(
+        frame_numbers
+            .iter()
+            .map(|&frame| frame..frame + 1)
+            .collect(),
+    ))
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ExportPreviewSettings {
@@ -607,6 +720,19 @@ fn encode_preview_jpeg(frame: &RenderedFrame, quality: u8) -> Result<Vec<u8>, Ex
 mod tests {
     use super::*;
 
+    #[test]
+    fn sparse_frame_windows_preserve_exactly_the_requested_indices() {
+        let windows = timeline_frame_windows(&[0, 1, 14, 15, 16, 29], 30).unwrap();
+        assert_eq!(windows.windows(), &[0..2, 14..17, 29..30]);
+        assert_eq!(windows.len(), 6);
+        let numbers: Vec<_> = (0..17).collect();
+        assert!(timeline_frame_windows(&numbers[..16], 30).is_ok());
+        assert!(timeline_frame_windows(&numbers, 30).is_err());
+        for invalid in [&[][..], &[1, 1], &[2, 0], &[0, 30], &[u32::MAX]] {
+            assert!(timeline_frame_windows(invalid, 30).is_err());
+        }
+    }
+
     fn frame(width: u32, height: u32, stride: usize, mut state: u64) -> RenderedFrame {
         let mut data = vec![0xa5; stride * height as usize];
         for y in 0..height as usize {
@@ -897,6 +1023,51 @@ mod video_only_preview_tests {
         assert_eq!(
             actual.estimated_size_mb.to_bits(),
             expected.estimated_size_mb.to_bits()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    async fn isolated_export_frame_uses_the_edited_timeline() {
+        let project = studio_project();
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    {"recordingSegment": 0, "start": 0.0, "end": 0.5, "timescale": 1.0},
+                    {"recordingSegment": 0, "start": 1.0, "end": 2.0, "timescale": 2.0}
+                ],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let base = ExporterBase::builder(project.path().to_path_buf())
+            .with_config(config)
+            .with_force_ffmpeg_decoder(true)
+            .build_video_only()
+            .await
+            .unwrap();
+        assert_eq!(base.total_frames(30), 30);
+        let frame = base
+            .render_timeline_frame(18, 30, XY::new(64, 64))
+            .await
+            .unwrap();
+        assert_eq!(frame.frame_number, 18);
+        assert_eq!((frame.width, frame.height), (64, 64));
+        let requested = [0, 14, 15, 18, 29];
+        let frames = base
+            .render_timeline_frames(&requested, 30, XY::new(64, 64))
+            .await
+            .unwrap();
+        assert!(frames.iter().map(|frame| frame.frame_number).eq(requested));
+        assert!(frames[3].data == frame.data);
+        assert!(frames[0].data != frames[4].data);
+        let (source_time, segment) = base.render_config().get_segment_time(0.6).unwrap();
+        assert_eq!(segment.timescale, 2.0);
+        assert!((source_time - 1.2).abs() < 0.00001);
+        assert!(
+            base.render_timeline_frame(30, 30, XY::new(64, 64))
+                .await
+                .is_err()
         );
     }
 
