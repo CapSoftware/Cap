@@ -930,8 +930,8 @@ fn drag_dir() -> Option<PathBuf> {
 /// In the private per-user folder; none when there is no usable one.
 #[cfg(target_os = "linux")]
 fn drag_dir() -> Option<PathBuf> {
-    match crate::linux_private_temp::root() {
-        Ok(root) => Some(root.join("recent-drag")),
+    match crate::linux_private_temp::subdir("recent-drag") {
+        Ok(dir) => Some(dir),
         Err(error) => {
             tracing::warn!(%error, "capture history: no private folder for drag copies");
             None
@@ -1039,7 +1039,6 @@ pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
     let part = dir.join(format!(".{}-{writer}.part", std::process::id()));
     let copied = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::copy(file, &part))
-        .and_then(|_| private_mode(&part))
         .and_then(|_| std::fs::rename(&part, &named));
     if copied.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -1051,18 +1050,6 @@ pub(crate) fn named_drag_copy(bundle: &Path, file: &Path) -> Option<PathBuf> {
             None
         }
     }
-}
-
-/// The copy keeps the image's own mode elsewhere.
-#[cfg(not(target_os = "linux"))]
-fn private_mode(_file: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn private_mode(file: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
 }
 
 /// The image at its own aspect, never enlarged, within most of the display,
@@ -3608,9 +3595,9 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        let (read, mode) = (
+        let (read, root_mode) = (
             std::fs::read(&copy).ok(),
-            std::fs::metadata(&copy).map(|meta| meta.permissions().mode() & 0o777),
+            std::fs::metadata(&root).map(|meta| meta.permissions().mode() & 0o777),
         );
         drop_drag_copies(&bundle);
         assert!(copy.is_absolute() && copy.starts_with(&root), "{}", copy.display());
@@ -3618,7 +3605,7 @@ mod tests {
         assert_eq!(copy.file_name().unwrap().to_string_lossy(), drag_out_name(&bundle, &file));
         assert_eq!(again, copy, "a later drag hands out the same file");
         assert_eq!(read.as_deref(), Some(&bytes[..]), "the copy is whole and still there");
-        assert_eq!(mode.unwrap(), 0o600);
+        assert_eq!(root_mode.unwrap(), 0o700);
         assert_eq!(listed.len(), 1, "no partial copies left beside it: {listed:?}");
         assert!(!folder.exists());
     }
