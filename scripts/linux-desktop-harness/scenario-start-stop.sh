@@ -30,11 +30,8 @@ eval "$(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|XDG_SESSI
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 count() { grep -c -- "$1" "$log" 2>/dev/null || true; }
 
-tray_items() {
-  gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher \
-    --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher \
-    RegisteredStatusNotifierItems 2>/dev/null | grep -o "'[^']*'" | wc -l
-}
+# Stop controls only: Cap's own tray item is there from launch.
+tray_items() { python3 "$here/sni-click.py" --count 2>/dev/null || echo 0; }
 
 point() {
   if [[ -z "$1" ]]; then
