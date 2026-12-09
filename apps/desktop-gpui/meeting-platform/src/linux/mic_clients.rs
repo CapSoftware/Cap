@@ -230,8 +230,10 @@ impl Watcher {
                         *slot = Some(subscription);
                     }
                     let mut last = None;
-                    let publish = |last: &mut Option<MicSnapshot>| {
+                    let mut observed = false;
+                    let mut publish = |last: &mut Option<MicSnapshot>| {
                         let snapshot = snapshot_now();
+                        observed |= snapshot.attributed;
                         if last.as_ref() != Some(&snapshot) {
                             *last = Some(snapshot.clone());
                             return updates.send(snapshot).is_ok();
@@ -251,7 +253,13 @@ impl Watcher {
                             return;
                         }
                     }
-                    if !stopped.load(Ordering::Acquire) {
+                    if let Ok(mut slot) = child.lock()
+                        && let Some(mut subscription) = slot.take()
+                    {
+                        let _ = subscription.kill();
+                        let _ = subscription.wait();
+                    }
+                    if !observed && !stopped.load(Ordering::Acquire) {
                         let _ = failure.set(WatchError::Unsupported(
                             "pactl subscribe ended unexpectedly".into(),
                         ));

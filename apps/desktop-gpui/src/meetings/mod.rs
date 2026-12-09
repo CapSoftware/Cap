@@ -1727,12 +1727,6 @@ impl Meetings {
                             this.watch_error = Some(error.to_string());
                             this.watch = None;
                             this.latest_snapshot = None;
-                            // Losing the observer invalidates detection, but does not mean a recorded call ended.
-                            this.detector = Detector::new(platform(), this.detect_config());
-                            this.session.forget_linked_call_activity();
-                            let actions = this.planner.forget_detected_calls();
-                            this.apply_prompt_actions(actions, cx);
-                            this.rearm(cx);
                             cx.notify();
                         }
                     });

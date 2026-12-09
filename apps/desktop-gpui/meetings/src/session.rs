@@ -301,11 +301,6 @@ impl Session {
         self.event_end = end;
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn forget_linked_call_activity(&mut self) {
-        self.link_call_live = false;
-    }
-
     pub fn set_own_call(&mut self, own_call: OwnCall) {
         self.own_call = own_call;
     }
