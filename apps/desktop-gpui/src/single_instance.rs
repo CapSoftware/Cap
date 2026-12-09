@@ -667,7 +667,6 @@ const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 #[cfg(target_os = "linux")]
 type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
 
-/// What a relaunch forwards to the running instance.
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default, PartialEq)]
 struct LinuxReopenRequest {
