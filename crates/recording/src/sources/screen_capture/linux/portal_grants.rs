@@ -184,7 +184,7 @@ pub(super) fn wayland_stream_output<'a>(
     let [(output, bounds)] = outputs else {
         return None;
     };
-    wayland_area_matches_display(stream_position, stream_size, *bounds, true)
+    wayland_area_matches_display(false, stream_position, stream_size, *bounds, true)
         .then_some(output.as_deref())
         .flatten()
 }
