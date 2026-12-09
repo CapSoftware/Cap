@@ -44,7 +44,7 @@ ffmpeg -hide_banner -loglevel error -nostdin -re -f lavfi -i testsrc2=size=1280x
 feeder=$!
 unset WAYLAND_DISPLAY
 export DISPLAY=:73 XDG_SESSION_TYPE=x11
-Xvfb "$DISPLAY" -screen 0 1920x1080x24 >/dev/null 2>&1 &
+Xvfb "$DISPLAY" -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
 xvfb=$!
 pid=""
 # Wait for every child, so the next run finds the camera device closed.

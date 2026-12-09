@@ -294,7 +294,7 @@ jobs:
           export PULSE_SERVER="unix:$pulse_dir/native"
           for _ in $(seq 40); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
           pactl set-default-sink cap_output
-          Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          Xvfb :78 -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
           sleep 1
           DISPLAY=:78 xmessage -geometry 640x360+200+200 "A window to record" >/dev/null 2>&1 &
           env -u WAYLAND_DISPLAY DISPLAY=:78 XDG_SESSION_TYPE=x11 \
@@ -366,7 +366,7 @@ jobs:
           export PULSE_SERVER="unix:$pulse_dir/native"
           for _ in $(seq 40); do pactl info >/dev/null 2>&1 && break; sleep 0.25; done
           pactl set-default-sink cap_output
-          Xvfb :78 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          Xvfb :78 -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
           sleep 1
           # The recorded window covers the screen, so the camera preview is
           # inside the capture wherever it opens; Instant refuses one outside.

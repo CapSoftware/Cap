@@ -16,7 +16,7 @@ mkdir -p "$out" && : >"$out/result.txt" || { echo "x11-capture: cannot write to 
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 unset WAYLAND_DISPLAY
 export DISPLAY=:79 XDG_SESSION_TYPE=x11
-Xvfb "$DISPLAY" -screen 0 1920x1080x24 >/dev/null 2>&1 &
+Xvfb "$DISPLAY" -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
 xvfb=$!
 sleep 1
 xmessage -geometry 480x270+700+300 -title "Window to record" "A window to record" >/dev/null 2>&1 &
