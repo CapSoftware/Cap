@@ -291,8 +291,8 @@ moxcms = "0.8"
 raw-window-handle = "0.6"
 # XTEST types back a Space a screenshot card took (`screenshot_card::typing`)
 # and Auto-Scroll's wheel clicks; SHAPE cuts click-through and see-through
-# parts out of X11 overlays.
-x11rb = { version = "0.13", features = ["shape", "xtest"] }
+# parts out of X11 overlays. XFIXES reads the pointer drawn into screenshots.
+x11rb = { version = "0.13", features = ["shape", "xfixes", "xtest"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # QR codes in Capture Text where the system recogniser reads text only

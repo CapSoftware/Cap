@@ -101,7 +101,12 @@ pub fn snapshot() -> Option<CursorShot> {
     windows::snapshot()
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "linux")]
+pub fn snapshot() -> Option<CursorShot> {
+    x11::snapshot()
+}
+
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub fn snapshot() -> Option<CursorShot> {
     None
 }
@@ -109,6 +114,10 @@ pub fn snapshot() -> Option<CursorShot> {
 #[cfg(windows)]
 #[path = "cursor_windows.rs"]
 mod windows;
+
+#[cfg(target_os = "linux")]
+#[path = "cursor_x11.rs"]
+mod x11;
 
 /// Whether the pointer in `shot` is on the display `target` captures. Each
 /// Windows display's points are its own pixels over its own scale, so points
