@@ -4982,17 +4982,31 @@ mod thumbnail_tests {
 
     #[gpui::test]
     fn evicting_a_cards_images_redraws_every_window(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, _| CountsRenders { renders: 0 });
+        // Two idle windows: whichever drew the image, each must draw again.
+        let windows = [
+            cx.add_window(|_, _| CountsRenders { renders: 0 }),
+            cx.add_window(|_, _| CountsRenders { renders: 0 }),
+        ];
         cx.run_until_parked();
-        let before = view.read_with(cx, |view, _| view.renders);
+        let renders = |cx: &mut gpui::TestAppContext| {
+            windows.map(|window| {
+                window
+                    .update(cx, |view, _, _| view.renders)
+                    .expect("the window is open")
+            })
+        };
+        let before = renders(cx);
 
-        cx.update(|_, cx| evict_images(vec![PathBuf::from("/nonexistent/capture.png")], cx));
+        cx.update(|cx| evict_images(vec![PathBuf::from("/nonexistent/capture.png")], cx));
         cx.run_until_parked();
 
-        assert!(
-            view.read_with(cx, |view, _| view.renders) > before,
-            "a window that drew the image must draw again, not present its old frame"
-        );
+        let after = renders(cx);
+        for (index, (before, after)) in before.into_iter().zip(after).enumerate() {
+            assert!(
+                after > before,
+                "window {index} must draw again, not present its old frame"
+            );
+        }
     }
 
     #[gpui::test]
