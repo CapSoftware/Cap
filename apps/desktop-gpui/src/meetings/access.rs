@@ -335,6 +335,7 @@ impl Meetings {
         let Some(permission) = self
             .library()
             .and_then(|library| library.load(&doc_id).ok())
+            .filter(|meta| !meta.is_trashed())
             .and_then(|meta| meta.meeting)
             .and_then(|meeting| {
                 super::cloud::RepairAccess::for_summary(

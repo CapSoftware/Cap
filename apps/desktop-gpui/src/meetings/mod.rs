@@ -58,6 +58,7 @@ pub use cap_calendar::{Agenda, CalendarEvent};
 pub use cap_meetings::{session::StopReason, transcript::Source};
 pub use capture::{CaptureStats, HealthIssue, SourceHealth};
 pub use cloud::Capabilities;
+pub(crate) use cloud::RepairAccess;
 pub use engine::EngineStatus;
 pub use generate::{AskAnswer, AskTurn, GenerateOptions, NotesError};
 pub use input_kind::{pickable_input, pickable_inputs};
@@ -159,6 +160,7 @@ pub enum StartSource {
     Into {
         doc_id: String,
         event_id: Option<String>,
+        new_plain_note: bool,
     },
 }
 
@@ -583,9 +585,40 @@ struct Origin {
     app_name: Option<String>,
     event_id: Option<String>,
     resume_doc: Option<String>,
+    new_plain_note: bool,
     automatic: bool,
     /// Cap opened the event's meeting link as these notes started.
     joining: bool,
+}
+
+impl Origin {
+    fn fresh_for_summary(
+        &self,
+        library: &Library,
+        meta: &DocMeta,
+        scratch: &std::path::Path,
+    ) -> bool {
+        if !self.new_plain_note || self.resume_doc.as_deref() != Some(meta.id.as_str()) {
+            return false;
+        }
+        let mut blank = DocMeta::new(meta.id.clone(), DocKind::Note, meta.created_at);
+        blank.folder_id = meta.folder_id.clone();
+        if meta != &blank
+            || !matches!(std::fs::symlink_metadata(scratch), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+        let Ok(dir) = library.doc_dir(&meta.id) else {
+            return false;
+        };
+        let Ok(mut files) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        matches!(files.next(), Some(Ok(file))
+            if file.file_name() == cap_meetings::library::DOC_FILE
+                && file.file_type().is_ok_and(|kind| kind.is_file()))
+            && files.next().is_none()
+    }
 }
 
 struct Watch {
@@ -1976,6 +2009,7 @@ impl Meetings {
                 app_id: Some(app_id.clone()),
                 event_id: event_id.clone(),
                 resume_doc: None,
+                new_plain_note: false,
                 automatic: true,
                 joining: false,
             },
@@ -1986,6 +2020,7 @@ impl Meetings {
                     app_name: call.map(|c| c.app_name.clone()),
                     event_id: Some(event_id.clone()),
                     resume_doc: None,
+                    new_plain_note: false,
                     automatic: true,
                     joining: self.accepting && self.accepting_join,
                 }
@@ -2094,13 +2129,18 @@ impl Meetings {
                 };
                 self.start_internal(origin, cx)
             }
-            StartSource::Into { doc_id, event_id } => {
+            StartSource::Into {
+                doc_id,
+                event_id,
+                new_plain_note,
+            } => {
                 let call = self.detector.active_calls().last();
                 let origin = Origin {
                     app_id: call.map(|c| c.app_id.clone()),
                     app_name: call.map(|c| c.app_name.clone()),
                     event_id,
                     resume_doc: Some(doc_id),
+                    new_plain_note,
                     ..Origin::default()
                 };
                 self.start_internal(origin, cx)
@@ -3900,7 +3940,7 @@ impl Meetings {
     fn open_doc(
         &mut self,
         origin: &Origin,
-    ) -> Result<(DocMeta, Transcript, u64, String), MeetingError> {
+    ) -> Result<(DocMeta, Transcript, u64, String, bool), MeetingError> {
         let event = origin
             .event_id
             .as_ref()
@@ -3926,6 +3966,7 @@ impl Meetings {
             if meta.is_trashed() {
                 return Err(MeetingError::NotFound);
             }
+            let fresh = origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
             if meta.kind != DocKind::Meeting {
                 // A plain note being recorded into becomes a meeting note;
                 // what was typed stays as the person's own notes.
@@ -3979,12 +4020,16 @@ impl Meetings {
                 meeting.started_at = Some(Utc::now());
             }
             meta.updated_at = Utc::now();
+            let mut recording = meta.clone();
+            if let Some(meeting) = recording.meeting.as_mut() {
+                cloud::clear_summary_access(meeting);
+            }
             library
-                .save(&meta)
+                .save(&recording)
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             drop(lock);
             let offset = previous_ms + RESUME_GAP_MS;
-            return Ok((meta, transcript, offset, suffix));
+            return Ok((meta, transcript, offset, suffix, fresh));
         }
         let now = Utc::now();
         let mut meta = library
@@ -4030,7 +4075,7 @@ impl Meetings {
         library
             .save(&meta)
             .map_err(|e| MeetingError::Library(e.to_string()))?;
-        Ok((meta, Transcript::new(), 0, String::new()))
+        Ok((meta, Transcript::new(), 0, String::new(), true))
     }
 
     fn begin_capture(&mut self, resume: bool, cx: &mut Context<Self>) {
@@ -4050,13 +4095,14 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             Ok((opened, library, path))
         });
-        let ((mut meta, transcript, offset_ms, suffix), library, transcript_path) = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                self.fail_start(error, cx);
-                return;
-            }
-        };
+        let ((mut meta, transcript, offset_ms, suffix, fresh), library, transcript_path) =
+            match opened {
+                Ok(opened) => opened,
+                Err(error) => {
+                    self.fail_start(error, cx);
+                    return;
+                }
+            };
         let doc_id = meta.id.clone();
         let start_title = meta.title.clone();
 
@@ -4071,12 +4117,7 @@ impl Meetings {
             })
             .filter(|_| matches!(mode, EngineMode::Cloud { .. } | EngineMode::Pending));
         let auto_notes_access = meta.meeting.as_ref().and_then(|meeting| {
-            cloud::RepairAccess::for_summary(
-                meeting,
-                &auth,
-                &self.auto_notes_enabled,
-                origin.resume_doc.is_none(),
-            )
+            cloud::RepairAccess::for_summary(meeting, &auth, &self.auto_notes_enabled, fresh)
         });
         let live = self.settings.transcription.live;
         // Cap Cloud on a computer too slow for live local captions: off
@@ -5181,6 +5222,9 @@ impl Meetings {
         let Ok(meta) = library.load(doc_id) else {
             return false;
         };
+        if meta.is_trashed() {
+            return false;
+        }
         let Ok(path) = library.transcript_path(doc_id) else {
             return false;
         };
@@ -6849,14 +6893,14 @@ impl Meetings {
         options: GenerateOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
-        self.generate_notes_for(None, doc_id, options, cx)
+        self.generate_notes_for(RepairAccess::manual(), doc_id, options, cx)
     }
 
     fn self_name(meta: &DocMeta) -> Option<String> {
         speakers::user_name(meta)
     }
 
-    fn generate_notes_for(
+    pub(crate) fn generate_notes_for(
         &mut self,
         access: Option<cloud::RepairAccess>,
         doc_id: &str,
@@ -6936,6 +6980,10 @@ impl Meetings {
                             .update(cx, |this, cx| {
                                 this.notes_waiting(&doc, false, false, cx);
                                 this.notes.get(&doc).is_some_and(|s| s.running)
+                                    && this
+                                        .library()
+                                        .and_then(|l| l.load(&doc).ok())
+                                        .is_some_and(|meta| !meta.is_trashed())
                             })
                             .unwrap_or(false);
                         if !still {
@@ -6967,6 +7015,9 @@ impl Meetings {
         }
         let library = self.library().cloned().ok_or(NotesError::NotFound)?;
         let meta = library.load(doc_id).map_err(|_| NotesError::NotFound)?;
+        if meta.is_trashed() {
+            return Err(NotesError::NotFound);
+        }
         let transcript = self
             .transcript(doc_id)
             .map(Cow::into_owned)

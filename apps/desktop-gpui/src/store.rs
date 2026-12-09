@@ -382,6 +382,12 @@ static STORE_UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// is returned as `None` so no write path can silently replace
 /// someone's settings with a fresh object.
 fn read_store(path: &std::path::Path) -> Option<Map<String, Value>> {
+    let store = read_store_file(path);
+    observe_auth_session(path, store.as_ref());
+    store
+}
+
+fn read_store_file(path: &Path) -> Option<Map<String, Value>> {
     #[cfg(test)]
     TEST_STORE_FILE_READS.with(|reads| reads.set(reads.get() + 1));
     let bytes = match std::fs::read(path) {
@@ -609,21 +615,45 @@ pub fn update_store_section(
 
 // A request spanning sign-out and sign-in must stay revoked even if the same
 // account is back by the time the request runs.
-static AUTH_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, Weak<AtomicBool>>>> =
+struct AuthSession {
+    owner: Option<(String, String)>,
+    active: Weak<AtomicBool>,
+}
+
+static AUTH_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, AuthSession>>> =
     LazyLock::new(Default::default);
 
 pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
     let _guard = STORE_UPDATE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let path = tauri_store_path();
+    let owner = cached_store(&path).as_deref().and_then(signed_in_owner);
     let mut sessions = AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
-    let session = sessions.entry(tauri_store_path()).or_default();
-    if let Some(current) = session.upgrade() {
+    if let Some(session) = sessions.get(&path)
+        && let Some(current) = session.active.upgrade()
+    {
         return current;
     }
     let current = Arc::new(AtomicBool::new(true));
-    *session = Arc::downgrade(&current);
+    sessions.insert(
+        path,
+        AuthSession {
+            owner,
+            active: Arc::downgrade(&current),
+        },
+    );
     current
+}
+
+fn observe_auth_session(path: &Path, store: Option<&Map<String, Value>>) {
+    let mut sessions = AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(session) = sessions.get(path)
+        && session.owner != store.and_then(signed_in_owner)
+        && let Some(active) = sessions.remove(path).and_then(|s| s.active.upgrade())
+    {
+        active.store(false, Ordering::Release);
+    }
 }
 
 fn signed_in_owner(store: &Map<String, Value>) -> Option<(String, String)> {
@@ -653,19 +683,10 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     let Some(mut store) = read_store(&path) else {
         return false;
     };
-    let owner = signed_in_owner(&store);
     if !mutate(&mut store) {
         return false;
     }
-    if owner != signed_in_owner(&store)
-        && let Some(session) = AUTH_SESSIONS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&path)
-            .and_then(|session| session.upgrade())
-    {
-        session.store(false, Ordering::Release);
-    }
+    observe_auth_session(&path, Some(&store));
     let written = write_store(&path, &Value::Object(store));
     store_cache().remove(&path);
     written

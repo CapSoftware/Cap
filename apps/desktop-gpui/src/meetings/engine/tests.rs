@@ -200,20 +200,22 @@ impl Default for Opts {
 }
 
 fn test_cloud_access(enabled: &Arc<AtomicBool>) -> Option<cloud::RepairAccess> {
+    let auth = crate::store::AuthSnapshot {
+        server_url: "https://example.invalid".into(),
+        user_id: Some("test".into()),
+        token: Some("stub".into()),
+        plan_upgraded: true,
+        ..Default::default()
+    };
     cloud::RepairAccess::for_meeting(
         &cap_meetings::library::MeetingDetails {
             engine: Some("cloud".into()),
             ..Default::default()
         },
-        &crate::store::AuthSnapshot {
-            server_url: "https://example.invalid".into(),
-            user_id: Some("test".into()),
-            token: Some("stub".into()),
-            plan_upgraded: true,
-            ..Default::default()
-        },
+        &auth,
         enabled,
     )
+    .map(|access| access.simulate(auth))
 }
 
 fn run_opts(opts: Opts) -> Ran {

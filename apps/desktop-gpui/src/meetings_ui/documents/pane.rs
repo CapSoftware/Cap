@@ -73,7 +73,6 @@ const DOCK_GAP: f32 = 8.;
 const DOCK_LINE: f32 = 30.;
 /// Longest the page waits for notes that should be starting after Stop.
 const AWAIT_NOTES_FOR: Duration = Duration::from_secs(8);
-const QUIET_RETRY_AFTER: Duration = Duration::from_secs(3);
 
 fn in_column(width: f32, child: AnyElement) -> AnyElement {
     div()
@@ -278,6 +277,7 @@ pub struct Pane {
     /// The person typed in the title since it was last set or saved; only
     /// then does leaving the field save it.
     title_dirty: bool,
+    new_note_edits: Option<u64>,
     pub notes: Entity<NotesEditor>,
     notes_save: SaveState,
     pub enhanced: Entity<NotesEditor>,
@@ -296,8 +296,6 @@ pub struct Pane {
     /// the page shows the writing state before the request even starts.
     /// The task clears it if nothing starts.
     awaiting: Option<Task<()>>,
-    /// Failed notes are retried once, quietly, before saying so.
-    auto_retried: bool,
     stopped: Option<String>,
     generation: Option<Task<Result<(), NotesError>>>,
     gen_error: Option<NotesError>,
@@ -324,7 +322,7 @@ pub struct Pane {
     /// aside so it never rides up over the page.
     ask_open: bool,
     typed_at: Option<Instant>,
-    write_after_sign_in: bool,
+    pub(super) write_after_sign_in: bool,
     too_short: bool,
     notes_placeholder: &'static str,
     /// The note and its transcript in one scroll (a finished meeting).
@@ -523,6 +521,7 @@ impl Pane {
                             StartSource::Into {
                                 doc_id: id,
                                 event_id: event_id.clone(),
+                                new_plain_note: this.new_plain_note(cx),
                             },
                             cx,
                         );
@@ -595,6 +594,7 @@ impl Pane {
             title,
             title_task: None,
             title_dirty: false,
+            new_note_edits: None,
             settle_after_drain: false,
             notes,
             notes_save: SaveState::default(),
@@ -608,7 +608,6 @@ impl Pane {
             title_landed: 0,
             rename_echo: 0,
             awaiting: None,
-            auto_retried: false,
             stopped: None,
             generation: None,
             gen_error: None,
@@ -709,6 +708,15 @@ impl Pane {
         self.doc.as_ref().map(|d| d.id.clone())
     }
 
+    pub(super) fn new_plain_note(&self, cx: &App) -> bool {
+        self.new_note_edits == Some(self.notes_save.edits)
+            && self.notes_save.loaded
+            && self.notes_save.dirty_since.is_none()
+            && !self.title_dirty
+            && self.title.read(cx).text().is_empty()
+            && self.notes.read(cx).document().to_markdown().is_empty()
+    }
+
     fn is_meeting(&self) -> bool {
         self.doc
             .as_ref()
@@ -731,8 +739,18 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         match event {
-            StoreEvent::Opened(id) => self.open(id.clone(), window, cx),
+            StoreEvent::Opened(id) => {
+                self.new_note_edits = None;
+                self.open(id.clone(), window, cx);
+            }
+            StoreEvent::Created(id)
+                if Some(id) == self.doc_id().as_ref()
+                    && self.store.read(cx).new_plain_note.as_ref() == Some(id) =>
+            {
+                self.new_note_edits = Some(self.notes_save.edits);
+            }
             StoreEvent::MetaChanged(id) if Some(id) == self.doc_id().as_ref() => {
+                self.new_note_edits = None;
                 self.refresh_meta(window, cx)
             }
             StoreEvent::Listed => {
@@ -816,6 +834,7 @@ impl Pane {
         self.flush_saves(cx);
         self.commit_title(cx);
         if self.doc.as_ref().map(|d| &d.id) != id.as_ref() {
+            self.write_after_sign_in = false;
             self.tidy_left_note(cx);
         }
         self.menu = None;
@@ -827,7 +846,6 @@ impl Pane {
         self.settle_after_drain = false;
         self.stream_offset = 0;
         self.awaiting = None;
-        self.auto_retried = false;
         self.stopped = None;
         self.enhanced_loaded = false;
         self.enhanced_edited = false;
@@ -1466,6 +1484,7 @@ impl Pane {
     ) {
         match event {
             TextInputEvent::Changed => {
+                self.new_note_edits = None;
                 self.title_dirty = true;
                 self.title_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(TITLE_DEBOUNCE).await;
@@ -2505,21 +2524,6 @@ impl Pane {
                                 .ok();
                         }
                     }
-                    NotesStage::Failed(error)
-                        if !self.auto_retried
-                            && !self.has_enhanced()
-                            && matches!(
-                                error,
-                                NotesError::Offline(_)
-                                    | NotesError::Interrupted(_)
-                                    | NotesError::Failed(_)
-                            ) =>
-                    {
-                        self.streaming = false;
-                        self.generation = None;
-                        self.auto_retried = true;
-                        self.retry_quietly(cx);
-                    }
                     NotesStage::Failed(error) => {
                         self.streaming = false;
                         self.generation = None;
@@ -2565,7 +2569,6 @@ impl Pane {
                     // write them, no transcript dump, and the panel that
                     // showed live captions steps aside.
                     self.await_notes(cx);
-                    self.auto_retried = false;
                     if !self.typed_recently() {
                         self.view = View::Generated;
                     }
@@ -2658,6 +2661,7 @@ impl Pane {
                 StartSource::Into {
                     doc_id: id,
                     event_id: None,
+                    new_plain_note: self.new_plain_note(cx),
                 },
                 cx,
             );
@@ -2696,24 +2700,6 @@ impl Pane {
         }
         self.auto_title = Some(saved.clone()).filter(|t| !t.trim().is_empty());
         self.title.update(cx, |input, cx| input.set_text(saved, cx));
-    }
-
-    /// One quiet retry a few seconds after a failed write; the writing
-    /// state stays up meanwhile.
-    fn retry_quietly(&mut self, cx: &mut Context<Self>) {
-        let doc = self.doc_id();
-        self.awaiting = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(QUIET_RETRY_AFTER).await;
-            this.update(cx, |this, cx| {
-                this.awaiting = None;
-                if this.doc_id() == doc {
-                    this.write_notes(None, cx);
-                }
-                this.sync_bar(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
     }
 
     pub fn write_notes(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
@@ -2771,8 +2757,9 @@ impl Pane {
         self.stopped = None;
         self.view = View::Generated;
         let options = options.unwrap_or_default();
+        let access = crate::meetings::RepairAccess::manual();
         let task = self.after_saves(cx, move |cx| {
-            meetings.update(cx, |m, cx| m.generate_notes(&id, options, cx))
+            meetings.update(cx, |m, cx| m.generate_notes_for(access, &id, options, cx))
         });
         self.generation = Some(task);
         self.sync_bar(cx);

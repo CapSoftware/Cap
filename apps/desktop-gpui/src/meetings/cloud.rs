@@ -237,7 +237,7 @@ pub struct RepairAccess {
     enabled: Arc<AtomicBool>,
     session: Arc<AtomicBool>,
     #[cfg(test)]
-    auth: crate::store::AuthSnapshot,
+    simulated_auth: Option<crate::store::AuthSnapshot>,
 }
 
 const SUMMARY_ACCOUNT: &str = "autoNotesAccount";
@@ -279,8 +279,15 @@ impl RepairAccess {
             enabled: enabled.clone(),
             session: crate::store::watch_auth_session(),
             #[cfg(test)]
-            auth: auth.clone(),
+            simulated_auth: None,
         })
+    }
+
+    pub fn manual() -> Option<Self> {
+        Self::new(
+            &crate::store::auth_snapshot(),
+            &Arc::new(AtomicBool::new(true)),
+        )
     }
 
     pub fn for_live(auth: &crate::store::AuthSnapshot, enabled: &Arc<AtomicBool>) -> Option<Self> {
@@ -334,7 +341,10 @@ impl RepairAccess {
 
     fn credentials(&self, audio: bool) -> Result<(String, String), CloudError> {
         #[cfg(test)]
-        let auth = self.auth.clone();
+        let auth = self
+            .simulated_auth
+            .clone()
+            .unwrap_or_else(crate::store::auth_snapshot);
         #[cfg(not(test))]
         let auth = crate::store::auth_snapshot();
         if !self.same_owner(&auth) || (audio && !auth.is_upgraded()) {
@@ -344,6 +354,13 @@ impl RepairAccess {
             auth.server_url.trim_end_matches('/').to_string(),
             auth.token.ok_or(CloudError::NotSignedIn)?,
         ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn simulate(mut self, auth: crate::store::AuthSnapshot) -> Self {
+        self.simulated_auth = Some(auth);
+        self.session = Arc::new(AtomicBool::new(true));
+        self
     }
 
     pub fn transcription_credentials(&self) -> Result<(String, String), CloudError> {
@@ -839,6 +856,49 @@ mod repair_tests {
     }
 
     #[test]
+    fn an_observed_change_in_the_shared_store_ends_the_recording_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        let select =
+            |user: &str| {
+                std::fs::write(&path, json!({
+                "general_settings":{"serverUrl":"https://example.invalid"},
+                "auth":{"user_id":user, "secret":{"api_key":"stub"}, "plan":{"upgraded":true}}
+            }).to_string()).unwrap();
+                crate::store::auth_snapshot()
+            };
+        crate::store::set_test_tauri_store_path(Some(path.clone()));
+        let enabled = Arc::new(AtomicBool::new(true));
+        let initial = select("one");
+        let access = RepairAccess::for_live(&initial, &enabled).unwrap();
+        let manual = RepairAccess::manual().unwrap();
+        assert!(manual.summary_credentials().is_ok());
+        let mut meeting = MeetingDetails {
+            engine: Some("cloud".into()),
+            ..Default::default()
+        };
+        meeting.extra.insert(
+            persist::SCRATCH_PARTS_KEY.into(),
+            json!([{"file":"you.ogg","source":"mic"}]),
+        );
+        assert_eq!(select("another").user_id.as_deref(), Some("another"));
+        let current = select("one");
+        finish_capture(&mut meeting, Some(&access), Some(&access), &current);
+        assert!(RepairAccess::for_meeting(&meeting, &current, &enabled).is_none());
+        assert!(RepairAccess::for_summary(&meeting, &current, &enabled, false).is_none());
+        assert!(access.transcription_credentials().is_err());
+        assert!(access.summary_credentials().is_err());
+        assert!(manual.summary_credentials().is_err());
+        assert!(
+            RepairAccess::for_live(&current, &enabled)
+                .unwrap()
+                .transcription_credentials()
+                .is_ok()
+        );
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[test]
     fn stopped_parts_and_automatic_notes_require_continuous_permission() {
         let auth = account("one");
         for revoked in [false, true] {
@@ -863,8 +923,22 @@ mod repair_tests {
                 update_permission(&mut summaries, true);
             }
             finish_capture(&mut meeting, audio.as_ref(), notes.as_ref(), &auth);
-            assert_eq!(audio.unwrap().transcription_credentials().is_ok(), !revoked);
-            assert_eq!(notes.unwrap().summary_credentials().is_ok(), !revoked);
+            assert_eq!(
+                audio
+                    .unwrap()
+                    .simulate(auth.clone())
+                    .transcription_credentials()
+                    .is_ok(),
+                !revoked
+            );
+            assert_eq!(
+                notes
+                    .unwrap()
+                    .simulate(auth.clone())
+                    .summary_credentials()
+                    .is_ok(),
+                !revoked
+            );
             assert_eq!(
                 RepairAccess::for_meeting(&meeting, &auth, &engine).is_some(),
                 !revoked
@@ -901,7 +975,10 @@ mod repair_tests {
             {
                 assert_eq!(current.user_id.as_deref(), Some("one"));
                 assert_eq!(current.server_url, "https://example.invalid");
-                permission.summary_credentials().unwrap();
+                permission
+                    .simulate(current.clone())
+                    .summary_credentials()
+                    .unwrap();
                 sends += 1;
             }
         }

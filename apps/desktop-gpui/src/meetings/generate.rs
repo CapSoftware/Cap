@@ -451,7 +451,8 @@ pub async fn stream(
 ) -> Result<(), NotesError> {
     let (server, token) = match access {
         Some(access) => access.summary_credentials()?,
-        None => cloud::credentials()?,
+        None if path == super::ASK_PATH => cloud::credentials()?,
+        None => return Err(NotesError::NotSignedIn),
     };
     let client = cloud::client(None)?;
     let request = client
