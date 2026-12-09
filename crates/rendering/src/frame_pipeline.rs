@@ -1155,6 +1155,9 @@ impl RgbaToNv12Converter {
                 let slot = ring
                     .acquire(device)
                     .ok_or(RenderingError::BufferMapWaitingFailed)?;
+                if self.external_for_export {
+                    slot.record_external_ownership(device, encoder, false);
+                }
                 match kind {
                     SharedMemoryKind::Cuda => encoder.copy_buffer_to_buffer(
                         nv12_buffer,
@@ -1180,6 +1183,9 @@ impl RgbaToNv12Converter {
                             u64::from(y_stride) * u64::from(height / 2),
                         );
                     }
+                }
+                if self.external_for_export {
+                    slot.record_external_ownership(device, encoder, true);
                 }
                 self.pending = Some(PendingNv12Output::External(PendingNv12External {
                     slot: Some(slot),

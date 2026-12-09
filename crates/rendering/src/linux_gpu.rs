@@ -336,6 +336,7 @@ pub struct SharedBuffer {
     /// CUDA's import of the memory (null for DMA-BUF buffers). Only export
     /// rings ever release it ([`release_export_buffer`]).
     cuda_external: CuExternalMemory,
+    raw_buffer: vk::Buffer,
 }
 
 struct VulkanAllocation {
@@ -498,6 +499,7 @@ impl SharedBuffer {
         let memory = allocation.memory;
         let cuda_ptr = imported.pointer;
         let cuda_external = imported.external;
+        let raw_buffer = allocation.buffer;
         allocation.buffer = vk::Buffer::null();
         allocation.memory = vk::DeviceMemory::null();
         imported.external = std::ptr::null_mut();
@@ -509,6 +511,7 @@ impl SharedBuffer {
             _memory: memory,
             dma_buf: None,
             cuda_external,
+            raw_buffer,
         })
     }
 }
@@ -527,6 +530,9 @@ pub struct RingSlot {
     /// Export rings: the device key and memory kind the buffer returns to
     /// `EXPORT_POOL` under. `None` for render farm rings (`POOL`).
     export: Option<(u64, SharedMemoryKind)>,
+    /// The buffer was last handed to its external reader (VA-API or CUDA)
+    /// with a queue family release, so the next write must acquire it back.
+    released_to_external: AtomicBool,
 }
 
 // Every field is already `Send + Sync` (wgpu handles, atomics and raw
@@ -539,6 +545,74 @@ unsafe impl Send for RingSlot {}
 unsafe impl Sync for RingSlot {}
 
 impl RingSlot {
+    /// Records the queue family ownership transfer that hands the slot's
+    /// buffer to its external reader (`release`), or takes it back before
+    /// the next write. A buffer read by VA-API or CUDA after a copy must be
+    /// released to `VK_QUEUE_FAMILY_EXTERNAL`; waiting for the copy to finish
+    /// does not make the writes available to another API.
+    pub fn record_external_ownership(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        release: bool,
+    ) {
+        if !release && !self.released_to_external.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let Some((raw, family)) = (unsafe {
+            device.as_hal::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+                hal.map(|hal| (hal.raw_device().clone(), hal.queue_family_index()))
+            })
+        }) else {
+            return;
+        };
+        let (src_family, dst_family, src_access, dst_access, src_stage, dst_stage) = if release {
+            (
+                family,
+                vk::QUEUE_FAMILY_EXTERNAL,
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::AccessFlags::empty(),
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+            )
+        } else {
+            (
+                vk::QUEUE_FAMILY_EXTERNAL,
+                family,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+            )
+        };
+        let barrier = vk::BufferMemoryBarrier::default()
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access)
+            .src_queue_family_index(src_family)
+            .dst_queue_family_index(dst_family)
+            .buffer(self.shared.raw_buffer)
+            .offset(0)
+            .size(vk::WHOLE_SIZE);
+        let recorded = unsafe {
+            encoder.as_hal_mut::<wgpu_hal::api::Vulkan, _, _>(|hal| {
+                hal.map(|hal| {
+                    raw.cmd_pipeline_barrier(
+                        hal.raw_handle(),
+                        src_stage,
+                        dst_stage,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[barrier],
+                        &[],
+                    )
+                })
+            })
+        };
+        if release && recorded.is_some() {
+            self.released_to_external.store(true, Ordering::Release);
+        }
+    }
+
     pub fn release(&self) {
         self.busy.store(false, Ordering::Release);
     }
@@ -747,6 +821,7 @@ impl SharedRing {
                         busy: AtomicBool::new(false),
                         device: device.clone(),
                         export: None,
+                        released_to_external: AtomicBool::new(false),
                     })
                 })
             })
@@ -772,6 +847,7 @@ impl SharedRing {
                         busy: AtomicBool::new(false),
                         device: device.clone(),
                         export: Some((key, kind)),
+                        released_to_external: AtomicBool::new(false),
                     })
                 })
             })
@@ -1005,6 +1081,7 @@ impl SharedBuffer {
         // Like CUDA buffers, the memory is never freed individually: wgpu
         // destroys the VkBuffer later and the pool reuses the allocation.
         let memory = allocation.memory;
+        let raw_buffer = allocation.buffer;
         allocation.buffer = vk::Buffer::null();
         allocation.memory = vk::DeviceMemory::null();
         Ok(Self {
@@ -1014,6 +1091,7 @@ impl SharedBuffer {
             _memory: memory,
             dma_buf: Some(fd),
             cuda_external: std::ptr::null_mut(),
+            raw_buffer,
         })
     }
 }
