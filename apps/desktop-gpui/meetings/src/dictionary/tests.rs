@@ -122,6 +122,97 @@ fn ambiguous_sound_keys_are_skipped() {
 }
 
 #[test]
+fn an_exact_phrase_restores_spelling_without_correcting_the_individual_words() {
+    let c = Corrector::new(&[
+        Entry::new("Blue Harbor"),
+        Entry::new("Open Market Analytics"),
+    ]);
+    assert_eq!(
+        fixed(&c, "Try (blue harbor's) open market analytics."),
+        "Try (Blue Harbor's) Open Market Analytics."
+    );
+    for unchanged in [
+        "blue, harbor",
+        "blue is the harbor",
+        "blue HARBOUR",
+        "BLUE harbor",
+        "open the market",
+        "open market",
+        "blue. Harbor",
+    ] {
+        assert_eq!(fixed(&c, unchanged), unchanged);
+    }
+}
+
+#[test]
+fn ambiguous_forms_wait_for_an_explicit_choice() {
+    let mut entries = vec![
+        Entry::new("Blue Harbor").with_sounds_like(&["new harbor"]),
+        Entry::new("New Arbor").with_sounds_like(&["new-harbor"]),
+    ];
+    for _ in 0..2 {
+        assert_eq!(fixed(&Corrector::new(&entries), "new harbor"), "new harbor");
+        entries.reverse();
+    }
+    assert!(learn(&mut entries, "New Arbor", "new harbor"));
+    assert_eq!(fixed(&Corrector::new(&entries), "new harbor"), "New Arbor");
+    assert!(learn(&mut entries, "Blue Harbor", "new harbor"));
+    assert_eq!(
+        fixed(&Corrector::new(&entries), "new harbor"),
+        "Blue Harbor"
+    );
+}
+
+#[test]
+fn choosing_a_new_case_updates_the_existing_spelling_and_keeps_its_aliases() {
+    let mut entries = builtins();
+    assert!(learn(&mut entries, "CAP", "Cap"));
+    assert_eq!(spellings(&entries), ["CAP"]);
+    assert_eq!(
+        fixed(&Corrector::new(&entries), "Cap, Kap and Capp wear a cap."),
+        "CAP, CAP and CAP wear a cap."
+    );
+    assert!(learn(&mut entries, "Cap", "CAP"));
+    assert_eq!(
+        fixed(&Corrector::new(&entries), "CAP and Kapp"),
+        "Cap and Cap"
+    );
+    assert!(learn(&mut entries, "Cap", "cap"));
+    assert_eq!(
+        fixed(&Corrector::new(&entries), "cap and Kapp"),
+        "Cap and Cap"
+    );
+    assert!(!learn(&mut entries, "Cap", "cap"));
+}
+
+#[test]
+fn a_full_dictionary_accepts_edits_without_evicting_other_terms() {
+    let mut entries: Vec<_> = (0..MAX_ENTRIES)
+        .map(|i| Entry::new(format!("Name{i}")))
+        .collect();
+    let before = entries.clone();
+    assert!(!learn(&mut entries, "Another", "an other"));
+    assert_eq!(entries, before);
+    assert!(learn(&mut entries, "NAME0", "Name0"));
+    assert!(learn(&mut entries, "NAME0", "name zero"));
+    assert_eq!(&entries[1..], &before[1..]);
+    assert_eq!(
+        fixed(&Corrector::new(&entries), "Name0 and name zero"),
+        "NAME0 and NAME0"
+    );
+}
+
+#[test]
+fn a_full_entry_cannot_steal_another_entries_alias() {
+    let mut entries = vec![
+        Entry::new("Altair").with_sounds_like(&["all tear"]),
+        Entry::new("Alta").with_sounds_like(&["a", "b", "c", "d", "e", "f", "g", "h"]),
+    ];
+    assert!(!learn(&mut entries, "Alta", "all tear"));
+    assert_eq!(fixed(&Corrector::new(&entries), "all tear"), "Altair");
+}
+
+#[test]
 fn an_empty_dictionary_does_nothing() {
     let c = Corrector::new(&[]);
     assert!(c.is_empty());
@@ -206,4 +297,19 @@ fn correction_is_cheap() {
         per_line < std::time::Duration::from_millis(1),
         "{per_line:?}"
     );
+}
+
+#[test]
+fn a_word_correction_only_succeeds_if_the_dictionary_can_repeat_it() {
+    let mut entries = builtins();
+    assert!(learn_word(&mut entries, "Fjord Labs", "Fjords"));
+    assert!(learn_word(&mut entries, "Fjord Labs", "Fjords"));
+    let mut full = (0..MAX_ENTRIES)
+        .map(|i| Entry::new(format!("Name{i}")))
+        .collect::<Vec<_>>();
+    full[0].sounds_like = (0..MAX_SOUNDS_LIKE).map(|i| format!("Alias{i}")).collect();
+    let before = full.clone();
+    assert!(!learn_word(&mut full, "Another", "Anotherr"));
+    assert!(!learn_word(&mut full, "Name0", "CompletelyDifferent"));
+    assert_eq!(full, before);
 }

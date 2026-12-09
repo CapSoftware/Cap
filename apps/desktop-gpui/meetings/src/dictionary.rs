@@ -1,11 +1,11 @@
 //! One dictionary for all of Cap: how names and terms are spelled, and what
 //! they can sound like in a transcript. The corrector fixes whole words in
 //! finished transcription output and never touches ordinary words: a
-//! capitalised spelling or spoken form only replaces a capitalised word,
-//! sound-alike matches
-//! only swap hard c, k and q, and anything already spelled right is left.
+//! capitalised name only replaces a capitalised word. A whole phrase can
+//! recover its casing when all its words match. Sound-alike matches only
+//! swap hard c, k and q, and anything already spelled right is left.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -103,13 +103,63 @@ pub fn learn(entries: &mut Vec<Entry>, spelling: &str, wrong: &str) -> bool {
     let before = entries.clone();
     let mut next = std::mem::take(entries);
     let wrong = clean_text(wrong, MAX_SPELLING_CHARS);
-    let mut entry = Entry::new(spelling);
-    if !wrong.is_empty() && wrong != clean_text(spelling, MAX_SPELLING_CHARS) {
-        entry.sounds_like.push(wrong);
+    let spelling = clean_text(spelling, MAX_SPELLING_CHARS);
+    if wrong != spelling
+        && wrong.eq_ignore_ascii_case(&spelling)
+        && let Some(existing) = next
+            .iter_mut()
+            .find(|entry| entry.spelling.eq_ignore_ascii_case(&spelling))
+    {
+        existing.spelling.clone_from(&spelling);
+        if !wrong.starts_with(char::is_uppercase)
+            && let Some(alias) = existing
+                .sounds_like
+                .iter_mut()
+                .find(|alias| alias.eq_ignore_ascii_case(&wrong))
+        {
+            alias.clone_from(&wrong);
+        }
+    }
+    let mut entry = Entry::new(&spelling);
+    if !wrong.is_empty() && wrong != spelling {
+        entry.sounds_like.push(wrong.clone());
     }
     next.push(entry);
     *entries = normalize(next);
+    let key = form_key(&wrong);
+    if !key.is_empty()
+        && entries.iter().any(|e| {
+            e.spelling.eq_ignore_ascii_case(&spelling)
+                && e.sounds_like.iter().any(|f| form_key(f) == key)
+        })
+    {
+        for entry in entries
+            .iter_mut()
+            .filter(|e| !e.spelling.eq_ignore_ascii_case(&spelling))
+        {
+            entry.sounds_like.retain(|f| form_key(f) != key);
+        }
+    }
     *entries != before
+}
+
+pub fn learn_word(entries: &mut Vec<Entry>, spelling: &str, word: &str) -> bool {
+    if word.is_empty() || spelling.is_empty() || word == spelling {
+        return false;
+    }
+    let mut next = entries.clone();
+    learn(&mut next, spelling, word);
+    let mut result = vec![word.to_string()];
+    Corrector::new(&next).apply_strings(&mut result);
+    if !result
+        .iter()
+        .map(String::as_str)
+        .eq(spelling.split_whitespace())
+    {
+        return false;
+    }
+    *entries = next;
+    true
 }
 
 pub fn spellings(entries: &[Entry]) -> Vec<String> {
@@ -134,19 +184,30 @@ enum Kind {
 pub struct Corrector {
     entries: Vec<(String, Vec<String>)>,
     /// Spoken form -> (entry, whether the form is capitalised).
-    forms: HashMap<String, (usize, bool)>,
+    forms: HashMap<String, Option<(usize, bool)>>,
     sounds: HashMap<String, Option<usize>>,
     spelled: HashMap<String, ()>,
+    lowercase_starts: Option<HashSet<String>>,
     longest: usize,
 }
 
 impl Corrector {
     pub fn new(entries: &[Entry]) -> Self {
-        let mut corrector = Corrector::default();
+        let mut corrector = Corrector {
+            lowercase_starts: Some(HashSet::new()),
+            ..Default::default()
+        };
         for entry in normalize(entries.to_vec()) {
             let index = corrector.entries.len();
             let parts: Vec<String> = entry.spelling.split(' ').map(str::to_string).collect();
             corrector.longest = corrector.longest.max(parts.len());
+            if !entry.spelling.starts_with(char::is_uppercase) {
+                corrector.lowercase_starts = None;
+            } else if parts.len() > 1
+                && let Some(starts) = &mut corrector.lowercase_starts
+            {
+                starts.insert(parts[0].to_lowercase());
+            }
             corrector.spelled.insert(entry.spelling.clone(), ());
             for form in &entry.sounds_like {
                 let key = form_key(form);
@@ -155,7 +216,16 @@ impl Corrector {
                 }
                 corrector.longest = corrector.longest.max(key.split(' ').count());
                 let cased = form.chars().next().is_some_and(char::is_uppercase);
-                corrector.forms.entry(key).or_insert((index, cased));
+                if !cased
+                    && let Some(starts) = &mut corrector.lowercase_starts
+                    && let Some(first) = key.split(' ').next()
+                {
+                    starts.insert(first.to_owned());
+                }
+                let slot = corrector.forms.entry(key).or_insert(Some((index, cased)));
+                if slot.is_some_and(|(owner, _)| owner != index) {
+                    *slot = None;
+                }
             }
             let letters: usize = entry
                 .spelling
@@ -201,13 +271,23 @@ impl Corrector {
     }
 
     fn best_at<S: AsRef<str>>(&self, words: &[S], i: usize) -> Option<Fix> {
+        // With only capitalised spellings, a lowercase word can start an
+        // exact phrase or a taught form, but never a sound-alike match.
+        let first = words[i].as_ref();
+        if let Some(starts) = &self.lowercase_starts
+            && first.bytes().all(|b| b.is_ascii_lowercase())
+            && !starts.contains(first)
+        {
+            return None;
+        }
         let most = self.longest.min(words.len() - i);
         let mut sound: Option<Fix> = None;
         for n in (1..=most).rev() {
             let Some(run) = Run::read(&words[i..i + n]) else {
                 continue;
             };
-            if let Some(&(index, cased)) = self.forms.get(&form_key(&run.core)) {
+            if let Some(form) = self.forms.get(&form_key(&run.core)) {
+                let &(index, cased) = form.as_ref()?;
                 // A capitalised form ("Kap") is a name: it only matches a
                 // capitalised word, so a lowercase word stays.
                 let capitalised = run.words[0].chars().next().is_some_and(char::is_uppercase);
@@ -229,7 +309,13 @@ impl Corrector {
         if run.core == *spelling || self.spelled.contains_key(&run.core) {
             return None;
         }
-        if kind == Kind::Sound && !case_allows(spelling, &run.words) {
+        let exact_phrase = len > 1
+            && parts.len() == len
+            && parts.iter().zip(&run.words).all(|(part, word)| {
+                part.eq_ignore_ascii_case(word)
+                    && (part == word || !word.chars().skip(1).any(char::is_uppercase))
+            });
+        if kind == Kind::Sound && !exact_phrase && !case_allows(spelling, &run.words) {
             return None;
         }
         let mut words: Vec<String> = parts.clone();
