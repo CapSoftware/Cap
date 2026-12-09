@@ -302,7 +302,7 @@ pub fn server_url() -> String {
     normalize_server_url(&store::GeneralSettings::load().server_url)
 }
 
-fn normalize_server_url(url: &str) -> String {
+pub(crate) fn normalize_server_url(url: &str) -> String {
     if url.trim().is_empty() {
         DEFAULT_SERVER_URL.to_string()
     } else {

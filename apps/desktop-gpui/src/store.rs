@@ -688,7 +688,7 @@ fn signed_in_owner(store: &Map<String, Value>) -> Option<(String, String)> {
         .and_then(|general| general.get("serverUrl"))
         .and_then(Value::as_str)
         .unwrap_or(DEFAULT_SERVER_URL);
-    (!token.trim().is_empty()).then(|| (server.trim_end_matches('/').to_owned(), id.to_owned()))
+    (!token.trim().is_empty()).then(|| (crate::auth::normalize_server_url(server), id.to_owned()))
 }
 
 /// Reads, mutates and rewrites the store as one step, so two writers cannot

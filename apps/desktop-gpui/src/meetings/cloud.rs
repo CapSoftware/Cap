@@ -253,7 +253,7 @@ impl RepairAccess {
     fn account(auth: &crate::store::AuthSnapshot) -> Option<String> {
         use sha2::{Digest, Sha256};
 
-        let server = auth.server_url.trim_end_matches('/');
+        let server = crate::auth::normalize_server_url(&auth.server_url);
         let user = auth.user_id.as_deref()?;
         if server.trim().is_empty()
             || user.trim().is_empty()
@@ -351,7 +351,7 @@ impl RepairAccess {
             return Err(CloudError::NotSignedIn);
         }
         Ok((
-            auth.server_url.trim_end_matches('/').to_string(),
+            crate::auth::normalize_server_url(&auth.server_url),
             auth.token.ok_or(CloudError::NotSignedIn)?,
         ))
     }
@@ -760,6 +760,56 @@ mod repair_tests {
         enabled.store(false, Ordering::Release);
         assert!(!allows(&meeting));
         assert!(!permission.allows(&auth));
+    }
+
+    #[test]
+    fn empty_and_explicit_default_servers_identify_the_same_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store");
+        std::fs::write(
+            &path,
+            json!({
+                "general_settings":{"serverUrl":""},
+                "auth":{"user_id":"one", "secret":{"api_key":"stub"}, "plan":{"upgraded":true}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        crate::store::set_test_tauri_store_path(Some(path));
+        let select = |url: &str| {
+            assert!(crate::store::set_store_setting(
+                "general_settings",
+                "serverUrl",
+                json!(url)
+            ));
+        };
+        let enabled = Arc::new(AtomicBool::new(true));
+        let auth = crate::store::auth_snapshot();
+        let access = RepairAccess::for_live(&auth, &enabled).unwrap();
+        let mut meeting = MeetingDetails {
+            engine: Some("cloud".into()),
+            ..Default::default()
+        };
+        finish_capture(&mut meeting, Some(&access), Some(&access), &auth);
+        for url in ["", "  ", crate::store::DEFAULT_SERVER_URL] {
+            select(url);
+            let current = crate::store::auth_snapshot();
+            assert!(RepairAccess::for_summary(&meeting, &current, &enabled, false).is_some());
+            assert!(RepairAccess::for_meeting(&meeting, &current, &enabled).is_some());
+            assert_eq!(
+                access.transcription_credentials().unwrap().0,
+                crate::store::DEFAULT_SERVER_URL
+            );
+            assert_eq!(
+                access.summary_credentials().unwrap().0,
+                crate::store::DEFAULT_SERVER_URL
+            );
+        }
+        select("https://other.invalid");
+        assert!(access.summary_credentials().is_err());
+        select("");
+        assert!(access.transcription_credentials().is_err());
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]
