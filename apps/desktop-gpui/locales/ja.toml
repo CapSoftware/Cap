@@ -4990,6 +4990,8 @@ keys = "スペースで今すぐキャプチャ · Escでキャンセル"
 display_disconnected = "ディスプレイが切断されました。スクリーンショットをキャンセルしました。"
 cancel_key_description = "スクリーンショットのタイマーをキャンセル"
 now_key_description = "今すぐスクリーンショットをキャプチャ"
+screenshot_failed = "スクリーンショットに失敗しました。もう一度お試しください。"
+picker_unavailable = "いずれかのディスプレイで選択画面を開けませんでした。"
 
 [capture_overlay.settings]
 capture_title = "選択中"

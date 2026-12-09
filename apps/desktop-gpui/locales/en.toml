@@ -4992,6 +4992,8 @@ keys = "Space capture now · Esc cancel"
 display_disconnected = "Display disconnected. Screenshot cancelled."
 cancel_key_description = { text = "Cancel the screenshot timer", context = "Shown by the Linux desktop when it asks the user to approve Escape as a key during a screenshot countdown." }
 now_key_description = { text = "Capture the screenshot now", context = "Shown by the Linux desktop when it asks the user to approve Space as a key during a screenshot countdown." }
+screenshot_failed = "Screenshot failed. Try again."
+picker_unavailable = "The picker couldn't open on one of your displays."
 
 [capture_overlay.settings]
 capture_title = "While you select"
