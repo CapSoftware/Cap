@@ -847,10 +847,10 @@ impl EditorWindow {
         let theme = self.theme;
         let range = self.timeline_range();
         let trim = self.trim_target().is_some();
-        let can_split = self.project.timeline.as_ref().is_some_and(|timeline| {
-            edits::clip_at_output(timeline, self.view.preview_time.unwrap_or(self.playhead))
-                .is_some()
-        });
+        let can_split =
+            self.project.timeline.as_ref().is_some_and(|timeline| {
+                edits::clip_at_output(timeline, self.split_time()).is_some()
+            });
         let selected = !self.range.group.is_empty()
             || self
                 .selection

@@ -8601,11 +8601,16 @@ impl EditorWindow {
         }
     }
 
-    /// The `C` binding (`TL/index.tsx:1007-1013`): cut the clip under
-    /// `previewTime ?? playbackTime`. Works while playing, which is why it
-    /// falls back to the playhead.
+    fn split_time(&self) -> f64 {
+        if self.playing {
+            self.playhead
+        } else {
+            self.preview_or_playhead()
+        }
+    }
+
     fn split_at_playhead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let time = self.view.preview_time.unwrap_or(self.playhead);
+        let time = self.split_time();
         if let Some(selection) = self.selection.clone()
             && matches!(selection.track, TrackKind::Style | TrackKind::Image)
             && selection.indices.len() == 1
@@ -11322,7 +11327,7 @@ impl EditorWindow {
         cx: &mut Context<Self>,
     ) {
         self.clip_speed = None;
-        let time = self.view.preview_time.unwrap_or(self.playhead);
+        let time = self.split_time();
         if self.edit(
             |timeline| edits::split_clip_segment(timeline, time, Some(index)),
             window,
@@ -11438,7 +11443,7 @@ impl EditorWindow {
         } else {
             format!("{duration} · {}", format_clip_speed(timescale))
         };
-        let playhead = self.view.preview_time.unwrap_or(self.playhead);
+        let playhead = self.split_time();
         let can_split = self
             .timeline
             .clips
@@ -18742,6 +18747,18 @@ mod tests {
                 assert!(editor.selection.is_none());
                 assert!(editor.range.group.is_empty());
                 assert_eq!(editor.timeline_range(), Some((1., 3.)));
+            });
+        }
+
+        #[gpui::test]
+        fn split_follows_the_playhead_while_the_hover_is_hidden(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update(cx, |editor, _| {
+                editor.playhead = 5.;
+                editor.view.preview_time = Some(2.);
+                assert_eq!(editor.split_time(), 2.);
+                editor.playing = true;
+                assert_eq!(editor.split_time(), 5.);
             });
         }
 
