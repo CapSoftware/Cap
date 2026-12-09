@@ -1950,7 +1950,12 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
     const CHILD: &str = "CAP_TEST_PACTL_EXEC_FAILURE";
     let dir = tempfile::tempdir().unwrap();
     if std::env::var_os(CHILD).is_none() {
-        for script in ["#!/no-such-interpreter\n", "exit 42\n"] {
+        for script in [
+            "#!/no-such-interpreter\n",
+            "exit 42\n",
+            "echo unexpected > \"$CAP_TEST_PACTL_MARKER\"\nexec /bin/sleep 1\n",
+            "echo unexpected > \"$CAP_TEST_PACTL_MARKER\"\n/bin/sleep 1\nexit $?\n",
+        ] {
             let pactl = dir.path().join("pactl");
             std::fs::write(&pactl, script).unwrap();
             std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1961,6 +1966,7 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
+                .env("CAP_TEST_PACTL_MARKER", dir.path().join("ran"))
                 .env("PATH", dir.path())
                 .output()
                 .unwrap();
@@ -1970,6 +1976,10 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
                 "{script:?}: {}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                !dir.path().join("ran").exists(),
+                "pactl ran through a shell"
             );
         }
         return;

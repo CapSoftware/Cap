@@ -37,6 +37,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 mod frame_scaler;
+mod pactl_subscribe;
 
 #[cfg(test)]
 mod x11_tests;
@@ -3181,7 +3182,7 @@ fn spawn_route_subscribe() -> (std::sync::mpsc::Receiver<()>, Option<std::proces
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     die_with_parent(&mut command);
-    let mut child = command.spawn().ok();
+    let mut child = pactl_subscribe::spawn(&mut command).ok();
     if let Some(stdout) = child.as_mut().and_then(|child| child.stdout.take()) {
         let _ = std::thread::Builder::new()
             .name("system-audio-subscribe".into())

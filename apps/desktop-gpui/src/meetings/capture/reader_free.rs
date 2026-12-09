@@ -572,7 +572,8 @@ mod platform {
             // Spawned on cap-meeting-monitor or cap-meeting-sink-watch, which both run until the
             // meeting stops, so the helper's thread rule holds.
             die_with_parent(&mut command);
-            let mut events = command.spawn().map_err(|e| e.to_string())?;
+            let mut events = cap_meeting_platform::spawn_pactl_subscribe(&mut command)
+                .map_err(|e| e.to_string())?;
             let stdout = events.stdout.take();
             made.events = Some(events);
             link(output, stop)?;

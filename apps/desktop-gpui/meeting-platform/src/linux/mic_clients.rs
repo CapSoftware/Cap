@@ -199,7 +199,7 @@ impl Watcher {
                         .stderr(Stdio::null());
                     // This thread lives as long as the child: it reads the child's output until it ends.
                     die_with_parent(&mut command);
-                    let mut subscription = match command.spawn() {
+                    let mut subscription = match crate::spawn_pactl_subscribe(&mut command) {
                         Ok(subscription) => subscription,
                         Err(error) => {
                             let _ = failure.set(WatchError::Unsupported(format!(

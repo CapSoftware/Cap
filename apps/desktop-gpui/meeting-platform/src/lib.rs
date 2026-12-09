@@ -4,6 +4,11 @@ pub mod resample;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+#[path = "../../../../crates/recording/src/sources/screen_capture/linux/pactl_subscribe.rs"]
+mod pactl_subscribe;
+#[cfg(target_os = "linux")]
+pub use pactl_subscribe::spawn as spawn_pactl_subscribe;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
