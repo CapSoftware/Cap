@@ -568,6 +568,7 @@ impl EditorWindow {
         match sort_dropped(paths) {
             Some(DroppedFiles::Recording(path)) => self.import_recording_path(path, window, cx),
             Some(DroppedFiles::Media { images, audio }) => {
+                crate::library::release_fresh_blank(&self.project_path, cx);
                 let at = self.playhead;
                 let project_path = self.project_path.clone();
                 cx.spawn_in(window, async move |this, cx| {

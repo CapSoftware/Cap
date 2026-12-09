@@ -1301,6 +1301,7 @@ impl EditorWindow {
                 .detach();
             return false;
         }
+        crate::library::release_fresh_blank(&self.project_path, cx);
         let main = cx.global::<app_windows::AppWindows>().main;
         if let Err(error) = main.update(cx, |view, _, _| view.cancel_deep_link_start()) {
             let message = tr::editor::clips::prepare_controls_failed(error);
@@ -1334,6 +1335,7 @@ impl EditorWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::library::release_fresh_blank(&self.project_path, cx);
         if !self.project_ready() {
             tracing::warn!(
                 recording = %recording_dir.display(),
@@ -1611,6 +1613,7 @@ impl EditorWindow {
         if !self.project_ready() || self.clips.importing {
             return;
         }
+        crate::library::release_fresh_blank(&self.project_path, cx);
         if self.playing {
             self.stop_playback(cx);
         }

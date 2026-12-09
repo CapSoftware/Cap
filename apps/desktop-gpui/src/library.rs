@@ -432,7 +432,7 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_dir() {
+            if !path.is_dir() || is_fresh_blank(&path) {
                 continue;
             }
             let sort_time_millis = media_sort_time_millis(&path);
@@ -809,6 +809,71 @@ static IN_PROGRESS_PROJECTS: HeldProjects = HeldProjects::new();
 static EDITOR_PROJECTS: HeldProjects = HeldProjects::new();
 static DELETING_PROJECTS: HeldProjects = HeldProjects::new();
 
+fn fresh_blank_key(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .or_else(|_| resolved_project_path(path).ok_or(()))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+struct FreshBlankProjects(std::sync::Mutex<HashSet<PathBuf>>);
+
+impl FreshBlankProjects {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(HashSet::new()))
+    }
+
+    fn projects(&self) -> std::sync::MutexGuard<'_, HashSet<PathBuf>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn mark(&self, path: &Path) {
+        let key = fresh_blank_key(path);
+        self.projects().insert(key);
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        {
+            let projects = self.projects();
+            if projects.is_empty() {
+                return false;
+            }
+            if projects.contains(path) {
+                return true;
+            }
+        }
+        let key = fresh_blank_key(path);
+        self.projects().contains(&key)
+    }
+
+    fn take(&self, path: &Path) -> bool {
+        {
+            let mut projects = self.projects();
+            if projects.is_empty() {
+                return false;
+            }
+            if projects.remove(path) {
+                return true;
+            }
+        }
+        let key = fresh_blank_key(path);
+        let mut projects = self.projects();
+        projects.remove(&key) || projects.remove(path)
+    }
+
+    fn take_key(&self, key: &Path, raw: &Path) -> bool {
+        let mut projects = self.projects();
+        if projects.is_empty() {
+            return false;
+        }
+        projects.remove(key) || projects.remove(raw)
+    }
+}
+
+static FRESH_BLANK_PROJECTS: std::sync::LazyLock<FreshBlankProjects> =
+    std::sync::LazyLock::new(FreshBlankProjects::new);
+
 /// Held while an editor or a delete looks for the other and registers itself,
 /// so one of the two always sees the other.
 static EDITOR_OR_DELETE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -916,6 +981,47 @@ pub fn is_being_deleted(path: &Path) -> bool {
     DELETING_PROJECTS.holds_resolved(path)
 }
 
+pub fn mark_fresh_blank(path: &Path) {
+    FRESH_BLANK_PROJECTS.mark(path);
+}
+
+pub fn is_fresh_blank(path: &Path) -> bool {
+    FRESH_BLANK_PROJECTS.contains(path)
+}
+
+pub fn take_fresh_blank(path: &Path) -> bool {
+    FRESH_BLANK_PROJECTS.take(path)
+}
+
+pub fn release_fresh_blank(path: &Path, cx: &mut App) -> bool {
+    if !take_fresh_blank(path) {
+        return false;
+    }
+    let path = path.to_path_buf();
+    cx.defer(move |cx| {
+        cx.add_recent_document(dunce::simplified(&path));
+        crate::import::refresh_libraries(cx);
+    });
+    true
+}
+
+fn delete_fresh_blank_with(
+    path: &Path,
+    delete: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<bool, String> {
+    if !is_fresh_blank(path) {
+        return Ok(false);
+    }
+    let key = fresh_blank_key(path);
+    let result = delete(path);
+    FRESH_BLANK_PROJECTS.take_key(&key, path);
+    result.map(|()| true)
+}
+
+pub fn delete_fresh_blank_directory(path: &Path) -> Result<bool, String> {
+    delete_fresh_blank_with(path, delete_recording_directory)
+}
+
 /// Existing targets and roots are canonicalized before containment is checked.
 /// This keeps symlink escapes outside the allow-list while accepting Windows
 /// editor paths whose canonical form has a `\\?\` prefix. A missing strict child
@@ -963,6 +1069,11 @@ pub fn delete_recording_directory_in(dirs: &[PathBuf], path: &Path) -> Result<()
         return Err("Path is not inside a recordings directory".to_string());
     };
 
+    let key = canonical_path
+        .as_deref()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fresh_blank_key(path));
+
     if let Some(canonical_path) = canonical_path {
         let _thumbnails = crate::recording::hold_studio_thumbnail_writes().ok_or_else(|| {
             "Timed out waiting for the recording's thumbnail to finish writing".to_string()
@@ -971,6 +1082,7 @@ pub fn delete_recording_directory_in(dirs: &[PathBuf], path: &Path) -> Result<()
             .map_err(|error| format!("Failed to delete recording: {error}"))?;
     }
 
+    FRESH_BLANK_PROJECTS.take_key(&key, path);
     Ok(())
 }
 
@@ -4166,6 +4278,215 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    struct FreshBlankGuard(PathBuf);
+
+    impl FreshBlankGuard {
+        fn mark(path: &Path) -> Self {
+            mark_fresh_blank(path);
+            Self(path.to_path_buf())
+        }
+    }
+
+    impl Drop for FreshBlankGuard {
+        fn drop(&mut self) {
+            take_fresh_blank(&self.0);
+        }
+    }
+
+    fn write_blank_bundle(dir: &Path, name: &str) -> PathBuf {
+        let bundle = dir.join(format!("{name}.cap"));
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(
+            bundle.join("recording-meta.json"),
+            format!(
+                r#"{{"pretty_name":"{name}","sharing":null,"segments":[{{"display":{{"path":"content/segments/segment-0/display.mp4","fps":30}}}}],"blank":true}}"#
+            ),
+        )
+        .unwrap();
+        cap_export::audio_project::blank_project_config()
+            .write(&bundle)
+            .unwrap();
+        bundle
+    }
+
+    #[test]
+    fn fresh_blank_mark_hides_only_marked_blank_in_library_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let fresh = write_blank_bundle(&dir, "fresh-blank");
+        let reopened = write_blank_bundle(&dir, "reopened-blank");
+        let fresh_meta = RecordingMeta::load_for_project(&fresh).unwrap();
+        let reopened_meta = RecordingMeta::load_for_project(&reopened).unwrap();
+        assert!(fresh_meta.studio_meta().unwrap().is_blank());
+        assert!(reopened_meta.studio_meta().unwrap().is_blank());
+        let config = cap_export::audio_project::blank_project_config();
+        let untouched = crate::editor_window::blank_canvas_untouched;
+        assert!(untouched(&config, true, false, 1, false));
+
+        let _fresh_guard = FreshBlankGuard::mark(&fresh);
+        assert!(is_fresh_blank(&fresh));
+        assert!(is_fresh_blank(&fresh.canonicalize().unwrap()));
+        assert!(!is_fresh_blank(&reopened));
+
+        let dirs = std::slice::from_ref(&dir);
+        let scanned: Vec<String> = scanned_recordings_in(dirs)
+            .map(|recording| recording.meta.pretty_name)
+            .collect();
+        assert_eq!(scanned, ["reopened-blank"]);
+        let listed: Vec<String> = list_recordings_in(dirs)
+            .into_iter()
+            .map(|item| item.pretty_name)
+            .collect();
+        assert_eq!(listed, ["reopened-blank"]);
+
+        assert!(take_fresh_blank(&fresh));
+        assert!(!take_fresh_blank(&fresh));
+        assert!(!is_fresh_blank(&fresh));
+
+        let mut after: Vec<String> = list_recordings_in(dirs)
+            .into_iter()
+            .map(|item| item.pretty_name)
+            .collect();
+        after.sort();
+        assert_eq!(after, ["fresh-blank", "reopened-blank"]);
+    }
+
+    #[test]
+    fn fresh_blank_take_is_idempotent_and_matches_canonical_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = write_blank_bundle(root.path(), "canonical-blank");
+        let canonical = bundle.canonicalize().unwrap();
+
+        let _guard = FreshBlankGuard::mark(&bundle);
+        assert!(is_fresh_blank(&bundle));
+        assert!(is_fresh_blank(&canonical));
+        assert!(take_fresh_blank(&canonical));
+        assert!(!take_fresh_blank(&bundle));
+        assert!(!is_fresh_blank(&bundle));
+        assert!(!is_fresh_blank(&canonical));
+
+        let _second_guard = FreshBlankGuard::mark(&canonical);
+        assert!(is_fresh_blank(&bundle));
+        assert!(take_fresh_blank(&bundle));
+        assert!(!take_fresh_blank(&canonical));
+        assert!(!take_fresh_blank(Path::new(
+            "/nonexistent-fresh-blank-fast-path/Untitled.cap"
+        )));
+    }
+
+    #[test]
+    fn fresh_blank_deleted_path_reuse_is_not_treated_as_fresh() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let dirs = std::slice::from_ref(&dir);
+        let first = write_blank_bundle(&dir, "Untitled");
+        let _guard = FreshBlankGuard::mark(&first);
+
+        assert_eq!(
+            delete_fresh_blank_with(&first, |path| delete_recording_directory_in(dirs, path)),
+            Ok(true)
+        );
+        assert!(!first.exists());
+
+        let recreated = write_blank_bundle(&dir, "Untitled");
+        assert_eq!(recreated, first);
+        assert!(!is_fresh_blank(&recreated));
+        let listed: Vec<String> = list_recordings_in(dirs)
+            .into_iter()
+            .map(|item| item.pretty_name)
+            .collect();
+        assert_eq!(listed, ["Untitled"]);
+
+        mark_fresh_blank(&recreated);
+        assert!(is_fresh_blank(&recreated));
+        assert_eq!(delete_recording_directory_in(dirs, &recreated), Ok(()));
+        assert!(!recreated.exists());
+        let again = write_blank_bundle(&dir, "Untitled");
+        assert!(!is_fresh_blank(&again));
+
+        mark_fresh_blank(&again);
+        assert!(is_fresh_blank(&again));
+        std::fs::rename(&again, root.path().join("vanished-aside")).unwrap();
+        assert_eq!(delete_recording_directory_in(dirs, &again), Ok(()));
+        let after_vanished = write_blank_bundle(&dir, "Untitled");
+        assert!(!is_fresh_blank(&after_vanished));
+    }
+
+    #[test]
+    fn two_fresh_blanks_release_and_close_independently() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let first = write_blank_bundle(&dir, "blank-one");
+        let second = write_blank_bundle(&dir, "blank-two");
+        let _first_guard = FreshBlankGuard::mark(&first);
+        let _second_guard = FreshBlankGuard::mark(&second);
+
+        let dirs = std::slice::from_ref(&dir);
+        assert!(list_recordings_in(dirs).is_empty());
+
+        assert!(take_fresh_blank(&first));
+        assert!(!is_fresh_blank(&first));
+        assert!(is_fresh_blank(&second));
+        let listed: Vec<String> = list_recordings_in(dirs)
+            .into_iter()
+            .map(|item| item.pretty_name)
+            .collect();
+        assert_eq!(listed, ["blank-one"]);
+
+        mark_fresh_blank(&first);
+        assert_eq!(
+            delete_fresh_blank_with(&first, |path| delete_recording_directory_in(dirs, path)),
+            Ok(true)
+        );
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert!(!is_fresh_blank(&first));
+        assert!(is_fresh_blank(&second));
+    }
+
+    #[test]
+    fn fresh_blank_close_delete_only_removes_marked_projects_and_releases_on_error() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        let marked = write_blank_bundle(&dir, "marked-blank");
+        let unmarked = write_blank_bundle(&dir, "unmarked-blank");
+        let dirs = std::slice::from_ref(&dir);
+
+        let config = cap_export::audio_project::blank_project_config();
+        let untouched = crate::editor_window::blank_canvas_untouched;
+        assert!(untouched(&config, true, false, 1, false));
+        assert!(!is_fresh_blank(&unmarked));
+        assert_eq!(
+            delete_fresh_blank_with(&unmarked, |path| delete_recording_directory_in(dirs, path)),
+            Ok(false)
+        );
+        assert!(unmarked.exists());
+
+        let _marked_guard = FreshBlankGuard::mark(&marked);
+        let open = ProjectOpenInEditor::begin(&marked).unwrap();
+        let blocked =
+            delete_fresh_blank_with(&marked, |path| delete_recording_directory_in(dirs, path));
+        assert!(blocked.is_err());
+        assert!(marked.exists());
+        assert!(!is_fresh_blank(&marked));
+        let mut visible: Vec<String> = list_recordings_in(dirs)
+            .into_iter()
+            .map(|item| item.pretty_name)
+            .collect();
+        visible.sort();
+        assert_eq!(visible, ["marked-blank", "unmarked-blank"]);
+
+        drop(open);
+        mark_fresh_blank(&marked);
+        assert_eq!(
+            delete_fresh_blank_with(&marked, |path| delete_recording_directory_in(dirs, path)),
+            Ok(true)
+        );
+        assert!(!marked.exists());
+        assert!(!is_fresh_blank(&marked));
+        assert!(unmarked.exists());
     }
 
     /// A recording an editor window has open is not deletable through any
