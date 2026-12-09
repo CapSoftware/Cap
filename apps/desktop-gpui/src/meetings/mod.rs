@@ -43,7 +43,7 @@ use cap_meetings::{
     session::{OwnCall, Session, SessionAction, SessionState, Warning},
     settings::{Engine, Language, MeetingSettings, Microphone},
     templates::{self, Template},
-    transcript::{EchoConfig, LogLine, Transcript, Utterance, append_jsonl},
+    transcript::{EchoConfig, EchoReport, LogLine, Transcript, Utterance, append_jsonl},
 };
 use cap_recording::feeds::microphone::{
     AddSender, MicrophoneFeed, MicrophoneSamples, RemoveSender,
@@ -5193,14 +5193,18 @@ impl Meetings {
                         let _ =
                             engine.send(EngineCommand::EchoStretches(echo.stretches().to_vec()));
                     }
-                    if !echoes.is_empty() {
-                        let line = vec![LogLine::Delete { ids: echoes }];
-                        if let Some(engine) = engine
-                            && let Err(EngineCommand::Append(lines)) =
-                                engine.send(EngineCommand::Append(line))
-                        {
-                            self.append_direct(&doc_id, lines);
-                        }
+                    let mut updates = echoes.trimmed;
+                    if !echoes.removed.is_empty() {
+                        updates.push(LogLine::Delete {
+                            ids: echoes.removed,
+                        });
+                    }
+                    if !updates.is_empty()
+                        && let Some(engine) = engine
+                        && let Err(EngineCommand::Append(lines)) =
+                            engine.send(EngineCommand::Append(updates))
+                    {
+                        self.append_direct(&doc_id, lines);
                     }
                 }
                 if unknown && is_final {
@@ -7603,7 +7607,7 @@ pub(crate) fn respell(
 /// saying it, on the devices of that stretch (`echo`): on a headset nothing
 /// comes back, and a quick "Yes." over the other side's "Yes" is the
 /// person's own.
-fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> Vec<String> {
+fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPeriods) -> EchoReport {
     let live: HashSet<String> = transcript
         .utterances()
         .iter()
@@ -7611,24 +7615,21 @@ fn remove_echoes(transcript: &mut Transcript, echo: &mut echo_periods::EchoPerio
         .map(|u| u.id.clone())
         .collect();
     let config = EchoConfig::default();
-    let report = transcript.suppress_echo_in(&config, &echo.heard_spans());
-    let mut removed = report.removed;
+    let mut report = transcript.suppress_echo_in(&config, &echo.heard_spans());
     let mut newly = false;
-    for at_ms in report.heard_at_ms {
+    for &at_ms in &report.heard_at_ms {
         newly |= echo.heard_at(at_ms);
     }
     if newly {
         // A sentence of the call just came back through the speakers: the
         // short pieces of it already on the microphone in that stretch go
         // too.
-        removed.extend(
-            transcript
-                .suppress_echo_in(&config, &echo.heard_spans())
-                .removed,
-        );
+        let second = transcript.suppress_echo_in(&config, &echo.heard_spans());
+        report.removed.extend(second.removed);
+        report.trimmed.extend(second.trimmed);
     }
-    removed.retain(|id| !live.contains(id));
-    removed
+    report.removed.retain(|id| !live.contains(id));
+    report
 }
 
 fn speakers_with_lines(

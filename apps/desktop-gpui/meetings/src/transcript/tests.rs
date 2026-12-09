@@ -406,6 +406,338 @@ fn timed(id: &str, source: Source, start: u64, text: &str, word_ms: u64) -> Utte
 }
 
 #[test]
+fn an_echo_and_a_reply_can_share_one_microphone_line() {
+    for prefix in [true, false] {
+        let mut t = Transcript::new();
+        let (call_start, mic_text, reply_start) = if prefix {
+            (10_120, "Can you hear us? Yes, clearly.", 10_800)
+        } else {
+            (10_520, "Yes, clearly. Can you hear us?", 10_000)
+        };
+        let call = timed("call", Source::System, call_start, "Can you hear us?", 200);
+        t.upsert(call.clone());
+        let mut mic = timed("mic", Source::Mic, 10_000, mic_text, 200);
+        mic.speaker_id = Some(4);
+        mic.speaker = Some("Drew".to_string());
+        t.upsert(mic);
+        let report = t.suppress_echo_report(&EchoConfig::default());
+        assert_eq!(report.trimmed.len(), 1);
+        assert!(report.heard && report.removed.is_empty());
+        let reply = t.get("mic").unwrap();
+        assert_eq!(reply.text, "Yes, clearly.");
+        assert_eq!(reply.start_ms, reply_start);
+        assert_eq!(reply.end_ms, reply_start + 400);
+        assert_eq!(reply.words.len(), 2);
+        assert_eq!(reply.speaker.as_deref(), Some("Drew"));
+        assert_eq!(reply.speaker_id, Some(4));
+        assert_eq!(t.get("call"), Some(&call));
+        assert_eq!(t.utterances()[0].id, if prefix { "call" } else { "mic" });
+        assert_eq!(
+            t.suppress_echo_report(&EchoConfig::default()),
+            EchoReport::default()
+        );
+    }
+}
+
+#[test]
+fn alternate_affirmatives_need_four_more_simultaneous_matching_words() {
+    for (call, mic, trim) in [
+        (
+            "Yes, is the screen visible?",
+            "Yeah, is the screen visible? It is.",
+            true,
+        ),
+        (
+            "Yes, is the screen visible?",
+            "No, is the screen visible? It is.",
+            false,
+        ),
+        ("Yes, is it visible?", "Yeah, is it visible? It is.", false),
+    ] {
+        let mut t = Transcript::new();
+        t.upsert(timed("far", Source::System, 5_000, call, 180));
+        t.upsert(timed("mic", Source::Mic, 5_040, mic, 180));
+        let report = t.suppress_echo_report(&EchoConfig::default());
+        assert_eq!(!report.trimmed.is_empty(), trim);
+        assert_eq!(
+            t.get("mic").unwrap().text,
+            if trim { "It is." } else { mic }
+        );
+    }
+}
+
+#[test]
+fn an_echo_does_not_swallow_a_one_word_reply() {
+    let mut t = Transcript::new();
+    t.upsert(timed(
+        "far",
+        Source::System,
+        5_000,
+        "Can we confirm the launch date?",
+        250,
+    ));
+    t.upsert(timed(
+        "mic",
+        Source::Mic,
+        5_040,
+        "Can we confirm the launch date? No.",
+        250,
+    ));
+    let report = t.suppress_echo_report(&EchoConfig::default());
+    assert_eq!(report.trimmed.len(), 1);
+    assert_eq!(t.get("mic").unwrap().text, "No.");
+}
+
+#[test]
+fn do_not_trim_a_read_back_a_partial_or_an_edited_line() {
+    let call = timed("call", Source::System, 10_000, "Can you hear us?", 250);
+    let mic = timed(
+        "mic",
+        Source::Mic,
+        10_000,
+        "Can you hear us? We are here too.",
+        250,
+    );
+    for (a, b) in [
+        (
+            call.clone(),
+            timed("mic", Source::Mic, 11_100, &mic.text, 250),
+        ),
+        (
+            Utterance {
+                is_final: false,
+                ..call.clone()
+            },
+            mic.clone(),
+        ),
+        (
+            call.clone(),
+            Utterance {
+                is_final: false,
+                ..mic.clone()
+            },
+        ),
+        (
+            call.clone(),
+            Utterance {
+                text: "I fixed this line.".to_string(),
+                ..mic.clone()
+            },
+        ),
+        (
+            call.clone(),
+            Utterance {
+                words: vec![],
+                ..mic.clone()
+            },
+        ),
+        (
+            timed("call", Source::System, 10_000, "Can you hear him?", 250),
+            mic.clone(),
+        ),
+    ] {
+        let mut t = Transcript::new();
+        t.upsert(a);
+        t.upsert(b.clone());
+        assert_eq!(
+            t.suppress_echo_report(&EchoConfig::default()),
+            EchoReport::default()
+        );
+        assert_eq!(t.get("mic"), Some(&b));
+    }
+}
+
+#[test]
+fn stale_word_times_do_not_delete_edited_text_as_a_whole_echo() {
+    for edited in [Source::Mic, Source::System] {
+        let mut t = Transcript::new();
+        for (id, source, text) in [
+            ("mic", Source::Mic, "Can you hear us? No."),
+            ("call", Source::System, "Can you hear us?"),
+        ] {
+            let mut line = timed(id, source, 10_000, text, 250);
+            if source == edited {
+                line.text = "Keep the correction.".to_string();
+            }
+            t.upsert(line);
+        }
+        let before = t.clone();
+        assert_eq!(
+            t.suppress_echo_report(&EchoConfig::default()),
+            EchoReport::default()
+        );
+        assert_eq!(t, before);
+    }
+}
+
+#[test]
+fn replaying_a_trim_never_restores_an_old_cloud_result() {
+    let mut t = Transcript::new();
+    let call = timed("call", Source::System, 10_000, "Can you hear us?", 250);
+    let mic = timed(
+        "mic",
+        Source::Mic,
+        10_040,
+        "Can you hear us? Yes, hello.",
+        250,
+    );
+    t.upsert(call);
+    t.upsert(mic);
+    let original = t.clone();
+    let trim = t
+        .suppress_echo_report(&EchoConfig::default())
+        .trimmed
+        .pop()
+        .unwrap();
+    let encoded = serde_json::to_string(&trim).unwrap();
+    let mut replay = original.clone();
+    replay.apply(parse_line(&encoded).unwrap());
+    assert_eq!(replay.utterances(), t.utterances());
+    replay.apply(trim.clone());
+    assert_eq!(replay.utterances(), t.utterances());
+    let mut renamed = original.clone();
+    let mut mine = renamed.get("mic").unwrap().clone();
+    mine.speaker = Some("Sam".to_string());
+    mine.speaker_id = Some(18);
+    renamed.upsert(mine);
+    renamed.apply(trim.clone());
+    let reply = renamed.get("mic").unwrap();
+    assert_eq!(reply.text, "Yes, hello.");
+    assert_eq!(reply.speaker.as_deref(), Some("Sam"));
+    assert_eq!(reply.speaker_id, Some(18));
+    let mut newer = original;
+    let replacement = timed("mic", Source::Mic, 11_120, "Yes, I can hear you!", 220);
+    newer.upsert(replacement.clone());
+    newer.apply(trim.clone());
+    assert_eq!(newer.get("mic"), Some(&replacement));
+    newer.remove(&["mic"]);
+    newer.apply(trim);
+    assert!(newer.get("mic").is_none());
+}
+
+fn line_with_pause() -> Utterance {
+    let mut line = timed("original", Source::Mic, 0, "Start end.", 200);
+    line.words[1].start_ms = 5_000;
+    line.words[1].end_ms = 5_200;
+    line.end_ms = 5_200;
+    line
+}
+
+#[test]
+fn repaired_words_land_in_their_pauses_across_views_and_log_replay() {
+    let mut t = Transcript::new();
+    t.upsert(line_with_pause());
+    t.upsert(timed("later", Source::Mic, 2_600, "then this", 400));
+    t.upsert(timed("reply", Source::System, 1_400, "Right.", 300));
+    t.upsert(timed("earlier", Source::Mic, 500, "with this", 300));
+
+    let mut loaded = Transcript::new();
+    for entry in t.to_log_lines() {
+        loaded.apply(entry);
+    }
+    assert_eq!(loaded, t);
+    let turns = loaded.turns();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].utterance_ids, ["original", "earlier", "later"]);
+    assert_eq!(turns[1].utterance_ids, ["reply"]);
+    assert_eq!(turns[0].text, "Start with this then this end.");
+    assert_eq!((turns[0].start_ms, turns[0].end_ms), (0, 5_200));
+    assert_eq!(loaded.minute_groups()[0].turns, turns);
+    assert_eq!(
+        loaded.to_plain_text(&Header::default()),
+        "[00:00] You: Start with this then this end.\n[00:01] Others: Right.\n"
+    );
+    assert_eq!(
+        loaded.labelled_for_prompt(1_000, None).text,
+        "You: Start with this then this end.\nOthers: Right."
+    );
+    assert_eq!(loaded.get("original").unwrap().text, "Start end.");
+    assert_eq!(loaded.remove(&["earlier"]), 1);
+    assert_eq!(loaded.turns()[0].text, "Start then this end.");
+    assert_eq!(loaded.remove(&turns[0].utterance_ids), 2);
+    assert_eq!(ids(&loaded), ["reply"]);
+}
+
+#[test]
+fn repairs_keep_their_voice_and_exclusion_after_reassignment() {
+    let mut t = Transcript::new();
+    let mut original = line_with_pause();
+    original.speaker_id = Some(1);
+    t.upsert(original);
+    let mut repair = timed("repair", Source::Mic, 1_000, "private", 100);
+    repair.speaker_id = Some(2);
+    t.upsert(repair.clone());
+    assert_eq!(t.turns().len(), 2);
+    t.assign_speakers(&[("repair".into(), 1)]);
+    assert_eq!(t.turns()[0].text, "Start private end.");
+    repair.speaker_id = Some(1);
+    repair.speaker = Some("Someone else".into());
+    t.upsert(repair);
+    t.choose_voice(Voice::Named("Someone else".into()), Some(true));
+    assert_eq!(t.turns().len(), 2);
+    assert_eq!(t.labelled_for_prompt(1_000, None).text, "You: Start end.");
+}
+
+#[test]
+fn repaired_line_can_contain_a_corrected_phrase_with_one_timestamp() {
+    let mut t = Transcript::new();
+    let mut repair = timed("repair", Source::Mic, 1_000, "name", 500);
+    repair.text = "a two-word name".into();
+    repair.words[0].text = repair.text.clone();
+    t.upsert(repair);
+    t.upsert(line_with_pause());
+    assert_eq!(t.turns()[0].text, "Start a two-word name end.");
+}
+
+#[test]
+fn partials_edits_and_overlapping_words_stay_intact() {
+    let original = line_with_pause();
+    let repair = timed("repair", Source::Mic, 1_000, "middle", 200);
+    for (first, second) in [
+        (
+            Utterance {
+                text: "Edited text".into(),
+                ..original.clone()
+            },
+            repair.clone(),
+        ),
+        (
+            original.clone(),
+            Utterance {
+                is_final: false,
+                ..repair.clone()
+            },
+        ),
+        (
+            original.clone(),
+            timed("overlap", Source::Mic, 150, "overlap", 100),
+        ),
+        (
+            original.clone(),
+            utt("legacy", Source::Mic, 600, 900, "untimed", true),
+        ),
+        (
+            original,
+            timed("call", Source::System, 500, "other track", 200),
+        ),
+    ] {
+        let mut t = Transcript::new();
+        let expected = format!("{} {}", first.text, second.text);
+        t.upsert(first);
+        t.upsert(second);
+        let turns = t.turns();
+        assert_eq!(
+            turns
+                .iter()
+                .map(|turn| turn.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            expected
+        );
+    }
+}
+
+#[test]
 fn short_replies_inside_far_speech_survive() {
     let far_text = "Yes, that's right, and then we ship";
     let replies = [
@@ -985,7 +1317,7 @@ fn gaps_survive_the_file_and_close_by_id() {
     .unwrap();
     let (t, report) = Transcript::load_jsonl(&path).unwrap();
     assert_eq!(report.skipped, 0);
-    assert_eq!(t.gaps(), &[b.clone()]);
+    assert_eq!(t.gaps(), std::slice::from_ref(&b));
     let copy = dir.path().join("compact.jsonl");
     append_jsonl(&copy, &t.to_log_lines()).unwrap();
     let (t2, _) = Transcript::load_jsonl(&copy).unwrap();
