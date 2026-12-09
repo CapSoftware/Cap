@@ -3024,3 +3024,15 @@ fn deleting_a_voices_lines_updates_the_notes_lists_count(cx: &mut gpui::TestAppC
     assert_eq!(count, Some(1));
     assert!(told.get(), "the notes list hears the count changed");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_pick_keeps_the_feed_only_on_an_input_that_still_sends() {
+    assert!(super::live_mic_frames(9_801, 10_000), "frames 200 ms ago");
+    assert!(super::live_mic_frames(9_001, 10_000), "frames 1 s ago");
+    assert!(
+        !super::live_mic_frames(8_500, 10_000),
+        "frames 1.5 s ago: the input went away"
+    );
+    assert!(!super::live_mic_frames(0, 10_000), "no frames yet");
+}
