@@ -471,7 +471,45 @@ impl AudioRenderer {
             self.elapsed_samples += span;
             written += span;
         }
+        let tail = self.timeline_tail_samples(timeline, samples - written);
+        let end = written + tail;
+        while written < end {
+            sources.check_cancelled()?;
+            let count = (end - written).min(EXPORT_AUDIO_BLOCK_SAMPLES);
+            let block = &mut output[..count * 2];
+            block.fill(0.0);
+            if let Some(input_sounds) = &self.input_sounds {
+                input_sounds.mix(block, self.elapsed_samples);
+            }
+            emit(written, block)?;
+            self.elapsed_samples += count;
+            written += count;
+        }
         Ok((written != 0).then_some(written))
+    }
+
+    fn timeline_tail_samples(&self, timeline: &TimelineConfiguration, remaining: usize) -> usize {
+        if remaining == 0
+            || self.elapsed_samples < self.playhead_to_samples(timeline.video_duration())
+        {
+            return 0;
+        }
+        self.playhead_to_samples(timeline.duration())
+            .saturating_sub(self.elapsed_samples)
+            .min(remaining)
+    }
+
+    fn finish_timeline_frame(
+        &mut self,
+        timeline: &TimelineConfiguration,
+        written: usize,
+        mut output: Vec<f32>,
+    ) -> Option<(usize, Vec<f32>)> {
+        let tail = self.timeline_tail_samples(timeline, output.len() / 2 - written);
+        self.elapsed_samples += tail;
+        let total = written + tail;
+        output.truncate(total * 2);
+        (total > 0).then_some((total, output))
     }
 
     fn next_transition_mapping<'a>(
@@ -552,12 +590,7 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        if written == 0 {
-            None
-        } else {
-            ret.truncate(written * 2);
-            Some((written, ret))
-        }
+        self.finish_timeline_frame(timeline, written, ret)
     }
 
     fn render_timeline_transition_frame_raw(
@@ -649,12 +682,7 @@ impl AudioRenderer {
             written += chunk_samples;
         }
 
-        if written == 0 {
-            None
-        } else {
-            output.truncate(written * 2);
-            Some((written, output))
-        }
+        self.finish_timeline_frame(timeline, written, output)
     }
 
     fn render_linear_frame_raw(
@@ -4881,6 +4909,85 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn voiceover_crosses_video_end_and_seeks_into_the_tail() {
+        let sample = 1.0 / f64::from(AudioData::SAMPLE_RATE);
+        for transition in [false, true] {
+            let mut project = music_project(Vec::new());
+            let timeline = project.timeline.as_mut().unwrap();
+            if transition {
+                timeline.segments.push(segment(1, 0.0, 1.0, 1.0));
+                timeline.transitions.push(ClipTransition {
+                    segment_index: 1,
+                    kind: ClipTransitionType::CrossFade,
+                    duration: 0.5,
+                });
+            }
+            let end = timeline.video_duration();
+            let start = end - 2.0 * sample;
+            timeline.audio_segments.push(music_track_segment(
+                "voice.wav",
+                start,
+                end + 4.0 * sample,
+                0.0,
+                0.0,
+            ));
+            let voice = vec![
+                0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.4, -0.4, 0.5, -0.5, 0.6, -0.6,
+            ];
+            let mut music = MusicTracks::new();
+            music.insert(
+                "voice.wav".to_string(),
+                Arc::new(AudioData::from_raw_f32(voice.clone(), 2)),
+            );
+            let mut renderer = AudioRenderer::new(Vec::new()).with_music(music);
+            renderer.set_playhead(start, &project);
+            let (written, data) = renderer.render_frame_raw(20, &project).unwrap();
+            assert_eq!(written, 6);
+            assert_eq!(data, voice);
+            assert!(renderer.render_frame_raw(20, &project).is_none());
+
+            renderer.set_playhead(end + sample, &project);
+            let (written, data) = renderer.render_frame_raw(20, &project).unwrap();
+            assert_eq!(written, 3);
+            assert_eq!(data, voice[6..]);
+            assert!(renderer.render_frame_raw(20, &project).is_none());
+        }
+    }
+
+    #[test]
+    fn audio_after_video_starts_after_silence_and_stops_before_the_last_style() {
+        let sample = 1.0 / f64::from(AudioData::SAMPLE_RATE);
+        let mut project = music_project(vec![music_track_segment(
+            "voice.wav",
+            3.0 + sample,
+            3.0 + 3.0 * sample,
+            0.0,
+            0.0,
+        )]);
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .style_segments
+            .push(cap_project::StyleSegment {
+                start: 3.0,
+                end: 3.0 + 4.0 * sample,
+                ..Default::default()
+            });
+        let mut music = MusicTracks::new();
+        music.insert(
+            "voice.wav".to_string(),
+            Arc::new(AudioData::from_raw_f32(vec![0.2, -0.2, 0.3, -0.3], 2)),
+        );
+        let mut renderer = AudioRenderer::new(Vec::new()).with_music(music);
+        renderer.set_playhead(3.0, &project);
+        let (written, data) = renderer.render_frame_raw(8, &project).unwrap();
+        assert_eq!(written, 4);
+        assert_eq!(data, [0.0, 0.0, 0.2, -0.2, 0.3, -0.3, 0.0, 0.0]);
+        assert!(renderer.render_frame_raw(8, &project).is_none());
     }
 
     #[test]

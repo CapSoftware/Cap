@@ -1532,7 +1532,9 @@ impl EditorInstance {
                         }
                     });
 
-                    let Some((segment_time, segment)) = project.get_segment_time(frame_time) else {
+                    let Some((segment_time, clip_index)) =
+                        cap_rendering::timeline_frame_source(&project, frame_time)
+                    else {
                         warn!(
                             "Preview renderer: no segment found for frame {}",
                             frame_number
@@ -1540,17 +1542,17 @@ impl EditorInstance {
                         break;
                     };
 
-                    let Some(segment_medias) =
-                        self.segment_medias.get(segment.recording_clip as usize)
-                    else {
+                    let recording_clip = clip_index as u32;
+                    let Some(segment_medias) = self.segment_medias.get(clip_index) else {
                         warn!(
-                            recording_segment = segment.recording_clip,
+                            recording_segment = recording_clip,
                             available = self.segment_medias.len(),
                             "Preview renderer: timeline uses a recording segment that does not exist"
                         );
                         break;
                     };
-                    let sharpens = segment_medias.decoders.has_source_video()
+                    let sharpens = segment_time.is_some()
+                        && segment_medias.decoders.has_source_video()
                         || transition_mapping.as_ref().is_some_and(|(outgoing, _, _)| {
                             self.segment_medias
                                 .get(outgoing.segment.recording_clip as usize)
@@ -1559,11 +1561,13 @@ impl EditorInstance {
                     if still_now && !sharpens {
                         break;
                     }
-                    let clip_config = project
-                        .clips
-                        .iter()
-                        .find(|v| v.index == segment.recording_clip);
+                    let clip_config = project.clips.iter().find(|v| v.index == recording_clip);
                     let clip_offsets = clip_config.map(|v| v.offsets).unwrap_or_default();
+                    let tail_frame = || {
+                        cap_rendering::DecodedSegmentFrames::timeline_tail(
+                            self.render_constants.options.screen_size,
+                        )
+                    };
 
                     let new_cancel_token = CancellationToken::new();
                     prefetch_cancel_token = Some(new_cancel_token.clone());
@@ -1587,6 +1591,9 @@ impl EditorInstance {
                         }
 
                         segment_frames_opt = async {
+                            let Some(segment_time) = segment_time else {
+                                return Some(tail_frame());
+                            };
                             if still_now {
                                 segment_medias.decoders.get_frames_still(
                                     segment_time as f32,
@@ -1625,7 +1632,7 @@ impl EditorInstance {
                             // precomputes from t=0, so rebuilding it per frame
                             // made each scrub frame cost O(playhead).
                             let zoom_timeline = zoom_timelines
-                                .entry(segment.recording_clip)
+                                .entry(recording_clip)
                                 .or_insert_with(|| {
                                     ZoomTransformTimeline::from_project_for_clip(
                                         &project,
@@ -1636,7 +1643,7 @@ impl EditorInstance {
                                             .options
                                             .camera_size
                                             .filter(|_| segment_medias.decoders.has_camera()),
-                                        segment.recording_clip,
+                                        recording_clip,
                                     )
                                 });
                             zoom_timeline
@@ -1675,7 +1682,7 @@ impl EditorInstance {
                                     }
                                     frames = async {
                                         let decoders = if outgoing.segment.recording_clip
-                                            == segment.recording_clip
+                                            == recording_clip
                                         {
                                             outgoing_media.decoders.transition_side().await
                                         } else {
@@ -1786,7 +1793,7 @@ impl EditorInstance {
                             }
 
                             let cursor_timeline = cursor_cache.get_from(
-                                segment.recording_clip,
+                                recording_clip,
                                 &segment_medias.cursor,
                                 &segment_medias.hover_changes,
                                 &project,
@@ -1884,15 +1891,19 @@ impl EditorInstance {
                                         PREVIEW_RENDER_RETRY_DELAY_MS,
                                     ))
                                     .await;
-                                    next_segment_frames = segment_medias
-                                        .decoders
-                                        .get_frames(
-                                            segment_time as f32,
-                                            project.requires_camera(),
-                                            true,
-                                            clip_offsets,
-                                        )
-                                        .await;
+                                    next_segment_frames = if let Some(segment_time) = segment_time {
+                                        segment_medias
+                                            .decoders
+                                            .get_frames(
+                                                segment_time as f32,
+                                                project.requires_camera(),
+                                                true,
+                                                clip_offsets,
+                                            )
+                                            .await
+                                    } else {
+                                        Some(tail_frame())
+                                    };
                                 }
                             }
 
@@ -1916,6 +1927,7 @@ impl EditorInstance {
                             }
 
                             if rendered
+                                && segment_time.is_some()
                                 && !preview_rx.has_changed().unwrap_or(true)
                                 && !*self.playback_active_rx.borrow()
                                 && !self.export_preview_active.load(Ordering::Acquire)

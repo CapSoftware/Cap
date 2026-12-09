@@ -961,10 +961,14 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             return Err(TrackExportError::Cancelled);
         }
         let Some((clip, segment_time)) = frame_source(&prepared.project, frame_number, fps) else {
-            // Past the timeline's last instant (the frame count rounds up):
-            // hold the last frame so every track keeps the export's length.
+            let time = frame_number as f64 / fps as f64;
+            let tail = cap_rendering::timeline_tail_clip(&prepared.project, time).is_some();
             for writer in [screen, camera].into_iter().flatten() {
-                writer.send(VideoJob::Repeat)?;
+                writer.send(if tail {
+                    VideoJob::Black
+                } else {
+                    VideoJob::Repeat
+                })?;
             }
             reporter.advance();
             continue;

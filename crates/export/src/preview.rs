@@ -235,6 +235,17 @@ async fn render_preview_frame(
         total_duration,
         layers_cache,
     } = source;
+    if !frame_time.is_finite()
+        || frame_time < 0.
+        || frame_time >= total_duration
+        || settings.fps == 0
+    {
+        return Err(ExportError::Other(
+            "Frame time is outside project duration".to_string(),
+        ));
+    }
+    let frame_number = (frame_time * f64::from(settings.fps)).floor() as u32;
+    let frame_time = f64::from(frame_number) / f64::from(settings.fps);
     let project_config = &Arc::new(project_config.clone());
     let transition_mapping = project_config.timeline.as_ref().and_then(|timeline| {
         if timeline.transitions.is_empty() {
@@ -250,34 +261,35 @@ async fn render_preview_frame(
             _ => None,
         }
     });
-    let Some((segment_time, segment)) = project_config.get_segment_time(frame_time) else {
-        return Err(ExportError::Other(
-            "Frame time is outside video duration".to_string(),
-        ));
-    };
-
+    let (segment_time, clip_index) =
+        cap_rendering::timeline_frame_source(project_config, frame_time).ok_or_else(|| {
+            ExportError::Other("Frame time is outside project duration".to_string())
+        })?;
+    let recording_clip = clip_index as u32;
     let segment_media = segments
-        .get(segment.recording_clip as usize)
+        .get(clip_index)
         .ok_or_else(|| ExportError::Other("Recording clip is unavailable".to_string()))?;
-    let clip_config = project_config
-        .clips
-        .iter()
-        .find(|v| v.index == segment.recording_clip);
-
     let render_start = std::time::Instant::now();
-
-    let segment_frames = segment_media
-        .decoders
-        .get_frames(
-            segment_time as f32,
-            project_config.requires_camera() && !settings.cursor_only,
-            !settings.cursor_only,
-            clip_config.map(|v| v.offsets).unwrap_or_default(),
-        )
-        .await
-        .ok_or_else(|| ExportError::Other("Failed to decode frame".to_string()))?;
-
-    let frame_number = (frame_time * settings.fps as f64).floor() as u32;
+    let segment_frames = if let Some(segment_time) = segment_time {
+        let offsets = project_config
+            .clips
+            .iter()
+            .find(|v| v.index == recording_clip)
+            .map(|v| v.offsets)
+            .unwrap_or_default();
+        segment_media
+            .decoders
+            .get_frames(
+                segment_time as f32,
+                project_config.requires_camera() && !settings.cursor_only,
+                !settings.cursor_only,
+                offsets,
+            )
+            .await
+            .ok_or_else(|| ExportError::Other("Failed to decode frame".to_string()))?
+    } else {
+        cap_rendering::DecodedSegmentFrames::timeline_tail(render_constants.options.screen_size)
+    };
 
     let mut zoom_timeline = ZoomTransformTimeline::from_project_for_clip(
         project_config,
@@ -288,7 +300,7 @@ async fn render_preview_frame(
             .options
             .camera_size
             .filter(|_| segment_media.decoders.has_camera()),
-        segment.recording_clip,
+        recording_clip,
     );
     zoom_timeline.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
 
@@ -341,7 +353,7 @@ async fn render_preview_frame(
             .find(|clip| clip.index == outgoing.segment.recording_clip)
             .map(|clip| clip.offsets)
             .unwrap_or_default();
-        let outgoing_decoders = if outgoing.segment.recording_clip == segment.recording_clip {
+        let outgoing_decoders = if outgoing.segment.recording_clip == recording_clip {
             outgoing_media.decoders.transition_side().await
         } else {
             outgoing_media.decoders
@@ -367,8 +379,7 @@ async fn render_preview_frame(
             outgoing.segment.recording_clip,
         );
         outgoing_zoom.ensure_precomputed_until((frame_number as f32 + 1.0) / settings.fps as f32);
-        let outgoing_cursor_timeline = if outgoing.segment.recording_clip == segment.recording_clip
-        {
+        let outgoing_cursor_timeline = if outgoing.segment.recording_clip == recording_clip {
             None
         } else {
             Some(PrecomputedCursorTimeline::from_project(

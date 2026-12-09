@@ -860,6 +860,7 @@ impl Playback {
         let prefetch_preparing_owns_clock = Arc::clone(&preparing_owns_clock);
         let mut prefetch_previous_speed = PreviewSpeed::NORMAL;
         let prefetch_segment_medias = self.segment_medias.clone();
+        let screen_size = self.render_constants.options.screen_size;
         let (prefetch_duration, has_timeline) = self
             .project
             .borrow()
@@ -1013,31 +1014,42 @@ impl Playback {
                         continue;
                     }
 
-                    if let Some((segment_time, segment)) =
-                        cached_project.get_segment_time(prefetch_time)
-                        && let Some(segment_media) =
-                            prefetch_segment_medias.get(segment.recording_clip as usize)
+                    if let Some((segment_time, clip_index)) =
+                        cap_rendering::timeline_frame_source(&cached_project, prefetch_time)
+                        && let Some(segment_media) = prefetch_segment_medias.get(clip_index)
                     {
+                        let segment_index = clip_index as u32;
+                        if let Ok(mut in_flight_guard) = prefetch_in_flight.write() {
+                            in_flight_guard.insert(frame_num);
+                        }
+
+                        let Some(segment_time) = segment_time else {
+                            in_flight.push(Box::pin(std::future::ready((
+                                seek_generation,
+                                frame_num,
+                                segment_index,
+                                Some(DecodedSegmentFrames::timeline_tail(screen_size)),
+                                None,
+                            ))));
+                            next_prefetch_frame = speed.next_frame(next_prefetch_frame);
+                            continue;
+                        };
+
                         let clip_offsets = cached_project
                             .clips
                             .iter()
-                            .find(|v| v.index == segment.recording_clip)
+                            .find(|v| v.index == segment_index)
                             .map(|v| v.offsets)
                             .unwrap_or_default();
 
                         let decoders = segment_media.decoders.clone();
                         let hide_camera = !cached_project.requires_camera();
-                        let segment_index = segment.recording_clip;
                         let is_initial = frames_decoded < 10;
                         let transition = transition_decode_request(
                             &cached_project,
                             &prefetch_segment_medias,
                             prefetch_time,
                         );
-
-                        if let Ok(mut in_flight_guard) = prefetch_in_flight.write() {
-                            in_flight_guard.insert(frame_num);
-                        }
 
                         in_flight.push(Box::pin(decode_prefetched_frame(PrefetchDecodeRequest {
                             seek_generation,

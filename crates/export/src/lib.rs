@@ -432,6 +432,7 @@ pub fn make_cursor_only_project(mut project_config: ProjectConfiguration) -> Pro
     project_config.keyboard = None;
 
     if let Some(timeline) = project_config.timeline.as_mut() {
+        let duration = timeline.duration();
         timeline.mask_segments.clear();
         timeline.image_segments.clear();
         timeline.shape_segments.clear();
@@ -451,6 +452,16 @@ pub fn make_cursor_only_project(mut project_config: ProjectConfiguration) -> Pro
         }
         timeline.caption_segments.clear();
         timeline.keyboard_segments.clear();
+
+        let remaining = timeline.duration();
+        if remaining < duration {
+            timeline.style_segments.push(cap_project::StyleSegment {
+                start: remaining,
+                end: duration,
+                enabled: false,
+                ..Default::default()
+            });
+        }
     }
 
     project_config
@@ -642,6 +653,35 @@ mod cursor_only_tests {
             styled.background.source,
             BackgroundSource::Color { alpha: 0, .. }
         ));
+    }
+
+    #[test]
+    fn cursor_only_keeps_the_full_duration_of_removed_overlays() {
+        let project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": [{ "start": 0.0, "end": 2.0, "timescale": 1.0 }],
+                    "zoomSegments": [],
+                    "imageSegments": [{ "start": 2.0, "end": 4.0, "path": "outro.png" }],
+                    "textSegments": [{ "start": 4.0, "end": 6.0, "content": "Credits" }]
+                }))
+                .expect("timeline"),
+            ),
+            ..Default::default()
+        };
+        let cursor_only = make_cursor_only_project(project);
+        let timeline = cursor_only.timeline.as_ref().expect("timeline");
+        assert_eq!(timeline.video_duration(), 2.0);
+        assert_eq!(timeline.duration(), 6.0);
+        assert!(timeline.image_segments.is_empty());
+        assert!(timeline.text_segments.is_empty());
+        assert!(timeline.style_segments.iter().all(|style| !style.enabled));
+        assert_eq!(
+            cap_rendering::timeline_frame_source(&cursor_only, 5.0),
+            Some((None, 0))
+        );
+        let again = make_cursor_only_project(cursor_only);
+        assert_eq!(again.timeline.unwrap().style_segments.len(), 1);
     }
 
     #[test]
