@@ -17,6 +17,9 @@ impl Concern {
         match self {
             Concern::SystemPermission => tr::documents::health::system_permission().into(),
             Concern::NoMicrophone => tr::documents::health::no_microphone().into(),
+            Concern::LidClosed if cfg!(target_os = "linux") => {
+                tr::documents::health::lid_closed_linux().into()
+            }
             Concern::LidClosed => tr::documents::health::lid_closed().into(),
             Concern::MicPermission => tr::documents::health::mic_permission().into(),
             Concern::MicNotWorking => tr::documents::health::mic_not_working().into(),

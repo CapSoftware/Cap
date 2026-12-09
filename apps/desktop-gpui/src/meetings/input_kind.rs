@@ -1,6 +1,6 @@
-//! What kind of input a microphone is, from how it connects. macOS only: the
-//! audio system says it there (the transport type); elsewhere every input is
-//! [`InputKind::Other`].
+//! What kind of input a microphone is, from how it connects. The audio system
+//! says it on macOS (the transport type) and on Linux (the sound server's
+//! device properties); on Windows every input is [`InputKind::Other`].
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -36,7 +36,11 @@ pub fn of(name: &str) -> Option<InputKind> {
     {
         macos::of(name)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::of(name)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = name;
         Some(InputKind::Other)
@@ -344,7 +348,11 @@ pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
     {
         macos::survey(names)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::survey(names)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let inputs = names
             .into_iter()
@@ -357,8 +365,9 @@ pub fn survey(names: Vec<String>) -> (Vec<(String, InputKind)>, Vec<String>) {
     }
 }
 
-/// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState).
-/// `None` on a Mac without a lid, when it can't be read, and off macOS.
+/// Whether the Mac's lid is closed (IOPMrootDomain's AppleClamshellState),
+/// or on Linux logind's LidClosed. `None` on a Mac without a lid, when it
+/// can't be read, and on Windows.
 /// Debug builds: `CAP_GPUI_MEETING_LID=closed|open` says so instead, or
 /// `@<path>` for a file holding one of them, so a note can see it change.
 pub fn lid() -> Option<bool> {
@@ -375,7 +384,11 @@ pub fn lid() -> Option<bool> {
     {
         macos::lid()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::lid()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
@@ -405,6 +418,9 @@ fn forced(name: &str) -> Option<InputKind> {
         }
     })
 }
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 #[cfg(target_os = "macos")]
 mod macos {
