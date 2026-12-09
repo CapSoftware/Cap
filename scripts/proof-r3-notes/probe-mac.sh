@@ -57,6 +57,7 @@ launch() {
   "$D" wid "$PID" "$TITLE" 15000 > /dev/null
   "$D" axframe "$PID" "$TITLE" 40 40 1200 820
   "$D" activate "$PID"; sleep 1.2
+  "$D" click 600 52; sleep 0.5
   "$D" move 1500 1000
   sleep 1.5
   read -r WID WX WY WW WH < <("$D" wid "$PID" "$TITLE" 3000)
@@ -171,8 +172,9 @@ for k in b54e7 ae2d4; do
   "$D" move 1500 1000; sleep 0.3
   shot "$OUT/stills/a1-esc-after-$k.png"
   "$D" ocr "$OUT/stills/a1-esc-after-$k.png" > "$OUT/logs/a1-ocr6-$k.txt"
-  still=$(grep -c -E "^.* (agreed|Pricing)$" "$OUT/logs/a1-ocr6-$k.txt")
-  row1 "$label" "click answer, Escape" "answer words still on screen: $still (0 = Ask closed)"
+  before=$(grep -c -E " (decide|Copy)$" "$OUT/logs/a1-ocr5-$k.txt")
+  still=$(grep -c -E " (decide|Copy)$" "$OUT/logs/a1-ocr6-$k.txt")
+  row1 "$label" "click answer, Escape" "Ask sheet words (question 'decide', 'Copy') before=$before after=$still (after 0 = Ask closed)"
   stop
 done
 
@@ -216,7 +218,7 @@ a2run() {
   S=$(scale "$OUT/stills/a1-sheet-b54e7.png")
   shot "$OUT/tmp/a2-pre-$k-$theme-$motion.png"
   "$D" ocr "$OUT/tmp/a2-pre-$k-$theme-$motion.png" > "$OUT/logs/a2-ocr-$k-$theme-$motion.txt"
-  read -r qx qy qw qh < <(word "$OUT/logs/a2-ocr-$k-$theme-$motion.txt" '^about$')
+  read -r qx qy qw qh < <(word "$OUT/logs/a2-ocr-$k-$theme-$motion.txt" '^meeting$')
   if [ -z "${qx:-}" ]; then
     echo "| $label | $theme | $motion | Ask input not found (OCR) | - | - | - |" >> "$A2"; stop; return
   fi

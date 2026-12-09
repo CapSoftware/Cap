@@ -61,7 +61,7 @@ public static class W {
             RECT r; GetWindowRect(h, out r);
             int w = r.Right - r.Left;
             if (w < minW || (maxW > 0 && w > maxW)) return true;
-            if (title != null && Title(h) != title) return true;
+            if (!string.IsNullOrEmpty(title) && title != "*" && Title(h) != title) return true;
             list.Add(h); return true;
         }, IntPtr.Zero);
         return list;
@@ -182,7 +182,7 @@ function Wait-Win([int]$procId, [string]$title, [int]$minW, [int]$maxW, [int]$ms
 $D1 = "$Out\d1-rows.csv"
 "build,state,trial,result,ms,notes_windows,main_visible_before_click,detail" | Set-Content $D1
 function Notes-Wins([int]$procId) { return [W]::Wins($procId, "Cap Notes", 300, 0) }
-function Main-Win([int]$procId) { return [W]::Wins($procId, $null, 200, 520) | Where-Object { [W]::Title($_) -ne "Cap Notes" } | Select-Object -First 1 }
+function Main-Win([int]$procId) { return [W]::Wins($procId, "*", 200, 520) | Where-Object { [W]::Title($_) -ne "Cap Notes" -and ([W]::Client($_))[3] -ge 300 } | Select-Object -First 1 }
 function Wait-Focus([int]$procId, [int]$ms) {
     # ms until the foreground window is a visible, non-minimized Cap Notes window and stays so 300 ms.
     $sw = [Diagnostics.Stopwatch]::StartNew(); $first = -1; $last = ""
@@ -231,9 +231,9 @@ if ($Only -eq "" -or $Only -eq "d1") {
     foreach ($k in @("b54e7", "d7a04")) {
         $prof = "$Out\tmp\d1-$k"; Write-Store $prof "light"
         $script:P = Start-Cap $k $prof @{}
-        $m = [IntPtr]::Zero; $sw = [Diagnostics.Stopwatch]::StartNew()
+        $m = $null; $sw = [Diagnostics.Stopwatch]::StartNew()
         while ($sw.ElapsedMilliseconds -lt 20000 -and -not $m) { $m = Main-Win $script:P.Id; Start-Sleep -Milliseconds 100 }
-        if (-not $m) { Log "D1 $k main window never showed"; continue }
+        if (-not $m) { Log "D1 $k main window never showed; windows: $(([W]::Wins($script:P.Id, "*", 0, 0) | ForEach-Object { "$([W]::Title($_))=$(([W]::Client($_)) -join 'x')" }) -join '; ')"; continue }
         Start-Sleep -Milliseconds 1500
         $c = [W]::Client($m); Shot $c "$Out\stills\d1-main-$k.png"
         $w = Word (Ocr "$Out\stills\d1-main-$k.png") '^Notes$'
@@ -285,8 +285,13 @@ function Docs-Launch([string]$k, [string]$prof, [string]$theme, [hashtable]$extr
     $script:P = Start-Cap $k $prof $e
     $h = Wait-Win $script:P.Id "Cap Notes" 300 0 30000
     if ($h -eq [IntPtr]::Zero) { Log "no Notes window for $k"; return $null }
-    [W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1200, 820, 0x0040) | Out-Null
-    Start-Sleep -Milliseconds 2500
+    Start-Sleep -Milliseconds 1500
+    $mw = Main-Win $script:P.Id
+    if ($mw) { [W]::SetWindowPos($mw, [IntPtr]::Zero, -3000, 0, 0, 0, 0x0001 -bor 0x0010) | Out-Null }
+    [W]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 1000, 690, 0x0040) | Out-Null
+    Start-Sleep -Milliseconds 1500
+    [W]::Click([W]::Client($h)[0] + 450, [W]::Client($h)[1] + 12, 1)
+    Start-Sleep -Milliseconds 800
     [W]::Move(1500, 1000)
     Start-Sleep -Milliseconds 800
     return $h
@@ -346,8 +351,9 @@ if ($Only -eq "" -or $Only -eq "a1") {
             if ($pr) { [W]::Click($c[0] + $pr[0] + [int]($pr[2] / 2), $c[1] + $pr[1] + [int]($pr[3] / 2), 1) } else { [W]::Click($c[0] + 600, $c[1] + 10, 1) }
             Start-Sleep -Milliseconds 400; [W]::Key(0x1B, $false); Start-Sleep -Milliseconds 1200; [W]::Move(1500, 1000); Start-Sleep -Milliseconds 300
             Shot $c "$Out\stills\a1-esc-after-$k.png"; $o6 = Ocr "$Out\stills\a1-esc-after-$k.png"
-            $still = @($o6 | Where-Object { $_ -match ' (agreed|Pricing)$' }).Count
-            Row1 $label "click answer, Escape" "answer words still on screen: $still (0 = Ask closed)"
+            $before = @($o5 | Where-Object { $_ -match ' (decide|Copy)$' }).Count
+            $still = @($o6 | Where-Object { $_ -match ' (decide|Copy)$' }).Count
+            Row1 $label "click answer, Escape" "Ask sheet words (question 'decide', 'Copy') before=$before after=$still (after 0 = Ask closed)"
             Stop-Cap $script:P
         }
     }
@@ -369,7 +375,7 @@ if ($Only -eq "" -or $Only -eq "a2") {
         $h = Docs-Launch $k "$Out\tmp\a2-$tag" $theme @{ CAP_GPUI_DOCS_STATE = "select:0" }
         if (-not $h) { "| $label | $theme | $motion | Notes did not open | - | - |" | Add-Content $A2; return }
         $c = [W]::Client($h); Shot $c "$Out\tmp\a2-pre-$tag.png"; $o = Ocr "$Out\tmp\a2-pre-$tag.png"
-        $q = Word $o '^about$'
+        $q = Word $o '^meeting$'
         if (-not $q) { "| $label | $theme | $motion | Ask input not found (OCR) | - | - |" | Add-Content $A2; Stop-Cap $script:P; return }
         [W]::Click($c[0] + $q[0] + [int]($q[2] / 2), $c[1] + $q[1] + [int]($q[3] / 2), 1); Start-Sleep -Milliseconds 400
         [System.Windows.Forms.SendKeys]::SendWait("What did we decide?"); Start-Sleep -Milliseconds 200
