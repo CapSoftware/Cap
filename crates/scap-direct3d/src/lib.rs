@@ -494,6 +494,19 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
+fn admit_before_copy<T, E>(
+    admit: Option<&mut impl FnMut(T) -> bool>,
+    read_time: impl FnOnce() -> Result<T, E>,
+) -> bool {
+    let Some(admit) = admit else {
+        return true;
+    };
+    let Ok(time) = read_time() else {
+        return true;
+    };
+    admit(time)
+}
+
 impl Capturer {
     pub fn new(
         item: GraphicsCaptureItem,
@@ -518,7 +531,25 @@ impl Capturer {
     pub fn new_with_admission(
         item: GraphicsCaptureItem,
         settings: Settings,
-        mut admit: impl FnMut(TimeSpan) -> bool + Send + 'static,
+        admit: impl FnMut(TimeSpan) -> bool + Send + 'static,
+        callback: impl FnMut(Frame) -> windows::core::Result<()> + Send + 'static,
+        closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
+        d3d_device: Option<ID3D11Device>,
+    ) -> Result<Capturer, NewCapturerError> {
+        Self::new_with_optional_admission(
+            item,
+            settings,
+            Some(admit),
+            callback,
+            closed_callback,
+            d3d_device,
+        )
+    }
+
+    pub fn new_with_optional_admission(
+        item: GraphicsCaptureItem,
+        settings: Settings,
+        mut admit: Option<impl FnMut(TimeSpan) -> bool + Send + 'static>,
         mut callback: impl FnMut(Frame) -> windows::core::Result<()> + Send + 'static,
         mut closed_callback: impl FnMut() -> windows::core::Result<()> + Send + 'static,
         d3d_device: Option<ID3D11Device>,
@@ -727,9 +758,7 @@ impl Capturer {
 
                         // A frame whose time cannot be read goes on to the
                         // callback, which reports that error as before.
-                        if let Ok(time) = frame.SystemRelativeTime()
-                            && !admit(time)
-                        {
+                        if !admit_before_copy(admit.as_mut(), || frame.SystemRelativeTime()) {
                             return Ok(());
                         }
 
@@ -1095,5 +1124,36 @@ impl FrameBuffer<'_> {
 
     pub fn pixel_format(&self) -> PixelFormat {
         self.pixel_format
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::admit_before_copy;
+
+    #[test]
+    fn disabled_admission_does_not_read_the_timestamp() {
+        assert!(admit_before_copy(
+            None::<&mut fn(i64) -> bool>,
+            || -> Result<i64, ()> { panic!("unexpected timestamp read") }
+        ));
+    }
+
+    #[test]
+    fn unreadable_time_falls_through_without_advancing_the_gate() {
+        let mut gate = |_: i64| -> bool { panic!("unexpected gate advance") };
+        assert!(admit_before_copy(Some(&mut gate), || Err(())));
+    }
+
+    #[test]
+    fn enabled_admission_passes_each_timestamp_to_the_gate_once() {
+        let mut seen = Vec::new();
+        let mut gate = |time| {
+            seen.push(time);
+            time == 20
+        };
+        assert!(!admit_before_copy(Some(&mut gate), || Ok::<_, ()>(10)));
+        assert!(admit_before_copy(Some(&mut gate), || Ok::<_, ()>(20)));
+        assert_eq!(seen, [10, 20]);
     }
 }

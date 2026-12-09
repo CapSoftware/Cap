@@ -871,7 +871,7 @@ fn create_d3d_capturer(
             .map_err(|e| anyhow!("Failed to create GraphicsCaptureItem: {}", e))?,
     };
 
-    scap_direct3d::Capturer::new_with_admission(
+    scap_direct3d::Capturer::new_with_optional_admission(
         capture_item,
         params.settings.clone(),
         {
@@ -879,20 +879,20 @@ fn create_d3d_capturer(
             // refresh rate on systems without MinUpdateInterval support), so
             // cap delivery at the nominal rate before the frame is copied,
             // converted or queued.
-            let video_decimated_counter = params.video_decimated_counter.clone();
-            let mut cadence_gate = params
+            params
                 .cadence_interval_hns
                 .filter(|_| params.refresh_pacing)
-                .map(FrameCadenceGate::nearest_deadline);
-            move |capture_time: windows::Foundation::TimeSpan| {
-                let admitted = cadence_gate
-                    .as_mut()
-                    .is_none_or(|gate| gate.admit(capture_time.Duration));
-                if !admitted {
-                    video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                }
-                admitted
-            }
+                .map(|interval| {
+                    let video_decimated_counter = params.video_decimated_counter.clone();
+                    let mut gate = FrameCadenceGate::nearest_deadline(interval);
+                    move |capture_time: windows::Foundation::TimeSpan| {
+                        let admitted = gate.admit(capture_time.Duration);
+                        if !admitted {
+                            video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                        }
+                        admitted
+                    }
+                })
         },
         {
             let video_frame_counter = params.video_frame_counter.clone();
