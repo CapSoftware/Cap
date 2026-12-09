@@ -236,7 +236,7 @@ jobs:
           for k in b54e7 d7a04 ae2d4 ca6d8 da2db; do
             [ -f "$RUNNER_TEMP/r3-win-stage/cap-$k.exe" ] || continue
             mkdir -p "$RUNNER_TEMP/winbin-$k"
-            cp "$RUNNER_TEMP/r3-win-stage/cap-$k.exe" "$RUNNER_TEMP/winbin-$k/cap-$k.exe"
+            cp "$RUNNER_TEMP/r3-win-stage/cap-$k.exe" "$RUNNER_TEMP/winbin-$k/cap-gpui.exe"
             cp -f target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$RUNNER_TEMP/winbin-$k/"
             cp -f target/ffmpeg/bin/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
             cp -f target/native-deps/onnxruntime/lib/*.dll "$RUNNER_TEMP/winbin-$k/" 2>/dev/null || true
@@ -249,7 +249,7 @@ jobs:
           $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:GITHUB_WORKSPACE\target\ffmpeg\bin;" + $env:PATH
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out-win" | Out-Null
           Copy-Item "$env:RUNNER_TEMP\r3-win-stage\header-*.txt" "$env:RUNNER_TEMP\out-win\"
-          pwsh -NoProfile -File "scripts\proof-r3-notes\probe-win.ps1" -BinRoot "$env:RUNNER_TEMP" -OutDir "$env:RUNNER_TEMP\out-win"
+          pwsh -NoProfile -File "scripts\proof-r3-notes\probe-win.ps1" -BinRoot "$env:RUNNER_TEMP" -OutDir "$env:RUNNER_TEMP\out-win" -Only d1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

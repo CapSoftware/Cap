@@ -10,8 +10,8 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 New-Item -ItemType Directory -Force -Path "$OutDir\stills", "$OutDir\logs", "$OutDir\tmp" | Out-Null
 $Out = (Resolve-Path $OutDir).Path
 $Bin = @{
-    b54e7 = "$BinRoot\winbin-b54e7\cap-b54e7.exe"; d7a04 = "$BinRoot\winbin-d7a04\cap-d7a04.exe"
-    ae2d4 = "$BinRoot\winbin-ae2d4\cap-ae2d4.exe"; ca6d8 = "$BinRoot\winbin-ca6d8\cap-ca6d8.exe"; da2db = "$BinRoot\winbin-da2db\cap-da2db.exe"
+    b54e7 = "$BinRoot\winbin-b54e7\cap-gpui.exe"; d7a04 = "$BinRoot\winbin-d7a04\cap-gpui.exe"
+    ae2d4 = "$BinRoot\winbin-ae2d4\cap-gpui.exe"; ca6d8 = "$BinRoot\winbin-ca6d8\cap-gpui.exe"; da2db = "$BinRoot\winbin-da2db\cap-gpui.exe"
 }
 function Log([string]$m) { $l = "$(Get-Date -Format HH:mm:ss.fff) $m"; Write-Host $l; Add-Content "$Out\logs\probe.log" $l }
 
@@ -202,7 +202,7 @@ function Wait-Focus([int]$procId, [int]$ms) {
     return @("NOT", $ms, $last)
 }
 function Reopen([string]$k, [string]$prof) {
-    $q = Start-Cap $k $prof @{}
+    $q = Start-Cap $k $prof @{}; try { $q.WaitForExit(3000) | Out-Null } catch {}
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt 6000) { $m = Main-Win $script:P.Id; if ($m) { break }; Start-Sleep -Milliseconds 50 }
     Start-Sleep -Milliseconds 600
@@ -276,7 +276,7 @@ if ($Only -eq "" -or $Only -eq "d1") {
             $mv = [bool](Main-Win $script:P.Id); Tile-Click | Out-Null; Record $k "4-rapid-close-reopen" $i $mv
         }
         Stop-Cap $script:P
-        Get-Process -Name "cap-$k" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process -Name "cap-gpui" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
 }
