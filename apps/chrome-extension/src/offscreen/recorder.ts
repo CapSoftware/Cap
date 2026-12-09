@@ -29,6 +29,7 @@ import { toCameraDevices, toMicrophoneDevices } from "../shared/devices";
 import { isOffscreenRequest } from "../shared/messages";
 import {
 	loadAuth,
+	loadCompletedSpoolIds,
 	loadFailedRecordings,
 	loadLiveRecordingManifests,
 	loadSettings,
@@ -37,6 +38,7 @@ import {
 	removeLiveRecordingManifest,
 	saveFailedRecordings,
 	saveLiveRecordingManifest,
+	setSpoolCleanupPending,
 	upsertFailedRecording,
 } from "../shared/storage";
 import type {
@@ -740,6 +742,28 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 	await recording.playbackAudioContext?.close().catch(() => undefined);
 };
 
+const retryCompletedSpoolCleanup = async (sessionId: string) => {
+	await deleteRecoveredRecordingSpool(sessionId);
+	await setSpoolCleanupPending(sessionId, false);
+};
+
+const cleanupUploadedRecording = async (
+	sessionId: string,
+	spool?: RecordingSpool,
+) => {
+	try {
+		if (spool) await spool.dispose();
+		else await deleteRecoveredRecordingSpool(sessionId);
+	} catch {
+		// A successful upload can outlive an IndexedDB outage. Keep its
+		// session out of crash recovery until the bytes can be deleted.
+		await setSpoolCleanupPending(sessionId, true).catch(() => undefined);
+		await retryCompletedSpoolCleanup(sessionId).catch(() => undefined);
+	}
+	await removeFailedRecording(sessionId).catch(() => undefined);
+	await removeLiveRecordingManifest(sessionId).catch(() => undefined);
+};
+
 // Reconcile the IndexedDB recording spool with the failed-recording metadata
 // whenever this document starts: drop metadata whose bytes are gone, record
 // spools stranded by a crash so they stay recoverable from the upload page,
@@ -748,10 +772,11 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 // inventory would re-read gigabytes of IndexedDB on each recorder spin-up.
 const sweepOrphanedRecordingSpools = async () => {
 	try {
-		const [sessions, failed, manifests] = await Promise.all([
+		const [sessions, failed, manifests, completed] = await Promise.all([
 			listRecordingSpoolSessions(),
 			loadFailedRecordings(),
 			loadLiveRecordingManifests(),
+			loadCompletedSpoolIds(),
 		]);
 		const now = Date.now();
 		const knownSessions = new Set(failed.map((entry) => entry.sessionId));
@@ -761,7 +786,11 @@ const sweepOrphanedRecordingSpools = async () => {
 		const remainingSessions = new Set<string>();
 		let entries = [...failed];
 
+		for (const sessionId of completed) {
+			await retryCompletedSpoolCleanup(sessionId).catch(() => undefined);
+		}
 		for (const orphan of sessions) {
+			if (completed.has(orphan.sessionId)) continue;
 			if (activeRecording?.spool.sessionId === orphan.sessionId) {
 				remainingSessions.add(orphan.sessionId);
 				continue;
@@ -1372,19 +1401,7 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 			fps: recording.fps,
 			subpath: recording.subpath,
 		});
-		await recording.spool
-			.dispose()
-			.catch(() =>
-				deleteRecoveredRecordingSpool(recording.spool.sessionId).catch(
-					() => undefined,
-				),
-			);
-		await removeFailedRecording(recording.spool.sessionId).catch(
-			() => undefined,
-		);
-		await removeLiveRecordingManifest(recording.spool.sessionId).catch(
-			() => undefined,
-		);
+		await cleanupUploadedRecording(recording.spool.sessionId, recording.spool);
 		status = {
 			phase: "completed",
 			videoId: recording.videoId,
@@ -1656,10 +1673,7 @@ const runFailedUploadRetry = async (
 			fps: failed.fps ?? undefined,
 			subpath,
 		});
-		await deleteRecoveredRecordingSpool(failed.sessionId).catch(
-			() => undefined,
-		);
-		await removeFailedRecording(failed.sessionId).catch(() => undefined);
+		await cleanupUploadedRecording(failed.sessionId);
 		setRetryStatus({
 			phase: "completed",
 			videoId: typedVideoId,

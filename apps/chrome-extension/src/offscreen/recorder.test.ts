@@ -245,7 +245,7 @@ describe("streaming upload completion", () => {
 		expect(spool.dispose).toHaveBeenCalledOnce();
 	});
 
-	it("keeps a confirmed upload successful when local deletion fails", async () => {
+	it("keeps a confirmed upload out of recovery across restarts until deletion succeeds", async () => {
 		const core = await import("@cap/recorder-core");
 		const storage = await import("../shared/storage");
 		vi.spyOn(
@@ -263,13 +263,52 @@ describe("streaming upload completion", () => {
 		expect(retry).toHaveBeenCalledWith(spool.sessionId);
 		expect(await storage.loadFailedRecordings()).toEqual([]);
 		expect(await storage.loadLiveRecordingManifests()).toEqual([]);
+		expect(await storage.loadCompletedSpoolIds()).toEqual(
+			new Set([spool.sessionId]),
+		);
+
+		const updatedAt = Date.now() - core.RECORDING_SPOOL_LIVE_MIN_IDLE_MS - 1;
+		const sessions = [spool.sessionId, "interrupted"].map((sessionId) => ({
+			sessionId,
+			mimeType: "video/webm",
+			totalBytes: 9,
+			chunkCount: 2,
+			createdAt: updatedAt,
+			updatedAt,
+		}));
+
+		const restartRecorder = async (deletionSucceeds: boolean) => {
+			vi.clearAllTimers();
+			vi.resetModules();
+			const restartedCore = await import("@cap/recorder-core");
+			const restartedStorage = await import("../shared/storage");
+			vi.spyOn(restartedCore, "listRecordingSpoolSessions").mockResolvedValue(
+				sessions,
+			);
+			const cleanup = vi.spyOn(restartedCore, "deleteRecoveredRecordingSpool");
+			if (deletionSucceeds) cleanup.mockResolvedValue(undefined);
+			else cleanup.mockRejectedValue(new Error("Storage unavailable"));
+
+			await import("./recorder");
+			await vi.advanceTimersByTimeAsync(0);
+			expect(cleanup.mock.calls).toEqual([[spool.sessionId]]);
+			expect(await restartedStorage.loadFailedRecordings()).toMatchObject([
+				{ sessionId: "interrupted", totalBytes: 9 },
+			]);
+			return restartedStorage.loadCompletedSpoolIds();
+		};
+
+		expect(await restartRecorder(false)).toEqual(new Set([spool.sessionId]));
+		expect(await restartRecorder(true)).toEqual(new Set());
 	});
 
 	it.each(["failed", "uncertain"])(
 		"preserves the local copy when completion is %s",
 		async (failure) => {
 			const core = await import("@cap/recorder-core");
-			const { loadFailedRecordings } = await import("../shared/storage");
+			const { loadFailedRecordings, loadCompletedSpoolIds } = await import(
+				"../shared/storage"
+			);
 			vi.spyOn(
 				core.InstantRecordingUploader.prototype,
 				"finalize",
@@ -284,6 +323,7 @@ describe("streaming upload completion", () => {
 			});
 			expect(spool.dispose).not.toHaveBeenCalled();
 			expect(spool.appendChunk).toHaveBeenCalledTimes(2);
+			expect(await loadCompletedSpoolIds()).toEqual(new Set());
 			expect(await loadFailedRecordings()).toMatchObject([
 				{ sessionId: spool.sessionId, videoId: "video-test", totalBytes: 9 },
 			]);
