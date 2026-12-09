@@ -2,6 +2,7 @@ use super::cadence::FrameCadenceGate;
 use super::linux_dmabuf_import;
 use super::linux_shm::{self, SharedMapping, ShmSegment};
 use super::*;
+use crate::cursor::wayland::{WaylandCursorImage, WaylandCursorSample, WaylandCursorSender};
 use crate::feeds::microphone::{self, MicrophoneFeed, MicrophoneFeedLock};
 use crate::ffmpeg::FFmpegVideoFrame;
 use crate::output_pipeline::{
@@ -108,6 +109,9 @@ struct WaylandInputConfig {
     crop_bounds: Option<CropBounds>,
     window: bool,
     portal_session: WaylandPortalSession,
+    /// Where the portal's cursor metadata goes; `Some` only when the portal
+    /// sends the cursor as metadata, so the video has none drawn in.
+    cursor: Option<WaylandCursorSender>,
 }
 
 struct WaylandPortalSession {
@@ -339,8 +343,22 @@ impl ScreenCaptureConfig<X11Capture> {
     pub async fn to_sources(
         &self,
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>)> {
+        self.to_sources_with_wayland_cursor(None)
+            .await
+            .map(|(video, system_audio, _)| (video, system_audio))
+    }
+
+    /// [`Self::to_sources`], and on Wayland, when `cursor` is given and the
+    /// portal can send the cursor as metadata, the cursor goes to `cursor`
+    /// instead of into the video. The `bool` says whether it does.
+    pub async fn to_sources_with_wayland_cursor(
+        &self,
+        cursor: Option<WaylandCursorSender>,
+    ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>, bool)> {
+        let mut cursor_track = false;
         let source = if prefers_wayland_portal() {
-            let (video_info, input) = create_wayland_source_config(self).await?;
+            let (video_info, input) = create_wayland_source_config(self, cursor).await?;
+            cursor_track = input.cursor.is_some();
             VideoSourceConfig {
                 video_info,
                 input: LinuxInputConfig::Wayland(input),
@@ -411,7 +429,7 @@ impl ScreenCaptureConfig<X11Capture> {
             None
         };
 
-        Ok((source, system_audio))
+        Ok((source, system_audio, cursor_track))
     }
 }
 
@@ -551,6 +569,8 @@ struct WaylandPortalCapture {
     stream: PortalStream,
     fd: OwnedFd,
     portal_session: WaylandPortalSession,
+    /// The portal sends the cursor as buffer metadata instead of drawing it.
+    cursor_metadata: bool,
 }
 
 struct PipewireCaptureState {
@@ -561,6 +581,7 @@ struct PipewireCaptureState {
     video_crop_meta: bool,
     keep_shape: bool,
     outside_region_logged: bool,
+    cursor: Option<WaylandCursorSender>,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -568,6 +589,8 @@ struct PipewireCaptureState {
     sent: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
     rate_limited: Arc<AtomicU64>,
+    cursor_only_empty: Arc<AtomicU64>,
+    cursor_only_corrupted: Arc<AtomicU64>,
     capture_clock: Instant,
     cadence_gate: FrameCadenceGate,
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
@@ -586,10 +609,12 @@ impl PipewireCaptureState {
 
 async fn create_wayland_source_config(
     config: &ScreenCaptureConfig<X11Capture>,
+    cursor: Option<WaylandCursorSender>,
 ) -> anyhow::Result<(VideoInfo, WaylandInputConfig)> {
     let portal = open_wayland_portal(
         &config.config.linux_source,
         config.config.show_cursor,
+        cursor.is_some(),
         Some(&config.config.display),
     )
     .await?;
@@ -671,6 +696,7 @@ async fn create_wayland_source_config(
             crop_bounds,
             window,
             portal_session: portal.portal_session,
+            cursor: cursor.filter(|_| portal.cursor_metadata),
         },
     ))
 }
@@ -692,19 +718,18 @@ async fn wayland_window_frame_size(portal: &WaylandPortalCapture) -> anyhow::Res
     Ok((frame.inner.width() & !1, frame.inner.height() & !1))
 }
 
+/// `cursor_track`: send the cursor as metadata when the portal can, so it
+/// is recorded as its own track; otherwise `show_cursor` decides.
 async fn open_wayland_portal(
     source: &LinuxCaptureSource,
     show_cursor: bool,
+    cursor_track: bool,
     display: Option<&DisplayId>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let proxy: Screencast<'static> = Screencast::new()
         .await
         .context("connect to XDG Desktop Portal ScreenCast")?;
-    let cursor_mode = if show_cursor {
-        CursorMode::Embedded
-    } else {
-        CursorMode::Hidden
-    };
+    let cursor_mode = portal_cursor_mode(&proxy, show_cursor, cursor_track).await;
     portal_grants::open(&proxy, source, cursor_mode, display).await
 }
 
@@ -754,9 +779,65 @@ async fn request_wayland_portal(
             stream,
             fd,
             portal_session,
+            cursor_metadata: cursor_mode == CursorMode::Metadata,
         },
         response.restore_token().map(str::to_string),
     ))
+}
+
+/// The cursor mode Cap asks the portal for. Only a cursor track reads the
+/// portal's modes; everything else asks as before.
+async fn portal_cursor_mode(
+    proxy: &Screencast<'static>,
+    show_cursor: bool,
+    cursor_track: bool,
+) -> CursorMode {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let measured = cursor_metadata_desktop(desktop.as_deref());
+    if cursor_track && !measured {
+        tracing::info!(
+            ?desktop,
+            "keeping the cursor drawn into the video on this desktop"
+        );
+    }
+    let metadata_available = cursor_track
+        && measured
+        && match proxy.available_cursor_modes().await {
+            Ok(modes) => {
+                tracing::info!(?modes, "screen capture portal cursor modes");
+                modes.contains(CursorMode::Metadata)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read the portal's cursor modes");
+                false
+            }
+        };
+    wayland_cursor_mode(show_cursor, metadata_available)
+}
+
+/// Desktops whose portals were measured sending the cursor as metadata. Every
+/// other desktop keeps the cursor drawn into the video, as before: a portal
+/// that lists metadata but never sends it would leave a recording with no
+/// cursor at all.
+fn cursor_metadata_desktop(xdg_current_desktop: Option<&str>) -> bool {
+    xdg_current_desktop.is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop == "GNOME" || desktop == "KDE")
+    })
+}
+
+/// The cursor as metadata when it is recorded as its own track and the
+/// portal offers that, else drawn into the video or left out as
+/// `show_cursor` says.
+fn wayland_cursor_mode(show_cursor: bool, metadata_available: bool) -> CursorMode {
+    if metadata_available {
+        CursorMode::Metadata
+    } else if show_cursor {
+        CursorMode::Embedded
+    } else {
+        CursorMode::Hidden
+    }
 }
 
 pub(crate) fn prefers_wayland_portal() -> bool {
@@ -838,6 +919,7 @@ fn capture_wayland(
         crop_bounds,
         window,
         portal_session: _portal_session,
+        cursor,
     } = input;
     capture_pipewire_node(
         video_info,
@@ -848,6 +930,7 @@ fn capture_wayland(
             crop_bounds,
             video_crop_meta: window,
             keep_shape: window,
+            cursor,
         },
         video_tx,
         stop_token,
@@ -869,7 +952,8 @@ pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result
         stream,
         fd,
         portal_session,
-    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, None).await?;
+        ..
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, false, None).await?;
     let node_id = stream.pipe_wire_node_id();
     tracing::info!(
         node_id,
@@ -903,6 +987,7 @@ async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result
                     crop_bounds: None,
                     video_crop_meta: true,
                     keep_shape: false,
+                    cursor: None,
                 },
                 video_tx,
                 stop,
@@ -979,6 +1064,8 @@ struct PipewireNodeInput {
     /// A window recording: frames whose size differs from the video's (the
     /// window was resized) are fitted into it with their shape kept.
     keep_shape: bool,
+    /// Read each buffer's cursor metadata (`SPA_META_Cursor`) into this.
+    cursor: Option<WaylandCursorSender>,
 }
 
 fn capture_pipewire_node(
@@ -995,6 +1082,8 @@ fn capture_pipewire_node(
     let rate_limited = Arc::new(AtomicU64::new(0));
     let self_mapped_before = PIPEWIRE_SELF_MAPPED_FRAMES.load(Ordering::Relaxed);
     PIPEWIRE_MAPPING_CHECK_REFUSED.store(false, Ordering::Relaxed);
+    let cursor_only_empty = Arc::new(AtomicU64::new(0));
+    let cursor_only_corrupted = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
 
     let thread_loop = unsafe { pw::thread_loop::ThreadLoopBox::new(Some("cap-wayland"), None) }
@@ -1025,6 +1114,7 @@ fn capture_pipewire_node(
         video_crop_meta: input.video_crop_meta,
         keep_shape: input.keep_shape,
         outside_region_logged: false,
+        cursor: input.cursor,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -1032,6 +1122,8 @@ fn capture_pipewire_node(
         sent: sent.clone(),
         dropped: dropped.clone(),
         rate_limited: rate_limited.clone(),
+        cursor_only_empty: cursor_only_empty.clone(),
+        cursor_only_corrupted: cursor_only_corrupted.clone(),
         capture_clock: started,
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
@@ -1059,11 +1151,14 @@ fn capture_pipewire_node(
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
                 Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
-                    if state.video_crop_meta =>
+                    if state.video_crop_meta || state.cursor.is_some() =>
                 {
-                    if let Err(error) =
-                        request_crop_meta(stream, change == PipewireFormatChange::DmaBuf)
-                    {
+                    if let Err(error) = request_buffer_meta(
+                        stream,
+                        state.video_crop_meta,
+                        state.cursor.is_some(),
+                        change == PipewireFormatChange::DmaBuf,
+                    ) {
                         state.set_fatal_error(error.to_string());
                     }
                 }
@@ -1147,6 +1242,8 @@ fn capture_pipewire_node(
         self_mapped = PIPEWIRE_SELF_MAPPED_FRAMES
             .load(Ordering::Relaxed)
             .saturating_sub(self_mapped_before),
+        cursor_only_empty = cursor_only_empty.load(Ordering::Relaxed),
+        cursor_only_corrupted = cursor_only_corrupted.load(Ordering::Relaxed),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "Linux Wayland PipeWire capture stopped"
     );
@@ -1218,22 +1315,33 @@ fn update_pipewire_format(
     })
 }
 
-/// Asks for each buffer's crop region, and for DMA-BUFs as
-/// [`request_dmabuf_buffers`] does when `dmabuf`.
-fn request_crop_meta(stream: &pw::stream::Stream, dmabuf: bool) -> anyhow::Result<()> {
-    let meta = spa::pod::object!(
-        spa::utils::SpaTypes::ObjectParamMeta,
-        spa::param::ParamType::Meta,
-        spa::pod::Property::new(
-            spa::sys::SPA_PARAM_META_type,
-            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
-        ),
-        spa::pod::Property::new(
-            spa::sys::SPA_PARAM_META_size,
-            spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
-        )
-    );
-    let mut params = vec![serialize_pod(meta, "PipeWire crop metadata parameter")?];
+/// Asks for each buffer's crop region when `crop`, its cursor when `cursor`,
+/// and for DMA-BUFs as [`request_dmabuf_buffers`] does when `dmabuf`.
+fn request_buffer_meta(
+    stream: &pw::stream::Stream,
+    crop: bool,
+    cursor: bool,
+    dmabuf: bool,
+) -> anyhow::Result<()> {
+    let mut params = Vec::new();
+    if crop {
+        let meta = spa::pod::object!(
+            spa::utils::SpaTypes::ObjectParamMeta,
+            spa::param::ParamType::Meta,
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_META_type,
+                spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+            ),
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_META_size,
+                spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+            )
+        );
+        params.push(serialize_pod(meta, "PipeWire crop metadata parameter")?);
+    }
+    if cursor {
+        params.push(cursor_meta_param()?);
+    }
     if dmabuf {
         params.push(dmabuf_buffers_param()?);
     }
@@ -1246,7 +1354,225 @@ fn request_crop_meta(stream: &pw::stream::Stream, dmabuf: bool) -> anyhow::Resul
         .collect::<anyhow::Result<Vec<_>>>()?;
     stream
         .update_params(&mut pods)
-        .context("ask PipeWire for the screen capture crop region")
+        .context("ask PipeWire for the screen capture buffer metadata")
+}
+
+/// Bytes of cursor metadata holding a `width` x `height` 32-bit image.
+fn cursor_meta_size(width: usize, height: usize) -> i32 {
+    (std::mem::size_of::<spa::sys::spa_meta_cursor>()
+        + std::mem::size_of::<spa::sys::spa_meta_bitmap>()
+        + width * height * 4) as i32
+}
+
+/// Cursor metadata with room for its image. A range, so the producer's own
+/// size (GNOME asks for 384 x 384) is met: a fixed size it does not
+/// share leaves the buffers without cursor metadata.
+fn cursor_meta_param() -> anyhow::Result<Vec<u8>> {
+    let meta = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: cursor_meta_size(256, 256),
+                    min: cursor_meta_size(1, 1),
+                    max: cursor_meta_size(1024, 1024),
+                },
+            ))),
+        )
+    );
+    serialize_pod(meta, "PipeWire cursor metadata parameter")
+}
+
+/// The cursor one buffer carries, placed in the recorded frame. `size` is the
+/// stream's frame size and `crop` the part of it Cap records. An id of 0 means
+/// the pointer is off the stream.
+fn cursor_sample(
+    meta: &spa::buffer::meta::MetaCursor,
+    size: spa::utils::Rectangle,
+    crop: Option<CropBounds>,
+    at: Instant,
+) -> WaylandCursorSample {
+    if !meta.is_valid() {
+        return WaylandCursorSample {
+            at,
+            position: None,
+            image: None,
+        };
+    }
+    let (left, top, width, height) = match crop {
+        Some(crop) => (
+            crop.position().x(),
+            crop.position().y(),
+            crop.size().width(),
+            crop.size().height(),
+        ),
+        None => (0.0, 0.0, f64::from(size.width), f64::from(size.height)),
+    };
+    let position = (width > 0.0 && height > 0.0).then(|| {
+        (
+            (f64::from(meta.position().x) - left) / width,
+            (f64::from(meta.position().y) - top) / height,
+        )
+    });
+    let image = meta.bitmap().and_then(|bitmap| {
+        let hotspot = (f64::from(meta.hotspot().x), f64::from(meta.hotspot().y));
+        cursor_bitmap_rgba(bitmap).map(|(width, height, rgba)| WaylandCursorImage {
+            width,
+            height,
+            rgba,
+            hotspot,
+        })
+    });
+    WaylandCursorSample {
+        at,
+        position,
+        image,
+    }
+}
+
+/// A cursor bitmap as straight RGBA rows; a 0 x 0 bitmap is the hidden
+/// cursor. `None` for a format Cap does not read.
+fn cursor_bitmap_rgba(bitmap: &spa::buffer::meta::MetaBitmap) -> Option<(u32, u32, Vec<u8>)> {
+    use spa::param::video::VideoFormat;
+
+    let size = bitmap.size();
+    if size.width == 0 || size.height == 0 {
+        return bitmap.is_valid().then(|| (0, 0, Vec::new()));
+    }
+    // (byte order of R, G, B, A; whether the fourth byte is padding)
+    let format = bitmap.format();
+    let (order, opaque): ([usize; 4], bool) = if format == VideoFormat::RGBA {
+        ([0, 1, 2, 3], false)
+    } else if format == VideoFormat::RGBx {
+        ([0, 1, 2, 3], true)
+    } else if format == VideoFormat::BGRA {
+        ([2, 1, 0, 3], false)
+    } else if format == VideoFormat::BGRx {
+        ([2, 1, 0, 3], true)
+    } else if format == VideoFormat::ARGB {
+        ([1, 2, 3, 0], false)
+    } else if format == VideoFormat::xRGB {
+        ([1, 2, 3, 0], true)
+    } else if format == VideoFormat::ABGR {
+        ([3, 2, 1, 0], false)
+    } else if format == VideoFormat::xBGR {
+        ([3, 2, 1, 0], true)
+    } else {
+        return None;
+    };
+    let data = bitmap.bitmap_data()?;
+    let (width, height) = (size.width as usize, size.height as usize);
+    let stride = bitmap.stride().unsigned_abs() as usize;
+    if stride < width * 4 || data.len() < stride * height {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in data.chunks(stride).take(height) {
+        for pixel in row[..width * 4].chunks_exact(4) {
+            rgba.extend_from_slice(&[
+                pixel[order[0]],
+                pixel[order[1]],
+                pixel[order[2]],
+                if opaque { 255 } else { pixel[order[3]] },
+            ]);
+        }
+    }
+    Some((size.width, size.height, rgba))
+}
+
+/// In metadata mode: sends the buffer's cursor to the cursor track, and says
+/// whether the buffer carries only that cursor update, so it is no frame.
+fn take_cursor_metadata(
+    buffer: &mut pw::buffer::Buffer<'_>,
+    state: &PipewireCaptureState,
+    crop_bounds: Option<CropBounds>,
+) -> bool {
+    let Some(cursor) = &state.cursor else {
+        return false;
+    };
+    if let Some(meta) = buffer.find_meta::<spa::buffer::meta::MetaCursor>() {
+        let size = state.format.size();
+        let mut sample = cursor_sample(meta, size, crop_bounds, Instant::now());
+        if state.keep_shape {
+            let region = crop_bounds.map_or((size.width, size.height), |crop| {
+                (crop.size().width() as u32, crop.size().height() as u32)
+            });
+            sample.position = sample
+                .position
+                .map(|position| fitted_cursor_position(position, region, state.video_info));
+        }
+        let _ = cursor.send(sample);
+    }
+    let Some(data) = buffer.datas_mut().first() else {
+        return false;
+    };
+    let reason = cursor_only_buffer(
+        data.chunk().size(),
+        data.chunk().flags(),
+        data.type_() == spa::buffer::DataType::DmaBuf,
+    );
+    match reason {
+        Some(CursorOnly::Empty) => state.cursor_only_empty.fetch_add(1, Ordering::Relaxed),
+        Some(CursorOnly::Corrupted) => state.cursor_only_corrupted.fetch_add(1, Ordering::Relaxed),
+        None => 0,
+    };
+    reason.is_some()
+}
+
+/// Where a place in a window's recorded region lands in the video once
+/// [`fit_pipewire_frame`] has fitted the region into it, as a fraction of the
+/// video.
+fn fitted_cursor_position(
+    position: (f64, f64),
+    region: (u32, u32),
+    output: VideoInfo,
+) -> (f64, f64) {
+    if output.width == 0
+        || output.height == 0
+        || region == (output.width, output.height)
+        || output.pixel_format != ffmpeg::format::Pixel::BGRZ
+    {
+        return position;
+    }
+    let (width, height, x, y) = fitted_placement(region.0, region.1, output.width, output.height);
+    (
+        (f64::from(x) + position.0 * f64::from(width)) / f64::from(output.width),
+        (f64::from(y) + position.1 * f64::from(height)) / f64::from(output.height),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CursorOnly {
+    /// The producer left the frame empty (size 0).
+    Empty,
+    /// The producer marked the frame corrupted.
+    Corrupted,
+}
+
+/// A buffer that carries only a cursor update: the producer marks it
+/// corrupted (GNOME, KDE and niri do this in metadata mode when only the
+/// pointer moved), or leaves a shared-memory frame empty. Its memory holds an
+/// older frame, never this one. A DMA-BUF's chunk size may be left unset on a
+/// real frame, so an empty DMA-BUF chunk is still read as a frame.
+fn cursor_only_buffer(
+    chunk_size: u32,
+    chunk_flags: spa::buffer::ChunkFlags,
+    dmabuf: bool,
+) -> Option<CursorOnly> {
+    if chunk_flags.contains(spa::buffer::ChunkFlags::CORRUPTED) {
+        Some(CursorOnly::Corrupted)
+    } else if chunk_size == 0 && !dmabuf {
+        Some(CursorOnly::Empty)
+    } else {
+        None
+    }
 }
 
 fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
@@ -1413,6 +1739,9 @@ fn process_pipewire_frame(
     } else {
         crop_bounds
     };
+    if take_cursor_metadata(&mut buffer, state, crop_bounds) {
+        return Ok(None);
+    }
     let datas = buffer.datas_mut();
     if datas.is_empty() {
         return Ok(None);
@@ -5768,6 +6097,7 @@ mod pipewire_frame_tests {
                         crop_bounds: None,
                         video_crop_meta: false,
                         keep_shape: false,
+                        cursor: None,
                     },
                     video_tx,
                     stop,
@@ -6434,5 +6764,248 @@ mod wayland_window_frame_tests {
     fn frames_in_other_formats_are_not_misread() {
         let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
         assert!(bgrz_frame_to_rgb(&frame).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cursor_metadata_tests {
+    use super::{
+        CropBounds, CursorOnly, VideoInfo, cursor_meta_param, cursor_metadata_desktop,
+        cursor_only_buffer, cursor_sample, fitted_cursor_position, spa, wayland_cursor_mode,
+    };
+    use ashpd::desktop::screencast::CursorMode;
+    use scap_targets::bounds::{PhysicalPosition, PhysicalSize};
+    use spa::buffer::meta::MetaCursor;
+    use spa::param::video::VideoFormat;
+    use spa::sys::{spa_meta_bitmap, spa_meta_cursor};
+    use std::time::Instant;
+
+    struct Bitmap<'a> {
+        format: VideoFormat,
+        width: u32,
+        height: u32,
+        pixels: &'a [u8],
+    }
+
+    /// Cursor metadata as a producer lays it out: the cursor, then its bitmap
+    /// header, then the pixels. `u64` words keep it aligned.
+    fn meta(
+        id: u32,
+        position: (i32, i32),
+        hotspot: (i32, i32),
+        bitmap: Option<Bitmap>,
+    ) -> Vec<u64> {
+        let cursor_len = std::mem::size_of::<spa_meta_cursor>();
+        let bitmap_len = std::mem::size_of::<spa_meta_bitmap>();
+        let pixels_len = bitmap.as_ref().map_or(0, |bitmap| bitmap.pixels.len());
+        let mut words = vec![0_u64; (cursor_len + bitmap_len + pixels_len).div_ceil(8)];
+        let base = words.as_mut_ptr().cast::<u8>();
+        let mut cursor: spa_meta_cursor = unsafe { std::mem::zeroed() };
+        cursor.id = id;
+        cursor.position.x = position.0;
+        cursor.position.y = position.1;
+        cursor.hotspot.x = hotspot.0;
+        cursor.hotspot.y = hotspot.1;
+        if let Some(bitmap) = bitmap {
+            cursor.bitmap_offset = cursor_len as u32;
+            let mut header: spa_meta_bitmap = unsafe { std::mem::zeroed() };
+            header.format = bitmap.format.as_raw();
+            header.size.width = bitmap.width;
+            header.size.height = bitmap.height;
+            header.stride = (bitmap.width * 4) as i32;
+            header.offset = bitmap_len as u32;
+            unsafe {
+                base.add(cursor_len)
+                    .cast::<spa_meta_bitmap>()
+                    .write_unaligned(header);
+                std::ptr::copy_nonoverlapping(
+                    bitmap.pixels.as_ptr(),
+                    base.add(cursor_len + bitmap_len),
+                    bitmap.pixels.len(),
+                );
+            }
+        }
+        unsafe { base.cast::<spa_meta_cursor>().write_unaligned(cursor) };
+        words
+    }
+
+    fn as_meta(words: &[u64]) -> &MetaCursor {
+        unsafe { &*words.as_ptr().cast::<MetaCursor>() }
+    }
+
+    fn size(width: u32, height: u32) -> spa::utils::Rectangle {
+        spa::utils::Rectangle { width, height }
+    }
+
+    #[test]
+    fn a_display_cursor_is_placed_in_the_frame_with_its_image() {
+        // Two BGRA pixels: blue opaque, red half transparent.
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 128];
+        let words = meta(
+            1,
+            (960, 540),
+            (1, 0),
+            Some(Bitmap {
+                format: VideoFormat::BGRA,
+                width: 2,
+                height: 1,
+                pixels: &pixels,
+            }),
+        );
+        let sample = cursor_sample(as_meta(&words), size(1920, 1080), None, Instant::now());
+        assert_eq!(sample.position, Some((0.5, 0.5)));
+        let image = sample.image.unwrap();
+        assert_eq!(
+            (image.width, image.height, image.hotspot),
+            (2, 1, (1.0, 0.0))
+        );
+        assert_eq!(image.rgba, vec![0, 0, 255, 255, 255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn positions_follow_the_stream_size_at_fractional_scale() {
+        // A 1920 x 1080 display at 150 % streams 2880 x 1620 pixels.
+        let words = meta(1, (720, 1215), (0, 0), None);
+        let sample = cursor_sample(as_meta(&words), size(2880, 1620), None, Instant::now());
+        assert_eq!(sample.position, Some((0.25, 0.75)));
+        assert_eq!(sample.image, None);
+    }
+
+    #[test]
+    fn area_recordings_place_the_cursor_in_the_area() {
+        let crop = CropBounds::new(
+            PhysicalPosition::new(100.0, 200.0),
+            PhysicalSize::new(800.0, 400.0),
+        );
+        let inside = meta(1, (500, 400), (0, 0), None);
+        let sample = cursor_sample(
+            as_meta(&inside),
+            size(1920, 1080),
+            Some(crop),
+            Instant::now(),
+        );
+        assert_eq!(sample.position, Some((0.5, 0.5)));
+        let outside = meta(1, (50, 200), (0, 0), None);
+        let sample = cursor_sample(
+            as_meta(&outside),
+            size(1920, 1080),
+            Some(crop),
+            Instant::now(),
+        );
+        assert_eq!(sample.position, Some((-0.0625, 0.0)));
+    }
+
+    #[test]
+    fn a_pointer_off_the_stream_has_no_position() {
+        let words = meta(0, (10, 10), (0, 0), None);
+        let sample = cursor_sample(as_meta(&words), size(1920, 1080), None, Instant::now());
+        assert_eq!(sample.position, None);
+        assert_eq!(sample.image, None);
+    }
+
+    #[test]
+    fn an_empty_bitmap_is_the_hidden_cursor_and_padding_reads_opaque() {
+        let hidden = meta(
+            1,
+            (5, 5),
+            (0, 0),
+            Some(Bitmap {
+                format: VideoFormat::RGBA,
+                width: 0,
+                height: 0,
+                pixels: &[],
+            }),
+        );
+        let image = cursor_sample(as_meta(&hidden), size(100, 100), None, Instant::now())
+            .image
+            .unwrap();
+        assert_eq!((image.width, image.height), (0, 0));
+        let padded = meta(
+            1,
+            (5, 5),
+            (0, 0),
+            Some(Bitmap {
+                format: VideoFormat::xRGB,
+                width: 1,
+                height: 1,
+                pixels: &[0, 10, 20, 30],
+            }),
+        );
+        let image = cursor_sample(as_meta(&padded), size(100, 100), None, Instant::now())
+            .image
+            .unwrap();
+        assert_eq!(image.rgba, vec![10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn a_resized_window_places_the_cursor_where_its_fitted_frame_is() {
+        let video = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 900, 700, 60);
+        // The window kept its size: nothing moves.
+        assert_eq!(
+            fitted_cursor_position((0.25, 0.75), (900, 700), video),
+            (0.25, 0.75)
+        );
+        // Grown to 1300 x 800: fitted to 900 x 554 with 73 px bars above and below.
+        let (x, y) = fitted_cursor_position((0.0, 0.0), (1300, 800), video);
+        assert_eq!(x, 0.0);
+        assert!((y - 73.0 / 700.0).abs() < 1e-9);
+        let (x, y) = fitted_cursor_position((1.0, 1.0), (1300, 800), video);
+        assert_eq!(x, 1.0);
+        assert!((y - (73.0 + 554.0) / 700.0).abs() < 1e-9);
+        let (x, y) = fitted_cursor_position((0.5, 0.5), (1300, 800), video);
+        assert!((x - 0.5).abs() < 1e-9 && (y - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_measured_desktops_get_the_cursor_as_metadata() {
+        for desktop in ["ubuntu:GNOME", "GNOME-Classic:GNOME", "KDE", "GNOME"] {
+            assert!(cursor_metadata_desktop(Some(desktop)), "{desktop}");
+        }
+        for desktop in [
+            None,
+            Some(""),
+            Some("GNOME-Flashback"),
+            Some("Unity"),
+            Some("niri"),
+            Some("COSMIC"),
+            Some("Hyprland"),
+        ] {
+            assert!(!cursor_metadata_desktop(desktop), "{desktop:?}");
+        }
+    }
+
+    #[test]
+    fn cursor_only_buffers_are_not_frames() {
+        let empty = spa::buffer::ChunkFlags::empty();
+        let corrupted = spa::buffer::ChunkFlags::CORRUPTED;
+        assert_eq!(cursor_only_buffer(0, empty, false), Some(CursorOnly::Empty));
+        assert_eq!(
+            cursor_only_buffer(0, corrupted, false),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(
+            cursor_only_buffer(4096, corrupted, false),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(
+            cursor_only_buffer(0, corrupted, true),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(cursor_only_buffer(4096, empty, false), None);
+        // A DMA-BUF frame with its chunk size left unset is still a frame.
+        assert_eq!(cursor_only_buffer(0, empty, true), None);
+    }
+
+    #[test]
+    fn the_cursor_is_sent_as_metadata_only_when_the_portal_offers_it() {
+        assert_eq!(wayland_cursor_mode(true, true), CursorMode::Metadata);
+        assert_eq!(wayland_cursor_mode(true, false), CursorMode::Embedded);
+        assert_eq!(wayland_cursor_mode(false, false), CursorMode::Hidden);
+    }
+
+    #[test]
+    fn the_cursor_metadata_request_is_a_valid_parameter() {
+        let bytes = cursor_meta_param().unwrap();
+        assert!(spa::pod::Pod::from_bytes(&bytes).is_some());
     }
 }
