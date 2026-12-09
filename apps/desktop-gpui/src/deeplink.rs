@@ -598,6 +598,18 @@ pub fn init(cx: &mut App) {
                         continue;
                     }
                     crate::url_api::Gate::Ask => {
+                        #[cfg(target_os = "linux")]
+                        let allow = {
+                            let answer = cx
+                                .background_executor()
+                                .spawn(async move { crate::url_api::ask(&command) })
+                                .await;
+                            if crate::url_api::current_gate() != crate::url_api::Gate::Ask {
+                                continue;
+                            }
+                            answer
+                        };
+                        #[cfg(not(target_os = "linux"))]
                         let allow = crate::url_api::ask(&command);
                         crate::url_api::remember_answer(allow);
                         if !allow {
