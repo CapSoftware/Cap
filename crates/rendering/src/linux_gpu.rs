@@ -337,6 +337,11 @@ pub struct SharedBuffer {
     /// rings ever release it ([`release_export_buffer`]).
     cuda_external: CuExternalMemory,
     raw_buffer: vk::Buffer,
+    /// The buffer was last handed to its external reader (VA-API or CUDA)
+    /// with a queue family release, so the next write must acquire it back.
+    /// Kept with the buffer, so a ring that reuses it from the pool still
+    /// acquires it.
+    released_to_external: AtomicBool,
 }
 
 struct VulkanAllocation {
@@ -512,6 +517,7 @@ impl SharedBuffer {
             dma_buf: None,
             cuda_external,
             raw_buffer,
+            released_to_external: AtomicBool::new(false),
         })
     }
 }
@@ -530,9 +536,6 @@ pub struct RingSlot {
     /// Export rings: the device key and memory kind the buffer returns to
     /// `EXPORT_POOL` under. `None` for render farm rings (`POOL`).
     export: Option<(u64, SharedMemoryKind)>,
-    /// The buffer was last handed to its external reader (VA-API or CUDA)
-    /// with a queue family release, so the next write must acquire it back.
-    released_to_external: AtomicBool,
 }
 
 // Every field is already `Send + Sync` (wgpu handles, atomics and raw
@@ -556,7 +559,12 @@ impl RingSlot {
         encoder: &mut wgpu::CommandEncoder,
         release: bool,
     ) {
-        if !release && !self.released_to_external.swap(false, Ordering::AcqRel) {
+        if !release
+            && !self
+                .shared
+                .released_to_external
+                .swap(false, Ordering::AcqRel)
+        {
             return;
         }
         let Some((raw, family)) = (unsafe {
@@ -609,7 +617,9 @@ impl RingSlot {
             })
         };
         if release && recorded.is_some() {
-            self.released_to_external.store(true, Ordering::Release);
+            self.shared
+                .released_to_external
+                .store(true, Ordering::Release);
         }
     }
 
@@ -821,7 +831,6 @@ impl SharedRing {
                         busy: AtomicBool::new(false),
                         device: device.clone(),
                         export: None,
-                        released_to_external: AtomicBool::new(false),
                     })
                 })
             })
@@ -847,7 +856,6 @@ impl SharedRing {
                         busy: AtomicBool::new(false),
                         device: device.clone(),
                         export: Some((key, kind)),
-                        released_to_external: AtomicBool::new(false),
                     })
                 })
             })
@@ -1092,6 +1100,7 @@ impl SharedBuffer {
             dma_buf: Some(fd),
             cuda_external: std::ptr::null_mut(),
             raw_buffer,
+            released_to_external: AtomicBool::new(false),
         })
     }
 }
