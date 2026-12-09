@@ -116,6 +116,7 @@ pub struct LoadedSource {
     pub meta: RecordingMeta,
     pub studio_meta: StudioRecordingMeta,
     pub project_lost: bool,
+    pub(crate) project_missing: bool,
 }
 
 /// The bundle's source PNG: `original.png`, or the first PNG the directory
@@ -151,6 +152,14 @@ pub fn load_source(bundle: &Path) -> Result<LoadedSource, String> {
 /// [`load_source`], with the background inset taken from the caller instead
 /// of the saved config (an inset edit reloads before its debounced save).
 pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<LoadedSource, String> {
+    load_canvas_source(bundle, inset, None)
+}
+
+pub(crate) fn load_canvas_source(
+    bundle: &Path,
+    inset: Option<u32>,
+    expected: Option<&str>,
+) -> Result<LoadedSource, String> {
     let image_path = bundle_image_path(bundle)
         .ok_or_else(|| tr::screenshot_editor::error::no_image(bundle.display()))?;
 
@@ -167,10 +176,39 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
             return Err(tr::screenshot_editor::error::not_screenshot().to_string());
         }
     };
+    let before = expected
+        .map(|expected| {
+            let bytes = std::fs::read(bundle.join("project-config.json"))
+                .map_err(|error| error.to_string())?;
+            if crate::screenshot_canvas::output::digest(&bytes) != expected {
+                return Err("The screenshot project changed".to_string());
+            }
+            Ok(bytes)
+        })
+        .transpose()?;
     let loaded = ProjectConfiguration::load(bundle);
+    if let Some(before) = before {
+        let project = loaded.as_ref().map_err(|error| error.to_string())?;
+        let current = std::fs::read(bundle.join("project-config.json"))
+            .map_err(|error| error.to_string())?;
+        if current != before {
+            // Loading legacy settings can rewrite the project before the canvas opens.
+            let migrated = project.to_file_json().map_err(|error| error.to_string())?;
+            let old: ProjectConfiguration =
+                serde_json::from_slice(&before).map_err(|error| error.to_string())?;
+            let annotations = |config: &ProjectConfiguration| {
+                serde_json::to_value(&config.annotations).map_err(|error| error.to_string())
+            };
+            if current != migrated.as_bytes() || annotations(&old)? != annotations(project)? {
+                return Err("The screenshot project changed".into());
+            }
+        }
+    }
     let project_lost = crate::screenshot_canvas::stale_edit::project_lost(bundle, &loaded);
+    let missing = loaded.is_err() && !project_lost;
     let mut config = loaded.unwrap_or_default();
-    crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
+    let adopted = !project_lost
+        && crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
     crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
         bundle,
@@ -187,6 +225,7 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
         meta,
         studio_meta,
         project_lost,
+        project_missing: missing && !adopted,
     })
 }
 
@@ -492,8 +531,17 @@ async fn render_export_png(
 /// `EditorWindow` and this window has no reason to share its cell.
 #[derive(Default)]
 pub struct PendingConfigSave {
+    pub(crate) written: Option<String>,
+    pub(crate) interrupted: Option<crate::screenshot_canvas::output::InterruptedProject>,
+    pub(crate) project_missing: bool,
     pub(crate) path: Option<PathBuf>,
     config: Option<ProjectConfiguration>,
+}
+
+pub(crate) enum ProjectState {
+    Current,
+    Unavailable,
+    Replaced,
 }
 
 impl PendingConfigSave {
@@ -505,18 +553,72 @@ impl PendingConfigSave {
 
     /// Writes `config` now; `false` when it is not on disk.
     pub(crate) fn save_now(&mut self, config: &ProjectConfiguration) -> bool {
+        if self.project_appeared() {
+            return false;
+        }
+        self.replace_project(config)
+    }
+
+    pub(crate) fn replace_project(&mut self, config: &ProjectConfiguration) -> bool {
         self.config = Some(config.clone());
-        self.flush();
+        self.write();
         self.config.is_none()
     }
 
+    pub(crate) fn has_pending_write(&self) -> bool {
+        self.config.is_some()
+    }
+
+    pub(crate) fn project_state(&self) -> ProjectState {
+        let Some(path) = self.path.as_deref() else {
+            return ProjectState::Current;
+        };
+        let expected = match &self.interrupted {
+            Some(saved) => saved.expected.as_deref(),
+            None if self.written.is_some() || self.project_missing => self.written.as_deref(),
+            None => return ProjectState::Current,
+        };
+        match std::fs::read(path.join("project-config.json")) {
+            Ok(bytes) if expected == Some(crate::screenshot_canvas::output::digest(&bytes).as_str()) => {
+                ProjectState::Current
+            }
+            Ok(_) => ProjectState::Replaced,
+            Err(error) if expected.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+                if crate::screenshot_canvas::stale_edit::needs_saved_project(
+                    &crate::screenshot_canvas::output::edited_path(path),
+                ) {
+                    ProjectState::Replaced
+                } else {
+                    ProjectState::Current
+                }
+            }
+            Err(_) => ProjectState::Unavailable,
+        }
+    }
+
+    pub(crate) fn project_appeared(&self) -> bool {
+        !matches!(self.project_state(), ProjectState::Current)
+    }
+
     pub fn flush(&mut self) {
+        if !self.project_appeared() {
+            self.write();
+        }
+    }
+
+    fn write(&mut self) {
         let (Some(path), Some(config)) = (self.path.as_ref(), self.config.as_ref()) else {
             return;
         };
         match config.write(path) {
             Ok(()) => {
+                self.written = config
+                    .to_file_json()
+                    .ok()
+                    .map(|json| crate::screenshot_canvas::output::digest(json.as_bytes()));
                 self.config = None;
+                self.project_missing = false;
+                self.interrupted = None;
                 tracing::debug!(path = %path.display(), "screenshot config written");
             }
             Err(error) => {
@@ -1439,7 +1541,14 @@ impl ScreenshotEditorWindow {
         }
     }
 
+    pub(crate) fn project_unavailable(&self) -> bool {
+        self.canvas.output.project_unavailable || self.pending_save.borrow().project_appeared()
+    }
+
     pub(crate) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.output.project_unavailable {
+            return;
+        }
         self.pending_save.borrow_mut().config = Some(self.project.clone());
         let pending = self.pending_save.clone();
         self.save_task = Some(cx.spawn_in(window, async move |_, cx| {
@@ -2323,6 +2432,11 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         if self.exporting {
+            return;
+        }
+        if self.project_unavailable() {
+            self.toast_error(tr::screenshot_editor::project_lost(), window, cx);
+            self.canvas_export_settled(window, cx);
             return;
         }
         let Some(export_tx) = self.export_tx.clone() else {
@@ -5040,6 +5154,8 @@ pub(crate) async fn run_renderer(
             if restart {
                 view.renderer_restarted(loaded, window, cx);
             } else {
+                view.canvas.output.project_unavailable = project_lost;
+                view.pending_save.borrow_mut().project_missing = source.project_missing;
                 view.set_loaded(loaded, window, cx);
                 if project_lost {
                     view.show_notice(tr::screenshot_editor::project_lost(), cx);
@@ -5490,8 +5606,11 @@ mod tests {
         let mut edited = original.clone();
         edited.background.padding = 42.;
         let mut pending = PendingConfigSave {
+            written: None,
+            interrupted: None,
             path: Some(root.path().to_path_buf()),
             config: Some(edited.clone()),
+            project_missing: false,
         };
         let backup = root.path().join("saved-config.json");
         std::fs::rename(&config_path, &backup).unwrap();
@@ -5679,6 +5798,7 @@ mod tests {
             meta,
             studio_meta,
             project_lost: false,
+            project_missing: false,
         }
     }
 
