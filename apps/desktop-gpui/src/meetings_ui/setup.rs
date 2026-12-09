@@ -590,10 +590,7 @@ impl SetupWindow {
         self.download_tick = None;
         cx.defer(|cx| {
             close(cx);
-            // Back to the notes window when setup came from it.
-                if MeetingWindows::get(cx).documents.is_some() {
-                    super::documents::open(None, cx);
-                }
+            super::documents::open(None, cx);
         });
     }
 

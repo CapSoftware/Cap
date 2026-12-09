@@ -3891,3 +3891,12 @@ fn notes_load_does_not_clobber_or_unlock_newer_enhanced_load(cx: &mut TestAppCon
             .contains("Ship on Friday")
     }));
 }
+
+#[test]
+fn live_captions_clear_stacked_dock_lines() {
+    let base = super::pane::captions_bottom(0.);
+    let with_banner = super::pane::captions_bottom(38.);
+    assert_eq!(base, 76.);
+    assert_eq!(with_banner, 114.);
+    assert!(with_banner > 100.);
+}
