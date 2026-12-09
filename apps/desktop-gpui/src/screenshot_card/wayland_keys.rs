@@ -36,7 +36,6 @@ fn key_for(keystroke: &Keystroke) -> Option<Key> {
     })
 }
 
-/// Esc or Space alone: they close the preview from its own window.
 pub(super) fn closes_preview(keystroke: &Keystroke) -> bool {
     !keystroke.modifiers.modified() && matches!(keystroke.key.as_str(), "escape" | "space")
 }

@@ -329,8 +329,6 @@ mod wayland_key_tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
 
-    /// How many times a preview that has the keyboard asks to close after
-    /// `keys` are pressed in it.
     fn closes_after(keys: &str, cx: &mut gpui::TestAppContext) -> u32 {
         let closed = Rc::new(Cell::new(0));
         let count = closed.clone();
