@@ -59,6 +59,7 @@ launch() {
   "$D" move 1500 1000
   sleep 1.5
   read -r WID WX WY WW WH < <("$D" wid "$PID" "$TITLE" 3000)
+  if [ "$WID" = "TIMEOUT" ] || [ -z "$WID" ]; then log "FATAL Notes window never opened for $k"; tail -5 "$R/app.err" | tee -a "$OUT/logs/probe.log"; exit 4; fi
 }
 stop() { kill "$PID" 2> /dev/null; sleep 1; kill -9 "$PID" 2> /dev/null; }
 shot() { screencapture -x -o -l "$WID" "$1"; }
@@ -195,8 +196,15 @@ echo "|---|---|---|---|---|---|---|" >> "$A2"
 
 set_reduce() {
   defaults write com.apple.universalaccess reduceMotion -bool "$1" 2>> "$OUT/logs/reduce.log"
-  sudo -n defaults write /Users/$(id -un)/Library/Preferences/com.apple.universalaccess reduceMotion -bool "$1" 2>> "$OUT/logs/reduce.log"
-  sleep 1
+  if [ "$("$D" reducemotion)" != "$([ "$1" = true ] && echo 1 || echo 0)" ]; then
+    local pl="$HOME/Library/Preferences/com.apple.universalaccess.plist"
+    sudo -n /usr/libexec/PlistBuddy -c "Delete :reduceMotion" "$pl" 2>> "$OUT/logs/reduce.log"
+    sudo -n /usr/libexec/PlistBuddy -c "Add :reduceMotion bool $1" "$pl" 2>> "$OUT/logs/reduce.log"
+    sudo -n killall cfprefsd 2>> "$OUT/logs/reduce.log"
+    killall cfprefsd 2>> "$OUT/logs/reduce.log"
+    sudo -n killall -HUP Dock 2>> "$OUT/logs/reduce.log"
+  fi
+  sleep 1.5
   log "reduce motion requested=$1 system_reports=$("$D" reducemotion)"
 }
 

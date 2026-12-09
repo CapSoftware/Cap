@@ -118,7 +118,7 @@ jobs:
           retention-days: 3
 
   run-mac:
-    if: contains(github.event.head_commit.message, '[probe]')
+    if: contains(github.event.head_commit.message, '[probe]') || contains(github.event.head_commit.message, '[probe-mac]')
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 45
     steps:
@@ -134,6 +134,7 @@ jobs:
           gh run download "$run_id" -n r3-mac-bins -D "$RUNNER_TEMP/bins"
           mkdir -p "$RUNNER_TEMP/fw"
           tar -C "$RUNNER_TEMP/fw" -xzf "$RUNNER_TEMP/bins/frameworks.tgz"
+          ln -sfn "$RUNNER_TEMP/fw/Frameworks" "$RUNNER_TEMP/bins/Frameworks"
           for k in b54e7 ae2d4 ca6d8; do
             chmod +x "$RUNNER_TEMP/bins/$k/cap-gpui"
             ln -sfn "$RUNNER_TEMP/fw/Frameworks" "$RUNNER_TEMP/bins/$k/Frameworks"
@@ -157,8 +158,8 @@ jobs:
           now=$(date +%s)
           sys_db="/Library/Application Support/com.apple.TCC/TCC.db"
           user_db="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/b54e7/cap-gpui" "$RUNNER_TEMP/bins/ae2d4/cap-gpui" "$RUNNER_TEMP/bins/ca6d8/cap-gpui" "$RUNNER_TEMP/macdrv"; do
-            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent; do
+          for client in /bin/bash /usr/sbin/screencapture /Users/runner/bin/Runner.Worker /Users/runner/bin/Runner.Listener "$RUNNER_TEMP/bins/b54e7/cap-gpui" "$RUNNER_TEMP/bins/ae2d4/cap-gpui" "$RUNNER_TEMP/bins/ca6d8/cap-gpui" "$RUNNER_TEMP/macdrv" /usr/bin/defaults /usr/libexec/PlistBuddy; do
+            for svc in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceSystemPolicyAllFiles; do
               sudo sqlite3 "$sys_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,'UNUSED',0,$now);" 2>/dev/null || true
               if [ -f "$user_db" ]; then
                 sqlite3 "$user_db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified) VALUES ('$svc','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now);" 2>/dev/null || true
@@ -180,7 +181,7 @@ jobs:
           retention-days: 5
 
   run-win:
-    if: contains(github.event.head_commit.message, '[probe]')
+    if: contains(github.event.head_commit.message, '[probe]') || contains(github.event.head_commit.message, '[probe-win]')
     runs-on: windows-2022
     timeout-minutes: 75
     steps:
