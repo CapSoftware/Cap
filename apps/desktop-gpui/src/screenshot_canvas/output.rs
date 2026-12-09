@@ -164,6 +164,10 @@ impl SaveFormat {
         if cfg!(target_os = "macos") {
             all.push(Self::Heic);
         }
+        #[cfg(target_os = "linux")]
+        if crate::linux_heif::can_encode() {
+            all.push(Self::Heic);
+        }
         all.push(Self::WebP);
         all
     }
@@ -438,7 +442,13 @@ fn write_heic(image: &RgbaImage, path: &Path, meta: &ImageMeta) -> Result<(), St
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// HEIC through the system's libheif, when it has an HEVC encoder.
+#[cfg(target_os = "linux")]
+fn write_heic(image: &RgbaImage, path: &Path, _meta: &ImageMeta) -> Result<(), String> {
+    crate::linux_heif::encode(image, path)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn write_heic(_image: &RgbaImage, _path: &Path, _meta: &ImageMeta) -> Result<(), String> {
     Err("HEIC is only available on macOS".into())
 }
@@ -2379,9 +2389,31 @@ mod tests {
         assert_eq!(all[1], SaveFormat::Jpeg);
         assert_eq!(all[2], SaveFormat::Png);
         assert_eq!(*all.last().unwrap(), SaveFormat::WebP);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(all.contains(&SaveFormat::Heic), cfg!(target_os = "macos"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(all.contains(&SaveFormat::Heic), crate::linux_heif::can_encode());
         let items = save_as_menu_items();
         assert!(items[2].checked && !items[0].checked);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn heic_saves_and_reopens_on_linux_when_libheif_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = RgbaImage::from_pixel(8, 4, image::Rgba([200, 10, 10, 255]));
+        let path = dir.path().join("out.heic");
+        let written = write_image(&image, SaveFormat::Heic, &path, &ImageMeta::default());
+        if !crate::linux_heif::can_encode() {
+            assert!(written.is_err());
+            return;
+        }
+        written.unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        match crate::image_open::decode(&bytes) {
+            Ok(back) => assert_eq!(back.dimensions(), (8, 4)),
+            Err(error) => assert_eq!(error, crate::image_open::OpenError::NeedsHeifDecoder),
+        }
     }
 
     #[test]

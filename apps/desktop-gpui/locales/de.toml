@@ -4795,6 +4795,7 @@ title = "Cap für Bildschirmfotos verwenden?"
 
 [url_api.notice]
 first_images = "Cap hat die ersten {number} Bilder geöffnet"
+heic_needs_plugin = "HEIC benötigt das Paket {package}. Installieren Sie es und starten Sie Cap dann neu."
 image = "Eine andere App hat ein Bild in Cap geöffnet"
 open_failed = "Bild konnte nicht geöffnet werden: {error}"
 opening = "Eine andere App möchte, dass Cap „{name}“ öffnet"

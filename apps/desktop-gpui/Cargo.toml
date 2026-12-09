@@ -276,6 +276,8 @@ ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 pipewire = "0.10.0"
 # GNOME's wallpapers are JPEG XL, which `image` cannot read.
 jxl-oxide = { version = "0.12", features = ["image"] }
+# HEIC through libheif, loaded at run time (`src/linux_heif.rs`).
+libloading = "0.8"
 wayland-client = "0.31"
 # Clipboard writes with no window of Cap's focused (`src/wayland_clipboard.rs`).
 # Already in the tree through gpui.

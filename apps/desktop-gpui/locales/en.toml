@@ -4797,6 +4797,7 @@ title = "Use Cap for screenshots?"
 
 [url_api.notice]
 first_images = { text = "Cap opened the first {number} images", context = "Shown when more images were sent from the Services menu than Cap opens at once. {number} is always more than one." }
+heic_needs_plugin = { text = "HEIC needs the {package} package. Install it, then restart Cap.", context = "Linux only. Reason shown after \"Couldn't open that image:\" when a HEIC file is opened and the system cannot decode HEIC. {package} is a package name such as libheif-plugin-libde265; keep it as is." }
 image = { text = "Another app opened an image in Cap", context = "Short notice after a cap-desktop:// link from another app opened an image file in Cap." }
 open_failed = { text = "Couldn't open that image: {error}", context = "Short notice when an image opened from outside Cap cannot be opened. {error} is a technical reason, usually in English." }
 opening = { text = "Another app asked Cap to open “{name}”", context = "Short notice shown just before Cap reads a file another app named in a cap-desktop:// link; macOS may then ask whether Cap can use that folder. {name} is the file name." }

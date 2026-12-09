@@ -4795,6 +4795,7 @@ title = "¿Usar Cap para capturas de pantalla?"
 
 [url_api.notice]
 first_images = "Cap abrió las primeras {number} imágenes"
+heic_needs_plugin = "HEIC necesita el paquete {package}. Instálalo y luego reinicia Cap."
 image = "Otra app abrió una imagen en Cap"
 open_failed = "No se pudo abrir la imagen: {error}"
 opening = "Otra app pidió a Cap que abra «{name}»"
