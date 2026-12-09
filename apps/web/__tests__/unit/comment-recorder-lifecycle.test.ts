@@ -5,18 +5,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+	cameraWithMic: vi.fn(),
 	display: vi.fn(),
 	mic: vi.fn(),
 	mixer: vi.fn(),
 }));
 
-vi.mock("@cap/recorder-core/capture-streams", () => ({
+vi.mock("@cap/recorder-core/capture-streams", async (original) => ({
+	...(await original<object>()),
 	acquireCameraStream: vi.fn(),
-	acquireCameraWithMicStream: vi.fn(),
+	acquireCameraWithMicStream: mocks.cameraWithMic,
 	acquireDisplayStream: mocks.display,
 	acquireMicStream: mocks.mic,
 	createAudioMixer: mocks.mixer,
-	getCaptureErrorMessage: (error: Error) => error.message,
 }));
 
 import { useCommentRecorder } from "@/app/s/[videoId]/_components/timeline/recording/useCommentRecorder";
@@ -122,6 +123,15 @@ describe("comment recorder lifecycle", () => {
 		container.remove();
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
+	});
+
+	it("does not blame a specific device when the combined permission request fails", async () => {
+		mocks.cameraWithMic.mockRejectedValue(
+			new DOMException("Blocked", "SecurityError"),
+		);
+		await act(async () => recorder.openCamera());
+		expect(recorder.phase).toBe("idle");
+		expect(recorder.error).toContain("Camera or microphone access");
 	});
 
 	it("releases capture when screen sharing ends during microphone setup", async () => {

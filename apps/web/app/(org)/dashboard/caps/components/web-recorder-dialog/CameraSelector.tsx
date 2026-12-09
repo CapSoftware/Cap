@@ -52,7 +52,8 @@ export const CameraSelector = ({
 	// stuck on "No Camera" with no way to recover.
 	const shouldRequestPermission = availableCameras.length === 0;
 
-	const statusPillDisabled = !shouldRequestPermission && !cameraEnabled;
+	const statusPillDisabled =
+		disabled || (!shouldRequestPermission && !cameraEnabled);
 
 	const pillStatus: DeviceStatus = shouldRequestPermission
 		? "blocked"

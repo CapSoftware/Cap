@@ -1,5 +1,6 @@
 "use client";
 
+import { getMediaAccessErrorMessage } from "@cap/recorder-core/capture-streams";
 import { LoadingSpinner } from "@cap/ui";
 import clsx from "clsx";
 import {
@@ -108,6 +109,7 @@ export const CameraPreviewWindow = forwardRef<
 	const containerRef = useRef<HTMLDivElement>(null);
 	const [videoDimensions, setVideoDimensions] =
 		useState<VideoDimensions | null>(null);
+	const [previewError, setPreviewError] = useState<string | null>(null);
 	const [mounted, setMounted] = useState(false);
 	const [isInPictureInPicture, setIsInPictureInPicture] = useState(false);
 	const autoPictureInPictureRef = useRef(false);
@@ -203,6 +205,8 @@ export const CameraPreviewWindow = forwardRef<
 
 	useEffect(() => {
 		let cancelled = false;
+		setPreviewError(null);
+		setVideoDimensions(null);
 		const startCamera = async () => {
 			try {
 				const stream = await navigator.mediaDevices.getUserMedia({
@@ -221,7 +225,11 @@ export const CameraPreviewWindow = forwardRef<
 					videoRef.current.srcObject = stream;
 				}
 			} catch (err) {
-				console.error("Failed to start camera", err);
+				if (cancelled) return;
+				setPreviewError(
+					getMediaAccessErrorMessage(err, "camera") ??
+						"Couldn’t start the camera preview. Check your camera and try again.",
+				);
 			}
 		};
 
@@ -646,10 +654,19 @@ export const CameraPreviewWindow = forwardRef<
 							}
 						}}
 					/>
-					{!videoDimensions && (
-						<div className="absolute inset-0 flex items-center justify-center">
-							<LoadingSpinner size={32} themeColors />
-						</div>
+					{previewError ? (
+						<p
+							role="alert"
+							className="absolute inset-0 flex items-center justify-center px-8 text-center text-caption text-pretty"
+						>
+							{previewError}
+						</p>
+					) : (
+						!videoDimensions && (
+							<div className="absolute inset-0 flex items-center justify-center">
+								<LoadingSpinner size={32} themeColors />
+							</div>
+						)
 					)}
 					{isPictureInPictureSupported && isInPictureInPicture && (
 						<div className="absolute inset-0 flex items-center justify-center z-10">

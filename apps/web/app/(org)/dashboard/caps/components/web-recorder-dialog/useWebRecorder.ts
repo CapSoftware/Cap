@@ -4,6 +4,7 @@ import {
 	acquireCameraStream,
 	acquireDisplayStream,
 	acquireMicStream,
+	type CaptureSource,
 	createAudioMixer,
 	getCaptureErrorMessage,
 } from "@cap/recorder-core/capture-streams";
@@ -920,6 +921,8 @@ export const useWebRecorder = ({
 			}
 		};
 
+		let captureSource: CaptureSource =
+			recordingMode === "camera" ? "camera" : "display";
 		try {
 			let videoStream: MediaStream | null = null;
 			let firstTrack: MediaStreamTrack | null = null;
@@ -986,6 +989,7 @@ export const useWebRecorder = ({
 					assertSetupActive();
 					const captureTrack = firstTrack;
 					if (!captureTrack || captureTrack.readyState === "ended") {
+						captureSource = "microphone";
 						throw micError;
 					}
 					const proceed = await new Promise<boolean>((resolve) => {
@@ -1172,12 +1176,7 @@ export const useWebRecorder = ({
 
 			if (generation === setupGenerationRef.current) {
 				console.error("Failed to start recording", err);
-				toast.error(
-					getCaptureErrorMessage(
-						err,
-						recordingMode === "camera" ? "camera" : "display",
-					),
-				);
+				toast.error(getCaptureErrorMessage(err, captureSource));
 			}
 			await resetState();
 		} finally {

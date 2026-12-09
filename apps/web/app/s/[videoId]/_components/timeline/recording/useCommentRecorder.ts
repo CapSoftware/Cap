@@ -340,7 +340,7 @@ export function useCommentRecorder(options: {
 				optionsRef.current.onPickerCancelled?.();
 				return;
 			}
-			setError(getCaptureErrorMessage(failure, "camera"));
+			setError(getCaptureErrorMessage(failure, "camera-with-microphone"));
 			return;
 		}
 		if (abandoned(runId, stream)) return;
