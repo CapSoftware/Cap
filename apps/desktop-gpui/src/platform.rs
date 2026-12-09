@@ -4936,15 +4936,27 @@ mod dialog_thread_tests {
 
     use super::off_main_thread;
 
+    struct Unpark(std::thread::Thread);
+
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Polls until the future is ready, parked until its waker fires.
     fn wait<T>(mut future: std::pin::Pin<&mut impl Future<Output = T>>) -> T {
-        let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..500 {
+        let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
                 return value;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "the dialog never answered");
+            std::thread::park_timeout(left);
         }
-        panic!("the dialog never answered");
     }
 
     #[test]
@@ -4956,7 +4968,6 @@ mod dialog_thread_tests {
             format!("{:?}", std::thread::current().id())
         }));
         let mut cx = Context::from_waker(Waker::noop());
-        // The dialog is still open, and the caller is free to keep drawing.
         assert!(future.as_mut().poll(&mut cx).is_pending());
         close.send(()).unwrap();
         assert_ne!(wait(future), caller);

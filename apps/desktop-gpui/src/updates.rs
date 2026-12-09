@@ -807,14 +807,28 @@ fn prompt_restart(cx: &mut App) {
                     cx.global_mut::<UpdateScheduler>()
                         .restart_prompt
                         .dialog_closed();
-                    if accepted {
+                    if !accepted {
+                        return;
+                    }
+                    // Linux keeps Cap usable while this dialog is open, so another version can be ready
+                    // by the time it is answered. Install only the version the dialog named.
+                    if restart_installs(&version, &status(cx)) {
                         install_and_relaunch(cx);
+                    } else {
+                        prompt_restart(cx);
                     }
                 });
             })
             .detach();
         }
     }
+}
+
+fn restart_installs(named: &Version, status: &UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::Ready { version } | UpdateStatus::Installed { version, .. } if version == named
+    )
 }
 
 pub(crate) fn install_and_relaunch(cx: &mut App) {
@@ -993,6 +1007,31 @@ mod tests {
             signature: "c2ln".to_string(),
             notes: None,
         }
+    }
+
+    #[test]
+    fn a_restart_answer_installs_only_the_version_it_named() {
+        let named = version("0.7.1");
+        assert!(restart_installs(
+            &named,
+            &UpdateStatus::Ready {
+                version: version("0.7.1")
+            }
+        ));
+        assert!(!restart_installs(
+            &named,
+            &UpdateStatus::Ready {
+                version: version("0.7.2")
+            }
+        ));
+        assert!(!restart_installs(&named, &UpdateStatus::Idle));
+        assert!(!restart_installs(
+            &named,
+            &UpdateStatus::Downloading {
+                version: version("0.7.2"),
+                fraction: None
+            }
+        ));
     }
 
     #[test]

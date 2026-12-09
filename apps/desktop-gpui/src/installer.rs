@@ -570,8 +570,6 @@ pub(crate) fn install_deb(package: &Path) -> Result<(), String> {
     install_deb_with("pkexec", package)
 }
 
-/// `pkexec` asks for the password that installing a package needs. A system
-/// without it gets a sentence that says what to do, not "os error 2".
 #[cfg(any(target_os = "linux", all(test, unix)))]
 fn install_deb_with(elevate: &str, package: &Path) -> Result<(), String> {
     let status = std::process::Command::new(elevate)
