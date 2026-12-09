@@ -1259,9 +1259,18 @@ fn overwrite_existing_screenshot(source: std::fs::File, dest: &Path) -> std::io:
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     #[cfg(unix)]
-    copy_screenshot_permissions(source.as_file(), output.as_file())?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let incoming = source.as_file().metadata()?.permissions().mode();
+        let existing = output.as_file().metadata()?.permissions().mode();
+        let private = std::fs::Permissions::from_mode(incoming & existing & 0o777);
+        output.as_file().set_permissions(private)?;
+    }
     let count = std::io::copy(&mut source.as_file(), output.as_file_mut())?;
-    output.as_file().set_len(count)
+    output.as_file().set_len(count)?;
+    #[cfg(unix)]
+    copy_screenshot_permissions(source.as_file(), output.as_file())?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -2649,6 +2658,30 @@ mod tests {
             assert!(copy_file_to_path(&original, &destination).is_err());
             assert_eq!(std::fs::read(&destination).unwrap(), b"image");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_screenshot_reads_never_make_old_contents_public() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.png");
+        let destination = dir.path().join("destination.png");
+        std::fs::write(&original, b"image").unwrap();
+        std::fs::write(&destination, b"private").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let write_only = std::fs::OpenOptions::new()
+            .write(true)
+            .open(original)
+            .unwrap();
+        assert!(overwrite_existing_screenshot(write_only, &destination).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"private");
+        assert_eq!(
+            destination.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[cfg(unix)]
