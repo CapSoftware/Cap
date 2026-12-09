@@ -82,24 +82,32 @@ pub fn accessibility_bus_enabled() -> bool {
     else {
         return false;
     };
-    runtime.block_on(async {
-        let Some(session) = session_bus().await else {
-            return false;
-        };
-        if !bus_running(&session).await {
-            return false;
-        }
-        let enabled: Option<OwnedValue> = call(
-            &session,
-            "org.a11y.Bus",
-            "/org/a11y/bus",
-            PROPERTIES,
-            "Get",
-            &("org.a11y.Status", "IsEnabled"),
-        )
-        .await;
-        enabled.is_some_and(|value| bool::try_from(value).unwrap_or(false))
-    })
+    runtime
+        .block_on(tokio::time::timeout(DEADLINE, async {
+            match session_bus().await {
+                Some(session) => enabled(&session).await,
+                None => false,
+            }
+        }))
+        .unwrap_or(false)
+}
+
+/// Whether the desktop runs the accessibility bus and asks apps to show
+/// themselves on it. The settings note and the probe both go by this.
+async fn enabled(session: &Connection) -> bool {
+    if !bus_running(session).await {
+        return false;
+    }
+    let enabled: Option<OwnedValue> = call(
+        session,
+        "org.a11y.Bus",
+        "/org/a11y/bus",
+        PROPERTIES,
+        "Get",
+        &("org.a11y.Status", "IsEnabled"),
+    )
+    .await;
+    enabled.is_some_and(|value| bool::try_from(value).unwrap_or(false))
 }
 
 async fn session_bus() -> Option<Connection> {
@@ -134,7 +142,7 @@ fn unreadable() -> BrowserProbe {
 
 async fn accessibility_bus() -> Option<Connection> {
     let session = session_bus().await?;
-    if !bus_running(&session).await {
+    if !enabled(&session).await {
         return None;
     }
     let address: String = call(
@@ -218,6 +226,7 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32], probe: &mut Brow
         visited: 0,
         started: Instant::now(),
         incomplete: false,
+        pages: 0,
     };
     let Some(app) = walk.find_app(lineage).await else {
         return;
@@ -231,8 +240,14 @@ pub(crate) async fn probe_on(bus: &Connection, lineage: &[u32], probe: &mut Brow
     for window in &windows {
         let title = walk.name(window).await;
         walk.push_title(title);
+        let pages = walk.pages;
         if walk.visit(window).await.is_break() {
             break;
+        }
+        // Chrome shows its windows without their pages unless its own
+        // accessibility is on: a title alone cannot rule a meeting out.
+        if walk.pages == pages {
+            walk.incomplete = true;
         }
     }
     walk.probe.complete = !windows.is_empty() && !walk.incomplete;
@@ -244,6 +259,7 @@ struct Walk<'a> {
     visited: usize,
     started: Instant,
     incomplete: bool,
+    pages: usize,
 }
 
 impl Walk<'_> {
@@ -336,6 +352,7 @@ impl Walk<'_> {
             }
             match self.role(&node).await {
                 Some(ROLE_DOCUMENT_WEB) => {
+                    self.pages += 1;
                     if let Some(url) = self.url(&node).await
                         && !self.probe.urls.contains(&url)
                     {

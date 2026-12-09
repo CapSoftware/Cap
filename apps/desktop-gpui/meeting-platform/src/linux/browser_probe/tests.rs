@@ -290,7 +290,7 @@ fn reads_nothing_of_an_app_not_on_the_microphone() {
 }
 
 #[test]
-fn a_window_title_alone_still_counts() {
+fn a_window_without_its_pages_is_not_read_in_full() {
     run(async {
         let items = vec![
             (
@@ -319,7 +319,7 @@ fn a_window_title_alone_still_counts() {
         let probe = read(&bus, &[200]).await;
         assert!(probe.urls.is_empty());
         assert_eq!(probe.titles, vec!["Zoom Meeting - Google Chrome"]);
-        assert!(probe.complete);
+        assert!(!probe.complete);
     });
 }
 
