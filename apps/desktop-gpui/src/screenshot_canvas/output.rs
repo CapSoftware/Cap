@@ -797,10 +797,7 @@ impl ScreenshotEditorWindow {
         if self.edits_on_disk() {
             let _ = done.send(true);
         } else if self.export_tx.is_some()
-            && (self.canvas.reloading
-                || self.write_pending()
-                || self.canvas_has_changes()
-                || edited_image(&self.bundle).is_some())
+            && (self.canvas.reloading || self.write_pending() || self.canvas_source_loaded())
         {
             // A write, render or canvas reload on its way: this one queues
             // behind it and still writes the edit as it is then.
@@ -832,6 +829,13 @@ impl ScreenshotEditorWindow {
         self.pending_save().borrow_mut().flush();
     }
 
+    fn canvas_source_loaded(&self) -> bool {
+        super::stale_edit::canvas_source_matches(
+            &self.bundle,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        )
+    }
+
     /// Writes the edit into the bundle as Done does (the card is told) and
     /// then runs `then` with its path. `hide` hides the window meanwhile, for
     /// callers that close it.
@@ -855,10 +859,7 @@ impl ScreenshotEditorWindow {
             self.canvas.output.queued_writes.push((hide, Box::new(then)));
             return;
         }
-        if !super::stale_edit::canvas_source_matches(
-            &self.bundle,
-            self.canvas.info.as_ref().map(|info| &info.edit),
-        ) {
+        if !self.canvas_source_loaded() {
             if hide && let Some(native) = super::window::fade_handle(window) {
                 native.set(1.);
             }
@@ -2161,6 +2162,25 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(written.try_recv(), Ok(true));
         assert!(edited_path(&fixture.bundle).is_file());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_writes_a_reopened_crop(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let mut written = fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(load_crop(&fixture, 160));
+            assert!(!editor.canvas_has_changes());
+            assert!(super::super::stale_edit::supersede(&fixture.bundle, true));
+            editor.save_edits_in_place(window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(written.try_recv(), Ok(true));
+        assert_eq!(fixture.renders(), 1);
+        assert_eq!(
+            display_image(&fixture.bundle),
+            Some(edited_path(&fixture.bundle))
+        );
         crate::store::set_test_tauri_store_path(None);
     }
 

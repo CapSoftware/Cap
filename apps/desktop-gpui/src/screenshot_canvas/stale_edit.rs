@@ -387,13 +387,13 @@ type Stamp = Option<(SystemTime, u64)>;
 /// The project by content (`None` when there is none, `Some(None)` when it
 /// is there but does not read), and the head of the edit, where its markers
 /// are.
-type Content = (Option<Option<String>>, Option<String>);
+type Content = (Option<Option<String>>, Option<String>, bool);
 
-type Seen = (Stamp, Stamp, Content);
+type Seen = ([Stamp; 3], Content);
 
 struct Verdict {
     seen: Seen,
-    /// Both files were last written well before they were read, so a write
+    /// All files were last written well before they were read, so a write
     /// since carries a later time: their stamps alone tell it apart.
     settled: bool,
     stale: bool,
@@ -414,7 +414,7 @@ fn stamp(path: &Path) -> Stamp {
         .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
 }
 
-fn content(edited: &Path, project: &Path) -> Content {
+fn content(bundle: &Path, edited: &Path, project: &Path) -> Content {
     use std::io::Read as _;
     #[cfg(test)]
     READS.with(|reads| reads.set(reads.get() + 1));
@@ -428,13 +428,17 @@ fn content(edited: &Path, project: &Path) -> Content {
         .and_then(|file| file.take(1 << 16).read_to_end(&mut head))
         .ok()
         .map(|_| super::output::digest(&head));
-    (project, edit)
+    (
+        project,
+        edit,
+        !edited.is_file() && needs_canvas_output(bundle),
+    )
 }
 
 /// Whether what the files held, read after `checked_at`, can only change
 /// with their stamps.
-fn settled((edit, project): (Stamp, Stamp), checked_at: SystemTime) -> bool {
-    [edit, project]
+fn settled(stamps: [Stamp; 3], checked_at: SystemTime) -> bool {
+    stamps
         .into_iter()
         .flatten()
         .all(|(modified, _)| modified + TICK <= checked_at)
@@ -456,26 +460,28 @@ thread_local! {
 pub fn is_stale(bundle: &Path) -> bool {
     let edited = super::output::edited_path(bundle);
     let project = bundle.join("project-config.json");
-    let stamps = (stamp(&edited), stamp(&project));
+    let canvas = CanvasEdit::path(bundle);
+    let stamps = || [stamp(&edited), stamp(&project), stamp(&canvas)];
+    let before = stamps();
     // A newer edit failed to save over this one: stale whatever it covers.
-    if superseded(bundle) || (!edited.is_file() && needs_canvas_output(bundle)) {
+    if superseded(bundle) {
         return true;
     }
     if let Some(stale) = seen().lock().ok().and_then(|seen| {
         let verdict = seen.get(&edited)?;
-        (verdict.settled && (verdict.seen.0, verdict.seen.1) == stamps).then_some(verdict.stale)
+        (verdict.settled && verdict.seen.0 == before).then_some(verdict.stale)
     }) {
         return stale;
     }
     let mut checked_at = SystemTime::now();
-    let mut key = (stamps.0, stamps.1, content(&edited, &project));
+    let mut key = (before, content(bundle, &edited, &project));
     // Matched and marked settled under one lock: a verdict put in meanwhile
     // for newer files is never marked settled on this one's reading.
     if let Some(stale) = seen().lock().ok().and_then(|mut seen| {
         let verdict = seen
             .get_mut(&edited)
             .filter(|verdict| verdict.seen == key)?;
-        verdict.settled |= settled(stamps, checked_at);
+        verdict.settled |= settled(before, checked_at);
         Some(verdict.stale)
     }) {
         return stale;
@@ -485,10 +491,10 @@ pub fn is_stale(bundle: &Path) -> bool {
     for _ in 0..3 {
         let stale = judge(bundle, &edited, &key);
         let at = SystemTime::now();
-        let after = (stamp(&edited), stamp(&project), content(&edited, &project));
+        let after = (stamps(), content(bundle, &edited, &project));
         if after == key {
             if let Ok(mut seen) = seen().lock() {
-                let settled = settled((key.0, key.1), checked_at);
+                let settled = settled(key.0, checked_at);
                 seen.insert(
                     edited,
                     Verdict {
@@ -505,9 +511,16 @@ pub fn is_stale(bundle: &Path) -> bool {
     true
 }
 
-fn judge(bundle: &Path, edited: &Path, (edit, _, (project, _)): &Seen) -> bool {
+fn judge(
+    bundle: &Path,
+    edited: &Path,
+    ([edit, _, _], (project, _, missing_canvas)): &Seen,
+) -> bool {
     #[cfg(test)]
     JUDGED.with(|judged| judged.set(judged.get() + 1));
+    if *missing_canvas {
+        return true;
+    }
     match (edit, project) {
         (Some(_), _) if !marked_by_any_version(edited) => {
             lost_project(bundle) || has_redaction(bundle) != Some(false)
@@ -1315,6 +1328,32 @@ mod tests {
         assert!(supersede(bundle, true));
         assert!(refresh(bundle.to_owned()).await.unwrap());
         assert_eq!(image::image_dimensions(&path).unwrap(), (6, 4));
+    }
+
+    #[test]
+    fn canvas_output_reuses_a_settled_sidecar_until_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        assert!(!is_stale(bundle));
+        let edit = CanvasEdit {
+            base: Some("flattened-1.png".into()),
+            ..Default::default()
+        };
+        edit.save(bundle).unwrap();
+        let path = CanvasEdit::path(bundle);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now().checked_sub(TICK * 2).unwrap())
+            .unwrap();
+        assert!(is_stale(bundle));
+        let reads = READS.get();
+        assert!(is_stale(bundle));
+        assert_eq!(READS.get(), reads);
+        std::fs::remove_file(path).unwrap();
+        assert!(!is_stale(bundle));
+        assert!(READS.get() > reads);
     }
 
     /// Sets the modification time of the bundle's project and edit to
