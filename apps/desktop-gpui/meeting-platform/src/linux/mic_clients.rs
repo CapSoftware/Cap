@@ -150,15 +150,14 @@ fn die_with_parent(command: &mut Command) {
 pub struct Watcher {
     child: Arc<Mutex<Option<Child>>>,
     stopped: Arc<AtomicBool>,
-    startup_error: Arc<OnceLock<WatchError>>,
+    failure: Arc<OnceLock<WatchError>>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// Whether `name` is an executable on PATH, found without starting anything.
-fn on_path(name: &str) -> bool {
+fn may_be_on_path(name: &str, path: Option<&std::ffi::OsStr>) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| {
+    path.is_none_or(|paths| {
+        std::env::split_paths(paths).any(|dir| {
             std::fs::metadata(dir.join(name))
                 .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
         })
@@ -166,8 +165,8 @@ fn on_path(name: &str) -> bool {
 }
 
 impl crate::MicWatcher {
-    pub fn startup_error(&self) -> Option<&WatchError> {
-        self._inner.startup_error.get()
+    pub fn failure(&self) -> Option<&WatchError> {
+        self._inner.failure.get()
     }
 }
 
@@ -175,7 +174,7 @@ impl Watcher {
     pub fn spawn(updates: flume::Sender<MicSnapshot>) -> Result<Self, WatchError> {
         // The child is started on the watcher's own thread: its fork copies the page tables,
         // which the caller (the app's main thread) should not wait for.
-        if !on_path("pactl") {
+        if !may_be_on_path("pactl", std::env::var_os("PATH").as_deref()) {
             return Err(WatchError::Unsupported(format!(
                 "pactl is not available: {}",
                 std::io::Error::from(std::io::ErrorKind::NotFound)
@@ -183,13 +182,13 @@ impl Watcher {
         }
         let child = Arc::new(Mutex::new(None));
         let stopped = Arc::new(AtomicBool::new(false));
-        let startup_error = Arc::new(OnceLock::new());
+        let failure = Arc::new(OnceLock::new());
 
         let thread = std::thread::Builder::new()
             .name("cap-mic-activity".into())
             .spawn({
                 let (child, stopped) = (child.clone(), stopped.clone());
-                let startup_error = startup_error.clone();
+                let failure = failure.clone();
                 move || {
                     let mut command = Command::new("pactl");
                     command
@@ -203,14 +202,14 @@ impl Watcher {
                     let mut subscription = match command.spawn() {
                         Ok(subscription) => subscription,
                         Err(error) => {
-                            let _ = startup_error.set(WatchError::Unsupported(format!(
+                            let _ = failure.set(WatchError::Unsupported(format!(
                                 "pactl is not available: {error}"
                             )));
                             return;
                         }
                     };
                     let Some(stdout) = subscription.stdout.take() else {
-                        let _ = startup_error
+                        let _ = failure
                             .set(WatchError::Start("pactl produced no output stream".into()));
                         let _ = subscription.kill();
                         let _ = subscription.wait();
@@ -249,8 +248,13 @@ impl Watcher {
                         }
                         std::thread::sleep(COALESCE);
                         if !publish(&mut last) {
-                            break;
+                            return;
                         }
+                    }
+                    if !stopped.load(Ordering::Acquire) {
+                        let _ = failure.set(WatchError::Unsupported(
+                            "pactl subscribe ended unexpectedly".into(),
+                        ));
                     }
                 }
             })
@@ -259,7 +263,7 @@ impl Watcher {
         Ok(Self {
             child,
             stopped,
-            startup_error,
+            failure,
             thread: Some(thread),
         })
     }
@@ -323,6 +327,15 @@ Source Output #44
 		application.process.id = "1"
 		application.process.binary = "cap-gpui"
 "#;
+
+    #[test]
+    fn an_unset_path_leaves_executable_lookup_to_the_system() {
+        assert!(may_be_on_path("pactl", None));
+        assert!(!may_be_on_path(
+            "pactl",
+            Some(std::ffi::OsStr::new("/dev/null"))
+        ));
+    }
 
     #[test]
     fn keeps_live_microphone_streams_only() {

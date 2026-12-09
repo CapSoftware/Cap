@@ -1721,12 +1721,12 @@ impl Meetings {
                     }
                     #[cfg(target_os = "linux")]
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(error) =
-                            this.watch.as_ref().and_then(|w| w._watcher.startup_error())
+                        if let Some(error) = this.watch.as_ref().and_then(|w| w._watcher.failure())
                         {
                             tracing::warn!(%error, "meeting detection is unavailable");
                             this.watch_error = Some(error.to_string());
                             this.watch = None;
+                            this.latest_snapshot = None;
                             cx.notify();
                         }
                     });

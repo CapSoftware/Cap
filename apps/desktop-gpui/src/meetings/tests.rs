@@ -1950,25 +1950,28 @@ fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppCon
     const CHILD: &str = "CAP_TEST_PACTL_EXEC_FAILURE";
     let dir = tempfile::tempdir().unwrap();
     if std::env::var_os(CHILD).is_none() {
-        let pactl = dir.path().join("pactl");
-        std::fs::write(&pactl, "#!/no-such-interpreter\n").unwrap();
-        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "meetings::tests::a_failed_pactl_start_leaves_detection_free_to_retry",
-                "--exact",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("PATH", dir.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        for script in ["#!/no-such-interpreter\n", "exit 42\n"] {
+            let pactl = dir.path().join("pactl");
+            std::fs::write(&pactl, script).unwrap();
+            std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "meetings::tests::a_failed_pactl_start_leaves_detection_free_to_retry",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("PATH", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{script:?}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         return;
     }
 
