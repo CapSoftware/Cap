@@ -1856,6 +1856,34 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    #[gpui::test]
+    fn a_rendering_editor_copy_yields_to_a_later_card_copy(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        std::fs::write(
+            fixture._store.path().join("store.json"),
+            r#"{"screenshot_output":{"clipboardFormat":"image","playSounds":false}}"#,
+        )
+        .unwrap();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.export_image(ExportDestination::Clipboard, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        let card = cx.update(|_, cx| {
+            cx.set_global(crate::platform::TestImageWrites::default());
+            crate::screenshot_output::copy_card_bundle(fixture.bundle.clone(), cx)
+        });
+        cx.run_until_parked();
+        assert!(card.is_ready());
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.copy_succeeded);
+        });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
     /// During an export the save still writes at once, but what follows it
     /// (a close, a Get Link upload) waits for the export to end.
     #[gpui::test]

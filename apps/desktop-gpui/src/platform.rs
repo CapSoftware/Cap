@@ -662,11 +662,20 @@ pub fn copy_claimed_image_to_clipboard(
     copy: u64,
     cx: &gpui::App,
 ) -> gpui::Task<Result<(), String>> {
+    let copied = try_copy_claimed_image_to_clipboard(path, copy, cx);
+    cx.spawn(async move |_| copied.await.map(drop))
+}
+
+pub(crate) fn try_copy_claimed_image_to_clipboard(
+    path: std::path::PathBuf,
+    copy: u64,
+    cx: &gpui::App,
+) -> gpui::Task<Result<bool, String>> {
     let current = move || crate::screenshot_output::clipboard::is_latest(copy);
     if !current() {
-        return gpui::Task::ready(Ok(()));
+        return gpui::Task::ready(Ok(false));
     }
-    copy_image_to_clipboard_while(path, cx, current)
+    try_copy_image_to_clipboard_while(path, cx, current)
 }
 
 /// [`copy_image_to_clipboard`] whose write also goes only if `current`,
@@ -676,6 +685,15 @@ pub fn copy_image_to_clipboard_while(
     cx: &gpui::App,
     current: impl FnOnce() -> bool + 'static,
 ) -> gpui::Task<Result<(), String>> {
+    let copied = try_copy_image_to_clipboard_while(path, cx, current);
+    cx.spawn(async move |_| copied.await.map(drop))
+}
+
+fn try_copy_image_to_clipboard_while(
+    path: std::path::PathBuf,
+    cx: &gpui::App,
+    current: impl FnOnce() -> bool + 'static,
+) -> gpui::Task<Result<bool, String>> {
     let id = CLIPBOARD_WRITES.request();
     cx.spawn(async move |cx| {
         let image = cx
@@ -689,14 +707,14 @@ pub fn copy_image_to_clipboard_while(
         cx.update(|cx| {
             if !CLIPBOARD_WRITES.is_current(id) || !current() {
                 tracing::debug!("skipping a superseded clipboard image write");
-                return Ok(());
+                return Ok(false);
             }
             #[cfg(test)]
             if let Some(writes) = cx.try_global::<TestImageWrites>() {
                 writes.0.set(writes.0.get() + 1);
-                return Ok(());
+                return Ok(true);
             }
-            write_clipboard_image(image, cx)
+            write_clipboard_image(image, cx).map(|()| true)
         })
     })
 }

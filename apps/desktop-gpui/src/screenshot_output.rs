@@ -819,27 +819,32 @@ pub fn copy_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
 
 /// The copy takes its place in line at the click, so one that waits for an
 /// editor never lands over a copy made after it.
-fn claimed_copy(
+fn claimed_copy<T: 'static>(
     open: bool,
     bundle: PathBuf,
     cx: &mut App,
-    then: impl FnOnce(PathBuf, u64, &mut App) -> Task<Result<(), String>> + 'static,
-) -> Task<Result<(), String>> {
+    then: impl FnOnce(PathBuf, u64, &mut App) -> Task<Result<T, String>> + 'static,
+) -> Task<Result<T, String>> {
     let copy = clipboard::begin_copy();
     after_open_edits(open, bundle, cx, move |bundle, cx| then(bundle, copy, cx))
 }
 
-pub(crate) fn copy_card_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<(), String>> {
+pub(crate) fn copy_card_bundle(bundle: PathBuf, cx: &mut App) -> Task<Result<bool, String>> {
     claimed_copy(true, bundle, cx, |bundle, copy, cx| {
         // The editor may have changed while it rendered the card's first save.
         let open = crate::app_windows::screenshot_editor_open(&bundle, cx);
         after_open_edits(open, bundle, cx, move |bundle, cx| {
-            copy_bundle_now(bundle, copy, cx)
+            try_copy_bundle_now(bundle, copy, cx)
         })
     })
 }
 
 fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<(), String>> {
+    let copied = try_copy_bundle_now(bundle, copy, cx);
+    cx.spawn(async move |_| copied.await.map(drop))
+}
+
+fn try_copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<bool, String>> {
     let settings = OutputSettings::load();
     let info = CaptureInfo::load(&bundle);
     let plain = copies_as_captured(&bundle);
@@ -849,7 +854,7 @@ fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<(), 
         && settings.clipboard_format == ClipboardFormat::Image
         && let Some(png) = crate::screenshot_editor::bundle_image_path(&bundle)
     {
-        return crate::platform::copy_claimed_image_to_clipboard(png, copy, cx);
+        return crate::platform::try_copy_claimed_image_to_clipboard(png, copy, cx);
     }
     // A capture's own 8-bit RGB PNG is byte for byte what encoding its pixels
     // as a PNG file writes (the same encoder and compression rule), so it is
@@ -872,10 +877,14 @@ fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<(), 
     })
 }
 
-pub fn copy_image(image: RgbaImage, bundle: Option<PathBuf>, cx: &mut App) -> Task<Result<(), String>> {
+pub fn copy_image(
+    image: RgbaImage,
+    bundle: Option<PathBuf>,
+    copy: u64,
+    cx: &mut App,
+) -> Task<Result<bool, String>> {
     let settings = OutputSettings::load();
     let info = bundle.as_deref().map(CaptureInfo::load).unwrap_or_default();
-    let copy = clipboard::begin_copy();
     cx.spawn(async move |cx| copy_pixels(image, copy, settings, info, bundle, cx).await)
 }
 
@@ -888,7 +897,7 @@ fn copy_capture_png(
     settings: &OutputSettings,
     info: &CaptureInfo,
     cx: &App,
-) -> Option<Result<(), String>> {
+) -> Option<Result<bool, String>> {
     let path = crate::screenshot_editor::bundle_image_path(bundle)?;
     let png = std::fs::read(&path).ok()?;
     if !encode::is_rgb8_png(&png) {
@@ -905,14 +914,15 @@ fn copy_capture_png(
         None
     };
     if !clipboard::is_latest(copy) {
-        return Some(Ok(()));
+        return Some(Ok(false));
     }
-    Some(match file {
+    let result = match file {
         Some(file) if format.includes_image() => clipboard::write_file_and_image(&file, &png, cx),
         Some(file) => crate::platform::copy_file_to_clipboard(&file, cx),
         None => crate::platform::prepare_clipboard_image(png)
             .and_then(|image| crate::platform::write_clipboard_image(image, cx)),
-    })
+    };
+    Some(result.map(|()| true))
 }
 
 async fn copy_pixels(
@@ -922,7 +932,7 @@ async fn copy_pixels(
     info: CaptureInfo,
     bundle: Option<PathBuf>,
     cx: &mut gpui::AsyncApp,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let format = settings.clipboard_format;
     let name = file_name(&settings, &info, settings.increment_next, &naming::random_characters());
     let (png, file) = cx
@@ -960,7 +970,7 @@ async fn deliver_copy(
     png: Option<Vec<u8>>,
     file: Option<PathBuf>,
     cx: &mut gpui::AsyncApp,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let image = match &png {
         Some(png) if file.is_none() => Some(
             cx.background_executor()
@@ -973,7 +983,7 @@ async fn deliver_copy(
         _ => None,
     };
     if !clipboard::is_latest(copy) {
-        return Ok(());
+        return Ok(false);
     }
     cx.update(|cx| match (png, file, image) {
         (_, None, Some(image)) => crate::platform::write_clipboard_image(image, cx),
@@ -981,6 +991,7 @@ async fn deliver_copy(
         (None, Some(file), _) => crate::platform::copy_file_to_clipboard(&file, cx),
         _ => Err("Nothing to copy".to_string()),
     })
+    .map(|()| true)
 }
 
 /// The image flavour never carried the sRGB marker; it keeps the resolution.
