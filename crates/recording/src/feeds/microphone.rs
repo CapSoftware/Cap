@@ -2294,6 +2294,7 @@ impl MicrophoneFeed {
         identity: &std::sync::OnceLock<String>,
     ) -> Option<(Device, SupportedStreamConfig)> {
         if label == "default" {
+            // CPAL retains the capture PCM from format probing until stream construction takes it.
             let input = Self::device_with_settings(label, settings);
             if input.is_some()
                 && crate::sources::screen_capture::default_microphone_is_direct_alsa()
@@ -2401,46 +2402,36 @@ impl MicrophoneFeed {
                 };
                 #[cfg(target_os = "linux")]
                 let input = if let Some(reopen) = &direct_alsa_reopen {
-                    let default_changed = std::cell::Cell::new(false);
-                    let cancelled = || {
-                        setup_cancel.is_cancelled() || ready_tx.is_canceled() || default_changed.get()
-                    };
-                    let input = reopen_direct_alsa(
+                    let cancelled = || setup_cancel.is_cancelled() || ready_tx.is_canceled();
+                    reopen_direct_alsa(
                         &reopen.card_id,
                         || reopen.close(cancelled),
-                        |card_id| {
-                            if reopen.default_pcm
-                                && (label != "default"
-                                    || !crate::sources::screen_capture::default_microphone_is_direct_alsa())
-                            {
-                                default_changed.set(true);
-                                return false;
-                            }
-                            alsa_card_present(card_id)
-                        },
+                        |card_id| reopen.default_pcm || alsa_card_present(card_id),
                         cancelled,
                         |card_id| {
-                            let device = if reopen.default_pcm {
-                                alsa_device("default")
-                            } else {
-                                direct_alsa_device(card_id)
-                            };
-                            let (_, device, config) = get_usable_device(device, settings.as_ref())?;
-                            // CPAL keeps the capture PCM it opened for format probing until stream construction takes it.
-                            if reopen.default_pcm && owned_alsa_capture_card_id().as_deref() != Some(card_id) {
-                                default_changed.set(true);
-                                return None;
+                            if reopen.default_pcm {
+                                let input = if label == "default" {
+                                    Self::linux_microphone(
+                                        &label,
+                                        settings.as_ref(),
+                                        &health.alsa_card_id,
+                                    )
+                                } else {
+                                    Self::device_with_settings(&label, settings.as_ref())
+                                }?;
+                                if let Some(replacement) = health.alsa_card_id.get()
+                                    && replacement != card_id
+                                {
+                                    info!(previous_card = %card_id, card = %replacement, "ALSA default now uses another card; following it");
+                                }
+                                return Some(input);
                             }
+                            let (_, device, config) =
+                                get_usable_device(direct_alsa_device(card_id), settings.as_ref())?;
+                            let _ = health.alsa_card_id.set(reopen.card_id.clone());
                             Some((device, config))
                         },
-                    );
-                    if default_changed.get() {
-                        warn!(card = %reopen.card_id, "Could not confirm ALSA default still uses the same card");
-                    }
-                    if input.is_some() {
-                        let _ = health.alsa_card_id.set(reopen.card_id.clone());
-                    }
-                    input
+                    )
                 } else if pulse_input_role
                     == crate::sources::screen_capture::PulseInputRole::Microphone
                 {
