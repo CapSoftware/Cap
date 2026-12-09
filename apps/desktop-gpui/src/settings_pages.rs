@@ -2132,19 +2132,15 @@ impl SettingsWindow {
                 sections.push(self.render_tool_keys_section(cx));
             }
         }
-        // Linux has no main-window visibility probe, so a cancel there always
-        // counts the window as having been open and the choice would do nothing.
-        if !cfg!(target_os = "linux") {
-            sections.push(
-                self.section(
-                    tr::settings::shortcuts::cancelling_title(),
-                    Some(tr::settings::shortcuts::cancelling_description()),
-                    None,
-                    vec![card("shortcuts-cancel", cancel, cx)],
-                )
-                .into_any_element(),
-            );
-        }
+        sections.push(
+            self.section(
+                tr::settings::shortcuts::cancelling_title(),
+                Some(tr::settings::shortcuts::cancelling_description()),
+                None,
+                vec![card("shortcuts-cancel", cancel, cx)],
+            )
+            .into_any_element(),
+        );
         sections.push(
             self.section(
                 tr::settings::shortcuts::closing_editor_title(),
