@@ -214,6 +214,24 @@ fn decode(
     }])
 }
 
+pub(super) fn review(samples: &[f32], language: &str) -> Option<Vec<CaptionWord>> {
+    let mut cached = CONTEXT.try_lock().ok()?;
+    let model = cached.as_mut()?.as_mut().ok()?;
+    let hint = (language != "auto").then_some(language);
+    let transcript = model.transcribe(samples, hint).ok()?;
+    Some(
+        transcript
+            .words
+            .into_iter()
+            .map(|word| CaptionWord {
+                text: word.text,
+                start: word.start,
+                end: word.end,
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn process(
     samples: &[f32],
     language: &str,

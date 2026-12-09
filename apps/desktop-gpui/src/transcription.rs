@@ -2761,6 +2761,11 @@ pub(crate) struct MeetingRetry {
     pub system: bool,
 }
 
+pub(crate) fn review_meeting_audio(samples: &[f32], language: &str) -> Option<Vec<CaptionWord>> {
+    let _guard = TRANSCRIPTION_LOCK.try_lock().ok()?;
+    nano::review(samples, language)
+}
+
 pub(crate) fn transcribe_meeting_samples(
     model: &str,
     language: &str,

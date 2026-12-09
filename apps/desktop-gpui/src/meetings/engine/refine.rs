@@ -1,0 +1,491 @@
+use std::collections::{HashMap, HashSet};
+
+use cap_meetings::transcript::{LogLine, Source, Transcript, Utterance, Word};
+
+use super::timeline;
+
+#[derive(Default)]
+pub(super) struct Review {
+    lines: HashMap<String, (Utterance, Vec<Word>)>,
+    words: usize,
+    submitted: Vec<(Source, u64, u64)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Correction {
+    before: Utterance,
+    replacements: Vec<(usize, String)>,
+}
+
+impl Correction {
+    pub fn apply(self, transcript: &Transcript) -> Option<LogLine> {
+        let mut line = transcript.get(&self.before.id)?.clone();
+        if !line.is_final
+            || line.source != self.before.source
+            || line.start_ms != self.before.start_ms
+            || line.end_ms != self.before.end_ms
+            || line.words != self.before.words
+            || line.text != self.before.text
+            || line.text != text(&line.words)
+        {
+            return None;
+        }
+        for (index, spelling) in self.replacements {
+            let word = &mut line.words[index].text;
+            if transcript.names().is_some_and(|names| {
+                names
+                    .renames()
+                    .values()
+                    .flat_map(|n| n.split_whitespace())
+                    .any(|n| {
+                        n.eq_ignore_ascii_case(core(word)) || n.eq_ignore_ascii_case(&spelling)
+                    })
+            }) {
+                return None;
+            }
+            *word = word.replacen(core(word), &spelling, 1);
+        }
+        line.text = text(&line.words);
+        Some(LogLine::Upsert { utterance: line })
+    }
+}
+
+fn text(words: &[Word]) -> String {
+    words
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn core(word: &str) -> &str {
+    word.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '“' | '”'))
+}
+
+fn name(words: &[Word], i: usize) -> Option<&str> {
+    let term = core(&words[i].text);
+    (i > 0
+        && !words[i - 1].text.ends_with(['.', '?', '!', ':'])
+        && (3..=32).contains(&term.len())
+        && term.as_bytes()[0].is_ascii_uppercase()
+        && term.bytes().all(|b| b.is_ascii_alphabetic()))
+    .then_some(term)
+}
+
+fn related(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len().abs_diff(b.len()) <= 2 && (a[..2] == b[..2] || (a[0] == b[0] && a.last() == b.last()))
+}
+
+fn similar_ending(a: &str, b: &str) -> bool {
+    let ending = |name: &str| {
+        name.bytes()
+            .rev()
+            .filter(|c| !b"aeiou".contains(c))
+            .take(2)
+            .collect::<Vec<_>>()
+    };
+    let left = ending(a);
+    left.len() == 2 && left == ending(b)
+}
+
+fn anchored(words: &[Word], i: usize, other: &[Word], j: usize) -> bool {
+    let matches = |offset| {
+        let Some(a) = i.checked_add_signed(offset).and_then(|k| words.get(k)) else {
+            return false;
+        };
+        let Some(b) = j.checked_add_signed(offset).and_then(|k| other.get(k)) else {
+            return false;
+        };
+        let key = core(&a.text);
+        !key.is_empty()
+            && key.eq_ignore_ascii_case(core(&b.text))
+            && a.start_ms.abs_diff(b.start_ms) <= 400
+    };
+    (matches(-1) && (matches(-2) || matches(1))) || (matches(1) && matches(2))
+}
+
+struct Occurrences<'a> {
+    spelling: &'a str,
+    first: u64,
+    last: u64,
+    count: usize,
+}
+
+impl Review {
+    pub(super) fn submitted(&mut self, source: Source, start: u64, samples: u64) {
+        if self.submitted.len() < 20_000 {
+            self.submitted
+                .push((source, start, start.saturating_add(samples)));
+        }
+    }
+
+    pub(super) fn observe(&mut self, line: &Utterance, alternate: &[Word]) {
+        if let Some((old, previous)) = self.lines.remove(&line.id) {
+            self.words -= old.words.len() + previous.len();
+        }
+        if self
+            .words
+            .saturating_add(line.words.len() + alternate.len())
+            > 50_000
+            || !(0..line.words.len()).any(|i| name(&line.words, i).is_some())
+        {
+            return;
+        }
+        self.words += line.words.len() + alternate.len();
+        self.lines
+            .insert(line.id.clone(), (line.clone(), alternate.to_vec()));
+    }
+
+    pub(super) fn plan(self, vocabulary: &[String], listen: bool) -> Plan {
+        let mut submitted = self.submitted;
+        submitted.sort_unstable();
+        let mut lines: Vec<_> = self.lines.into_values().collect();
+        lines.sort_by(|(a, _), (b, _)| (a.start_ms, &a.id).cmp(&(b.start_ms, &b.id)));
+        let mut terms: HashMap<String, Occurrences<'_>> = HashMap::new();
+        let protected: HashSet<_> = vocabulary
+            .iter()
+            .flat_map(|s| s.split_whitespace())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        for (line, _) in &lines {
+            for (i, word) in line.words.iter().enumerate() {
+                if let Some(term) = name(&line.words, i) {
+                    let found = terms
+                        .entry(term.to_ascii_lowercase())
+                        .or_insert(Occurrences {
+                            spelling: term,
+                            first: word.start_ms,
+                            last: word.start_ms,
+                            count: 0,
+                        });
+                    found.first = found.first.min(word.start_ms);
+                    found.last = found.last.max(word.start_ms);
+                    found.count += 1;
+                }
+            }
+        }
+        let mut known: HashMap<_, _> = terms
+            .iter()
+            .filter(|(_, v)| v.last.saturating_sub(v.first) >= 5000)
+            .map(|(k, v)| (k.as_str(), v.spelling))
+            .collect();
+        for term in vocabulary {
+            if let Some(v) = known.get_mut(term.to_ascii_lowercase().as_str()) {
+                *v = term;
+            }
+        }
+        if known.is_empty() {
+            return Plan::default();
+        }
+        let mut plan = Plan::default();
+        for (line, alt) in &lines {
+            let mut replacements = Vec::new();
+            for (i, word) in line.words.iter().enumerate() {
+                let Some(original) = name(&line.words, i) else {
+                    continue;
+                };
+                let key = original.to_ascii_lowercase();
+                if protected.contains(&key) || terms[&key].count != 1 {
+                    continue;
+                }
+                let candidate = |other: &Word| {
+                    let term = core(&other.text).to_ascii_lowercase();
+                    let spelling = *known.get(term.as_str())?;
+                    (related(&key, &term)
+                        || (terms[&term].count >= 4 && similar_ending(&key, &term)))
+                    .then_some(spelling)
+                };
+                if let Some(w) = aligned(&line.words, i, alt)
+                    && let Some(spelling) = candidate(w)
+                {
+                    replacements.push((i, spelling.to_owned()));
+                } else if listen
+                    && plan.windows.len() < 8
+                    && known.keys().any(|target| related(&key, target))
+                {
+                    let keyword = known.keys().any(|&term| {
+                        protected.contains(term) && key[..2] == term[..2] && related(&key, term)
+                    });
+                    let start_ms = word.start_ms.saturating_sub(7_000);
+                    let end_ms = word.start_ms.saturating_add(3_000);
+                    let cloud = keyword && covered(&submitted, line.source, start_ms, end_ms);
+                    plan.windows.push(Window {
+                        cloud,
+                        line: plan.lines.len(),
+                        index: i,
+                        start_ms,
+                        end_ms,
+                        samples: Vec::new(),
+                    });
+                }
+            }
+            if !replacements.is_empty()
+                || plan
+                    .windows
+                    .last()
+                    .is_some_and(|w| w.line == plan.lines.len())
+            {
+                plan.lines.push(Correction {
+                    before: line.clone(),
+                    replacements,
+                });
+            }
+        }
+        if !plan.windows.is_empty() {
+            plan.known = known
+                .into_iter()
+                .map(|(key, term)| (key.to_owned(), term.to_owned()))
+                .collect();
+        }
+        plan
+    }
+}
+
+fn aligned<'a>(words: &[Word], i: usize, other: &'a [Word]) -> Option<&'a Word> {
+    let mut hits = other.iter().enumerate().filter(|(j, w)| {
+        words[i].start_ms.abs_diff(w.start_ms) <= 300
+            && name(other, *j).is_some()
+            && anchored(words, i, other, *j)
+    });
+    let (_, word) = hits.next()?;
+    hits.next().is_none().then_some(word)
+}
+
+fn covered(ranges: &[(Source, u64, u64)], source: Source, start_ms: u64, end_ms: u64) -> bool {
+    let mut next = timeline::ms_to_samples(start_ms);
+    let end = timeline::ms_to_samples(end_ms);
+    for &(track, a, b) in ranges {
+        if track == source && a <= next {
+            next = next.max(b);
+            if next >= end {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct Window {
+    cloud: bool,
+    line: usize,
+    index: usize,
+    start_ms: u64,
+    end_ms: u64,
+    samples: Vec<f32>,
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    lines: Vec<Correction>,
+    windows: Vec<Window>,
+    known: HashMap<String, String>,
+}
+
+impl Plan {
+    // TrackReader only reads forward. Save the few short windows during the
+    // coverage sweep so a late correction never decodes the whole file again.
+    pub(super) fn capture(&mut self, source: Source, start: u64, audio: &[f32]) {
+        for window in &mut self.windows {
+            if self.lines[window.line].before.source != source {
+                continue;
+            }
+            let next = timeline::ms_to_samples(window.start_ms) + window.samples.len() as u64;
+            let end = timeline::ms_to_samples(window.end_ms).min(start + audio.len() as u64);
+            if start <= next && next < end {
+                window
+                    .samples
+                    .extend_from_slice(&audio[(next - start) as usize..(end - start) as usize]);
+            }
+        }
+    }
+
+    pub(super) fn finish(
+        mut self,
+        mut listen: impl FnMut(u64, &[f32], bool) -> Option<Vec<Word>>,
+    ) -> Vec<Correction> {
+        for window in self.windows {
+            let change = &mut self.lines[window.line];
+            let words = &change.before.words;
+            if window.samples.len() as u64
+                != timeline::ms_to_samples(window.end_ms - window.start_ms)
+            {
+                continue;
+            }
+            let Some(other) = listen(window.start_ms, &window.samples, window.cloud) else {
+                continue;
+            };
+            let Some(word) = aligned(words, window.index, &other) else {
+                continue;
+            };
+            let original = core(&words[window.index].text).to_ascii_lowercase();
+            let term = core(&word.text).to_ascii_lowercase();
+            if let Some(spelling) = self.known.get(&term)
+                && related(&original, &term)
+            {
+                change.replacements.push((window.index, spelling.clone()));
+            }
+        }
+        self.lines.retain(|line| !line.replacements.is_empty());
+        self.lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(start_ms: u64, text: &str) -> Utterance {
+        let words: Vec<_> = text
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, token)| {
+                let start_ms = start_ms + i as u64 * 350;
+                Word {
+                    text: token.into(),
+                    start_ms,
+                    end_ms: start_ms + 300,
+                }
+            })
+            .collect();
+        Utterance {
+            id: start_ms.to_string(),
+            start_ms,
+            end_ms: words.last().map_or(start_ms, |w| w.end_ms),
+            words,
+            text: text.into(),
+            is_final: true,
+            ..Default::default()
+        }
+    }
+
+    fn example(original: &str, alternate: &str) -> (Review, Utterance) {
+        let mut review = Review::default();
+        for at in [0, 10_000, 20_000, 30_000] {
+            review.observe(&line(at, "we discussed Acme last week"), &[]);
+        }
+        let before = line(40_000, original);
+        review.observe(&before, &line(40_000, alternate).words);
+        (review, before)
+    }
+
+    #[test]
+    fn cloud_review_needs_a_known_dictionary_term_and_no_gap_in_prior_uploads() {
+        for (gap, spelling, allowed) in [(0, "Acme", true), (1, "Acme", false), (0, "Alfa", false)]
+        {
+            let (mut review, _) = example("we chose Acma today", "");
+            let start = timeline::ms_to_samples(33_700);
+            review.submitted(Source::System, start, 160_000);
+            review.submitted(Source::Mic, start + 64_000 + gap, 96_000);
+            review.submitted(Source::Mic, start, 64_000);
+            let plan = review.plan(&[spelling.into()], true);
+            assert_eq!(plan.windows.len(), 1);
+            assert_eq!(plan.windows[0].cloud, allowed);
+        }
+    }
+
+    #[test]
+    fn matching_cloud_and_local_context_preserves_punctuation_times_and_voice_edits() {
+        let (review, mut before) = example("we chose Acma, today", "we chose Acme today");
+        let mut changes = review.plan(&[], false).finish(|_, _, _| panic!());
+        assert_eq!(changes.len(), 1);
+        let mut current = Transcript::default();
+        before.speaker_id = Some(17);
+        current.upsert(before.clone());
+        current.apply(changes.pop().unwrap().apply(&current).unwrap());
+        before.words[2].text = "Acme,".into();
+        before.text = "we chose Acme, today".into();
+        assert_eq!(current.utterances(), &[before]);
+    }
+
+    #[test]
+    fn a_local_recheck_requires_continuous_audio_on_the_right_track() {
+        for missing in [false, true] {
+            let (review, before) = example("we chose Acma today", "");
+            let mut plan = review.plan(&[], true);
+            let start = timeline::ms_to_samples(33_700);
+            plan.capture(Source::System, start, &vec![1.; 160_000]);
+            plan.capture(Source::Mic, start, &vec![0.2; 64_000]);
+            plan.capture(
+                Source::Mic,
+                start + 64_000 + u64::from(missing),
+                &vec![0.3; 96_000],
+            );
+            let changes = plan.finish(|base, samples, cloud| {
+                assert!(!cloud);
+                assert_eq!(base, 33_700);
+                assert_eq!(samples[0], 0.2);
+                assert_eq!(samples[64_000], 0.3);
+                assert_eq!(samples.len(), 160_000);
+                Some(line(before.start_ms, "we chose Acme today").words)
+            });
+            assert_eq!(changes.len(), usize::from(!missing));
+        }
+    }
+
+    #[test]
+    fn corrections_do_not_overwrite_edits_or_revive_removed_words() {
+        let (review, mut before) = example("we chose Acma today", "we chose Acme today");
+        let change = review
+            .plan(&[], false)
+            .finish(|_, _, _| panic!())
+            .pop()
+            .unwrap();
+        let mut current = Transcript::default();
+        assert!(change.clone().apply(&current).is_none());
+        before.text = "we chose someone else".into();
+        current.upsert(before.clone());
+        assert!(change.clone().apply(&current).is_none());
+        before.text = text(&before.words);
+        before.words[2].start_ms += 1;
+        current.upsert(before);
+        assert!(change.apply(&current).is_none());
+    }
+
+    #[test]
+    fn a_repeated_name_does_not_override_weak_evidence_or_an_explicit_spelling() {
+        for (original, alt) in [
+            ("we chose Acma today", "we chose Acma today"),
+            ("we chose Acma today", "they saw Acme yesterday"),
+            ("we chose acma today", "we chose Acme today"),
+            ("we chose 300 today", "we chose Acme today"),
+            ("Acma was chosen", "Acme was chosen"),
+            ("we chose Eve today", "we chose Acme today"),
+        ] {
+            let (review, _) = example(original, alt);
+            assert!(
+                review
+                    .plan(&[], false)
+                    .finish(|_, _, _| panic!())
+                    .is_empty()
+            );
+        }
+        let (review, _) = example("we chose Acma today", "we chose Acme today");
+        let plan = review.plan(&["Acma Corp".into()], true);
+        assert!(plan.windows.is_empty());
+        assert!(plan.finish(|_, _, _| panic!()).is_empty());
+    }
+
+    #[test]
+    fn time_disagreement_and_simultaneous_echoes_do_not_count_as_evidence() {
+        let (mut review, before) = example("we chose Acma today", "");
+        review.observe(&before, &line(41_000, "we chose Acme today").words);
+        assert!(
+            review
+                .plan(&[], false)
+                .finish(|_, _, _| panic!())
+                .is_empty()
+        );
+        let mut review = Review::default();
+        for at in [1000, 1100] {
+            review.observe(&line(at, "we chose Acme today"), &[]);
+        }
+        review.observe(&before, &line(40_000, "we chose Acme today").words);
+        assert!(
+            review
+                .plan(&[], false)
+                .finish(|_, _, _| panic!())
+                .is_empty()
+        );
+    }
+}

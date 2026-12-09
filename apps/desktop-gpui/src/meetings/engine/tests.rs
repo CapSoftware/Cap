@@ -2359,3 +2359,48 @@ fn a_queued_clip_rechecks_permission_before_the_transport_runs() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(b.worker.gaps.len(), 2);
 }
+
+#[test]
+fn a_context_check_needs_cloud_mode_and_current_access_to_live_and_saved_audio() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let enabled = Arc::new(AtomicBool::new(true));
+    let worker = &mut b.worker;
+    worker.gaps.clear();
+    worker.config.cloud_live = test_cloud_access(&enabled);
+    worker.config.cloud_repair = test_cloud_access(&enabled);
+    worker.hooks.cloud = Some(Arc::new(|_| panic!("audio must stay on the computer")));
+    let samples = vec![0.1; 160_000];
+    assert!(worker.review_cloud_words(500, &samples).is_none());
+    worker.mode = cloud_mode();
+    let live = worker.config.cloud_live.take();
+    assert!(worker.review_cloud_words(500, &samples).is_none());
+    worker.config.cloud_live = live;
+    let saved = worker.config.cloud_repair.take();
+    assert!(worker.review_cloud_words(500, &samples).is_none());
+    worker.config.cloud_repair = saved;
+    enabled.store(false, Ordering::Release);
+    assert!(worker.review_cloud_words(500, &samples).is_none());
+}
+
+#[test]
+fn a_context_check_discards_a_reply_when_permission_is_revoked() {
+    let mut b = bench(tail_gap(START, 32_000), Vec::new());
+    let enabled = Arc::new(AtomicBool::new(true));
+    let worker = &mut b.worker;
+    worker.gaps.clear();
+    worker.mode = cloud_mode();
+    worker.config.cloud_live = test_cloud_access(&enabled);
+    worker.config.cloud_repair = test_cloud_access(&enabled);
+    let revoked = enabled.clone();
+    worker.hooks.cloud = Some(Arc::new(move |clip| {
+        assert_eq!(clip.duration_ms(), 10_000);
+        revoked.store(false, Ordering::Release);
+        Ok(cloud::CloudTranscript::default())
+    }));
+    assert!(
+        worker
+            .review_cloud_words(500, &vec![0.1; 160_000])
+            .is_none()
+    );
+    assert!(!enabled.load(Ordering::Acquire));
+}

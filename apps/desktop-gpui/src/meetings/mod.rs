@@ -5158,6 +5158,17 @@ impl Meetings {
 
     fn on_engine_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
+            EngineEvent::Refined { doc_id, changes } => {
+                if let Some((transcript, _)) = self.edit_target(&doc_id) {
+                    let lines: Vec<_> = changes
+                        .into_iter()
+                        .filter_map(|change| change.apply(transcript))
+                        .collect();
+                    if !lines.is_empty() {
+                        self.edit_voices(&doc_id, lines, cx);
+                    }
+                }
+            }
             EngineEvent::Respell { doc_id, corrector } => {
                 if let Some((transcript, _)) = self.edit_target(&doc_id) {
                     let changes: Vec<_> = transcript

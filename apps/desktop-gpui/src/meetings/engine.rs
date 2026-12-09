@@ -24,6 +24,7 @@ use super::{
 };
 
 mod language;
+mod refine;
 
 const SEGMENT_QUEUE: usize = 128;
 /// Transcript lines held while the file can't be written (a full disk), so
@@ -161,6 +162,10 @@ pub enum EngineCommand {
 
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
+    Refined {
+        doc_id: String,
+        changes: Vec<refine::Correction>,
+    },
     Respell {
         doc_id: String,
         corrector: Arc<Corrector>,
@@ -563,6 +568,7 @@ struct Worker {
     /// Cloud: the local lines shown for a closed segment until its clip
     /// returns, by (track, start sample).
     provisional: HashMap<(usize, u64), Provisional>,
+    review: refine::Review,
     lanes: [Option<CloudLane>; 2],
     results: (flume::Sender<CloudMsg>, flume::Receiver<CloudMsg>),
     cloud_in_flight: usize,
@@ -906,6 +912,7 @@ impl Worker {
             finishing: false,
             drained: false,
             provisional: HashMap::new(),
+            review: refine::Review::default(),
             lanes: [None, None],
             results: flume::unbounded(),
             cloud_in_flight: 0,
@@ -1026,9 +1033,18 @@ impl Worker {
         self.flush_batches(true);
         self.await_cloud();
         self.repair_after_stop();
-        if self.coverage_sweep() {
+        let nano = self
+            .live_model()
+            .filter(|m| m.model == crate::transcription::NANO_MODEL);
+        let terms = self.config.dictionary.current();
+        let mut plan = std::mem::take(&mut self.review).plan(
+            &terms.vocabulary,
+            nano.is_some() || self.can_review_in_cloud(),
+        );
+        if self.coverage_sweep(&mut plan) {
             self.repair_after_stop();
         }
+        self.review_words(plan, nano.as_ref());
         // The last meeting lets the live model go before the speaker pass
         // after Stop starts, so the two never overlap
         if self.live_meeting.finish() {
@@ -1522,17 +1538,100 @@ impl Worker {
         let result = self.local_words(local, job, retry);
         self.busy.store(false, Ordering::Release);
         let base = job.start_ms();
-        result.map(|words| {
-            words
-                .iter()
-                .filter(|w| !w.text.trim().is_empty())
-                .map(|w| Word {
-                    text: w.text.trim().to_string(),
-                    start_ms: base + (f64::from(w.start.max(0.0)) * 1000.0) as u64,
-                    end_ms: base + (f64::from(w.end.max(w.start).max(0.0)) * 1000.0) as u64,
-                })
-                .collect()
-        })
+        result.map(|words| Self::timed_words(base, &words))
+    }
+
+    fn timed_words(base: u64, words: &[cap_project::CaptionWord]) -> Vec<Word> {
+        words
+            .iter()
+            .filter(|w| !w.text.trim().is_empty())
+            .map(|w| Word {
+                text: w.text.trim().to_string(),
+                start_ms: base + (f64::from(w.start.max(0.0)) * 1000.0) as u64,
+                end_ms: base + (f64::from(w.end.max(w.start).max(0.0)) * 1000.0) as u64,
+            })
+            .collect()
+    }
+
+    fn can_review_in_cloud(&self) -> bool {
+        matches!(self.mode, EngineMode::Cloud { .. })
+            && self.config.cloud_live.is_some()
+            && self.config.cloud_repair.is_some()
+            && !self.cloud_refused
+            && self.bridge.is_none()
+            && self.gaps.is_empty()
+    }
+
+    fn review_cloud_words(&self, base: u64, samples: &[f32]) -> Option<Vec<Word>> {
+        let EngineMode::Cloud { language } = &self.mode else {
+            return None;
+        };
+        if !self.can_review_in_cloud() {
+            return None;
+        }
+        let access = self.config.cloud_repair.as_ref()?;
+        self.config
+            .cloud_live
+            .as_ref()?
+            .transcription_credentials()
+            .ok()?;
+        let credentials = access.transcription_credentials().ok()?;
+        let clip = Clip {
+            samples: samples.to_vec(),
+            parts: vec![cloud::ClipPart {
+                source_start_sample: timeline::ms_to_samples(base),
+                clip_offset_samples: 0,
+                len: samples.len() as u64,
+            }],
+            ..Default::default()
+        };
+        let result = if let Some(answer) = self.cloud_answer() {
+            answer(&clip)
+        } else {
+            let terms = self.config.dictionary.current();
+            self.config.runtime.block_on(cloud::transcribe(
+                cloud::wav_bytes(samples),
+                language,
+                &terms.vocabulary,
+                None,
+                Duration::from_secs(3),
+                credentials,
+            ))
+        };
+        self.config
+            .cloud_live
+            .as_ref()?
+            .transcription_credentials()
+            .ok()?;
+        access.transcription_credentials().ok()?;
+        clip.words_by_part(&result.ok()?.words).pop()
+    }
+
+    fn review_words(&self, plan: refine::Plan, nano: Option<&LocalModel>) {
+        let mut cloud = self.can_review_in_cloud();
+        let mut local_time = Duration::ZERO;
+        let changes = plan.finish(|base, samples, keyword| {
+            if cloud && keyword {
+                cloud = false;
+                if let Some(words) = self.review_cloud_words(base, samples) {
+                    return Some(words);
+                }
+            }
+            let model = nano?;
+            if local_time >= Duration::from_secs(1) {
+                return None;
+            }
+            let started = Instant::now();
+            let words = crate::transcription::review_meeting_audio(samples, &model.language);
+            local_time += started.elapsed();
+            Some(Self::timed_words(base, &words?))
+        });
+        if !changes.is_empty() {
+            let _ = self.config.events.send(EngineEvent::Refined {
+                doc_id: self.config.doc_id.clone(),
+                changes,
+            });
+        }
     }
 
     fn spell(&self, words: &mut Vec<Word>) {
@@ -1573,6 +1672,7 @@ impl Worker {
                 let lines = self.utterances(job.source, job.start_sample, words, true);
                 self.caption_answered(job.source, job.start_sample, lines.is_empty());
                 for utterance in lines {
+                    self.review.observe(&utterance, &[]);
                     self.emit_final(utterance);
                 }
                 if self.status.issue.is_some()
@@ -1639,10 +1739,10 @@ impl Worker {
                 !heard.iter().any(|(a, b)| mid + 100 >= *a && mid <= b + 100)
             });
         }
-        let shown = self
+        let (shown, alternate) = self
             .provisional
-            .remove(&(source_index(source), start_sample))
-            .map(|p| p.ids)
+            .remove(&(index, start_sample))
+            .map(|p| (p.ids, p.words))
             .unwrap_or_default();
         let lines = self.utterances(source, start_sample, words, true);
         self.caption_answered(source, start_sample, lines.is_empty());
@@ -1659,6 +1759,7 @@ impl Worker {
             });
         }
         for line in lines {
+            self.review.observe(&line, &alternate);
             self.emit_final(line);
         }
     }
@@ -1982,6 +2083,12 @@ impl Worker {
                         })
                         .collect();
                     voices.farm_clip(source, &words);
+                }
+                if clip.repair.is_none() {
+                    for part in &clip.parts {
+                        self.review
+                            .submitted(source, part.source_start_sample, part.len);
+                    }
                 }
                 let parts: Vec<u64> = clip.parts.iter().map(|p| p.source_start_sample).collect();
                 for (start_sample, words) in
@@ -2503,9 +2610,13 @@ impl Worker {
     /// Every 30 ms frame of a track's saved audio as (timeline sample, dB),
     /// and the timeline sample where its saved audio really ends (the last
     /// frame is usually partial, so it is not the last frame's start + 480).
-    fn track_levels(&self, source: Source) -> (Vec<(u64, f32)>, u64) {
-        let mut parts: Vec<&AudioPart> =
-            self.config.audio.iter().filter(|p| p.source == source).collect();
+    fn track_levels(&self, source: Source, plan: &mut refine::Plan) -> (Vec<(u64, f32)>, u64) {
+        let mut parts: Vec<&AudioPart> = self
+            .config
+            .audio
+            .iter()
+            .filter(|p| p.source == source)
+            .collect();
         parts.sort_by_key(|p| p.offset_samples);
         let mut levels = Vec::new();
         let mut end = 0u64;
@@ -2522,6 +2633,7 @@ impl Worker {
                 let Ok(samples) = reader.read(at, SWEEP_READ_SAMPLES) else {
                     break;
                 };
+                plan.capture(source, part.offset_samples + at, &samples);
                 for (n, frame) in samples.chunks(SWEEP_FRAME).enumerate() {
                     if frame.len() < SWEEP_FRAME / 2 {
                         continue;
@@ -2545,7 +2657,7 @@ impl Worker {
     /// a quiet voice, a word the model dropped, a stretch lost some other
     /// way). Microphone stretches during the call's own speech are left
     /// alone: that is the call heard in the room. True when it found any.
-    fn coverage_sweep(&mut self) -> bool {
+    fn coverage_sweep(&mut self, plan: &mut refine::Plan) -> bool {
         if self.config.audio.is_empty() {
             return false;
         }
@@ -2560,7 +2672,7 @@ impl Worker {
         let heard = self.heard_spans();
         let mut found = false;
         for source in [Source::Mic, Source::System] {
-            let (levels, end) = self.track_levels(source);
+            let (levels, end) = self.track_levels(source, plan);
             let missing = within_track(
                 sweep_missing(
                     &levels,
