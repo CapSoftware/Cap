@@ -670,6 +670,14 @@ const showOverlayInTab = async (
 		return false;
 	}
 
+	return sendWebcamPreview(tab, settings, recording);
+};
+
+const sendWebcamPreview = async (
+	tab: chrome.tabs.Tab | null,
+	settings: ExtensionSettings,
+	recording: boolean,
+) => {
 	if (!tab || !canInjectIntoTab(tab) || tab.id === undefined) return false;
 	const delivered = await sendOverlay(tab.id, {
 		type: "overlay-settings",
@@ -1641,18 +1649,11 @@ const syncActivePreview = async (tabId?: number) => {
 	);
 	const settings = await loadSettings();
 	const recording = isRecordingPreviewStatus(currentStatus);
-	if (tabId !== undefined) {
-		const shown = await showOverlayInTab(
-			await getTab(tabId),
-			settings,
-			recording,
-		);
-		if (!shown && (await shouldShowWebcamPreview(settings, recording))) {
-			await enterActivePreviewAutoPip();
-		}
-		return;
-	}
-	const shown = await showOverlayInActiveTab(settings, recording);
+	// A focus event can see the panel as closed just before its opening
+	// toggle commits. Only an explicit close or stop should hide the preview.
+	if (!(await shouldShowWebcamPreview(settings, recording))) return;
+	const tab = tabId === undefined ? await getActiveTab() : await getTab(tabId);
+	const shown = await sendWebcamPreview(tab, settings, recording);
 	if (!shown && (await shouldShowWebcamPreview(settings, recording))) {
 		await enterActivePreviewAutoPip();
 	}

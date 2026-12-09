@@ -489,6 +489,41 @@ describe("offscreen messaging", () => {
 });
 
 describe("recorder on browser pages", () => {
+	it("does not broadcast a stale hide while an idle tab gains focus", async () => {
+		const tab = { id: 7, active: true, url: "https://cap.test/" };
+		const sendMessage = vi.fn((_id, _message, callback) => callback());
+		Object.assign(chrome.tabs, {
+			get: (_id: number, callback: (value: object) => void) => callback(tab),
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([tab]),
+			sendMessage,
+		});
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true, deviceId: "camera" },
+		};
+		const result = await new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{
+					target: "service-worker",
+					type: "recording-capture-source",
+					source: {
+						requestedMode: "tab",
+						detectedMode: "tab",
+						displaySurface: "browser",
+						label: null,
+						tabId: tab.id,
+					},
+				},
+				{},
+				resolve,
+			);
+		});
+		expect(result.ok).toBe(true);
+		expect(tabsApi.update).toHaveBeenCalledOnce();
+		expect(sendMessage).not.toHaveBeenCalled();
+	});
+
 	it("only sends the countdown to active tabs and the captured tab", async () => {
 		const sendMessage = vi.fn((_id, _message, callback) => callback());
 		Object.assign(chrome.tabs, {
