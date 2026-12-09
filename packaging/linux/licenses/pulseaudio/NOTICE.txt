@@ -1,0 +1,10 @@
+parec and pactl in the Cap AppImage, with the libpulse and libpulsecommon
+libraries they load, are PulseAudio as built by Ubuntu 22.04 (package
+pulseaudio-utils).
+
+PulseAudio is licensed under the GNU Lesser General Public License, version 2.1
+or later. The full text is in LGPL-2.1.txt next to this file.
+
+Source code:
+- PulseAudio: https://gitlab.freedesktop.org/pulseaudio/pulseaudio
+- Ubuntu's source package: https://launchpad.net/ubuntu/+source/pulseaudio

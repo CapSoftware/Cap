@@ -2721,16 +2721,34 @@ pub fn output_identity(seen: Option<String>) -> Option<String> {
 /// Whether this Linux session can give Cap what the speakers play.
 #[cfg(target_os = "linux")]
 pub fn system_audio_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        std::process::Command::new("parec")
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+    static FOUND: AtomicBool = AtomicBool::new(false);
+    sound_tool_runs("parec", &FOUND)
+}
+
+#[cfg(target_os = "linux")]
+pub fn sound_server_tool_available() -> bool {
+    static FOUND: AtomicBool = AtomicBool::new(false);
+    sound_tool_runs("pactl", &FOUND)
+}
+
+/// A yes is kept and a no is asked again, so installing pulseaudio-utils
+/// while Cap runs is noticed without a restart.
+#[cfg(target_os = "linux")]
+fn sound_tool_runs(tool: &str, found: &AtomicBool) -> bool {
+    if found.load(Ordering::Acquire) {
+        return true;
+    }
+    let runs = std::process::Command::new(tool)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if runs {
+        found.store(true, Ordering::Release);
+    }
+    runs
 }
 
 #[cfg(target_os = "linux")]
@@ -3933,6 +3951,49 @@ mod tests {
         // The stopped meetings' looks end as they stop.
         let next_ms: u128 = field("next_ms").parse().unwrap();
         assert!(next_ms < 4_000, "{result}");
+    }
+
+    #[cfg(target_os = "linux")]
+    const SOUND_TOOLS_CHILD: &str = "CAP_GPUI_TEST_SOUND_TOOLS";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_sound_tools_installed_while_cap_runs_are_found() {
+        if let Some(dir) = std::env::var_os(SOUND_TOOLS_CHILD) {
+            use std::os::unix::fs::PermissionsExt;
+            let look = || (system_audio_available(), sound_server_tool_available());
+            let before = look();
+            for tool in ["parec", "pactl"] {
+                let path = std::path::Path::new(&dir).join(tool);
+                std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let installed = look();
+            for tool in ["parec", "pactl"] {
+                std::fs::remove_file(std::path::Path::new(&dir).join(tool)).unwrap();
+            }
+            let kept = look();
+            println!("TOOLS before={before:?} installed={installed:?} kept={kept:?}");
+            return;
+        }
+        let bin = tempfile::tempdir().unwrap();
+        let name = "meetings::capture::tests::linux_sound_tools_installed_while_cap_runs_are_found";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(SOUND_TOOLS_CHILD, bin.path())
+            .env("PATH", bin.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let result = stdout
+            .split("TOOLS ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| panic!("no result from the child: {stdout}"));
+        assert_eq!(
+            result,
+            "before=(false, false) installed=(true, true) kept=(true, true)"
+        );
     }
 
     fn level(db: f32) -> f32 {

@@ -21,6 +21,9 @@ impl Concern {
             Concern::MicPermission => tr::documents::health::mic_permission().into(),
             Concern::MicNotWorking => tr::documents::health::mic_not_working().into(),
             Concern::MicSilent => tr::documents::health::mic_silent().into(),
+            Concern::TapUnsupported if cfg!(target_os = "linux") => {
+                tr::documents::health::tap_unsupported_linux().into()
+            }
             Concern::TapUnsupported => tr::documents::health::tap_unsupported().into(),
             Concern::NotHearingApp(Some(app)) => tr::documents::health::not_hearing_app(app),
             Concern::NotHearingApp(None) => tr::documents::health::no_call_audio().into(),

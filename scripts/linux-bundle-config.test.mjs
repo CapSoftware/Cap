@@ -41,6 +41,13 @@ test("all Linux formats map the exact native library sonames from the app direct
 test("AppImage includes the system-audio control tool without a webview media framework", () => {
 	const { appimage, deb, rpm } = createLinuxBundleConfig([]).bundle.linux;
 	assert.equal(appimage.files["/usr/bin/pactl"], "/usr/bin/pactl");
+	assert.equal(appimage.files["/usr/bin/parec"], "/usr/bin/parec");
+	for (const name of ["LGPL-2.1.txt", "NOTICE.txt"]) {
+		assert.equal(
+			appimage.files[`/usr/lib/cap/licenses/pulseaudio/${name}`],
+			`../../packaging/linux/licenses/pulseaudio/${name}`,
+		);
+	}
 	assert.equal(appimage.bundleMediaFramework, false);
 	assert.equal(
 		appimage.files["/usr/lib/alsa-lib/libasound_module_pcm_pulse.so"],
