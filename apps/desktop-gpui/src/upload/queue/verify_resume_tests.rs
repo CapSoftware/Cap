@@ -379,6 +379,33 @@ fn saved_instant_upload_publishes_its_manifest_while_the_thumbnail_uploads() {
 }
 
 #[test]
+fn slow_thumbnail_keeps_the_first_put_and_confirms_without_resending_media() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_thumbnail_slow");
+    virtual_time(async {
+        let mock = MockCap::start(vec![
+            rule(
+                Route::Object("screenshot/"),
+                Fault::Delay(Duration::from_secs(220)),
+            )
+            .times(3),
+        ])
+        .await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        assert_eq!(mock.count("PUT", "screenshot/"), 1);
+        assert_eq!(mock.confirmations().len(), 1);
+        for event in video.iter().chain(&audio) {
+            assert_eq!(mock.count("PUT", &segment_subpath(event)), 1);
+        }
+    });
+}
+
+#[test]
 fn transient_thumbnail_failure_retries_only_the_thumbnail() {
     let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
     let scratch = Scratch::new("queue_thumbnail_transient");

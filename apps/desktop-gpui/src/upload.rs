@@ -2747,29 +2747,22 @@ async fn upload_instant_thumbnail(
     cancel: &AtomicBool,
 ) -> Result<ThumbnailUpload, AuthApiError> {
     check_export_cancelled(cancel)?;
-    let started = tokio::time::Instant::now();
-    let attempt_deadline = |attempt| {
-        started
-            + THUMBNAIL_UPLOAD_TIMEOUT
-                .saturating_sub(THUMBNAIL_RETRY_RESERVE * (SEGMENT_UPLOAD_ATTEMPTS - attempt))
-    };
-    let presign = |attempt| {
-        thumbnail_step(
-            attempt_deadline(attempt),
-            presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel)),
-        )
-    };
+    let presign = || presign_put_target(video_id, SCREENSHOT_SUBPATH, Some(cancel));
     let (bytes, mut target) = tokio::try_join!(compress_screenshot(path), async {
-        Ok::<_, AuthApiError>(presign(1).await)
+        Ok::<_, AuthApiError>(presign().await)
     })?;
     let bytes = bytes::Bytes::from(bytes);
+    // Keep the original five minutes for the first PUT. Only retries share what it leaves.
+    let started = tokio::time::Instant::now();
+    let deadline = started + THUMBNAIL_UPLOAD_TIMEOUT;
+    let mut attempt_deadline = deadline;
     let mut attempt = 1;
     loop {
         check_export_cancelled(cancel)?;
         let result = match target {
             Ok(target) => {
                 thumbnail_step(
-                    attempt_deadline(attempt),
+                    attempt_deadline,
                     upload_signed_bytes_inner(
                         target,
                         SCREENSHOT_SUBPATH,
@@ -2788,17 +2781,23 @@ async fn upload_instant_thumbnail(
         if !segment_error_is_retryable(&error) || is_google_drive_full(&error) {
             return Err(error);
         }
-        tokio::time::sleep(Duration::from_millis(250u64 << attempt)).await;
+        let backoff = Duration::from_millis(250u64 << attempt);
+        if started.elapsed() + backoff >= THUMBNAIL_UPLOAD_TIMEOUT {
+            return Err(error);
+        }
+        tokio::time::sleep(backoff).await;
         attempt += 1;
-        if attempt >= SEGMENT_UPLOAD_ATTEMPTS {
+        attempt_deadline =
+            started + THUMBNAIL_UPLOAD_TIMEOUT.saturating_sub(THUMBNAIL_RETRY_RESERVE);
+        if attempt >= SEGMENT_UPLOAD_ATTEMPTS || tokio::time::Instant::now() >= attempt_deadline {
             return Ok(ThumbnailUpload::Deferred {
                 bytes,
-                deadline: started + THUMBNAIL_UPLOAD_TIMEOUT,
+                deadline,
                 reserve: THUMBNAIL_RETRY_RESERVE
                     .min(THUMBNAIL_UPLOAD_TIMEOUT.saturating_sub(started.elapsed())),
             });
         }
-        target = presign(attempt).await;
+        target = thumbnail_step(attempt_deadline, presign()).await;
     }
 }
 
@@ -3561,7 +3560,7 @@ mod tests {
     }
 
     #[test]
-    fn hung_thumbnail_attempts_share_one_deadline_including_presigns() {
+    fn hung_thumbnail_retries_share_one_deadline_including_retry_presigns() {
         use super::verify_tests::{
             Fault, MockCap, Route, Scratch, rule, virtual_time, write_thumbnail,
         };
@@ -3576,7 +3575,8 @@ mod tests {
                     Fault::Delay(Duration::from_secs(8)),
                 )
                 .times(SEGMENT_UPLOAD_ATTEMPTS),
-                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Hang).times(SEGMENT_UPLOAD_ATTEMPTS),
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Status(503)),
+                rule(Route::Object(SCREENSHOT_SUBPATH), Fault::Hang).times(2),
             ])
             .await;
             scratch.sign_in(&mock.url);
@@ -3595,9 +3595,10 @@ mod tests {
             assert!(error.contains("timed out"), "{error}");
             assert_eq!(mock.count("POST", "upload/signed"), 3);
             assert_eq!(mock.count("PUT", SCREENSHOT_SUBPATH), 3);
+            let expected = Duration::from_secs(8) + THUMBNAIL_UPLOAD_TIMEOUT;
             assert!(
-                started.elapsed() >= THUMBNAIL_UPLOAD_TIMEOUT
-                    && started.elapsed() < THUMBNAIL_UPLOAD_TIMEOUT + Duration::from_secs(1),
+                started.elapsed() >= expected
+                    && started.elapsed() < expected + Duration::from_secs(1),
                 "{}",
                 mock.timeline()
             );
