@@ -1591,6 +1591,7 @@ dependencies = [
  "cap-media-info",
  "cap-meeting-platform",
  "cap-meetings",
+ "cap-nano-metal",
  "cap-notes",
  "cap-notes-ui",
  "cap-project",
@@ -1959,6 +1960,14 @@ dependencies = [
  "byteorder",
  "crc32fast",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "cap-nano-metal"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
