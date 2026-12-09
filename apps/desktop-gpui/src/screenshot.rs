@@ -127,7 +127,6 @@ pub fn wayland_screenshots_allowed() {
     WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// Whether the desktop has allowed Cap's screenshots this session.
 #[cfg(target_os = "linux")]
 pub fn wayland_screenshots_are_allowed() -> bool {
     WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)

@@ -9240,7 +9240,6 @@ pub(crate) async fn copy_with_held_picker(
     }
 }
 
-/// Wayland, Quick Capture's copy: the held windows go when the capture failed.
 #[cfg(target_os = "linux")]
 pub(crate) fn release_held_picker_after_copy(held: Vec<gpui::AnyWindowHandle>, cx: &mut App) {
     release_held_picker(held, cx);
