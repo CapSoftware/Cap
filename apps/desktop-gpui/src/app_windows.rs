@@ -489,6 +489,10 @@ pub struct AppWindows {
     clean_capture: Option<CleanCaptureUi>,
     #[cfg(target_os = "linux")]
     clean_capture_generation: u64,
+    /// When the person closed the main window during a Wayland countdown:
+    /// the stopped start then leaves it closed.
+    #[cfg(target_os = "linux")]
+    main_closed_during_count: Option<std::time::Instant>,
 }
 
 #[cfg(target_os = "linux")]
@@ -509,6 +513,18 @@ struct CleanCaptureUi {
     /// controls visible once the windows this lease hid are back.
     visible_fallback: Option<StartConfig>,
     keep_main_away: bool,
+    /// Seconds left on the countdown shown in the main window before Cap
+    /// hides. The recording cannot start while it runs.
+    countdown: Option<u32>,
+    /// Set when that countdown reached zero, so the recording that follows
+    /// does not count down again behind the hidden windows.
+    countdown_shown: bool,
+    /// Wayland: the countdown waits for the screen share, so the recording
+    /// start counts it down after the share dialog, then hides Cap.
+    count_after_grant: Option<u32>,
+    /// Set from that start until zero: Cap is on screen, so a cancel keeps
+    /// the main window shown.
+    counting_after_grant: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -540,12 +556,48 @@ impl CleanCaptureUi {
     fn take_start_config(&mut self, generation: u64) -> Option<StartConfig> {
         if self.generation != generation
             || !self.gate.started
+            || self.countdown.is_some()
             || self.restoring
             || self.restoration_error.is_some()
         {
             return None;
         }
         self.config.take()
+    }
+
+    fn counting(&self) -> bool {
+        self.countdown.is_some() || self.counting_after_grant
+    }
+
+    /// What the restore leaves the main window as: shown after a cancelled
+    /// countdown, hidden after the person closed it.
+    fn restore_main_as(&mut self, shown: bool, is_main: impl Fn(gpui::AnyWindowHandle) -> bool) {
+        self.main_was_visible = shown;
+        for (handle, visible) in &mut self.retained_windows {
+            if is_main(*handle) {
+                *visible = shown;
+            }
+        }
+    }
+
+    /// One second of the visible countdown. `None` when this countdown no
+    /// longer owns the lease (cancelled, restoring or replaced).
+    fn countdown_tick(&mut self, generation: u64) -> Option<u32> {
+        if self.generation != generation
+            || !self.gate.started
+            || self.restoring
+            || self.config.is_none()
+        {
+            return None;
+        }
+        let remaining = self.countdown?.saturating_sub(1);
+        if remaining == 0 {
+            self.countdown = None;
+            self.countdown_shown = true;
+        } else {
+            self.countdown = Some(remaining);
+        }
+        Some(remaining)
     }
 }
 
@@ -762,6 +814,8 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         clean_capture: None,
         #[cfg(target_os = "linux")]
         clean_capture_generation: 0,
+        #[cfg(target_os = "linux")]
+        main_closed_during_count: None,
     });
 
     // The global-Escape drain: the Carbon hotkey (registered only while the
@@ -951,6 +1005,11 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
                         park_idle_camera_preview(cx);
                         crate::menus::schedule_dock_sync(cx);
                     }
+                    (None, _) if take_main_closed_during_count(cx) => {
+                        tracing::info!("main window kept closed after the countdown it closed");
+                        park_idle_camera_preview(cx);
+                        crate::menus::schedule_dock_sync(cx);
+                    }
                     _ => show_main_window(cx),
                 }
             }
@@ -1129,6 +1188,8 @@ pub fn broadcast_theme(cx: &mut App) {
 pub fn show_main_window(cx: &mut App) {
     #[cfg(target_os = "linux")]
     {
+        // Showing Cap ends any close that would keep it hidden.
+        cx.global_mut::<AppWindows>().main_closed_during_count = None;
         let session = RecordingSession::global(cx);
         let phase = session.read(cx).phase;
         let instant_cleanup_safe = session.read(cx).instant_cleanup_safe();
@@ -1336,6 +1397,17 @@ pub(crate) fn hide_main_window_then(cx: &mut App, then: impl FnOnce() + 'static)
 /// Minimise sends it to the Dock or taskbar. Linux keeps hiding it, which its
 /// clean-capture lease depends on.
 fn put_main_window_away_for_recording(cx: &mut App) {
+    // A Wayland clean capture counts down in the main window after the
+    // share dialog; every Cap window hides at zero.
+    #[cfg(target_os = "linux")]
+    if cx
+        .global::<AppWindows>()
+        .clean_capture
+        .as_ref()
+        .is_some_and(|lease| lease.count_after_grant.is_some())
+    {
+        return;
+    }
     #[cfg(any(target_os = "macos", windows))]
     if crate::store::GeneralSettings::load().main_window_recording_start_behaviour
         == crate::store::MainWindowStartBehaviour::Minimise
@@ -1413,7 +1485,27 @@ fn camera_preview_can_be_parked(phase: Phase) -> bool {
 pub fn request_close_main(cx: &mut App) {
     #[cfg(target_os = "linux")]
     if clean_capture_pending(cx) {
-        cancel_clean_capture(cx);
+        cancel_clean_capture_with(false, cx);
+        return;
+    }
+    // Closing the window during the Wayland count stops the start, as
+    // closing it during the X11 count does.
+    #[cfg(target_os = "linux")]
+    if cx
+        .global::<AppWindows>()
+        .clean_capture
+        .as_ref()
+        .is_some_and(|lease| lease.counting_after_grant)
+    {
+        let main: gpui::AnyWindowHandle = cx.global::<AppWindows>().main.into();
+        let windows = cx.global_mut::<AppWindows>();
+        windows.main_closed_during_count = Some(std::time::Instant::now());
+        windows.main_closed_by_user = true;
+        if let Some(lease) = windows.clean_capture.as_mut() {
+            lease.counting_after_grant = false;
+            lease.restore_main_as(false, |handle| handle == main);
+        }
+        RecordingSession::global(cx).update(cx, |session, cx| session.stop(cx));
         return;
     }
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
@@ -4245,6 +4337,8 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
             clean_capture: _,
         #[cfg(target_os = "linux")]
             clean_capture_generation: _,
+        #[cfg(target_os = "linux")]
+            main_closed_during_count: _,
     } = cx.global::<AppWindows>();
     let main = *main;
     let controls = *controls;
@@ -4737,13 +4831,71 @@ pub fn clean_capture_pending(cx: &App) -> bool {
     {
         cx.try_global::<AppWindows>()
             .and_then(|windows| windows.clean_capture.as_ref())
-            .is_some_and(|lease| !lease.gate.started && !lease.restoring)
+            .is_some_and(|lease| {
+                !lease.restoring && (!lease.gate.started || lease.countdown.is_some())
+            })
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = cx;
         false
     }
+}
+
+/// Whether the start that just ended was stopped by closing the main window
+/// during the Wayland countdown. Read once; a close older than a few seconds
+/// no longer counts.
+fn take_main_closed_during_count(cx: &mut App) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        take_recent_close(
+            &mut cx.global_mut::<AppWindows>().main_closed_during_count,
+            std::time::Instant::now(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        false
+    }
+}
+
+/// How long a close during the Wayland countdown keeps the stopped start
+/// from reshowing the main window.
+#[cfg(target_os = "linux")]
+const MAIN_CLOSE_KEEPS_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(target_os = "linux")]
+fn take_recent_close(slot: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    slot.take()
+        .is_some_and(|at| now.saturating_duration_since(at) < MAIN_CLOSE_KEEPS_FOR)
+}
+
+pub fn clean_capture_countdown(cx: &App) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        cx.try_global::<AppWindows>()
+            .and_then(|windows| windows.clean_capture.as_ref())
+            .filter(|lease| !lease.restoring)
+            .and_then(|lease| lease.countdown)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        None
+    }
+}
+
+/// Whether the main window already showed this clean capture's countdown.
+/// Read once by the recording start, so a later restart counts as before.
+#[cfg(target_os = "linux")]
+pub fn take_clean_capture_countdown_shown(cx: &mut App) -> bool {
+    cx.has_global::<AppWindows>()
+        && cx
+            .global_mut::<AppWindows>()
+            .clean_capture
+            .as_mut()
+            .is_some_and(|lease| std::mem::take(&mut lease.countdown_shown))
 }
 
 #[cfg(target_os = "linux")]
@@ -4900,6 +5052,7 @@ fn x11_window_visible(window: &gpui::Window) -> anyhow::Result<bool> {
 
 #[cfg(target_os = "linux")]
 fn prepare_clean_capture(config: StartConfig, cx: &mut App) -> anyhow::Result<()> {
+    cx.global_mut::<AppWindows>().main_closed_during_count = None;
     if cx.global::<AppWindows>().controls.is_some() {
         anyhow::bail!("Close the previous recording controls before starting a clean capture.");
     }
@@ -4938,6 +5091,10 @@ fn prepare_clean_capture(config: StartConfig, cx: &mut App) -> anyhow::Result<()
         restoration_error: None,
         visible_fallback: None,
         keep_main_away: false,
+        countdown: None,
+        countdown_shown: false,
+        count_after_grant: None,
+        counting_after_grant: false,
         retained_windows: if wayland {
             vec![(main.into(), main_was_visible)]
         } else {
@@ -4964,14 +5121,29 @@ fn prepare_clean_capture(config: StartConfig, cx: &mut App) -> anyhow::Result<()
 
 pub fn cancel_clean_capture(cx: &mut App) {
     #[cfg(target_os = "linux")]
+    cancel_clean_capture_with(true, cx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+}
+
+/// `keep_main`: a start cancelled during its countdown leaves the main window
+/// on screen, as any cancelled start does. Closing the window passes false.
+#[cfg(target_os = "linux")]
+fn cancel_clean_capture_with(keep_main: bool, cx: &mut App) {
     if RecordingSession::global(cx).read(cx).phase == Phase::Idle
         && RecordingSession::global(cx).read(cx).instant_cleanup_safe()
     {
+        let main: gpui::AnyWindowHandle = cx.global::<AppWindows>().main.into();
+        if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
+            if !keep_main {
+                lease.restore_main_as(false, |handle| handle == main);
+            } else if lease.counting() {
+                lease.restore_main_as(true, |handle| handle == main);
+            }
+        }
         restore_clean_capture_ui(cx);
         abort_editor_recording_flow(cx);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = cx;
 }
 
 #[cfg(target_os = "linux")]
@@ -5247,6 +5419,13 @@ fn restore_clean_capture_ui(cx: &mut App) -> bool {
     if !RecordingSession::global(cx).read(cx).instant_cleanup_safe() {
         return false;
     }
+    let main: gpui::AnyWindowHandle = cx.global::<AppWindows>().main.into();
+    if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut()
+        && lease.counting_after_grant
+    {
+        lease.restore_main_as(true, |handle| handle == main);
+        lease.counting_after_grant = false;
+    }
     if cx
         .global::<AppWindows>()
         .clean_capture
@@ -5413,6 +5592,107 @@ pub fn handle_clean_capture_shortcut(state: global_hotkey::HotKeyState, cx: &mut
     if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
         lease.config = Some(config);
     }
+    let countdown = crate::store::GeneralSettings::load()
+        .recording_countdown
+        .unwrap_or(0);
+    if countdown > 0 {
+        let wayland = cx
+            .global::<AppWindows>()
+            .clean_capture
+            .as_ref()
+            .is_some_and(|lease| lease.wayland);
+        if wayland {
+            // The share dialog comes first; the recording start counts down
+            // after it and hides Cap at zero.
+            let config = cx
+                .global_mut::<AppWindows>()
+                .clean_capture
+                .as_mut()
+                .and_then(|lease| {
+                    lease.count_after_grant = Some(countdown);
+                    lease.take_start_config(generation)
+                });
+            if let Some(config) = config {
+                begin_recording_after_preflight(config, cx);
+            }
+            return;
+        }
+        show_clean_capture_countdown(generation, countdown, cx);
+        return;
+    }
+    hide_and_begin_clean_capture(generation, cx);
+}
+
+#[cfg(target_os = "linux")]
+pub fn take_clean_capture_count_after_grant(cx: &mut App) -> Option<u32> {
+    if !cx.has_global::<AppWindows>() {
+        return None;
+    }
+    cx.global_mut::<AppWindows>()
+        .clean_capture
+        .as_mut()
+        .and_then(|lease| {
+            let seconds = lease.count_after_grant.take()?;
+            lease.counting_after_grant = true;
+            Some(seconds)
+        })
+}
+
+#[cfg(target_os = "linux")]
+pub fn end_clean_capture_count(cx: &mut App) {
+    if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
+        lease.counting_after_grant = false;
+    }
+}
+
+/// Hides Cap's windows at the end of the Wayland countdown, as the start
+/// without a countdown does before it begins.
+#[cfg(target_os = "linux")]
+pub fn hide_clean_capture_for_start(cx: &mut App) -> anyhow::Result<CleanVisibility> {
+    // As put_main_window_away_for_recording marks it on every other start.
+    cx.global_mut::<AppWindows>().main_hidden_by_app = true;
+    hide_clean_capture_ui(cx)
+}
+
+/// Counts down in the main window while Cap is still on screen, then hides
+/// it and starts at zero. Cancel, the Stop control or closing the window
+/// during the count leave nothing recorded.
+#[cfg(target_os = "linux")]
+fn show_clean_capture_countdown(generation: u64, seconds: u32, cx: &mut App) {
+    let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() else {
+        return;
+    };
+    lease.countdown = Some(seconds);
+    notify_clean_capture_preflight(cx);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+            let remaining = cx.update(|cx| {
+                let remaining = cx
+                    .global_mut::<AppWindows>()
+                    .clean_capture
+                    .as_mut()
+                    .and_then(|lease| lease.countdown_tick(generation));
+                if remaining.is_some() {
+                    notify_clean_capture_preflight(cx);
+                }
+                if remaining == Some(0) {
+                    hide_and_begin_clean_capture(generation, cx);
+                }
+                remaining
+            });
+            if remaining.is_none_or(|remaining| remaining == 0) {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_os = "linux")]
+fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
     let visibility = match hide_clean_capture_ui(cx) {
         Ok(visibility) => visibility,
         Err(error) => {
@@ -10460,6 +10740,7 @@ mod tests {
             camera_preview_hidden: false,
             clean_capture: None,
             clean_capture_generation: 0,
+            main_closed_during_count: None,
         }
     }
 
@@ -10858,6 +11139,10 @@ mod tests {
             restoration_error: None,
             visible_fallback: None,
             keep_main_away: false,
+            countdown: None,
+            countdown_shown: false,
+            count_after_grant: None,
+            counting_after_grant: false,
         }
     }
 
@@ -11156,6 +11441,89 @@ mod tests {
         assert!(error.contains("wrong visibility"));
         assert!(error.contains("window closed"));
         assert!(error.contains("missing window"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clean_capture_countdown_holds_the_start_until_zero() {
+        use global_hotkey::HotKeyState::{Pressed, Released};
+        for mode in [RecordingMode::Studio, RecordingMode::Instant] {
+            for wayland in [false, true] {
+                let mut lease = pending_clean_capture(mode, wayland);
+                let generation = lease.generation;
+                assert_eq!(lease.gate.shortcut(Pressed), None);
+                assert_eq!(
+                    lease.gate.shortcut(Released),
+                    Some(CleanCaptureAction::Start)
+                );
+                lease.countdown = Some(3);
+                assert!(lease.take_start_config(generation).is_none());
+                assert_eq!(lease.countdown_tick(generation + 1), None);
+                assert_eq!(lease.countdown_tick(generation), Some(2));
+                assert_eq!(lease.countdown_tick(generation), Some(1));
+                assert!(lease.take_start_config(generation).is_none());
+                assert!(!lease.countdown_shown);
+                assert_eq!(lease.countdown_tick(generation), Some(0));
+                assert!(lease.countdown_shown);
+                assert_eq!(lease.countdown, None);
+                assert_eq!(lease.countdown_tick(generation), None);
+                assert!(lease.take_start_config(generation).is_some());
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_close_during_the_count_keeps_main_hidden_once_and_only_when_recent() {
+        let now = std::time::Instant::now();
+        let mut fresh = Some(now);
+        assert!(take_recent_close(&mut fresh, now));
+        assert_eq!(fresh, None);
+        assert!(!take_recent_close(&mut fresh, now));
+
+        let mut stale = now.checked_sub(MAIN_CLOSE_KEEPS_FOR + std::time::Duration::from_secs(1));
+        assert!(stale.is_some());
+        assert!(!take_recent_close(&mut stale, now));
+        assert_eq!(stale, None);
+
+        let mut none = None;
+        assert!(!take_recent_close(&mut none, now));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clean_capture_countdown_ends_when_cancelled_or_stopped() {
+        use global_hotkey::HotKeyState::{Pressed, Released};
+        for wayland in [false, true] {
+            let mut lease = pending_clean_capture(RecordingMode::Studio, wayland);
+            let generation = lease.generation;
+            assert_eq!(lease.gate.shortcut(Pressed), None);
+            assert_eq!(
+                lease.gate.shortcut(Released),
+                Some(CleanCaptureAction::Start)
+            );
+            lease.countdown = Some(3);
+            assert_eq!(lease.countdown_tick(generation), Some(2));
+            assert_eq!(lease.gate.shortcut(Pressed), None);
+            assert_eq!(
+                lease.gate.shortcut(Released),
+                Some(CleanCaptureAction::Stop)
+            );
+            assert!(lease.counting());
+            lease.restore_main_as(true, |_| true);
+            assert!(lease.main_was_visible);
+            lease.restore_main_as(false, |_| true);
+            assert!(!lease.main_was_visible);
+            lease.countdown = None;
+            assert!(!lease.counting());
+            lease.counting_after_grant = true;
+            assert!(lease.counting());
+            lease.counting_after_grant = false;
+            assert!(lease.begin_restore());
+            assert_eq!(lease.countdown_tick(generation), None);
+            assert!(!lease.countdown_shown);
+            assert!(lease.take_start_config(generation).is_none());
+        }
     }
 
     #[cfg(target_os = "linux")]
