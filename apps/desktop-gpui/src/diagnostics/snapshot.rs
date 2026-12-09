@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-    time::Instant,
-};
+use std::{collections::BTreeMap, path::Path, sync::OnceLock, time::Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -419,22 +414,27 @@ fn cpu_share(cpu_ms: u64, elapsed: std::time::Duration, logical_cores: usize) ->
 }
 
 pub fn recording_volume(settings: &GeneralSettings) -> Option<(u64, u64)> {
-    let custom = std::env::var("CAP_GPUI_RECORDINGS_DIR")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            settings
-                .recordings_path
-                .as_deref()
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-        });
-    if let Some(path) = custom {
-        return disk_space(&path);
+    let override_dir = std::env::var("CAP_GPUI_RECORDINGS_DIR").ok();
+    recording_volume_for(
+        override_dir.as_deref(),
+        settings.recordings_path.as_deref().map(Path::new),
+        &store::app_data_dir(),
+    )
+}
+
+fn recording_volume_for(
+    override_dir: Option<&str>,
+    saved: Option<&Path>,
+    app_data: &Path,
+) -> Option<(u64, u64)> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.trim().is_empty()) {
+        return disk_space(Path::new(dir));
     }
-    let app_data = store::app_data_dir();
-    disk_space(&app_data.join("recordings")).or_else(|| disk_space(&app_data))
+    saved
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .and_then(disk_space)
+        .or_else(|| disk_space(&app_data.join("recordings")))
+        .or_else(|| disk_space(app_data))
 }
 
 #[cfg(unix)]
@@ -628,6 +628,37 @@ mod tests {
         assert!(total > 0 && free <= total);
         let missing = dir.path().join("recordings");
         assert_eq!(disk_space(&missing), None);
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn unavailable_saved_drive_uses_app_storage_without_creating_folders() {
+        let profile = tempfile::tempdir().unwrap();
+        let app_data = profile.path();
+        let custom = app_data.join("disconnected").join("clips");
+        let default = app_data.join("recordings");
+        let (_, total) = disk_space(app_data).unwrap();
+        let (available, capacity) = recording_volume_for(None, Some(&custom), app_data).unwrap();
+        assert_eq!(capacity, total);
+        assert!(available <= capacity);
+        assert!(!custom.parent().unwrap().exists());
+        assert!(!default.exists());
+
+        std::fs::create_dir(&default).unwrap();
+        assert!(recording_volume_for(Some(" "), Some(&custom), app_data).is_some());
+        assert!(!custom.exists());
+    }
+
+    #[test]
+    fn explicit_recording_override_never_falls_back_to_the_user_library() {
+        let profile = tempfile::tempdir().unwrap();
+        let missing = profile.path().join("missing");
+        let existing = profile.path();
+        assert!(recording_volume_for(None, Some(existing), &missing).is_some());
+        assert_eq!(
+            recording_volume_for(Some(missing.to_str().unwrap()), Some(existing), existing),
+            None
+        );
         assert!(!missing.exists());
     }
 
