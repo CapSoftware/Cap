@@ -143,7 +143,24 @@ fn write_data_mark(bundle: &Path, content: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     data_marks_exist().store(true, std::sync::atomic::Ordering::Relaxed);
-    std::fs::write(path, content)
+    write_mark(&path, content)
+}
+
+fn inverse_key(bundle: &Path, key: &[u8]) -> Option<[u8; 32]> {
+    if let Ok(key) = key.try_into() {
+        return Some(key);
+    }
+    if key.len() != 64 {
+        return None;
+    }
+    let edit = saved_canvas(bundle)?;
+    let project = super::output::project_digest(bundle)?;
+    let CanvasSource::Inverse(current) = inverse_source(&edit, &project)? else {
+        return None;
+    };
+    key.chunks_exact(32)
+        .any(|entry| entry == current)
+        .then_some(current)
 }
 
 /// The marks on disk, in the capture's folder and Cap's data folder, taken
@@ -158,21 +175,25 @@ fn mark_on_disk(bundle: &Path) -> Option<Here> {
         return None;
     }
     let marks = [local.as_deref(), data.as_deref()];
-    let inverse = marks
-        .iter()
-        .flatten()
-        .find_map(|mark| mark.strip_prefix(UNSAVED_INVERSE));
+    let inverse = |mark: &[u8]| inverse_key(bundle, mark.strip_prefix(UNSAVED_INVERSE)?);
     Some(Here::Replaced {
         redraw: marks.iter().flatten().all(|mark| mark.is_empty()),
         canvas: if marks.contains(&Some(UNSAVED_CANVAS)) {
             Some(CanvasSource::Edited)
-        } else if let Some(key) = inverse {
-            let matching = marks
-                .iter()
-                .flatten()
-                .all(|mark| mark.strip_prefix(UNSAVED_INVERSE) == Some(key));
-            Some(match key.try_into() {
-                Ok(key) if matching => CanvasSource::Inverse(key),
+        } else if let Some(mark) = marks
+            .iter()
+            .flatten()
+            .find(|mark| mark.starts_with(UNSAVED_INVERSE))
+        {
+            Some(match inverse(mark) {
+                Some(key)
+                    if marks
+                        .iter()
+                        .flatten()
+                        .all(|other| inverse(other) == Some(key)) =>
+                {
+                    CanvasSource::Inverse(key)
+                }
                 _ => CanvasSource::Edited,
             })
         } else if marks.contains(&Some(UNSAVED_WINDOW)) {
@@ -300,8 +321,54 @@ pub(crate) fn inverse_project_matches(
     *states.entry(key).or_insert(verified) == verified
 }
 
+fn write_mark(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    if !content.starts_with(UNSAVED_INVERSE) {
+        return std::fs::write(path, content);
+    }
+    use std::io::Write as _;
+
+    let mut staged = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("Missing marker directory"))?,
+    )?;
+    staged.write_all(content)?;
+    staged.as_file().sync_all()?;
+    staged.persist(path)?;
+    Ok(())
+}
+
+fn stage_inverse(bundle: &Path, old: &[u8; 32], new: &[u8; 32]) -> std::io::Result<PathBuf> {
+    let local = bundle.join(SUPERSEDED);
+    let data = data_mark(bundle);
+    let content = [UNSAVED_INVERSE, old, new].concat();
+    let (path, other) = if write_mark(&local, &content).is_ok() {
+        (local, data)
+    } else {
+        if let Some(dir) = data.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        data_marks_exist().store(true, std::sync::atomic::Ordering::Relaxed);
+        write_mark(&data, &content)?;
+        (data, local)
+    };
+    match std::fs::read(&other) {
+        Ok(bytes)
+            if bytes
+                .strip_prefix(UNSAVED_INVERSE)
+                .and_then(|key| inverse_key(bundle, key))
+                == Some(*old) =>
+        {
+            std::fs::remove_file(other)?
+        }
+        Ok(_) => return Err(std::io::Error::other("The screenshot marker changed")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || other.is_dir() => {}
+        Err(error) => return Err(error),
+    }
+    Ok(path)
+}
+
 pub(crate) fn write_project(bundle: &Path, config: &ProjectConfiguration) -> std::io::Result<()> {
-    let Some(required @ CanvasSource::Inverse(_)) = pending_canvas(bundle) else {
+    let Some(required @ CanvasSource::Inverse(old)) = pending_canvas(bundle) else {
         return config.write(bundle);
     };
     let changed = || std::io::Error::other("The screenshot project changed");
@@ -311,10 +378,24 @@ pub(crate) fn write_project(bundle: &Path, config: &ProjectConfiguration) -> std
         return Err(changed());
     }
     let digest = super::output::digest(config.to_file_json()?.as_bytes());
-    let next = inverse_source(&edit, &digest).ok_or_else(changed)?;
+    let Some(next @ CanvasSource::Inverse(new)) = inverse_source(&edit, &digest) else {
+        return Err(changed());
+    };
+    if next == required {
+        return config.write(bundle);
+    }
+
+    // Either side of the atomic project rename must be recoverable after a crash.
+    let path = stage_inverse(bundle, &old, &new)?;
+    if saved_canvas(bundle).as_ref() != Some(&edit)
+        || super::output::project_digest(bundle).as_ref() != Some(&current)
+    {
+        return Err(changed());
+    }
     config.write(bundle)?;
-    if next != required && !supersede_attempt(bundle, false, Some(next)) {
-        return Err(std::io::Error::other("Could not save the canvas state"));
+    record_replacement(bundle, false, Some(next));
+    if let Err(error) = write_mark(&path, &[UNSAVED_INVERSE, &new].concat()) {
+        tracing::warn!(%error, "retaining both screenshot recovery keys");
     }
     Ok(())
 }
@@ -362,6 +443,16 @@ pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
     supersede_attempt(bundle, project_saved, None)
 }
 
+fn record_replacement(bundle: &Path, redraw: bool, canvas: Option<CanvasSource>) {
+    let key = editor_key(bundle);
+    *generations()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default() += 1;
+    set_here(bundle, Here::Replaced { redraw, canvas });
+}
+
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
 /// disk but is never handed out as current. It is drawn again from the
 /// project first, or refused; `project_saved` is whether the project on disk
@@ -394,13 +485,7 @@ pub(super) fn supersede_attempt(
     // A project does not identify the canvas or the files it referenced
     // when the write failed. Only an editor save can confirm those pixels.
     let redraw = project_saved && !missing && canvas.is_none();
-    let key = editor_key(bundle);
-    *generations()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(key)
-        .or_default() += 1;
-    set_here(bundle, Here::Replaced { redraw, canvas });
+    record_replacement(bundle, redraw, canvas);
     let inverse;
     let content: &[u8] = match canvas {
         Some(CanvasSource::Inverse(key)) => {
@@ -413,26 +498,12 @@ pub(super) fn supersede_attempt(
         None => UNSAVED,
     };
     let local = bundle.join(SUPERSEDED);
-    let written = std::fs::write(&local, content).map(|()| None).or_else(|error| {
+    let written = write_mark(&local, content).or_else(|error| {
         tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
-        write_data_mark(bundle, content).map(|()| Some(local))
+        write_data_mark(bundle, content)
     });
     match written {
-        Ok(other) => {
-            if let (Some(CanvasSource::Inverse(old)), Some(CanvasSource::Inverse(new))) =
-                (pending, canvas)
-                && old != new
-            {
-                let other = other.unwrap_or_else(|| data_mark(bundle));
-                if std::fs::read(&other)
-                    .is_ok_and(|bytes| bytes.strip_prefix(UNSAVED_INVERSE) == Some(&old))
-                    && std::fs::remove_file(other).is_err()
-                {
-                    return false;
-                }
-            }
-            true
-        }
+        Ok(()) => true,
         Err(error) => {
             tracing::error!(bundle = %bundle.display(), %error, "could not mark the older edit as replaced");
             false
