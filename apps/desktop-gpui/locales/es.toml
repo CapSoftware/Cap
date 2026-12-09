@@ -2610,7 +2610,8 @@ split = "Parte {number}"
 title = "Clips"
 
 [editor.clips.error]
-audio_only_mix = "Las grabaciones solo de audio y los clips de vídeo no se pueden combinar en un proyecto"
+audio_only_mix = "No puedes añadir vídeo a un proyecto de solo audio"
+unreadable_audio = "Cap no pudo leer el audio de este clip"
 blank_source = "Este proyecto no tiene ninguna grabación que añadir como clip"
 cancelled = "Importación cancelada"
 cannot_decode = "No se puede decodificar el vídeo {path}: {error}"

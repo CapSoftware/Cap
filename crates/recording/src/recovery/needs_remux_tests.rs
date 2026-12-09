@@ -78,6 +78,7 @@ pub(super) fn needs_remux_project(parent: &Path, name: &str, fragments: usize) -
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),

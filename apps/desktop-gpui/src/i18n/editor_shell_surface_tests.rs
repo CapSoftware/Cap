@@ -144,7 +144,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::editor::clips::error::audio_only_mix(),
-            "Audio only recordings and video clips cannot be combined in one project",
+            "You can’t add video to an audio-only project",
+        ),
+        (
+            tr::editor::clips::error::unreadable_audio(),
+            "Cap couldn’t read the audio for this clip",
         ),
         (
             tr::editor::clips::error::blank_source(),

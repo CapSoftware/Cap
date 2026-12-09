@@ -72,7 +72,7 @@ impl ManagedSegmentVideoInput {
         let timing = validated_timing(segment_index, metadata, camera.is_some())?;
         Ok(Self {
             segment_index,
-            display_placeholder: metadata.is_blank() && segment_index == 0,
+            display_placeholder: metadata.segment_hides_display(segment_index),
             timing,
             display,
             camera,
@@ -80,8 +80,9 @@ impl ManagedSegmentVideoInput {
     }
 
     pub fn matches_metadata(&self, metadata: &StudioRecordingMeta) -> bool {
-        validated_timing(self.segment_index, metadata, self.camera.is_some())
-            .is_ok_and(|timing| timing == self.timing)
+        self.display_placeholder == metadata.segment_hides_display(self.segment_index)
+            && validated_timing(self.segment_index, metadata, self.camera.is_some())
+                .is_ok_and(|timing| timing == self.timing)
     }
 
     pub fn segment_index(&self) -> usize {
@@ -541,6 +542,28 @@ mod tests {
             ManagedSegmentVideoInput::new(0, &metadata(), track(&source), Some(track(&source)))
                 .unwrap();
         assert!(!recorded.display_placeholder);
+    }
+
+    #[test]
+    fn mixed_projects_hide_only_the_audio_standin() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = RelocatableSource::new(directory.path().to_path_buf()).unwrap();
+        let mut mixed: StudioRecordingMeta = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"display": {"path":"display.mp4", "fps":30, "start_time":0.0}},
+                {"display": {"path":"take.mp4", "fps":30, "start_time":0.0}, "audio_only":true}
+            ]
+        }))
+        .unwrap();
+        let video = ManagedSegmentVideoInput::new(0, &mixed, track(&source), None).unwrap();
+        let take = ManagedSegmentVideoInput::new(1, &mixed, track(&source), None).unwrap();
+        assert!(!video.display_placeholder);
+        assert!(take.display_placeholder && take.matches_metadata(&mixed));
+        let StudioRecordingMeta::MultipleSegments { inner } = &mut mixed else {
+            panic!("expected a multi-segment project");
+        };
+        inner.segments[1].audio_only = false;
+        assert!(!take.matches_metadata(&mixed));
     }
 
     #[test]

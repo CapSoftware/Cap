@@ -3676,6 +3676,7 @@ async fn stop_recording(
                             .map(make_relative)
                     }),
                     display_notch,
+                    audio_only: false,
                     cursor_shape_version: None,
                 },
                 diagnostics,
@@ -9156,6 +9157,7 @@ mod clean_stop_receipt_tests {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         };
         RecordingMeta {

@@ -1025,6 +1025,12 @@ impl EditorWindow {
         let show_bottom_bar =
             dragging && index == count - 1 && self.clips.drop_index == Some(count);
 
+        let audio_only = self.instance.as_ref().is_some_and(|instance| {
+            instance
+                .render_constants
+                .meta
+                .segment_is_audio_only(segment.recording_clip as usize)
+        });
         let thumb_key: ThumbKey = (
             segment.recording_clip,
             (segment.start * 1000.0).round() as i64,
@@ -1041,7 +1047,7 @@ impl EditorWindow {
             gpui::canvas(
                 move |bounds, window, cx| {
                     cell.borrow_mut().push(ClipCardBounds { index, bounds });
-                    if bounds.intersects(&window.content_mask().bounds) {
+                    if !audio_only && bounds.intersects(&window.content_mask().bounds) {
                         editor
                             .update(cx, |editor, cx| {
                                 editor.request_clip_thumbnail(thumb_key, start, cx);
@@ -1147,9 +1153,14 @@ impl EditorWindow {
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(Hsla::from(theme.editor.text_3))
-                                    .child((index + 1).to_string()),
+                                    .when(audio_only, |well| {
+                                        well.child(
+                                            svg().path("icons/audio-lines.svg").size(px(22.)),
+                                        )
+                                    })
+                                    .when(!audio_only, |well| well.child((index + 1).to_string())),
                             )
-                            .children(thumb.map(|image| {
+                            .children(thumb.filter(|_| !audio_only).map(|image| {
                                 div().absolute().inset_0().child(
                                     img(image).size_full().object_fit(gpui::ObjectFit::Cover),
                                 )
@@ -1348,6 +1359,10 @@ impl EditorWindow {
         self.pending_save().borrow_mut().flush();
         if let Err(error) = self.project.write(&self.project_path) {
             tracing::error!("failed to persist the project config before append: {error}");
+            let message = tr::editor::clips::save_before_recording_failed(error);
+            cx.spawn(async move |_, _| show_append_error(&message))
+                .detach();
+            return;
         }
         self.clips.importing = true;
         cx.notify();
@@ -1973,6 +1988,7 @@ impl PreparedMp4Import {
                 cursor: None,
                 keyboard: None,
                 display_notch: None,
+                audio_only: false,
                 cursor_shape_version: None,
             },
             name: imported_clip_name(source),
@@ -2520,6 +2536,7 @@ fn ensure_multiple_segments(meta: &mut RecordingMeta) -> Result<&mut MultipleSeg
                     cursor: segment.cursor,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
@@ -2875,6 +2892,29 @@ fn copy_video_meta(
     Ok(Some(copied))
 }
 
+fn validate_audio_clip(source: &Path, segment: &MultipleSegment) -> Result<(), String> {
+    let unreadable = || tr::editor::clips::error::unreadable_audio().to_string();
+    if segment.mic.is_none() && segment.system_audio.is_none() {
+        return Err(unreadable());
+    }
+    for track in segment.mic.iter().chain(&segment.system_audio) {
+        let path = source_asset_path(
+            source,
+            track.path.as_str(),
+            "audio",
+            AUDIO_IMPORT_EXTENSIONS,
+        )?
+        .ok_or_else(unreadable)?;
+        if track.start_time.is_some() != segment.display.start_time.is_some()
+            || !ffmpeg::format::input(&path)
+                .is_ok_and(|input| input.streams().best(ffmpeg::media::Type::Audio).is_some())
+        {
+            return Err(unreadable());
+        }
+    }
+    Ok(())
+}
+
 /// `copy_audio_meta` (`import.rs:554-579`).
 fn copy_audio_meta(
     source_project_path: &Path,
@@ -3140,6 +3180,7 @@ fn single_segment_to_multiple(segment: &cap_project::SingleSegment) -> MultipleS
         cursor: segment.cursor.clone(),
         keyboard: None,
         display_notch: None,
+        audio_only: false,
         cursor_shape_version: None,
     }
 }
@@ -3312,6 +3353,10 @@ fn copy_source_segment(
     target_relative_dir: &str,
     cursor_id_map: &HashMap<String, String>,
 ) -> Result<MultipleSegment, String> {
+    let audio_only = source_segment.audio_only
+        || source_meta
+            .studio_meta()
+            .is_some_and(StudioRecordingMeta::is_audio_only);
     let source_cursor_shape_version = source_meta.studio_meta().map_or(0, |studio| {
         studio.segment_cursor_shape_version(source_segment)
     });
@@ -3371,6 +3416,14 @@ fn copy_source_segment(
         .transpose()?
         .flatten();
 
+    if audio_only
+        && (mic.is_none() && system_audio.is_none()
+            || mic.is_some() != source_segment.mic.is_some()
+            || system_audio.is_some() != source_segment.system_audio.is_some())
+    {
+        return Err(tr::editor::clips::error::unreadable_audio().to_string());
+    }
+
     let cursor = source_segment
         .cursor
         .as_ref()
@@ -3401,6 +3454,7 @@ fn copy_source_segment(
         cursor: cursor.map(|path| path.as_str().into()),
         keyboard: keyboard.map(|path| path.as_str().into()),
         display_notch: source_segment.display_notch,
+        audio_only,
         cursor_shape_version: Some(source_cursor_shape_version),
     })
 }
@@ -3449,11 +3503,13 @@ pub(crate) fn append_cap_project_to_editor(
         return Err(tr::editor::clips::error::blank_source().to_string());
     }
 
-    let target_audio_only = RecordingMeta::load_for_project(target_project_path)
-        .ok()
-        .and_then(|meta| meta.studio_meta().map(StudioRecordingMeta::is_audio_only))
-        .unwrap_or(false);
-    if source_studio_meta.is_audio_only() != target_audio_only {
+    let mut target_meta = RecordingMeta::load_for_project(target_project_path)
+        .map_err(|e| format!("Failed to load target project metadata: {e}"))?;
+    if target_meta
+        .studio_meta()
+        .is_some_and(StudioRecordingMeta::is_audio_only)
+        && !source_studio_meta.is_audio_only()
+    {
         return Err(tr::editor::clips::error::audio_only_mix().to_string());
     }
 
@@ -3461,6 +3517,11 @@ pub(crate) fn append_cap_project_to_editor(
         return Err(tr::editor::clips::error::source_empty().to_string());
     }
 
+    for (index, segment) in source_segments.iter().enumerate() {
+        if source_studio_meta.segment_is_audio_only(index) {
+            validate_audio_clip(source_path, segment)?;
+        }
+    }
     let source_timeline =
         source_timeline_segments_for_import(&source_meta, &source_segments, canvas)?;
     let source_cursors = match source_studio_meta.as_ref() {
@@ -3468,8 +3529,6 @@ pub(crate) fn append_cap_project_to_editor(
         StudioRecordingMeta::SingleSegment { .. } => None,
     };
 
-    let mut target_meta = RecordingMeta::load_for_project(target_project_path)
-        .map_err(|e| format!("Failed to load target project metadata: {e}"))?;
     let mut config = ProjectConfiguration::load(target_project_path).unwrap_or_default();
     let existing_segments = {
         let inner = ensure_multiple_segments(&mut target_meta)?;
@@ -3767,6 +3826,7 @@ mod tests {
                 cursor: None,
                 keyboard: None,
                 display_notch: None,
+                audio_only: false,
                 cursor_shape_version: None,
             };
             RecordingMeta {
@@ -4863,6 +4923,138 @@ mod tests {
                 source_version.unwrap_or(0)
             );
         }
+    }
+
+    fn audio_only_source(root: &Path) -> PathBuf {
+        let source = root.join("audio.cap");
+        let tone = root.join("tone.wav");
+        let mut writer = hound::WavWriter::create(
+            &tone,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for frame in 0..48_000 {
+            let sample =
+                (8000.0 * (std::f32::consts::TAU * 440.0 * frame as f32 / 48_000.0).sin()) as i16;
+            writer.write_sample(sample).unwrap();
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        cap_export::audio_project::create_audio_only_project(
+            &source,
+            "Audio",
+            &cap_export::audio_project::AudioProjectSources {
+                microphone: Some(tone.clone()),
+                system_audio: Some(tone),
+            },
+        )
+        .unwrap();
+        source
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn audio_only_take_appends_to_silent_video_and_exports_at_the_cut() {
+        let target = ImportFixture::new(MP4_WITHOUT_AUDIO);
+        let source = audio_only_source(&target.root);
+        assert_eq!(
+            append_cap_project_to_editor(&target.project, &source).unwrap(),
+            1
+        );
+        std::fs::remove_dir_all(&source).unwrap();
+        assert_eq!(clip_order(&target.project), vec![0, 1]);
+        let summary = crate::editor_window::preflight(&target.project).unwrap();
+        assert!(summary.has_microphone && summary.has_system_audio && summary.has_stereo_mic);
+        assert!((summary.duration - 1.5).abs() < 0.05);
+        let meta = RecordingMeta::load_for_project(&target.project).unwrap();
+        let studio = meta.studio_meta().unwrap();
+        assert!(!studio.is_audio_only() && !studio.segment_hides_display(0));
+        let StudioRecordingMeta::MultipleSegments { inner } = studio else {
+            panic!("expected a multi-segment project");
+        };
+        let take = &inner.segments[1];
+        let decoders = cap_rendering::RecordingSegmentDecoders::new(
+            &meta,
+            studio,
+            cap_rendering::SegmentVideoPaths {
+                display: meta.path(&take.display.path),
+                camera: None,
+            },
+            1,
+            true,
+        )
+        .await
+        .unwrap();
+        let frame = decoders
+            .get_frames_initial(0.0, false, true, Default::default())
+            .await
+            .unwrap();
+        assert!(frame.display_placeholder);
+
+        let output = target.root.join("export.wav");
+        cap_export::audio::export_audio(
+            target.project.clone(),
+            None,
+            cap_export::audio::AudioExportFormat::Wav,
+            output.clone(),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let mut reader = hound::WavReader::open(output).unwrap();
+        let spec = reader.spec();
+        let tenth = spec.sample_rate as usize * spec.channels as usize / 10;
+        let samples: Vec<_> = reader.samples::<i16>().map(Result::unwrap).collect();
+        assert!(
+            samples[..4 * tenth]
+                .iter()
+                .all(|sample| sample.unsigned_abs() < 10)
+        );
+        assert!(
+            samples[6 * tenth..14 * tenth]
+                .iter()
+                .any(|sample| sample.unsigned_abs() > 1000)
+        );
+
+        let (blank, _) = blank_target(&target.root, false);
+        assert_eq!(
+            append_cap_project_to_editor(&blank, &target.project).unwrap(),
+            2
+        );
+        let meta = RecordingMeta::load_for_project(&blank).unwrap();
+        let studio = meta.studio_meta().unwrap();
+        assert!(studio.segment_hides_display(0));
+        assert!(!studio.segment_hides_display(1));
+        assert!(studio.segment_is_audio_only(2));
+    }
+
+    #[test]
+    fn audio_only_take_missing_a_track_cannot_replace_the_original_recording() {
+        let target = ImportFixture::new(MP4_WITHOUT_AUDIO);
+        let source = audio_only_source(&target.root);
+        let before = target.project_bytes();
+        let meta = RecordingMeta::load_for_project(&source).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap() else {
+            panic!("expected a multi-segment project");
+        };
+        let take = &inner.segments[0];
+        let mic = meta.path(&take.mic.as_ref().unwrap().path);
+        std::fs::remove_file(&mic).unwrap();
+        assert_eq!(
+            append_cap_project_to_editor(&target.project, &source).unwrap_err(),
+            tr::editor::clips::error::unreadable_audio()
+        );
+        assert_eq!(target.project_bytes(), before);
+        assert!(!target.project.join("content/segments/segment-1").exists());
+        assert!(
+            meta.path(&take.system_audio.as_ref().unwrap().path)
+                .exists()
+        );
     }
 
     #[test]

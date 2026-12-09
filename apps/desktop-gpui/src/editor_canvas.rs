@@ -701,24 +701,22 @@ impl EditorWindow {
             && !self.blank_canvas_at(self.preview_or_playhead())
     }
 
-    /// A blank project's starting canvas draws no screen, so there is none to
-    /// select or move while it is on screen.
     fn blank_canvas_at(&self, time: f64) -> bool {
-        if !self.summary().is_some_and(|summary| summary.blank) {
+        let Some(instance) = &self.instance else {
             return false;
-        }
-        self.timeline
-            .clips
-            .iter()
-            .find(|clip| time >= clip.start && time < clip.end)
-            .or_else(|| self.timeline.clips.last())
+        };
+        let meta = &instance.render_constants.meta;
+        let clips = &self.timeline.clips;
+        clips
+            .get(clips.partition_point(|clip| clip.end <= time))
+            .or_else(|| clips.last())
             .is_some_and(|clip| {
                 matches!(
                     clip.detail,
                     crate::editor_timeline::SegmentDetail::Clip {
-                        recording_clip: 0,
+                        recording_clip,
                         ..
-                    }
+                    } if meta.segment_hides_display(recording_clip as usize)
                 )
             })
     }

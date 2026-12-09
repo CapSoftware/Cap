@@ -3012,6 +3012,7 @@ impl RecoveryManager {
                         None
                     },
                     display_notch: original_segment.and_then(|s| s.display_notch),
+                    audio_only: original_segment.is_some_and(|s| s.audio_only),
                     cursor_shape_version: original_segment.and_then(|s| s.cursor_shape_version),
                 }
             })
@@ -5387,6 +5388,7 @@ mod clean_studio_snapshot_tests {
                         cursor: None,
                         keyboard: None,
                         display_notch: None,
+                        audio_only: false,
                         cursor_shape_version: None,
                     }],
                     cursors: Cursors::default(),
@@ -7480,6 +7482,7 @@ mod empty_orphan_segment_tests {
                 cursor: None,
                 keyboard: None,
                 display_notch: None,
+                audio_only: false,
                 cursor_shape_version: None,
             })
             .collect();

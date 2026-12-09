@@ -520,6 +520,20 @@ impl StudioRecordingMeta {
         }
     }
 
+    pub fn segment_is_audio_only(&self, index: usize) -> bool {
+        match self {
+            Self::SingleSegment { .. } => false,
+            Self::MultipleSegments { inner } => inner
+                .segments
+                .get(index)
+                .is_some_and(|segment| inner.audio_only || segment.audio_only),
+        }
+    }
+
+    pub fn segment_hides_display(&self, index: usize) -> bool {
+        (self.is_blank() && index == 0) || self.segment_is_audio_only(index)
+    }
+
     /// A project started empty rather than recorded.
     pub fn is_blank(&self) -> bool {
         match self {
@@ -862,6 +876,8 @@ pub struct MultipleSegment {
     pub keyboard: Option<RelativePathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_notch: Option<DisplayNotch>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_shape_version: Option<u32>,
 }
@@ -1566,6 +1582,7 @@ mod test {
                 cursor: None,
                 keyboard: None,
                 display_notch: None,
+                audio_only: false,
                 cursor_shape_version: None,
             }
         }

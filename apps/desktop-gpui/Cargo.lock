@@ -1616,6 +1616,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "hound",
  "iana-time-zone",
  "image 0.25.10",
  "jpeg-decoder",

@@ -767,7 +767,7 @@ impl RecordingSegmentDecoders {
 
         Ok(Self {
             screen,
-            display_placeholder: meta.is_blank() && segment_i == 0,
+            display_placeholder: meta.segment_hides_display(segment_i),
             camera,
             source_video: SourceVideo::find(&screen_source, force_ffmpeg),
             segment_offset: latest_start_time.unwrap_or(0.0),
@@ -5119,11 +5119,7 @@ impl ProjectUniforms {
             scene_segments,
         ));
         let audio_only = constants.is_audio_only();
-        // Audio-only projects and a blank project's starting clip carry a
-        // placeholder display track that is never drawn: only what is laid
-        // over the background shows. Clips imported into a blank project
-        // show as usual.
-        if constants.meta.is_audio_only() || segment_frames.display_placeholder {
+        if audio_only || segment_frames.display_placeholder {
             scene.screen_opacity = 0.0;
             prev_scene.screen_opacity = 0.0;
         }
@@ -7353,7 +7349,6 @@ pub struct DecodedSegmentFrames {
     pub segment_time: f32,
     pub recording_time: f32,
     pub segment_has_camera: bool,
-    /// The screen is a blank project's stand-in and is not drawn.
     pub display_placeholder: bool,
 }
 

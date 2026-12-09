@@ -693,14 +693,9 @@ pub struct ProjectSummary {
     /// Whether the bundle has more than one recording clip, which decides
     /// `"Clip"` vs `"Clip N"`. Kept so the model can be rebuilt after an edit.
     pub multiple_clips: bool,
-    /// `meta().hasMicrophone` / `hasSystemAudio` (`ED/context.ts:1776-1783`):
-    /// the first segment's tracks, which is what the audio tab's two volume
-    /// fields and the sync-offset block are gated on.
     pub has_microphone: bool,
     pub has_system_audio: bool,
-    /// `recordings.segments[0].mic?.channels` -- the stereo-mode row appears
-    /// only for a two-channel microphone (`ConfigSidebar.tsx:712`).
-    pub mic_channels: Option<u16>,
+    pub has_stereo_mic: bool,
     /// `editorInstance.recordings.segments.length`, which is what
     /// `SyncOffsetsConfig` iterates: offsets are per *recording* clip.
     pub recording_clips: usize,
@@ -764,18 +759,6 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
             inner.segments.iter().any(|s| s.camera.is_some()),
             inner.segments.len() > 1,
         ),
-    };
-
-    // `hasMicrophone` reads `audio` on a single-segment recording and `mic` on
-    // a multi-segment one; `hasSystemAudio` is a multi-segment concept only
-    // (`ED/context.ts:1776-1783`).
-    let (has_microphone, has_system_audio) = match studio.as_ref() {
-        StudioRecordingMeta::SingleSegment { segment } => (segment.audio.is_some(), false),
-        StudioRecordingMeta::MultipleSegments { inner } => {
-            inner.segments.first().map_or((false, false), |segment| {
-                (segment.mic.is_some(), segment.system_audio.is_some())
-            })
-        }
     };
 
     if segment_count == 0 {
@@ -864,13 +847,18 @@ pub fn preflight(path: &std::path::Path) -> Result<ProjectSummary, String> {
             .collect(),
         recording_duration: recordings.duration(),
         multiple_clips: multiple_recording_segments,
-        has_microphone,
-        has_system_audio,
-        mic_channels: recordings
+        has_microphone: recordings
             .segments
-            .first()
-            .and_then(|segment| segment.mic.as_ref())
-            .map(|mic| mic.channels),
+            .iter()
+            .any(|segment| segment.mic.is_some()),
+        has_system_audio: recordings
+            .segments
+            .iter()
+            .any(|segment| segment.system_audio.is_some()),
+        has_stereo_mic: recordings
+            .segments
+            .iter()
+            .any(|segment| segment.mic.as_ref().is_some_and(|mic| mic.channels == 2)),
         recording_clips: recordings.segments.len(),
         recorded_fps: match studio.as_ref() {
             StudioRecordingMeta::SingleSegment { segment } => vec![(
@@ -17830,7 +17818,7 @@ mod tests {
                             multiple_clips: false,
                             has_microphone: false,
                             has_system_audio: false,
-                            mic_channels: None,
+                            has_stereo_mic: false,
                             recording_clips: 1,
                             recorded_fps: Vec::new(),
                         },
@@ -17981,7 +17969,7 @@ mod tests {
                             multiple_clips: false,
                             has_microphone: false,
                             has_system_audio: false,
-                            mic_channels: None,
+                            has_stereo_mic: false,
                             recording_clips: 1,
                             recorded_fps: Vec::new(),
                         },

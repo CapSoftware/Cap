@@ -2610,7 +2610,8 @@ split = "Partie {number}"
 title = "Clips"
 
 [editor.clips.error]
-audio_only_mix = "Les enregistrements audio seul et les clips vidéo ne peuvent pas être combinés dans un même projet"
+audio_only_mix = "Vous ne pouvez pas ajouter de vidéo à un projet audio uniquement"
+unreadable_audio = "Cap n’a pas pu lire le son de ce clip"
 blank_source = "Ce projet ne contient aucun enregistrement à ajouter comme clip"
 cancelled = "Importation annulée"
 cannot_decode = "Impossible de décoder la vidéo {path} : {error}"

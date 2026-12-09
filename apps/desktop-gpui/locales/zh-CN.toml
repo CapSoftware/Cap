@@ -2610,7 +2610,8 @@ split = "拆分 {number}"
 title = "片段"
 
 [editor.clips.error]
-audio_only_mix = "仅音频录制和视频片段不能合并到同一个项目中"
+audio_only_mix = "无法将视频添加到纯音频项目中"
+unreadable_audio = "Cap 无法读取此片段的音频"
 blank_source = "此项目没有可作为片段添加的录制内容"
 cancelled = "已取消导入"
 cannot_decode = "无法解码视频 {path}：{error}"
