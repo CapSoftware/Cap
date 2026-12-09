@@ -33,7 +33,7 @@ const WIDTH: f32 = 2.;
 const FOLLOW: Duration = Duration::from_millis(120);
 
 /// The corner radius of other apps' windows, which the ring follows.
-const WINDOW_RADIUS: f32 = if cfg!(target_os = "macos") {
+pub(crate) const WINDOW_RADIUS: f32 = if cfg!(target_os = "macos") {
     16.
 } else if cfg!(windows) {
     8.

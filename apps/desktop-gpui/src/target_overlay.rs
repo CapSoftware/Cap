@@ -160,6 +160,96 @@ const CLUSTER_HEIGHT: f32 = 88.;
 /// The system audio row under the camera and microphone (`gap-2` + `h-10.5`).
 const SYSTEM_AUDIO_ROW_HEIGHT: f32 = 50.;
 
+const DISPLAY_SCRIM: f32 = 0.6;
+const WINDOW_SCRIM: f32 = 0.7;
+const CAMERA_SCRIM: f32 = 0.7;
+const AUDIO_SCRIM: f32 = 0.62;
+const AREA_SCRIM: f32 = 0.45;
+const HIGHLIGHT_WASH: f32 = 0.28;
+const PLATE_FILL: f32 = 0.56;
+const PLATE_TITLE_INK: f32 = 0.98;
+const PLATE_BODY_INK: f32 = 0.86;
+const CAMERA_EMPTY_INK: f32 = 0.88;
+
+fn label_plate(radius: f32) -> gpui::Div {
+    div()
+        .relative()
+        .rounded(px(radius))
+        .bg(gpui::hsla(0., 0., 0., PLATE_FILL))
+        .border_1()
+        .border_color(gpui::hsla(0., 0., 1., 0.14))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.4),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: false,
+        }])
+}
+
+fn plate_hover_fill() -> Hsla {
+    gpui::hsla(0., 0., 0.12, 0.72)
+}
+
+fn audio_stage_fill(dark: bool) -> Hsla {
+    if dark {
+        gpui::hsla(0.63, 0.08, 0.09, 0.97)
+    } else {
+        gpui::hsla(0.63, 0.1, 0.985, 0.97)
+    }
+}
+
+struct StageInk {
+    title: f32,
+    body: f32,
+    caption: f32,
+}
+
+impl StageInk {
+    fn for_theme(dark: bool) -> Self {
+        if dark {
+            Self {
+                title: 0.96,
+                body: 0.8,
+                caption: 0.82,
+            }
+        } else {
+            Self {
+                title: 0.92,
+                body: 0.7,
+                caption: 0.72,
+            }
+        }
+    }
+}
+
+fn label_capsule(height: f32) -> gpui::Div {
+    label_plate(height / 2.).h(px(height))
+}
+
+fn plate_ink(alpha: f32) -> Hsla {
+    gpui::hsla(0., 0., 1., alpha)
+}
+
+fn plate_heading(title: impl IntoElement) -> gpui::Div {
+    label_plate(16.)
+        .max_w(px(CLUSTER_WIDTH))
+        .px(px(20.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.))
+        .text_center()
+        .child(
+            div()
+                .text_size(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(plate_ink(PLATE_TITLE_INK))
+                .child(title),
+        )
+}
+
 fn area_controls_position(crop: AreaRect, available: AreaRect, cluster_height: f32) -> (f32, f32) {
     let left = available.x + 16.;
     let right = (available.right() - CLUSTER_WIDTH - 16.).max(left);
@@ -3058,8 +3148,8 @@ impl OverlayWindow {
         cx.notify();
     }
 
-    /// `data-[over='true']:bg-blue-600/40` over `bg-black/60`, centered
-    /// monitor art, name, resolution.
+    /// The dimmed display, rimmed in blue while it is the one under the
+    /// pointer, with its monitor art and its name and resolution on a plate.
     fn render_display_variant(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let over = self.is_active_display(window, cx);
         let resolution = self.physical_size.map(|(width, height)| {
@@ -3074,15 +3164,20 @@ impl OverlayWindow {
             .flex_col()
             .items_center()
             .justify_center()
-            // `<div class="absolute inset-0 bg-black/60 -z-10" />`, then the
-            // root's own `bg-blue-600/40` on top of it when hovered.
-            .child(div().absolute().inset_0().bg(gpui::hsla(0., 0., 0., 0.6)))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui::hsla(0., 0., 0., DISPLAY_SCRIM)),
+            )
             .when(over, |this| {
                 this.child(
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.4)),
+                        .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH))
+                        .border_2()
+                        .border_color(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.9)),
                 )
             })
             .child(
@@ -3102,27 +3197,21 @@ impl OverlayWindow {
                             .mb(px(12.)),
                     )
                     .child(
-                        div()
+                        plate_heading(SharedString::from(self.display_name.clone()))
                             .mb(px(8.))
-                            .text_size(px(30.))
-                            // `text-3xl font-semibold`
-                            // (`target-select-overlay.tsx:426`). `font-semibold`
-                            // renders 700: no 600 face is loaded over there
-                            // (`ui-solid/vite.js:31-33` ships 400/500/700 only).
-                            .font_weight(FontWeight::BOLD)
-                            .child(SharedString::from(self.display_name.clone())),
-                    )
-                    .children(
-                        resolution.map(|resolution| {
-                            div().mb(px(8.)).text_size(px(12.)).child(resolution)
-                        }),
+                            .children(resolution.map(|resolution| {
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(plate_ink(PLATE_BODY_INK))
+                                    .child(resolution)
+                            })),
                     )
                     .child(self.render_controls_cluster(self.target(cx), false, cx)),
             )
     }
 
-    /// `bg-black/70` everywhere, `bg-blue-600/40` over the hovered window's
-    /// rectangle with the app's icon, name and size stacked in it.
+    /// The dimmed screen with the hovered window's rectangle rimmed in blue,
+    /// the app's icon, name and size stacked in it.
     ///
     /// Like the TSX, the whole variant only draws on the display the cursor is
     /// on -- the other overlays stay empty and transparent.
@@ -3168,7 +3257,7 @@ impl OverlayWindow {
         div()
             .size_full()
             .relative()
-            .bg(gpui::hsla(0., 0., 0., 0.7))
+            .bg(gpui::hsla(0., 0., 0., WINDOW_SCRIM))
             .id("window-variant")
             // Clicking anywhere locks the highlight onto whatever is under the
             // cursor, exactly as the TSX's two click handlers add up to.
@@ -3197,7 +3286,10 @@ impl OverlayWindow {
                     .flex_col()
                     .justify_center()
                     .items_center()
-                    .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.4))
+                    .rounded(px(crate::focus_border::WINDOW_RADIUS))
+                    .bg(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH))
+                    .border_2()
+                    .border_color(Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), 0.9))
                     .child(
                         div()
                             .flex()
@@ -3211,14 +3303,8 @@ impl OverlayWindow {
                                 }),
                             )
                             .child(
-                                div()
-                                    .mb(px(8.))
-                                    .text_size(px(30.))
-                                    // `text-3xl font-semibold`
-                                    // (`target-select-overlay.tsx:681`):
-                                    // renders 700, no 600 face loaded.
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(SharedString::from(active.app_name.clone())),
+                                plate_heading(SharedString::from(active.app_name.clone()))
+                                    .mb(px(8.)),
                             )
                             .child(self.render_window_size(target, cx))
                             .children(self.render_focus_toggle(cx)),
@@ -3412,7 +3498,6 @@ impl OverlayWindow {
     /// The picked window's size as it will record, which opens the ratio and
     /// size menu where Cap can shape other apps' windows.
     fn render_window_size(&self, window: AreaRect, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
         let scale = self.pixels_per_point();
         let mut label = format!(
             "{} × {}",
@@ -3440,7 +3525,7 @@ impl OverlayWindow {
             Hint::new(tr::overlay::window::size_unavailable_title())
                 .body(tr::overlay::window::size_unavailable_body())
         };
-        let chip = self.glass_capsule(28.).id("window-size");
+        let chip = label_capsule(28.).id("window-size");
         self.hinted(chip, "window-size", hint, cx)
             .mb(px(8.))
             .px(px(10.))
@@ -3448,17 +3533,17 @@ impl OverlayWindow {
             .items_center()
             .gap(px(6.))
             .text_size(px(12.))
-            .text_color(theme.gray_12)
+            .text_color(plate_ink(PLATE_TITLE_INK))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(label)
             .when(arrangeable, |chip| {
                 chip.cursor_pointer()
-                    .hover(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.08)))
+                    .hover(|style| style.bg(plate_hover_fill()))
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
                             .size(px(12.))
-                            .text_color(theme.gray_12),
+                            .text_color(plate_ink(PLATE_BODY_INK)),
                     )
                     .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -3467,7 +3552,7 @@ impl OverlayWindow {
             })
             .when(needs_permission, move |chip| {
                 chip.cursor_pointer()
-                    .hover(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.08)))
+                    .hover(|style| style.bg(plate_hover_fill()))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         let app = app.clone();
@@ -4046,11 +4131,16 @@ impl OverlayWindow {
                             &self.empty_camera_state,
                         )))
                         .border_1()
-                        .border_color(self.theme.gray_6)
+                        .border_color(plate_ink(0.14))
                         .bg(gpui::black())
                         .text_size(px(14.))
-                        .text_color(self.theme.gray_11)
-                        .child(svg().path("icons/camera.svg").size(px(32.)))
+                        .text_color(plate_ink(CAMERA_EMPTY_INK))
+                        .child(
+                            svg()
+                                .path("icons/camera.svg")
+                                .size(px(32.))
+                                .text_color(plate_ink(0.65)),
+                        )
                         .child(tr::overlay::camera_only::select_camera()),
                 )
                 .into_any_element()
@@ -4062,28 +4152,16 @@ impl OverlayWindow {
             .flex_col()
             .items_center()
             .justify_center()
-            // `bg-black/70` with a second `bg-black/60` layer behind it.
-            .bg(gpui::hsla(0., 0., 0., 0.7))
+            .bg(gpui::hsla(0., 0., 0., CAMERA_SCRIM))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
+                plate_heading(tr::main::target::camera_only())
                     .mb(px(16.))
                     .child(
                         div()
-                            .mb(px(8.))
-                            .text_size(px(30.))
-                            // `text-3xl font-semibold`
-                            // (`target-select-overlay.tsx:392`): renders 700,
-                            // no 600 face loaded.
-                            .font_weight(FontWeight::BOLD)
-                            .child(tr::main::target::camera_only()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(self.theme.gray_11)
+                            .max_w(px(360.))
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(plate_ink(PLATE_BODY_INK))
                             .child(tr::overlay::camera_only::description()),
                     ),
             )
@@ -4119,17 +4197,15 @@ impl OverlayWindow {
         } else {
             tr::overlay::audio_only::choose_source()
         };
-        // The title sits on the dimmed screen, light in both themes; the
-        // card follows the theme, like the controls under it.
-        let ink = |alpha: f32| gpui::hsla(0., 0., 1., alpha);
         let dark = self.theme.is_dark();
+        let stage = StageInk::for_theme(dark);
         let card_ink = |alpha: f32| gpui::hsla(0., 0., if dark { 1. } else { 0. }, alpha);
         let status_dot = if has_microphone {
             gpui::hsla(0.39, 0.62, 0.52, 1.)
         } else if system_audio {
             Hsla::from(self.theme.blue_9)
         } else {
-            card_ink(0.3)
+            card_ink(0.45)
         };
         div()
             .size_full()
@@ -4138,30 +4214,11 @@ impl OverlayWindow {
             .flex_col()
             .items_center()
             .justify_center()
-            .bg(gpui::hsla(0., 0., 0., 0.62))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .mb(px(20.))
-                    .child(
-                        div()
-                            .text_size(px(22.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink(0.96))
-                            .child(tr::main::target::audio_only()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(ink(0.6))
-                            .child(tr::overlay::audio_only::description()),
-                    ),
-            )
-            // One stage holds the sound: a live meter that breathes with the
-            // microphone, and a line saying what will be recorded.
+            .bg(gpui::hsla(0., 0., 0., AUDIO_SCRIM))
+            // One stage holds the mode: its name and what it records, a live
+            // meter that breathes with the microphone, and a line saying what
+            // will be recorded. It follows the theme, like the controls under
+            // it, and is near opaque so the copy reads over any wallpaper.
             .child(
                 div()
                     .id("overlay-audio-meter")
@@ -4170,15 +4227,11 @@ impl OverlayWindow {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(14.))
-                    .pt(px(26.))
+                    .px(px(28.))
+                    .pt(px(24.))
                     .pb(px(18.))
-                    .rounded(px(20.))
-                    .bg(if dark {
-                        gpui::hsla(0.63, 0.08, 0.09, 0.97)
-                    } else {
-                        gpui::hsla(0.63, 0.1, 0.985, 0.97)
-                    })
+                    .rounded(px(16.))
+                    .bg(audio_stage_fill(dark))
                     .border_1()
                     .border_color(card_ink(0.08))
                     .shadow(vec![
@@ -4190,16 +4243,41 @@ impl OverlayWindow {
                             inset: false,
                         },
                         gpui::BoxShadow {
-                            color: ink(if dark { 0.06 } else { 0.7 }),
+                            color: plate_ink(if dark { 0.06 } else { 0.7 }),
                             offset: gpui::point(px(0.), px(1.)),
                             blur_radius: px(0.),
                             spread_radius: px(0.),
                             inset: true,
                         },
                     ])
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(6.))
+                            .mb(px(18.))
+                            .text_center()
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(card_ink(stage.title))
+                                    .child(tr::main::target::audio_only()),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(360.))
+                                    .text_size(px(13.))
+                                    .line_height(px(20.))
+                                    .text_color(card_ink(stage.body))
+                                    .child(tr::overlay::audio_only::description()),
+                            ),
+                    )
                     .child(self.render_level_bars(fill, has_microphone))
                     .child(
                         div()
+                            .mt(px(14.))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -4208,7 +4286,7 @@ impl OverlayWindow {
                             .child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(card_ink(0.72))
+                                    .text_color(card_ink(stage.caption))
                                     .child(caption),
                             ),
                     ),
@@ -4267,7 +4345,7 @@ impl OverlayWindow {
                     let ink = gpui::hsla(0., 0., lightness, 0.55 + 0.4 * level);
                     if level > 0.55 { accent } else { ink }
                 } else {
-                    gpui::hsla(0., 0., lightness, 0.22)
+                    gpui::hsla(0., 0., lightness, 0.3)
                 };
                 div()
                     .w(px(3.))
@@ -4581,7 +4659,7 @@ impl OverlayWindow {
         } else if shot {
             gpui::transparent_black()
         } else {
-            gpui::hsla(0., 0., 0., 0.45)
+            gpui::hsla(0., 0., 0., AREA_SCRIM)
         };
         root = match shown {
             None => root.child(div().absolute().inset_0().bg(dim)),
@@ -5026,7 +5104,7 @@ impl OverlayWindow {
                             .relative()
                             .w(px(152.))
                             .h(px(104.))
-                            .mb(px(24.))
+                            .mb(px(4.))
                             .child(img("icons/monitor.svg").size_full())
                             .child(
                                 div()
@@ -5042,22 +5120,26 @@ impl OverlayWindow {
                             ),
                     )
                     .child(
-                        div()
+                        label_plate(16.)
+                            .px(px(20.))
+                            .py(px(14.))
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap(px(6.))
+                            .text_center()
                             .child(
                                 div()
                                     .text_size(px(16.))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .text_color(plate_ink(PLATE_TITLE_INK))
                                     .child(tr::overlay::area::hint()),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::NORMAL)
-                                    .text_color(gpui::hsla(0., 0., 1., 0.72))
+                                    .text_color(plate_ink(PLATE_BODY_INK))
                                     .child(tr::overlay::area::fit_window_hint()),
                             ),
                     ),
@@ -5831,17 +5913,6 @@ impl OverlayWindow {
         .flex()
         .justify_center()
         .items_center()
-    }
-
-    /// A Clear glass capsule `height` tall, for the chips over a window.
-    fn glass_capsule(&self, height: f32) -> gpui::Div {
-        crate::ui::glass::pane_over(
-            crate::ui::glass::GlassKind::Clear,
-            self.theme.is_dark(),
-            height / 2.,
-            &self.backdrop,
-        )
-        .h(px(height))
     }
 
     /// `RecordingControls`: the close button, the gradient start pill with its
@@ -7160,6 +7231,128 @@ mod tests {
     fn focus_is_offered_on_x11() {
         assert!(FOCUS_SUPPORTED);
         assert!(crate::focus_border::SUPPORTED);
+    }
+
+    fn flatten(top: Hsla, under: gpui::Rgba) -> gpui::Rgba {
+        let top = gpui::Rgba::from(top);
+        gpui::Rgba {
+            r: top.r * top.a + under.r * (1. - top.a),
+            g: top.g * top.a + under.g * (1. - top.a),
+            b: top.b * top.a + under.b * (1. - top.a),
+            a: 1.,
+        }
+    }
+
+    fn contrast(a: gpui::Rgba, b: gpui::Rgba) -> f32 {
+        let (a, b) = (
+            crate::theme::relative_luminance(a),
+            crate::theme::relative_luminance(b),
+        );
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    fn ink_contrast(ink: Hsla, under: gpui::Rgba) -> f32 {
+        contrast(flatten(ink, under), under)
+    }
+
+    /// White is the worst case for light copy on the dimmed screen and
+    /// black for dark copy; the rest are busy wallpapers in between.
+    fn wallpapers() -> [gpui::Rgba; 5] {
+        [
+            rgb(0xffffff),
+            rgb(0x000000),
+            rgb(0xffd400),
+            rgb(0x34c759),
+            rgb(0x7f7f7f),
+        ]
+    }
+
+    fn scrim(alpha: f32) -> Hsla {
+        gpui::hsla(0., 0., 0., alpha)
+    }
+
+    /// Every heading and helper line on the dimmed screen sits on the same
+    /// dark plate in both themes, and clears WCAG AA over every scrim, with
+    /// and without the highlight wash, on any wallpaper.
+    #[test]
+    fn plate_copy_clears_wcag_aa_on_every_variant() {
+        let wash = Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH);
+        for wallpaper in wallpapers() {
+            for (variant, scrim_alpha, washed) in [
+                ("display", DISPLAY_SCRIM, false),
+                ("display over", DISPLAY_SCRIM, true),
+                ("window", WINDOW_SCRIM, true),
+                ("camera only", CAMERA_SCRIM, false),
+                ("area hint", AREA_SCRIM, false),
+            ] {
+                let mut under = flatten(scrim(scrim_alpha), wallpaper);
+                if washed {
+                    under = flatten(wash, under);
+                }
+                let plate = flatten(scrim(PLATE_FILL), under);
+                for (role, ink) in [("title", PLATE_TITLE_INK), ("body", PLATE_BODY_INK)] {
+                    let ratio = ink_contrast(plate_ink(ink), plate);
+                    assert!(
+                        ratio >= 4.5,
+                        "{variant} {role} at {ratio:.2} over {wallpaper:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The window size chip: plate copy on the plate, resting and hovered.
+    #[test]
+    fn window_size_chip_clears_wcag_aa() {
+        let wash = Theme::with_alpha(rgb(Theme::TARGET_HIGHLIGHT), HIGHLIGHT_WASH);
+        for wallpaper in wallpapers() {
+            let under = flatten(wash, flatten(scrim(WINDOW_SCRIM), wallpaper));
+            for fill in [scrim(PLATE_FILL), plate_hover_fill()] {
+                let chip = flatten(fill, under);
+                let ratio = ink_contrast(plate_ink(PLATE_TITLE_INK), chip);
+                assert!(ratio >= 4.5, "chip at {ratio:.2} over {wallpaper:?}");
+                let chevron = ink_contrast(plate_ink(PLATE_BODY_INK), chip);
+                assert!(chevron >= 3., "chevron at {chevron:.2} over {wallpaper:?}");
+            }
+        }
+    }
+
+    /// The black Camera only placeholder: light copy, and a glyph that
+    /// clears the 3:1 graphics bar.
+    #[test]
+    fn empty_camera_placeholder_clears_wcag_aa() {
+        let black = rgb(0x000000);
+        assert!(ink_contrast(plate_ink(CAMERA_EMPTY_INK), black) >= 4.5);
+        assert!(ink_contrast(plate_ink(0.65), black) >= 3.);
+    }
+
+    /// The Audio only stage in both themes: its title, helper line and
+    /// caption clear 4.5:1, and the silent status dot clears 3:1.
+    #[test]
+    fn audio_stage_copy_clears_wcag_aa_in_both_themes() {
+        for dark in [false, true] {
+            let stage = StageInk::for_theme(dark);
+            let lightness = if dark { 1. } else { 0. };
+            for wallpaper in wallpapers() {
+                let card = flatten(
+                    audio_stage_fill(dark),
+                    flatten(scrim(AUDIO_SCRIM), wallpaper),
+                );
+                for (role, alpha) in [
+                    ("title", stage.title),
+                    ("body", stage.body),
+                    ("caption", stage.caption),
+                ] {
+                    let ratio = ink_contrast(gpui::hsla(0., 0., lightness, alpha), card);
+                    assert!(
+                        ratio >= 4.5,
+                        "dark {dark} {role} at {ratio:.2} over {wallpaper:?}"
+                    );
+                }
+                let dot = ink_contrast(gpui::hsla(0., 0., lightness, 0.45), card);
+                assert!(dot >= 3., "dark {dark} dot at {dot:.2} over {wallpaper:?}");
+            }
+        }
     }
 
     /// OCR-006: Capture Text's drag shows "OCR" where the size would be;
