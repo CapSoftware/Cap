@@ -1,19 +1,23 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 8332356..76b6b1c 100644
+index 8332356..9622778 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -807,6 +807,30 @@ pub enum FrameRequests {
+@@ -806,6 +806,34 @@ pub enum FrameRequests {
+     Once,
  }
  
- #[expect(missing_docs)]
 +/// A picture that follows the pointer during a drag started with
 +/// [`PlatformWindow::start_file_drag`]: premultiplied BGRA pixels, row by
 +/// row, `scale` pixels per logical point.
 +#[derive(Clone, Debug)]
 +pub struct DragIcon {
++    /// Width in pixels, a multiple of `scale`.
 +    pub width: u32,
++    /// Height in pixels, a multiple of `scale`.
 +    pub height: u32,
++    /// Pixels per logical point.
 +    pub scale: u32,
++    /// `width * height` premultiplied BGRA pixels.
 +    pub pixels: Vec<u8>,
 +}
 +
@@ -30,10 +34,10 @@ index 8332356..76b6b1c 100644
 +    pub alt: bool,
 +}
 +
+ #[expect(missing_docs)]
  pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      #[cfg(all(target_os = "linux", feature = "wayland"))]
-     fn wayland_surface(&self) -> Option<wayland_client::protocol::wl_surface::WlSurface> {
-@@ -859,6 +883,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -859,6 +887,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          false
      }
  
@@ -80,7 +84,7 @@ index a8f4f07..2a1465f 100644
      pub fn fullscreen_on_preferred_output(&self) -> bool {
          self.platform_window.fullscreen_on_preferred_output()
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index c52fd34..361e3aa 100644
+index c52fd34..b59ba26 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -331,6 +331,7 @@ pub(crate) struct WaylandClientState {
@@ -91,7 +95,7 @@ index c52fd34..361e3aa 100644
      click: ClickState,
      repeat: KeyRepeat,
      pub modifiers: Modifiers,
-@@ -360,6 +361,55 @@ pub(crate) struct WaylandClientState {
+@@ -360,6 +361,54 @@ pub(crate) struct WaylandClientState {
      ime_enabled: Option<bool>,
  }
  
@@ -101,7 +105,6 @@ index c52fd34..361e3aa 100644
 +    uri_list: String,
 +    icon_surface: Option<wl_surface::WlSurface>,
 +    icon_buffer: Option<wl_buffer::WlBuffer>,
-+    dropped: bool,
 +    done: Option<Box<dyn FnOnce(gpui::DragEnd)>>,
 +}
 +
@@ -147,7 +150,7 @@ index c52fd34..361e3aa 100644
  pub struct DragState {
      data_offer: Option<wl_data_offer::WlDataOffer>,
      window: Option<WaylandWindowStatePtr>,
-@@ -413,6 +463,125 @@ impl WaylandClientStatePtr {
+@@ -413,6 +462,124 @@ impl WaylandClientStatePtr {
              .expect("The pointer should always be valid when dispatching in wayland")
      }
  
@@ -190,7 +193,6 @@ index c52fd34..361e3aa 100644
 +            uri_list: uri_list.to_string(),
 +            icon_surface,
 +            icon_buffer: None,
-+            dropped: false,
 +            done: Some(done),
 +        });
 +        if let Some(make) = icon {
@@ -273,7 +275,7 @@ index c52fd34..361e3aa 100644
      pub fn get_serial(&self, kind: SerialKind) -> u32 {
          self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
      }
-@@ -804,6 +973,7 @@ impl WaylandClient {
+@@ -804,6 +971,7 @@ impl WaylandClient {
                  window: None,
                  position: Point::default(),
              },
@@ -281,17 +283,21 @@ index c52fd34..361e3aa 100644
              click: ClickState {
                  last_click: Instant::now(),
                  last_mouse_button: None,
-@@ -2493,6 +2663,9 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+@@ -2493,6 +2661,13 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
              } => {
                  state.serial_tracker.update(SerialKind::DataDevice, serial);
                  if let Some(data_offer) = data_offer {
 +                    if state.outgoing_drag.is_some() {
++                        state
++                            .data_offers
++                            .retain(|offer| offer.inner.id() != data_offer.id());
++                        data_offer.destroy();
 +                        return;
 +                    }
                      let Some(drag_window) = get_window(&mut state, &surface.id()) else {
                          return;
                      };
-@@ -2627,7 +2800,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+@@ -2627,7 +2802,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
  
          if let wl_data_offer::Event::Offer { mime_type } = event {
              // Drag and drop
@@ -300,7 +306,7 @@ index c52fd34..361e3aa 100644
                  let serial = state.serial_tracker.get(SerialKind::DataDevice);
                  let mime_type = mime_type.clone();
                  data_offer.accept(serial, Some(mime_type));
-@@ -2669,6 +2842,64 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
+@@ -2669,6 +2844,63 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for WaylandClientStatePtr {
      }
  }
  
@@ -335,14 +341,13 @@ index c52fd34..361e3aa 100644
 +            wl_data_source::Event::DndDropPerformed => {
 +                let client = this.get_client();
 +                let mut state = client.borrow_mut();
-+                let Some(drag) = state
++                if state
 +                    .outgoing_drag
-+                    .as_mut()
-+                    .filter(|drag| drag.source == *source)
-+                else {
++                    .as_ref()
++                    .is_none_or(|drag| drag.source != *source)
++                {
 +                    return;
-+                };
-+                drag.dropped = true;
++                }
 +                let this = this.clone();
 +                let source = source.clone();
 +                let timer = state.common.background_executor.timer(DROP_FINISH_WAIT);

@@ -71,14 +71,16 @@ fn icon(path: &Path, size: Option<(f64, f64)>, scale: u32) -> Option<DragIcon> {
 }
 
 /// The picture's size in pixels: `size` points, or the image fitted in
-/// [`ICON_SIDE`] points without growing it, at `scale` pixels a point.
+/// [`ICON_SIDE`] points without growing it, at `scale` pixels a point. Points
+/// are rounded first: the compositor rejects a drag icon whose buffer does not
+/// divide by its scale.
 fn icon_pixels(image: (u32, u32), size: Option<(f64, f64)>, scale: u32) -> (u32, u32) {
     let (width, height) = (f64::from(image.0.max(1)), f64::from(image.1.max(1)));
     let (points_wide, points_high) = size.unwrap_or_else(|| {
         let fit = (ICON_SIDE / width.max(height)).min(1.);
         (width * fit, height * fit)
     });
-    let pixels = |points: f64| ((points * f64::from(scale)).round() as u32).max(1);
+    let pixels = |points: f64| (points.round() as u32).max(1) * scale;
     (pixels(points_wide), pixels(points_high))
 }
 
@@ -119,6 +121,34 @@ mod tests {
         assert_eq!(icon_pixels((1080, 1920), None, 2), (180, 320));
         assert_eq!(icon_pixels((40, 20), None, 1), (40, 20));
         assert_eq!(icon_pixels((0, 0), None, 1), (1, 1));
+    }
+
+    #[test]
+    fn the_picture_divides_by_its_scale() {
+        for scale in 1..=3 {
+            for width in 1..=64 {
+                for height in 1..=64 {
+                    let fitted = icon_pixels((width, height), None, scale);
+                    let sized = icon_pixels(
+                        (3840, 2160),
+                        Some((f64::from(width) * 0.37, f64::from(height) * 1.61)),
+                        scale,
+                    );
+                    for (w, h) in [fitted, sized] {
+                        assert_eq!(
+                            (w % scale, h % scale),
+                            (0, 0),
+                            "{width}x{height} at {scale}: {w}x{h}"
+                        );
+                    }
+                }
+            }
+            for size in [(1000, 333), (333, 1000), (1, 1), (3840, 2160)] {
+                let (w, h) = icon_pixels(size, None, scale);
+                assert_eq!((w % scale, h % scale), (0, 0), "{size:?} at {scale}: {w}x{h}");
+            }
+        }
+        assert_eq!(icon_pixels((1000, 333), None, 2), (320, 106));
     }
 
     #[test]
