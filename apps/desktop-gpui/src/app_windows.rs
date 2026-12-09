@@ -9182,7 +9182,7 @@ mod tests {
             generation: 7,
             config: Some(StartConfig {
                 mode,
-                instant_resolution_override: None,
+                instant_resolution_choice: None,
                 target: ScreenCaptureTarget::Display {
                     id: "1".parse().unwrap(),
                 },

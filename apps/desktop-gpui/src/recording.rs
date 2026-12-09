@@ -36,7 +36,7 @@ pub enum RecordingMode {
 #[derive(Clone)]
 pub struct StartConfig {
     pub mode: RecordingMode,
-    pub instant_resolution_override: Option<u32>,
+    pub(crate) instant_resolution_choice: Option<crate::upload::bandwidth::ResolutionChoice>,
     pub target: ScreenCaptureTarget,
     /// Microphone by name -- the identity `MicrophoneFeed` keys on.
     pub microphone: Option<String>,
@@ -110,19 +110,20 @@ impl StartConfig {
             .then_some((maximum, suggestion))
     }
 
-    fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> u32 {
-        let maximum =
-            settings.instant_resolution_limit(crate::store::auth_snapshot().is_upgraded());
+    fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> anyhow::Result<u32> {
+        let auth = crate::store::auth_snapshot();
+        let maximum = settings.instant_resolution_limit(auth.is_upgraded());
         if matches!(self.target, ScreenCaptureTarget::CameraOnly) {
-            return maximum;
+            return Ok(maximum);
         }
-        let chosen = match self.instant_resolution_override {
+        let chosen = match &self.instant_resolution_choice {
+            Some(choice) => choice.resolution(&auth)?,
             None if settings.instant_mode_auto_resolution => {
                 crate::upload::bandwidth::recent_resolution()
             }
-            other => other,
+            None => None,
         };
-        chosen.unwrap_or(maximum).min(maximum)
+        Ok(chosen.unwrap_or(maximum).min(maximum))
     }
 }
 
@@ -2884,6 +2885,26 @@ async fn start_internal(
     config: StartConfig,
     #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
 ) -> anyhow::Result<ActiveRecording> {
+    let context = config
+        .instant_resolution_choice
+        .as_ref()
+        .map(crate::upload::bandwidth::ResolutionChoice::request_context)
+        .transpose()?;
+    let start = start_with_inputs(
+        config,
+        #[cfg(target_os = "linux")]
+        attempt,
+    );
+    match context {
+        Some(context) => context.run(start).await,
+        None => start.await,
+    }
+}
+
+async fn start_with_inputs(
+    config: StartConfig,
+    #[cfg(target_os = "linux")] attempt: Option<InstantAttempt>,
+) -> anyhow::Result<ActiveRecording> {
     #[cfg(target_os = "linux")]
     validate_linux_camera_request(
         config.mode,
@@ -3219,7 +3240,7 @@ async fn start_attempt_with_upload(
             )
         }
         RecordingMode::Instant => {
-            let instant_max_resolution = config.instant_resolution(&settings);
+            let instant_max_resolution = config.instant_resolution(&settings)?;
             let mut builder =
                 instant_recording::Actor::builder(project_dir.clone(), config.target.clone())
                     .with_system_audio(config.system_audio)

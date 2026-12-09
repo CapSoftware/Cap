@@ -266,7 +266,7 @@ pub fn server_url() -> String {
     normalize_server_url(&store::GeneralSettings::load().server_url)
 }
 
-fn normalize_server_url(url: &str) -> String {
+pub(crate) fn normalize_server_url(url: &str) -> String {
     if url.trim().is_empty() {
         DEFAULT_SERVER_URL.to_string()
     } else {
@@ -286,6 +286,15 @@ pub(crate) struct UploadRequestContext {
 
 tokio::task_local! {
     static UPLOAD_REQUEST: UploadRequestContext;
+}
+
+pub(crate) fn upload_identity() -> (String, Option<String>) {
+    UPLOAD_REQUEST
+        .try_with(|request| (request.server_url.clone(), Some(request.owner_id.clone())))
+        .unwrap_or_else(|_| {
+            let auth = store::auth_snapshot();
+            (normalize_server_url(&auth.server_url), auth.user_id)
+        })
 }
 
 impl UploadRequestContext {

@@ -2925,7 +2925,7 @@ impl MainWindow {
         };
         let config = recording::StartConfig {
             mode,
-            instant_resolution_override: None,
+            instant_resolution_choice: None,
             target,
             device_settings,
             input_readiness,
@@ -3190,7 +3190,7 @@ impl MainWindow {
             self.check_storage_before_start(config, false, permit, cx);
             return;
         };
-        let lower = permit.0.resolution_prompt.get_or_init(|| prompt).resolution;
+        let prompt = permit.0.resolution_prompt.get_or_init(|| prompt).clone();
         let main = cx.global::<app_windows::AppWindows>().main;
         cx.spawn(async move |this, cx| {
             let receiver = cx.update(|cx| {
@@ -3221,19 +3221,13 @@ impl MainWindow {
                     this.finish_recording_start(&permit);
                     return;
                 }
-                match choice {
-                    Some(0) => config.instant_resolution_override = Some(lower),
-                    Some(1) => {}
-                    _ => {
-                        this.finish_recording_start(&permit);
-                        cx.defer(app_windows::restore_arranged_windows_if_idle);
-                        cx.notify();
-                        return;
-                    }
-                }
-                if let Some(prompt) = permit.0.resolution_prompt.get() {
-                    prompt.dismiss();
-                }
+                let Some(answer @ (0 | 1)) = choice else {
+                    this.finish_recording_start(&permit);
+                    cx.defer(app_windows::restore_arranged_windows_if_idle);
+                    cx.notify();
+                    return;
+                };
+                config.instant_resolution_choice = Some(prompt.choose(answer == 0));
                 this.check_storage_before_start(config, false, permit, cx);
             })
             .ok();

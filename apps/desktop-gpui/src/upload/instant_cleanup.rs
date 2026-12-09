@@ -156,12 +156,9 @@ fn journal_path() -> PathBuf {
     crate::store::app_data_dir().join(JOURNAL_FILE)
 }
 
-fn current_owner_id() -> Option<String> {
-    crate::store::store_section("auth")
-        .get("user_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
+fn cleanup_identity() -> Option<(String, String)> {
+    let (server, owner) = auth::upload_identity();
+    Some((server, owner.filter(|id| !id.is_empty())?))
 }
 
 fn retry_delay(attempts: u32) -> i64 {
@@ -355,14 +352,14 @@ fn abandon_at(
 /// panic or aborted discard during startup still gets its server copy
 /// deleted on the next sweep.
 pub(crate) fn begin(video_id: &str, project_dir: &Path) {
-    let Some(owner_id) = current_owner_id() else {
+    let Some((server, owner_id)) = cleanup_identity() else {
         return;
     };
     begin_at(
         &journal_path(),
         video_id,
         Some(project_dir.to_path_buf()),
-        auth::server_url(),
+        server,
         owner_id,
         now(),
     );
@@ -385,7 +382,7 @@ pub(crate) fn forget_verified(video_id: &str) -> bool {
 }
 
 pub(crate) fn abandon(video_id: &str, reason: CleanupReason, cause: Option<StartFailureCause>) {
-    let identity = current_owner_id().map(|owner| (auth::server_url(), owner));
+    let identity = cleanup_identity();
     abandon_at(&journal_path(), video_id, reason, cause, identity, now());
 }
 

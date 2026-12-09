@@ -320,13 +320,14 @@ pub(crate) fn record_capture(
     segmented: bool,
     requested_audio: bool,
 ) -> Result<(), String> {
+    let (server_url, owner_id) = auth::upload_identity();
     write_state(
         project,
         &UploadState {
             version: 1,
             video_id: video.id.clone(),
-            server_url: auth::server_url(),
-            owner_id: owner_id(),
+            server_url,
+            owner_id,
             kind: if segmented {
                 UploadKind::Segments
             } else {

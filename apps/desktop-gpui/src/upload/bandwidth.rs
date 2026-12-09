@@ -19,6 +19,36 @@ pub(crate) struct Suggestion {
     owner: String,
 }
 
+#[derive(Clone)]
+pub(crate) struct ResolutionChoice {
+    prompt: Suggestion,
+    use_lower: bool,
+}
+
+impl ResolutionChoice {
+    fn validate(&self, auth: &crate::store::AuthSnapshot) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.prompt.matches_account(auth),
+            "The account or server changed. Start the recording again."
+        );
+        Ok(())
+    }
+
+    pub(crate) fn resolution(
+        &self,
+        auth: &crate::store::AuthSnapshot,
+    ) -> anyhow::Result<Option<u32>> {
+        self.validate(auth)?;
+        Ok(self.use_lower.then_some(self.prompt.resolution))
+    }
+
+    pub(crate) fn request_context(&self) -> anyhow::Result<crate::auth::UploadRequestContext> {
+        self.validate(&crate::store::auth_snapshot())?;
+        crate::auth::UploadRequestContext::for_upload(&self.prompt.server, Some(&self.prompt.owner))
+            .map_err(|error| anyhow::anyhow!(error.message()))
+    }
+}
+
 static RECENT: Mutex<Option<Suggestion>> = Mutex::new(None);
 
 impl Suggestion {
@@ -27,17 +57,20 @@ impl Suggestion {
     }
 
     pub(crate) fn matches_account(&self, auth: &crate::store::AuthSnapshot) -> bool {
-        let server = if auth.server_url.trim().is_empty() {
-            crate::store::DEFAULT_SERVER_URL
-        } else {
-            auth.server_url.trim_end_matches('/')
-        };
         auth.signed_in()
             && auth.user_id.as_deref() == Some(self.owner.as_str())
-            && server == self.server
+            && crate::auth::normalize_server_url(&auth.server_url) == self.server
     }
 
-    pub(crate) fn dismiss(&self) {
+    pub(crate) fn choose(self, use_lower: bool) -> ResolutionChoice {
+        self.dismiss();
+        ResolutionChoice {
+            prompt: self,
+            use_lower,
+        }
+    }
+
+    fn dismiss(&self) {
         if let Ok(mut recent) = RECENT.lock()
             && recent.as_ref() == Some(self)
         {
@@ -500,6 +533,46 @@ mod tests {
         assert!(prompt.matches_account(&crate::store::auth_snapshot()));
         assert!(crate::store::set_auth(None));
         assert!(!prompt.matches_account(&crate::store::auth_snapshot()));
+    }
+
+    #[test]
+    fn countdown_and_restart_keep_the_choice_bound_to_the_original_account() {
+        let scratch = Scratch::new("instant-countdown-account");
+        let server = "https://countdown.test";
+        scratch.sign_in(server);
+        let prompt = Suggestion {
+            at: SystemTime::UNIX_EPOCH,
+            resolution: 1280,
+            server: server.into(),
+            owner: OWNER.into(),
+        };
+        for use_lower in [false, true] {
+            scratch.sign_in(server);
+            let choice = prompt.clone().choose(use_lower);
+            let context = choice.request_context().unwrap();
+            assert_eq!(
+                choice.resolution(&crate::store::auth_snapshot()).unwrap(),
+                use_lower.then_some(1280)
+            );
+            let restart = choice.clone();
+            assert!(crate::store::set_store_setting(
+                "auth",
+                "user_id",
+                "another-owner".into()
+            ));
+            assert!(choice.request_context().is_err());
+            assert!(choice.resolution(&crate::store::auth_snapshot()).is_err());
+            scratch.sign_in("https://another.test");
+            assert!(restart.request_context().is_err());
+            assert!(restart.resolution(&crate::store::auth_snapshot()).is_err());
+            virtual_time(context.run(async {
+                assert_eq!(
+                    crate::auth::upload_identity(),
+                    (server.into(), Some(OWNER.into()))
+                );
+            }));
+            assert_eq!(crate::auth::upload_identity().0, "https://another.test");
+        }
     }
 
     #[test]
