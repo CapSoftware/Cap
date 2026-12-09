@@ -4100,10 +4100,18 @@ impl ProjectConfiguration {
     }
 
     pub fn load(project_path: impl AsRef<Path>) -> Result<Self, std::io::Error> {
-        let project_path = project_path.as_ref();
+        Self::read_file(project_path.as_ref(), true)
+    }
+
+    pub(crate) fn read_file(project_path: &Path, allow_writes: bool) -> std::io::Result<Self> {
         let config_path = project_path.join("project-config.json");
+        let keep_unreadable = |bytes: &[u8]| {
+            if allow_writes {
+                keep_unreadable_config(&config_path, bytes);
+            }
+        };
         let config_str = String::from_utf8(std::fs::read(&config_path)?).map_err(|error| {
-            keep_unreadable_config(&config_path, error.as_bytes());
+            keep_unreadable(error.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error())
         })?;
         let migration_keys = serde_json::from_str::<MigrationKeys>(&config_str).ok();
@@ -4117,7 +4125,7 @@ impl ProjectConfiguration {
                 camera.zoom_size || camera.advanced_shadow || camera.rounding_type
             });
         let mut config: Self = serde_json::from_str(&config_str).map_err(|error| {
-            keep_unreadable_config(&config_path, config_str.as_bytes());
+            keep_unreadable(config_str.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
         if let Some(exact) = migration_keys
@@ -4186,15 +4194,16 @@ impl ProjectConfiguration {
         }
 
         config.validate().map_err(|error| {
-            keep_unreadable_config(&config_path, config_str.as_bytes());
+            keep_unreadable(config_str.as_bytes());
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
 
-        if needs_camera_migration
-            || needs_motion_blur_clamp
-            || needs_screen_motion_blur_migration
-            || needs_text_size_migration
-            || needs_clip_offset_repair
+        if allow_writes
+            && (needs_camera_migration
+                || needs_motion_blur_clamp
+                || needs_screen_motion_blur_migration
+                || needs_text_size_migration
+                || needs_clip_offset_repair)
         {
             match config.write(project_path) {
                 Ok(_) => {
