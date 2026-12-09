@@ -18234,6 +18234,12 @@ mod tests {
         fn timeline_tail_imports_keep_their_start_and_survive_undo_and_reopen(
             cx: &mut gpui::TestAppContext,
         ) {
+            // The fixture has a mock transport but no engine to publish edits to.
+            fn record_edit(editor: &mut EditorWindow, cx: &mut Context<EditorWindow>) {
+                editor.history.record(&editor.project);
+                editor.rebuild_edited_timeline(cx);
+            }
+
             let (editor, cx) = split_clip(cx);
             editor.update_in(cx, |editor, window, cx| {
                 editor.commit_audio_import(
@@ -18247,12 +18253,14 @@ mod tests {
                     window,
                     cx,
                 );
+                record_edit(editor, cx);
                 assert_eq!(editor.total_duration(), 14.);
                 assert_eq!(
                     (editor.timeline.audio[0].start, editor.timeline.audio[0].end),
                     (8., 14.)
                 );
                 editor.add_style_at(0, 15., window, cx);
+                record_edit(editor, cx);
                 assert_eq!(
                     (editor.timeline.style[0].start, editor.timeline.style[0].end),
                     (15., 18.)
@@ -18269,13 +18277,16 @@ mod tests {
                     window,
                     cx,
                 );
+                record_edit(editor, cx);
                 assert_eq!(editor.total_duration(), 21.);
                 editor.add_segment_at_click(TrackKind::Text, 0, 22., window, cx);
+                record_edit(editor, cx);
                 let end = editor.total_duration();
                 assert!(end > 22.);
                 editor.undo(window, cx);
                 assert_eq!(editor.total_duration(), 21.);
                 editor.redo(window, cx);
+                assert_eq!(editor.total_duration(), end);
                 let saved = serde_json::to_vec(&editor.project).unwrap();
                 let reopened: ProjectConfiguration = serde_json::from_slice(&saved).unwrap();
                 let timeline = reopened.timeline.as_ref().unwrap();
