@@ -103,8 +103,11 @@ real login activates.
   ffmpeg feeds a 1280x720 test pattern, as YUYV, NV12 or MJPEG
   (`CAMERA_FORMAT`; CI runs all three). Cap waits for the Stop shortcut to start
   and to stop, pressed with real X input (xdotool), well before its 60 s
-  automatic stop. It checks the camera track is 1280x720 and as long as the
-  display track, about five seconds, and fails if any result is missing. It
+  automatic stop. Before it records, it drags the camera preview with the
+  pointer and checks the preview moved with it: on X11 the preview is an
+  override-redirect window, which no window manager moves. It checks the
+  camera track is 1280x720 and as long as the display track, about five
+  seconds, and fails if any result is missing. It
   needs root for modprobe, and runs in the Hyprland job, whose hosted runner
   can build the module.
 - `x11-capture.sh <cap-gpui> <ffmpeg lib dir> <out-dir>` records the display,
