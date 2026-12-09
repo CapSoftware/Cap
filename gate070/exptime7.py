@@ -66,6 +66,32 @@ def info(path):
 DUMPS = []
 
 
+def proc_sample(delay, span, box):
+    """What else is alive on the machine during an export: started beside the first repeat of every row (both
+    builds), it waits `delay` s, then takes ONE sample of `span` s: every process's CPU time over the span, in
+    cores. Result in box[0]: the top 8 by CPU share, the count of processes, the total. Needs psutil; never raises."""
+    try:
+        import psutil
+        time.sleep(delay)
+        a = {}
+        for pr in psutil.process_iter(["pid", "name", "cpu_times"]):
+            ct = pr.info.get("cpu_times")
+            if ct:
+                a[pr.info["pid"]] = (pr.info.get("name"), ct.user + ct.system)
+        t0 = time.time()
+        time.sleep(span)
+        rows_ = []
+        for pr in psutil.process_iter(["pid", "name", "cpu_times"]):
+            ct = pr.info.get("cpu_times")
+            if ct and pr.info["pid"] in a:
+                rows_.append((round((ct.user + ct.system - a[pr.info["pid"]][1]) / (time.time() - t0), 3), pr.info.get("name"), pr.info["pid"]))
+        rows_.sort(reverse=True)
+        box.append({"span_s": span, "processes": len(rows_), "total_cores": round(sum(r[0] for r in rows_), 2),
+                    "top": [{"cores": r[0], "name": r[1], "pid": r[2]} for r in rows_[:8] if r[0] > 0.001]})
+    except Exception as e:  # noqa: BLE001
+        box.append({"error": repr(e)[:160]})
+
+
 def hang_record(pr, mp4, tag):
     rec = {"pid": pr.pid, "limit_s": a.limit}
     try:
@@ -153,8 +179,16 @@ for rep in range(a.reps):
                     cmd += ["--settings-json", SETTINGS[kind]]
                 if kind == "ffmpeg" or kind.endswith("ff"):
                     cmd += ["--force-ffmpeg-decoder"]
+                try:
+                    load1 = round(os.getloadavg()[0], 2)   # the machine's 1 minute load average just before the export
+                except (AttributeError, OSError):
+                    load1 = None
                 t0 = time.perf_counter()
                 hang = None
+                procs = []
+                if rep == 0:
+                    import threading
+                    threading.Thread(target=proc_sample, args=(2.0, 5.0, procs), daemon=True).start()
                 pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
                 try:
                     so, se = pr.communicate(timeout=a.limit)
@@ -169,7 +203,7 @@ for rep in range(a.reps):
                         so, se = "", ""
                     rc, text = "timeout", (so or "") + (se or "")
                 secs = round(time.perf_counter() - t0, 2)
-                row = {"project": pname, "kind": kind, "side": side, "rep": rep, "rc": rc, "s": secs, "hang": hang,
+                row = {"project": pname, "kind": kind, "side": side, "rep": rep, "rc": rc, "s": secs, "hang": hang, "load1": load1, "procs": (procs[0] if procs else None),
                        "out": info(mp4) if os.path.exists(mp4) else None,
                        "err": [l[:300] for l in text.splitlines() if "rror" in l or "frame" in l.lower() and "undecodable" in l.lower()][-6:],
                        "tail": text[-1500:] if rc != 0 else "",
