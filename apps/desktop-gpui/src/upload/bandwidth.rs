@@ -50,6 +50,13 @@ impl Suggestion {
         now.duration_since(self.at).is_ok_and(|age| age < MAX_AGE)
     }
 
+    pub(crate) fn still_recommended(&self) -> bool {
+        self.fresh(SystemTime::now())
+            && RECENT
+                .lock()
+                .is_ok_and(|recent| recent.as_ref() == Some(self))
+    }
+
     pub(crate) fn matches_account(&self, auth: &crate::store::AuthSnapshot) -> bool {
         auth.signed_in()
             && auth.user_id.as_deref() == Some(self.owner.as_str())
@@ -625,7 +632,10 @@ mod tests {
         scratch.sign_in(server);
         assert_eq!(recent_resolution(), Some(1280));
         let account = crate::auth::UploadRequestContext::for_recording().unwrap();
-        recent_suggestion(&account).unwrap().dismiss();
+        let pending = recent_suggestion(&account).unwrap();
+        assert!(pending.still_recommended());
+        pending.dismiss();
+        assert!(!pending.still_recommended());
         assert_eq!(recent_resolution(), None);
         monitor.owner = OWNER.into();
         monitor.remember(

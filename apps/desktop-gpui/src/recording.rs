@@ -79,6 +79,39 @@ pub struct StartConfig {
     pub start_gate: Option<cap_recording::RecordingStartGate>,
 }
 
+pub(crate) struct InstantResolutionCheck {
+    pub(crate) maximum: u32,
+    pub(crate) prompt: crate::upload::bandwidth::Suggestion,
+    target: ScreenCaptureTarget,
+    #[cfg(windows)]
+    use_display_crop: bool,
+}
+
+impl InstantResolutionCheck {
+    pub(crate) fn reduces_output(&self) -> bool {
+        #[cfg(windows)]
+        let size = if self.use_display_crop {
+            cap_recording::target_to_display_and_crop(&self.target)
+                .ok()
+                .and_then(|(_, crop)| crop)
+                .map(|crop| crop.size())
+        } else {
+            self.target.physical_size()
+        };
+        #[cfg(not(windows))]
+        let size = self.target.physical_size();
+        size.is_some_and(|size| {
+            let input = (size.width() as u32, size.height() as u32);
+            instant_recording::reduces_screen_output(input, self.maximum, self.prompt.resolution)
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unresolved_portal_window(target: &ScreenCaptureTarget, uses_portal: bool) -> bool {
+    uses_portal && matches!(target, ScreenCaptureTarget::Window { .. })
+}
+
 impl StartConfig {
     fn window_only(&self, settings: &crate::store::GeneralSettings) -> bool {
         matches!(self.target, ScreenCaptureTarget::Window { .. })
@@ -86,39 +119,41 @@ impl StartConfig {
             && settings.window_capture_style == crate::store::WindowCaptureStyle::FocusedWindow
     }
 
-    pub(crate) fn instant_resolution_suggestion(
-        &self,
-    ) -> Option<(u32, crate::upload::bandwidth::Suggestion)> {
+    pub(crate) fn instant_resolution_check(&self) -> Option<InstantResolutionCheck> {
         if self.mode != RecordingMode::Instant
-            || matches!(self.target, ScreenCaptureTarget::CameraOnly)
+            || matches!(
+                self.target,
+                ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
+            )
         {
             return None;
         }
         let account = self.instant_account.as_ref()?;
-        let suggestion = crate::upload::bandwidth::recent_suggestion(account)?;
-        let lower = suggestion.resolution;
+        let prompt = crate::upload::bandwidth::recent_suggestion(account)?;
         let settings = crate::store::GeneralSettings::load();
-        let maximum =
-            settings.instant_resolution_limit(account.recording_auth().ok()?.is_upgraded());
-        if settings.instant_mode_auto_resolution || lower >= maximum {
+        if settings.instant_mode_auto_resolution {
             return None;
         }
-        #[cfg(windows)]
-        let size = if matches!(self.target, ScreenCaptureTarget::Window { .. })
-            && (!self.window_only(&settings) || self.camera.is_some())
-        {
-            cap_recording::target_to_display_and_crop(&self.target)
-                .ok()?
-                .1?
-                .size()
-        } else {
-            self.target.physical_size()?
-        };
-        #[cfg(not(windows))]
-        let size = self.target.physical_size()?;
-        let input = (size.width() as u32, size.height() as u32);
-        instant_recording::reduces_screen_output(input, maximum, lower)
-            .then_some((maximum, suggestion))
+        #[cfg(target_os = "linux")]
+        if unresolved_portal_window(
+            &self.target,
+            cap_recording::screenshot::uses_wayland_portal(),
+        ) {
+            return None;
+        }
+        let maximum =
+            settings.instant_resolution_limit(account.recording_auth().ok()?.is_upgraded());
+        if prompt.resolution >= maximum {
+            return None;
+        }
+        Some(InstantResolutionCheck {
+            maximum,
+            prompt,
+            target: self.target.clone(),
+            #[cfg(windows)]
+            use_display_crop: matches!(self.target, ScreenCaptureTarget::Window { .. })
+                && (!self.window_only(&settings) || self.camera.is_some()),
+        })
     }
 
     fn instant_resolution(&self, settings: &crate::store::GeneralSettings) -> anyhow::Result<u32> {
@@ -5680,6 +5715,19 @@ mod instant_lifecycle_tests {
     use instant_recording::InstantQuiescence;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn an_unselected_portal_window_has_no_size_for_quality_advice() {
+        let window = ScreenCaptureTarget::Window {
+            id: "0".parse().unwrap(),
+        };
+        let display = ScreenCaptureTarget::Display {
+            id: "1".parse().unwrap(),
+        };
+        assert!(unresolved_portal_window(&window, true));
+        assert!(!unresolved_portal_window(&display, true));
+        assert!(!unresolved_portal_window(&window, false));
+    }
 
     #[tokio::test]
     async fn dropping_unpolled_start_or_cancelling_before_build_never_runs_setup() {

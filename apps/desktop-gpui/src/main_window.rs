@@ -3178,22 +3178,41 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         use crate::settings_window::instant_resolution_label;
-        let suggestion = config
-            .instant_resolution_suggestion()
-            .and_then(|(maximum, prompt)| {
-                Some((
-                    instant_resolution_label(prompt.resolution)?,
-                    instant_resolution_label(maximum)?,
-                    prompt,
-                ))
-            });
-        let Some((suggested, current, prompt)) = suggestion else {
+        let suggestion = config.instant_resolution_check().and_then(|check| {
+            Some((
+                instant_resolution_label(check.prompt.resolution)?,
+                instant_resolution_label(check.maximum)?,
+                check,
+            ))
+        });
+        let Some((suggested, current, check)) = suggestion else {
             self.check_storage_before_start(config, false, permit, cx);
             return;
         };
-        let prompt = permit.0.resolution_prompt.get_or_init(|| prompt).clone();
+        let prompt = permit
+            .0
+            .resolution_prompt
+            .get_or_init(|| check.prompt.clone())
+            .clone();
         let main = cx.global::<app_windows::AppWindows>().main;
         cx.spawn(async move |this, cx| {
+            let lookup = cx
+                .background_executor()
+                .spawn(async move { check.reduces_output() });
+            let limit = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(250));
+            let reduces_output = matches!(
+                futures_util::future::select(lookup, limit).await,
+                futures_util::future::Either::Left((true, _))
+            );
+            if !reduces_output || !prompt.still_recommended() {
+                this.update(cx, |this, cx| {
+                    this.check_storage_before_start(config, false, permit, cx);
+                })
+                .ok();
+                return;
+            }
             let receiver = cx.update(|cx| {
                 if !permit.is_current(cx) {
                     return None;
