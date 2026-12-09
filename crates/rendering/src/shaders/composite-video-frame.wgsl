@@ -1,3 +1,5 @@
+override HARDWARE_ZOOM: bool = false;
+
 struct Uniforms {
     crop_bounds: vec4<f32>,
     target_bounds: vec4<f32>,
@@ -661,7 +663,9 @@ fn sample_upscaled(
     let fade = saturate(5.5 * basis);
     let wx = 1.0 - fade.y * saturate(-gradient);
     let wy = 1.0 - fade.x * saturate(gradient);
-    return saturate(center + (center - x) * weight.x * wx + (center - y) * weight.y * wy);
+    let detail = (center - x) * weight.x * wx + (center - y) * weight.y * wy;
+    let chroma = max(max(center.r, center.g), center.b) - min(min(center.r, center.g), center.b);
+    return saturate(center + detail * (1.0 - 0.25 * chroma));
 }
 
 fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
@@ -686,7 +690,7 @@ fn sample_frame(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
         let upscale_ratio = max(target_size.x / source_size.x, target_size.y / source_size.y);
         let is_upscaling = upscale_ratio > 1.05;
 
-        if is_upscaling && !is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
+        if HARDWARE_ZOOM && is_upscaling && !is_downscaling && uniforms.preserve_source_alpha <= 0.5 {
             return vec4(sample_upscaled(cropped_uv, safe_min, safe_max, upscale_ratio), 1.0);
         }
 

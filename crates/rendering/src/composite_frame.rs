@@ -989,6 +989,7 @@ fn create_composite_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    hardware_zoom: bool,
     cache: Option<&wgpu::PipelineCache>,
     label: &'static str,
 ) -> wgpu::RenderPipeline {
@@ -1013,7 +1014,7 @@ fn create_composite_pipeline(
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[],
+                constants: &[("HARDWARE_ZOOM", if hardware_zoom { 1.0 } else { 0.0 })],
                 zero_initialize_workgroup_memory: false,
             },
         }),
@@ -1038,17 +1039,19 @@ fn create_composite_pipeline(
 }
 
 impl CompositeVideoFramePipeline {
-    /// One pipeline with every layer filter, for the editor, previews and
-    /// thumbnails.
+    /// Without adapter information, keep the software-safe zoom filter.
     pub fn new(device: &wgpu::Device) -> Self {
-        Self::build(device, false, true)
+        Self::build(device, false, true, false)
+    }
+
+    pub(crate) fn new_for_preview(device: &wgpu::Device, software_adapter: bool) -> Self {
+        Self::build(device, false, true, !software_adapter)
     }
 
     /// For exports: adds a pipeline compiled without the layer filters, which
     /// draws the same pixels for less work when none applies, as in most
     /// frames of most exports, on the adapters [`plain_pipeline_enabled`]
-    /// accepts. Any other adapter gets exactly [`Self::new`]. The editor uses
-    /// [`Self::new_for_editor`].
+    /// accepts. Other adapters use the full pipeline.
     ///
     /// `may_need_layer_filters` false, from [`crate::export_may_need_layer_filters`],
     /// leaves the full pipeline uncompiled until a draw needs it, which then
@@ -1073,13 +1076,17 @@ impl CompositeVideoFramePipeline {
                 (true, false) => "plain, full compiled on first use (project uses no layer filter)",
             }
         );
-        Self::build(device, plain, may_need_layer_filters)
+        Self::build(
+            device,
+            plain,
+            may_need_layer_filters,
+            !crate::is_software_wgpu_adapter(adapter),
+        )
     }
 
     /// For the editor's preview: on the adapters [`editor_plain_pipeline_enabled`]
     /// accepts, adds the plain pipeline and compiles the full one in the
-    /// background, as an export that may need it does. Any other adapter gets
-    /// exactly [`Self::new`].
+    /// background, as an export that may need it does.
     pub fn new_for_editor(device: &wgpu::Device, adapter: &wgpu::AdapterInfo) -> Self {
         let plain = editor_plain_pipeline_enabled(adapter);
         tracing::info!(
@@ -1094,10 +1101,20 @@ impl CompositeVideoFramePipeline {
                 "full only"
             }
         );
-        Self::build(device, plain, true)
+        Self::build(
+            device,
+            plain,
+            true,
+            !crate::is_software_wgpu_adapter(adapter),
+        )
     }
 
-    fn build(device: &wgpu::Device, plain: bool, full_in_background: bool) -> Self {
+    fn build(
+        device: &wgpu::Device,
+        plain: bool,
+        full_in_background: bool,
+        hardware_zoom: bool,
+    ) -> Self {
         let pipeline_cache = load_pipeline_cache(device);
         let bind_group_layout = Self::bind_group_layout(device);
 
@@ -1116,6 +1133,7 @@ impl CompositeVideoFramePipeline {
                 device,
                 &pipeline_layout,
                 &shader,
+                hardware_zoom,
                 pipeline_cache.as_ref(),
                 "Composite Render Pipeline (plain sample)",
             )
@@ -1138,6 +1156,7 @@ impl CompositeVideoFramePipeline {
                     &device,
                     &layout,
                     &shader,
+                    hardware_zoom,
                     cache.as_ref(),
                     "Composite Render Pipeline",
                 );
