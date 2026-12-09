@@ -86,6 +86,9 @@ impl BlurMode {
 pub(crate) fn cutout_offered() -> bool {
     #[cfg(target_os = "linux")]
     {
+        if !cutout_drawn() {
+            return false;
+        }
         use std::sync::Mutex;
         use std::time::{Duration, Instant};
         static CHECKED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
@@ -107,6 +110,20 @@ pub(crate) fn cutout_offered() -> bool {
     }
 }
 
+/// Whether camera effects are drawn on this machine at all. Linux skips them
+/// with 8 GB of memory or less, where a cutout would only drop the bubble's
+/// frame and leave the room in view.
+pub(crate) fn cutout_drawn() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::camera_blur_portable::blur_allowed()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
 #[cfg(test)]
 mod blur_cycle_tests {
     use super::*;
@@ -120,9 +137,16 @@ mod blur_cycle_tests {
         assert_eq!(BlurMode::Heavy.cycle_offering(false), BlurMode::Off);
         assert_eq!(BlurMode::Remove.cycle_offering(false), BlurMode::Off);
         #[cfg(target_os = "macos")]
-        assert!(cutout_offered());
+        assert!(cutout_offered() && cutout_drawn());
         #[cfg(target_os = "windows")]
-        assert!(!cutout_offered());
+        assert!(!cutout_offered() && !cutout_drawn());
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(cutout_drawn(), crate::camera_blur_portable::blur_allowed());
+            if !cutout_drawn() {
+                assert!(!cutout_offered());
+            }
+        }
     }
 }
 

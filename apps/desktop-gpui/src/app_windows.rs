@@ -4505,10 +4505,31 @@ fn linux_camera_presentation(
         effect: LinuxCameraEffect::None,
     };
     presentation.validate(capture.width, capture.height)?;
-    if snapshot.state.background_blur != BlurMode::Off {
+    if linux_instant_blur(snapshot.state.background_blur, crate::store::cutout_drawn())
+        != cap_recording::instant_recording::LinuxCameraBlur::Off
+    {
         presentation.effect = LinuxCameraEffect::BackgroundBlur;
     }
     Ok(presentation)
+}
+
+/// The effect Instant composites for the bubble's mode. A cutout this machine
+/// does not draw (`store::cutout_drawn`) records the camera as the bubble
+/// shows it, unprocessed.
+#[cfg(target_os = "linux")]
+fn linux_instant_blur(
+    blur: crate::store::BlurMode,
+    cutout_drawn: bool,
+) -> cap_recording::instant_recording::LinuxCameraBlur {
+    use crate::store::BlurMode;
+    use cap_recording::instant_recording::LinuxCameraBlur;
+    match blur {
+        BlurMode::Off => LinuxCameraBlur::Off,
+        BlurMode::Light => LinuxCameraBlur::Light,
+        BlurMode::Heavy => LinuxCameraBlur::Heavy,
+        BlurMode::Remove if cutout_drawn => LinuxCameraBlur::Remove,
+        BlurMode::Remove => LinuxCameraBlur::Off,
+    }
 }
 
 /// The picture is drawn where its bubble sits, as a camera is.
@@ -4537,8 +4558,8 @@ pub(crate) fn refresh_linux_instant_camera(
     config: &mut StartConfig,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    use crate::{feeds::Feeds, recording::LinuxInstantCameraRequest, store::BlurMode};
-    use cap_recording::instant_recording::{LinuxCameraBlur, LinuxCameraProcessing};
+    use crate::{feeds::Feeds, recording::LinuxInstantCameraRequest};
+    use cap_recording::instant_recording::LinuxCameraProcessing;
 
     config.linux_instant_camera = None;
     config.linux_instant_picture = None;
@@ -4573,12 +4594,7 @@ pub(crate) fn refresh_linux_instant_camera(
         reference_size: (capture.width, capture.height),
         effects: LinuxCameraProcessing {
             mirrored: snapshot.state.mirrored,
-            blur: match snapshot.state.background_blur {
-                BlurMode::Off => LinuxCameraBlur::Off,
-                BlurMode::Light => LinuxCameraBlur::Light,
-                BlurMode::Heavy => LinuxCameraBlur::Heavy,
-                BlurMode::Remove => LinuxCameraBlur::Remove,
-            },
+            blur: linux_instant_blur(snapshot.state.background_blur, crate::store::cutout_drawn()),
         },
         processing,
     });
@@ -11002,6 +11018,35 @@ mod tests {
             presentation.shape,
             cap_recording::instant_recording::LinuxCameraShape::Round
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn instant_records_an_undrawn_cutout_as_the_plain_camera() {
+        use crate::store::BlurMode;
+        use cap_recording::instant_recording::LinuxCameraBlur;
+        assert_eq!(
+            linux_instant_blur(BlurMode::Remove, true),
+            LinuxCameraBlur::Remove
+        );
+        assert_eq!(
+            linux_instant_blur(BlurMode::Remove, false),
+            LinuxCameraBlur::Off
+        );
+        for drawn in [true, false] {
+            assert_eq!(
+                linux_instant_blur(BlurMode::Off, drawn),
+                LinuxCameraBlur::Off
+            );
+            assert_eq!(
+                linux_instant_blur(BlurMode::Light, drawn),
+                LinuxCameraBlur::Light
+            );
+            assert_eq!(
+                linux_instant_blur(BlurMode::Heavy, drawn),
+                LinuxCameraBlur::Heavy
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
