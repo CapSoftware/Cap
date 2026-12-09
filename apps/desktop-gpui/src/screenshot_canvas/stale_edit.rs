@@ -184,6 +184,25 @@ pub(crate) fn clear_superseded_since(bundle: &Path, generation: u64) {
     }
 }
 
+pub(super) fn needs_canvas_output(bundle: &Path) -> bool {
+    !canvas_source_matches(bundle, None)
+}
+
+pub(super) fn canvas_source_matches(
+    bundle: &Path,
+    loaded: Option<&super::model::CanvasEdit>,
+) -> bool {
+    use super::model::CanvasEdit;
+
+    match std::fs::read(CanvasEdit::path(bundle)) {
+        Ok(bytes) => serde_json::from_slice::<CanvasEdit>(&bytes).is_ok_and(|saved| {
+            (saved.crop.is_none() && saved.base.is_none())
+                || loaded.is_some_and(|edit| edit.crop == saved.crop && edit.base == saved.base)
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// A write of the editor's newer edit failed: the older `edited.png` stays on
 /// disk but is never handed out as current. It is drawn again from the
 /// project first, or refused; `project_saved` is whether the project on disk
@@ -192,22 +211,21 @@ pub(crate) fn clear_superseded_since(bundle: &Path, generation: u64) {
 /// outlives this run; `false` when neither could take it. The next edit the
 /// editor writes clears it.
 pub fn supersede(bundle: &Path, project_saved: bool) -> bool {
-    if super::output::edited_image(bundle).is_none() {
+    let missing = super::output::edited_image(bundle).is_none();
+    if missing && !needs_canvas_output(bundle) {
         return true;
     }
+    // A crop or flattened base lives outside the project. The canvas loader
+    // can fall back to the original, so only an editor write clears this case.
+    let redraw = project_saved && !missing;
     let key = editor_key(bundle);
     *generations()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(key)
         .or_default() += 1;
-    set_here(
-        bundle,
-        Here::Replaced {
-            redraw: project_saved,
-        },
-    );
-    let content: &[u8] = if project_saved { b"" } else { UNSAVED };
+    set_here(bundle, Here::Replaced { redraw });
+    let content: &[u8] = if redraw { b"" } else { UNSAVED };
     let written = std::fs::write(bundle.join(SUPERSEDED), content).or_else(|error| {
         tracing::warn!(bundle = %bundle.display(), %error, "the capture's folder did not take the replaced-edit mark");
         write_data_mark(bundle, content)
@@ -251,6 +269,9 @@ fn superseded(bundle: &Path) -> bool {
 /// project that reads (what it misses may be any edit), unless this run
 /// knows that project is older than the edit that failed to save.
 pub(crate) fn can_redraw(bundle: &Path) -> bool {
+    if super::output::edited_image(bundle).is_none() && needs_canvas_output(bundle) {
+        return false;
+    }
     if superseded(bundle) {
         let unsaved = match here(bundle) {
             Some(Here::Replaced { redraw }) => !redraw,
@@ -430,7 +451,7 @@ pub fn is_stale(bundle: &Path) -> bool {
     let project = bundle.join("project-config.json");
     let stamps = (stamp(&edited), stamp(&project));
     // A newer edit failed to save over this one: stale whatever it covers.
-    if stamps.0.is_some() && superseded(bundle) {
+    if superseded(bundle) || (!edited.is_file() && needs_canvas_output(bundle)) {
         return true;
     }
     if let Some(stale) = seen().lock().ok().and_then(|seen| {
@@ -1198,6 +1219,44 @@ mod tests {
             !is_stale(bare.path()),
             "a capture with no project hides nothing"
         );
+    }
+
+    #[test]
+    fn canvas_output_missing_after_a_crop_or_flatten() {
+        use super::super::model::{CanvasEdit, IRect};
+        use super::super::output::{display_image, write_edit};
+
+        for edit in [
+            CanvasEdit {
+                crop: Some(IRect::new(1, 0, 3, 4)),
+                ..Default::default()
+            },
+            CanvasEdit {
+                base: Some("flattened-1.png".into()),
+                ..Default::default()
+            },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = dir.path();
+            let image = image::RgbaImage::new(4, 4);
+            image.save(bundle.join("original.png")).unwrap();
+            crate::screenshot_output::capture_config()
+                .write(bundle)
+                .unwrap();
+            assert!(!is_stale(bundle));
+            edit.save(bundle).unwrap();
+            let path = write_edit(&image, bundle).unwrap();
+            assert_eq!(display_image(bundle), Some(path.clone()));
+            std::fs::remove_file(&path).unwrap();
+            assert!(!bundle.join(SUPERSEDED).exists());
+            assert!(display_image(bundle).is_none());
+            assert!(!can_redraw(bundle));
+            std::fs::create_dir(&path).unwrap();
+            assert!(display_image(bundle).is_none());
+            std::fs::remove_dir(&path).unwrap();
+            write_edit(&image, bundle).unwrap();
+            assert_eq!(display_image(bundle), Some(path));
+        }
     }
 
     /// Sets the modification time of the bundle's project and edit to

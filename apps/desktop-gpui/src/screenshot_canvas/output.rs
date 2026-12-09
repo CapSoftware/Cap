@@ -769,6 +769,21 @@ impl ScreenshotEditorWindow {
         });
     }
 
+    pub(crate) fn edits_on_disk(&self) -> bool {
+        if self.canvas.reloading || self.write_pending() {
+            return false;
+        }
+        if edited_image(&self.bundle).is_none() {
+            return !self.canvas_has_changes()
+                && !super::stale_edit::needs_canvas_output(&self.bundle);
+        }
+        let edit = edit_key(
+            &self.project,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        );
+        edit.is_some() && edit == self.written_edit
+    }
+
     /// A card about to hand the capture on (Get link, Copy, Save, a drag):
     /// the edits on screen go into the capture as Done writes them, and the
     /// editor stays open. `true` once they are on disk or when there is
@@ -779,19 +794,14 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) -> tokio::sync::oneshot::Receiver<bool> {
         let (done, written) = tokio::sync::oneshot::channel();
-        let edit = edit_key(
-            &self.project,
-            self.canvas.info.as_ref().map(|info| &info.edit),
-        );
-        // A write still on its way may be of another edit: only a settled
-        // file counts as already written.
-        let on_disk = !self.write_pending() && edit.is_some() && edit == self.written_edit;
-        // Undone back to the capture after an earlier write: the capture
-        // is written again, as shown, rather than keeping the undone edit.
-        let nothing_written = edited_image(&self.bundle).is_none();
-        if on_disk || (!self.canvas_has_changes() && nothing_written) {
+        if self.edits_on_disk() {
             let _ = done.send(true);
-        } else if self.export_tx.is_some() {
+        } else if self.export_tx.is_some()
+            && (self.canvas.reloading
+                || self.write_pending()
+                || self.canvas_has_changes()
+                || edited_image(&self.bundle).is_some())
+        {
             // A write, render or canvas reload on its way: this one queues
             // behind it and still writes the edit as it is then.
             self.commit_edit(false, window, cx, move |_, _, _, _| {
@@ -843,6 +853,17 @@ impl ScreenshotEditorWindow {
         // hold it up: an upload may itself be waiting for this write.
         if self.canvas.output.writing || self.canvas.output.busy || self.canvas.reloading {
             self.canvas.output.queued_writes.push((hide, Box::new(then)));
+            return;
+        }
+        if !super::stale_edit::canvas_source_matches(
+            &self.bundle,
+            self.canvas.info.as_ref().map(|info| &info.edit),
+        ) {
+            if hide && let Some(native) = super::window::fade_handle(window) {
+                native.set(1.);
+            }
+            self.canvas.output.closing = false;
+            self.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
             return;
         }
         self.commit_open_edits(window, cx);
@@ -2058,6 +2079,142 @@ mod tests {
         assert!(super::super::stale_edit::is_stale(&fixture.bundle));
         assert!(display_image(&fixture.bundle).is_none());
         assert!(super::super::stale_edit::redacted_edit(&fixture.bundle).is_none());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    fn load_canvas(
+        fixture: &SaveFixture,
+        edit: super::super::model::CanvasEdit,
+    ) -> super::super::CanvasInfo {
+        edit.save(&fixture.bundle).unwrap();
+        super::super::apply_canvas(
+            &fixture.bundle,
+            image::DynamicImage::ImageRgba8(fixture.original.clone()),
+            0,
+        )
+        .unwrap();
+        super::super::canvas_info(&fixture.bundle).unwrap()
+    }
+
+    fn load_crop(fixture: &SaveFixture, width: u32) -> super::super::CanvasInfo {
+        use super::super::model::{CanvasEdit, IRect};
+
+        load_canvas(
+            fixture,
+            CanvasEdit {
+                crop: Some(IRect::new(40, 0, width, 100)),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn load_flattened(fixture: &SaveFixture) -> super::super::CanvasInfo {
+        load_canvas(
+            fixture,
+            super::super::model::CanvasEdit {
+                base: Some("flattened-1.png".into()),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[gpui::test]
+    fn canvas_output_waits_for_the_first_and_next_reload(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        for count in 0..2 {
+            let mut written = fixture.editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.reloading = true;
+                editor.save_edits_in_place(window, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(fixture.renders(), count);
+            assert_eq!(
+                written.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            );
+            fixture.editor.update_in(cx, |editor, window, cx| {
+                editor.canvas.info = Some(load_crop(&fixture, 160 - count as u32));
+                editor.canvas.reloading = false;
+                editor.drain_queued_writes(window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(written.try_recv(), Ok(true));
+            assert_eq!(fixture.renders(), count + 1);
+            assert!(edited_path(&fixture.bundle).is_file());
+        }
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_waits_for_an_unfinished_write(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, true);
+        let mut written = fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.write_edit(false, window, cx, |_, _, _, _| {});
+            editor.save_edits_in_place(window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            written.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        fixture.release.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(written.try_recv(), Ok(true));
+        assert!(edited_path(&fixture.bundle).is_file());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_keeps_a_missing_flattened_source_unavailable(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let mut written = fixture.editor.update_in(cx, |editor, window, cx| {
+            let info = load_flattened(&fixture);
+            assert!(info.edit.base.is_none());
+            editor.canvas.info = Some(info);
+            editor.save_edits_in_place(window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(written.try_recv(), Ok(false));
+        assert_eq!(fixture.renders(), 0);
+        assert!(!edited_path(&fixture.bundle).exists());
+        assert!(display_image(&fixture.bundle).is_none());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_rejects_a_damaged_flattened_source_on_done(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        std::fs::write(fixture.bundle.join("flattened-1.png"), b"invalid").unwrap();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            let info = load_flattened(&fixture);
+            assert!(info.edit.base.is_none());
+            editor.canvas.info = Some(info);
+            editor.save_and_close(window, cx);
+            assert!(editor.error_toasts() > 0);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 0);
+        assert!(!edited_path(&fixture.bundle).exists());
+        assert!(display_image(&fixture.bundle).is_none());
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_after_a_failed_first_save(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.canvas.info = Some(load_crop(&fixture, 160));
+            editor.save_and_close(window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::screenshot_editor::TOAST_DURATION);
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert_eq!(fixture.renders(), 1);
+        assert!(!edited_path(&fixture.bundle).exists());
+        assert!(display_image(&fixture.bundle).is_none());
+        assert!(fixture.bundle.join("edited.superseded").is_file());
         crate::store::set_test_tauri_store_path(None);
     }
 
