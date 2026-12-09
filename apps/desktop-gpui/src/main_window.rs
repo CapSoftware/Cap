@@ -1070,7 +1070,7 @@ impl RecordingStartPermit {
                 .0
                 .resolution_prompt
                 .get()
-                .is_some_and(|prompt| !prompt.is_current())
+                .is_some_and(|prompt| !prompt.matches_account(&crate::store::auth_snapshot()))
         {
             self.cancel();
         }

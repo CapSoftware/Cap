@@ -26,15 +26,13 @@ impl Suggestion {
         now.duration_since(self.at).is_ok_and(|age| age < MAX_AGE)
     }
 
-    pub(crate) fn is_current(&self) -> bool {
-        let auth = crate::store::auth_snapshot();
+    pub(crate) fn matches_account(&self, auth: &crate::store::AuthSnapshot) -> bool {
         let server = if auth.server_url.trim().is_empty() {
             crate::store::DEFAULT_SERVER_URL
         } else {
             auth.server_url.trim_end_matches('/')
         };
-        self.fresh(SystemTime::now())
-            && auth.signed_in()
+        auth.signed_in()
             && auth.user_id.as_deref() == Some(self.owner.as_str())
             && server == self.server
     }
@@ -50,7 +48,9 @@ impl Suggestion {
 
 pub(crate) fn recent_suggestion() -> Option<Suggestion> {
     let suggestion = RECENT.lock().ok()?.clone()?;
-    suggestion.is_current().then_some(suggestion)
+    (suggestion.fresh(SystemTime::now())
+        && suggestion.matches_account(&crate::store::auth_snapshot()))
+    .then_some(suggestion)
 }
 
 pub(crate) fn recent_resolution() -> Option<u32> {
@@ -477,29 +477,29 @@ mod tests {
     }
 
     #[test]
-    fn pending_prompt_rechecks_the_original_account_and_server() {
+    fn open_prompt_survives_expiry_but_rechecks_the_original_account_and_server() {
         let scratch = Scratch::new("instant-prompt-account");
         let server = "https://example.test";
         scratch.sign_in(server);
         let prompt = Suggestion {
-            at: SystemTime::now(),
+            at: SystemTime::UNIX_EPOCH,
             resolution: 1280,
             server: server.into(),
             owner: OWNER.into(),
         };
-        assert!(prompt.is_current());
+        assert!(prompt.matches_account(&crate::store::auth_snapshot()));
         assert!(crate::store::set_store_setting(
             "auth",
             "user_id",
             "another-owner".into()
         ));
-        assert!(!prompt.is_current());
+        assert!(!prompt.matches_account(&crate::store::auth_snapshot()));
         scratch.sign_in("https://different.test");
-        assert!(!prompt.is_current());
+        assert!(!prompt.matches_account(&crate::store::auth_snapshot()));
         scratch.sign_in(server);
-        assert!(prompt.is_current());
+        assert!(prompt.matches_account(&crate::store::auth_snapshot()));
         assert!(crate::store::set_auth(None));
-        assert!(!prompt.is_current());
+        assert!(!prompt.matches_account(&crate::store::auth_snapshot()));
     }
 
     #[test]
@@ -548,5 +548,15 @@ mod tests {
         assert_eq!(recent_resolution(), Some(1280));
         recent_suggestion().unwrap().dismiss();
         assert_eq!(recent_resolution(), None);
+        monitor.owner = OWNER.into();
+        monitor.remember(
+            (1920, 1080),
+            Reading::Slow {
+                at: SystemTime::UNIX_EPOCH,
+                ratio: 0.6,
+            },
+        );
+        assert_eq!(recent_resolution(), None);
+        assert!(RECENT.lock().unwrap().take().is_some());
     }
 }
