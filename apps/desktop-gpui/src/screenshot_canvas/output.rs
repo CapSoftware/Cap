@@ -141,7 +141,7 @@ pub struct OutputState {
     /// in the capture's project and canvas files, and `original.png` is
     /// untouched); a newer edit is written as usual.
     failed_edit: Option<u64>,
-    retry_revert: bool,
+    retry_canvas: bool,
     close_task: Option<gpui::Task<()>>,
 }
 
@@ -851,7 +851,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn canvas_source_loaded(&self) -> bool {
-        let reverting = self.canvas.output.retry_revert
+        let reverting = self.canvas.output.retry_canvas
             || self.canvas.output.failed_edit.is_some()
             || self
                 .canvas
@@ -916,7 +916,7 @@ impl ScreenshotEditorWindow {
                     match written {
                         Ok(path) => {
                             this.canvas.output.failed_edit = None;
-                            this.canvas.output.retry_revert = false;
+                            this.canvas.output.retry_canvas = false;
                             this.written_edit = edit;
                             // A new edit is saved: what the notice warned
                             // about is in the capture again.
@@ -976,9 +976,10 @@ impl ScreenshotEditorWindow {
         let output = &mut self.canvas.output;
         // A revert removes the sidecar. Once the window closes, a lost sidecar
         // and an intentional revert cannot be distinguished.
-        output.retry_revert =
-            attempted_canvas.is_none() && super::stale_edit::needs_editor_save(&self.bundle);
-        if output.retry_revert || !marked || !project_saved {
+        let persisted = marked && project_saved;
+        output.retry_canvas = (!persisted || attempted_canvas.is_none())
+            && super::stale_edit::needs_editor_save(&self.bundle);
+        if output.retry_canvas || !persisted {
             // The older edit could not be marked on disk, or the edit on
             // screen is only on screen: the window stays open with it, and a
             // close tries the save again instead of closing on it.
@@ -1600,7 +1601,7 @@ impl ScreenshotEditorWindow {
         }
         self.canvas_has_changes()
             || self.write_pending()
-            || output.retry_revert
+            || output.retry_canvas
             || (self.written_edit.is_some() && self.written_edit != current())
             || (output.failed_edit.is_some() && super::stale_edit::needs_editor_save(&self.bundle))
     }
@@ -2536,6 +2537,50 @@ mod tests {
         assert_eq!(fixture.renders(), 3);
         assert!(cx.windows().is_empty());
         assert_eq!(display_image(&fixture.bundle), Some(path));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn canvas_output_recovers_when_neither_file_was_written(cx: &mut gpui::TestAppContext) {
+        let (fixture, cx) = save_fixture(cx, false);
+        let path = edited_path(&fixture.bundle);
+        let project = fixture.bundle.join("project-config.json");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("mark", 25.));
+            editor.history = crate::editor_edits::ProjectHistory::new(editor.project.clone());
+            fixture
+                .original
+                .save(fixture.bundle.join("flattened-1.png"))
+                .unwrap();
+            editor.project.annotations.clear();
+            editor.canvas.info = Some(load_flattened(&fixture));
+            editor.history.record(&editor.project);
+            editor.write_edit(false, window, cx, |_, _, _, _| panic!());
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        assert!(super::super::stale_edit::needs_editor_save(&fixture.bundle));
+        std::fs::remove_dir(&project).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            assert!(editor.canvas.output.failed_edit.is_none());
+            editor.project = editor.history.undo().unwrap().clone();
+            editor.canvas.info = Some(load_canvas(&fixture, Default::default()));
+            assert!(!editor.canvas_has_changes());
+            assert_eq!(editor.save_edits_in_place(window, cx).try_recv(), Ok(false));
+            assert!(editor.closing_saves_edits());
+            editor.close_saving_edits(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2);
+        assert!(cx.windows().is_empty());
+        assert_ne!(image::open(&path).unwrap().to_rgba8(), fixture.original);
+        assert_eq!(display_image(&fixture.bundle), Some(path));
+        assert!(!super::super::stale_edit::needs_editor_save(
+            &fixture.bundle
+        ));
         crate::store::set_test_tauri_store_path(None);
     }
 
