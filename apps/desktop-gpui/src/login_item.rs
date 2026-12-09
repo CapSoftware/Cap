@@ -51,6 +51,13 @@ pub fn launched_at_login() -> bool {
     imp::launched_at_login()
 }
 
+/// Points an "Open at login" entry back at this Cap when the program it
+/// names is gone, as after moving the AppImage. Never creates an entry.
+#[cfg(target_os = "linux")]
+pub fn heal_moved_entry() {
+    imp::heal_moved_entry();
+}
+
 /// `None` when no setup card showed the "Also open Cap at login" box.
 static CHOICE: Mutex<Option<bool>> = Mutex::new(None);
 
@@ -378,10 +385,14 @@ mod imp {
 
     /// The AppImage file when Cap runs from one, else the binary.
     fn program() -> Option<String> {
-        std::env::var_os("APPIMAGE")
+        let appdir = std::env::var_os("APPDIR")
             .map(PathBuf::from)
-            .or_else(|| std::env::current_exe().ok())
-            .map(|path| path.to_string_lossy().into_owned())
+            .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
+        super::running_program(
+            std::env::var_os("APPIMAGE").map(PathBuf::from),
+            appdir,
+            std::env::current_exe().ok(),
+        )
     }
 
     pub fn supported() -> bool {
@@ -390,10 +401,56 @@ mod imp {
         std::env::var_os("FLATPAK_ID").is_none() && entry_path().is_some() && program().is_some()
     }
 
+    /// On only when the entry would open this Cap: an entry left behind by
+    /// a moved AppImage names a file that is no longer there.
     pub fn enabled() -> bool {
-        entry_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .is_some_and(|entry| super::autostart_entry_is_on(&entry))
+        let Some(entry) = entry_path().and_then(|path| std::fs::read_to_string(path).ok()) else {
+            return false;
+        };
+        super::autostart_entry_is_on(&entry)
+            && program().is_some_and(|current| {
+                super::autostart_entry_program(&entry).as_deref() == Some(current.as_str())
+            })
+    }
+
+    pub fn heal_moved_entry() {
+        if !supported() {
+            return;
+        }
+        let (Some(path), Some(current)) = (entry_path(), program()) else {
+            return;
+        };
+        let Ok(entry) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Some(target) = super::heal_target(&entry, &current, |program| {
+            std::path::Path::new(program).exists()
+        }) else {
+            return;
+        };
+        // A new file renamed over the old one, so the entry is never half
+        // written; if the folder refuses, the old entry stays as it was. The
+        // entry is read again just before, so a change the person made
+        // meanwhile is never undone.
+        let temporary = path.with_extension("desktop.tmp");
+        if let Err(error) = std::fs::write(&temporary, super::autostart_entry(&target)) {
+            std::fs::remove_file(&temporary).ok();
+            tracing::warn!(%error, "could not update the login item for a moved Cap");
+            return;
+        }
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+            std::fs::remove_file(&temporary).ok();
+            tracing::info!("the login item changed meanwhile; left as it is");
+            return;
+        }
+        let written = std::fs::rename(&temporary, &path);
+        match written {
+            Ok(()) => tracing::info!(%target, "login item pointed at a moved Cap; updated"),
+            Err(error) => {
+                std::fs::remove_file(&temporary).ok();
+                tracing::warn!(%error, "could not update the login item for a moved Cap");
+            }
+        }
     }
 
     pub fn set(on: bool) -> Result<(), String> {
@@ -443,6 +500,11 @@ fn run_command(program: &str) -> String {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const AUTOSTART_FILE: &str = "cap-open-at-login.desktop";
 
+/// The line that marks an entry as one Cap wrote, so Cap only ever rewrites
+/// its own.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const AUTOSTART_MARKER: &str = "X-Cap-Open-At-Login=true";
+
 /// One `Exec` argument, quoted the way the Desktop Entry spec asks.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn desktop_exec_quote(argument: &str) -> String {
@@ -461,9 +523,89 @@ fn desktop_exec_quote(argument: &str) -> String {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn autostart_entry(program: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=Cap\nExec={} {LOGIN_ARG}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName=Cap\nExec={} {LOGIN_ARG}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n{AUTOSTART_MARKER}\n",
         desktop_exec_quote(program)
     )
+}
+
+/// The AppImage when Cap runs from one, else the binary. `APPIMAGE` is only
+/// Cap's own when the running binary sits inside the mounted `APPDIR`: a Cap
+/// started from another AppImage app inherits that app's variables. A package
+/// upgrade that replaces the running binary leaves " (deleted)" on its path.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn running_program(
+    appimage: Option<std::path::PathBuf>,
+    appdir: Option<std::path::PathBuf>,
+    executable: Option<std::path::PathBuf>,
+) -> Option<String> {
+    if let (Some(path), Some(appdir), Some(executable)) = (&appimage, &appdir, &executable)
+        && path.is_absolute()
+        && appdir.is_absolute()
+        && executable.starts_with(appdir)
+    {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    let path = executable?;
+    let path = path.to_string_lossy();
+    Some(path.strip_suffix(" (deleted)").unwrap_or(&path).to_string())
+}
+
+/// The program an entry's `Exec` runs: its first argument with the quoting
+/// of [`desktop_exec_quote`] and the `.desktop` string escapes undone.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn autostart_entry_program(entry: &str) -> Option<String> {
+    let exec = entry
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Exec="))?;
+    let mut value = String::with_capacity(exec.len());
+    let mut chars = exec.chars();
+    while let Some(character) = chars.next() {
+        if character == '\\' {
+            value.push(match chars.next()? {
+                's' => ' ',
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                other => other,
+            });
+        } else {
+            value.push(character);
+        }
+    }
+    let value = value.replace("%%", "%");
+    let mut chars = value.trim_start().chars().peekable();
+    let mut program = String::new();
+    if chars.peek() == Some(&'"') {
+        chars.next();
+        loop {
+            match chars.next()? {
+                '\\' => program.push(chars.next()?),
+                '"' => break,
+                character => program.push(character),
+            }
+        }
+    } else {
+        program.extend(chars.take_while(|character| !character.is_whitespace()));
+    }
+    (!program.is_empty()).then_some(program)
+}
+
+/// Where a switched-on entry Cap wrote should point instead, when the
+/// program it names is gone: the running Cap. An entry naming another Cap
+/// that still exists is that install's and stays as it is, and an entry
+/// without Cap's marker is someone else's.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn heal_target(entry: &str, current: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let written_by_cap = entry
+        .lines()
+        .map(str::trim)
+        .any(|line| line == AUTOSTART_MARKER);
+    if !written_by_cap || !autostart_entry_is_on(entry) {
+        return None;
+    }
+    let named = autostart_entry_program(entry)?;
+    (named != current && !exists(&named) && exists(current)).then(|| current.to_string())
 }
 
 /// An entry the desktop runs: not hidden, and not switched off by GNOME's
@@ -543,6 +685,125 @@ mod tests {
         assert!(entry.starts_with("[Desktop Entry]\n"));
         assert!(entry.contains("\nExec=\"/home/me/Cap.AppImage\" --login\n"));
         assert!(autostart_entry_is_on(&entry));
+    }
+
+    #[test]
+    fn the_program_reads_back_from_the_entry() {
+        for program in [
+            "/usr/bin/cap",
+            "/home/me/Cap.AppImage",
+            "/home/a b/Cap 0.7.0.AppImage",
+            r#"/home/me/$x"y`z\w%u/Cap.AppImage"#,
+        ] {
+            assert_eq!(
+                autostart_entry_program(&autostart_entry(program)).as_deref(),
+                Some(program)
+            );
+        }
+        assert_eq!(
+            autostart_entry_program("[Desktop Entry]\nExec=/usr/bin/cap --login\n").as_deref(),
+            Some("/usr/bin/cap")
+        );
+        assert_eq!(autostart_entry_program("[Desktop Entry]\nName=Cap\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_running_program_is_the_appimage_or_the_binary_without_deleted() {
+        use std::path::PathBuf;
+        let path = |value: &str| Some(PathBuf::from(value));
+        assert_eq!(
+            running_program(
+                path("/home/me/Cap.AppImage"),
+                path("/tmp/.mount_Cap"),
+                path("/tmp/.mount_Cap/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/home/me/Cap.AppImage")
+        );
+        assert_eq!(
+            running_program(
+                path("/home/me/Other.AppImage"),
+                path("/tmp/.mount_Other"),
+                path("/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/usr/bin/Cap"),
+            "a Cap started from another AppImage app does not take its variables"
+        );
+        assert_eq!(
+            running_program(
+                path("Cap.AppImage"),
+                path("/tmp/.mount_Cap"),
+                path("/tmp/.mount_Cap/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/tmp/.mount_Cap/usr/bin/Cap"),
+            "a relative APPIMAGE is not trusted"
+        );
+        assert_eq!(
+            running_program(path("/home/me/Cap.AppImage"), None, path("/usr/bin/Cap")).as_deref(),
+            Some("/usr/bin/Cap"),
+            "APPIMAGE without APPDIR is not trusted"
+        );
+        assert_eq!(
+            running_program(None, None, path("/usr/bin/Cap (deleted)")).as_deref(),
+            Some("/usr/bin/Cap")
+        );
+        assert_eq!(
+            running_program(None, None, path("/usr/bin/Cap")).as_deref(),
+            Some("/usr/bin/Cap")
+        );
+        assert_eq!(
+            running_program(
+                path("/home/me/Cap.AppImage (deleted)"),
+                path("/tmp/.mount_Cap"),
+                path("/tmp/.mount_Cap/usr/bin/Cap")
+            )
+            .as_deref(),
+            Some("/home/me/Cap.AppImage (deleted)"),
+            "an AppImage's own name is kept as it is"
+        );
+        assert_eq!(running_program(None, None, None), None);
+    }
+
+    #[test]
+    fn a_moved_program_heals_to_this_cap_and_nothing_else_does() {
+        let old = autostart_entry("/home/me/Downloads/Cap.AppImage");
+        let here = "/home/me/Apps/Cap.AppImage";
+        let only_here = |program: &str| program == here;
+        assert_eq!(
+            heal_target(&old, here, only_here).as_deref(),
+            Some(here),
+            "the AppImage was moved away"
+        );
+        assert_eq!(
+            heal_target(&old, here, |_| true),
+            None,
+            "another Cap that still exists keeps its entry"
+        );
+        assert_eq!(heal_target(&autostart_entry(here), here, only_here), None);
+        assert_eq!(
+            heal_target(&old, here, |_| false),
+            None,
+            "a Cap that moved again since it started is not written in"
+        );
+        let unmarked = old.replace(&format!("{AUTOSTART_MARKER}\n"), "");
+        assert_ne!(unmarked, old);
+        assert_eq!(
+            heal_target(&unmarked, here, only_here),
+            None,
+            "an entry Cap did not write is left alone"
+        );
+        let off = old.replace(
+            "X-GNOME-Autostart-enabled=true",
+            "X-GNOME-Autostart-enabled=false",
+        );
+        assert_eq!(heal_target(&off, here, only_here), None, "off stays off");
+        assert_eq!(
+            heal_target(&format!("{old}Hidden=true\n"), here, only_here),
+            None
+        );
     }
 
     #[test]

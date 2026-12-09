@@ -709,6 +709,10 @@ fn main() {
         }
         #[cfg(target_os = "linux")]
         single_instance::init_linux_reopen(cx);
+        #[cfg(target_os = "linux")]
+        cx.background_executor()
+            .spawn(async { login_item::heal_moved_entry() })
+            .detach();
         updates::schedule_startup_check(cx);
         app_windows::schedule_launch_render_warmup(cx);
         upload::queue::init(cx);
