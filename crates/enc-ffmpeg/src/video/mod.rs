@@ -13,7 +13,7 @@ pub mod retired_encoder;
 mod rgb_to_yuv;
 pub mod standin;
 #[cfg(target_os = "linux")]
-pub(crate) mod vaapi;
+pub mod vaapi;
 #[cfg(target_os = "macos")]
 pub mod videotoolbox_hw;
 
