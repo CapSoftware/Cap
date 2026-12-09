@@ -77,6 +77,15 @@ pub struct LinuxInstantCameraRequest {
     pub processing: crate::feeds::CameraProcessingFactory,
 }
 
+/// Changes the camera Linux Instant draws into the video. A new camera gets
+/// the mirror and blur the recording started with.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+pub(crate) struct LinuxInstantCameraSwitch {
+    pub switch: instant_recording::LinuxCameraSwitch,
+    pub effects: instant_recording::LinuxCameraProcessing,
+}
+
 /// Where Linux Instant draws the picture: the bubble's place in the capture.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
@@ -130,6 +139,8 @@ pub struct ActiveRecording {
     started_with_camera: bool,
     camera_only: bool,
     microphone_switch: Option<cap_recording::sources::MicrophoneSwitch>,
+    #[cfg(target_os = "linux")]
+    camera_switch: Option<LinuxInstantCameraSwitch>,
     /// The feed a mid-recording microphone switch opened. Replacing it drops
     /// (and stops) the one before.
     switched_microphone: Arc<Mutex<Option<SwitchedMicrophone>>>,
@@ -1095,6 +1106,11 @@ impl ActiveRecording {
             .unwrap()
             .as_ref()
             .map(|switched| switched._feed.0.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn linux_camera_switch(&self) -> Option<LinuxInstantCameraSwitch> {
+        self.camera_switch.clone()
     }
 
     pub(crate) fn studio_handle(&self) -> Option<studio_recording::ActorHandle> {
@@ -3271,6 +3287,21 @@ async fn start_attempt_with_upload(
         Handle::Studio(_) => None,
     };
     #[cfg(target_os = "linux")]
+    let camera_switch = match &handle {
+        Handle::Instant(handle) => handle.linux_camera_switch().and_then(|switch| {
+            let effects = match &config.linux_instant_camera {
+                Some(request) => request.effects,
+                None if !switch.processed() => instant_recording::LinuxCameraProcessing {
+                    mirrored: false,
+                    blur: instant_recording::LinuxCameraBlur::Off,
+                },
+                None => return None,
+            };
+            Some(LinuxInstantCameraSwitch { switch, effects })
+        }),
+        Handle::Studio(_) => None,
+    };
+    #[cfg(target_os = "linux")]
     let instant_completion = instant_upload
         .as_ref()
         .and_then(crate::upload::InstantUpload::completion_control);
@@ -3301,6 +3332,8 @@ async fn start_attempt_with_upload(
         started_with_camera: config.camera.is_some(),
         camera_only: matches!(config.target, ScreenCaptureTarget::CameraOnly),
         microphone_switch,
+        #[cfg(target_os = "linux")]
+        camera_switch,
         switched_microphone: Arc::new(Mutex::new(None)),
         recording_limit: None,
     })

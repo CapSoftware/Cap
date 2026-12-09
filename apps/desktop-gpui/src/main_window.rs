@@ -2861,6 +2861,88 @@ impl MainWindow {
         recording_mode_for(self.effective_mode(cx))
     }
 
+    /// Debug-build driver for the Linux camera switch rows:
+    /// `CAP_GPUI_AUTO_SWITCH_CAMERA=4:Cap Cam B,8:none,11:Cap Cam A` picks the
+    /// camera whose label contains the text (or no camera) that many seconds
+    /// after the recording starts, as the bar's camera menu does.
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    fn auto_switch_camera(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(plan) = std::env::var("CAP_GPUI_AUTO_SWITCH_CAMERA") else {
+            return;
+        };
+        let steps: Vec<(u64, String)> = plan
+            .split(',')
+            .filter_map(|step| {
+                let (secs, camera) = step.split_once(':')?;
+                Some((secs.trim().parse().ok()?, camera.trim().to_owned()))
+            })
+            .collect();
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut started = None;
+            for _ in 0..1200 {
+                let recording = session
+                    .read_with(cx, |session, _| {
+                        matches!(session.phase, Phase::Recording { .. })
+                    });
+                if recording {
+                    started = Some(std::time::Instant::now());
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+            }
+            let Some(started) = started else {
+                tracing::error!("CAP_GPUI_AUTO_SWITCH_CAMERA: the recording never started");
+                return;
+            };
+            for (secs, wanted) in steps {
+                let due = started + std::time::Duration::from_secs(secs);
+                cx.background_executor()
+                    .timer(due.saturating_duration_since(std::time::Instant::now()))
+                    .await;
+                let selection = if wanted == "none" {
+                    Some(None)
+                } else {
+                    this.read_with(cx, |this, _| {
+                        this.devices
+                            .cameras
+                            .iter()
+                            .find(|camera| camera.label.contains(&wanted))
+                            .map(|camera| {
+                                Some(feeds::SelectedCamera {
+                                    id: camera
+                                        .model_id
+                                        .clone()
+                                        .map(recording::DeviceOrModelID::ModelID)
+                                        .unwrap_or_else(|| {
+                                            recording::DeviceOrModelID::DeviceID(
+                                                camera.device_id.clone(),
+                                            )
+                                        }),
+                                    label: camera.label.clone(),
+                                    device_id: camera.device_id.clone(),
+                                    model_id: camera.model_id.clone(),
+                                })
+                            })
+                    })
+                    .ok()
+                    .flatten()
+                };
+                let Some(selection) = selection else {
+                    tracing::error!(camera = %wanted, "CAP_GPUI_AUTO_SWITCH_CAMERA: no such camera");
+                    continue;
+                };
+                tracing::info!(camera = %wanted, secs, "auto camera switch requested");
+                session.update(cx, |session, cx| {
+                    session.switch_input(crate::session::InputRequest::Camera(selection), cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Dev-only end-to-end driver (`CAP_GPUI_AUTO_RECORD=studio:5`): synthetic
     /// clicks are dropped without Accessibility permission, so the automated
     /// check arms a target and drives start/stop through the same methods the
@@ -2880,6 +2962,8 @@ impl MainWindow {
     ) {
         let overlay = auto_overlay_kind();
         let area = auto_area_rect();
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        self.auto_switch_camera(window, cx);
 
         self.mode = mode;
         self.screenshot_hidden_target = None;

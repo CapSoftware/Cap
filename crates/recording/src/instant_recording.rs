@@ -8,7 +8,7 @@ pub use linux_camera::{
     LINUX_CAMERA_MAX_MASK_AGE, LinuxCameraBlur, LinuxCameraEffect, LinuxCameraMaskReceipt,
     LinuxCameraPicture, LinuxCameraPixels, LinuxCameraPresentation, LinuxCameraPresentationError,
     LinuxCameraProcessing, LinuxCameraPublisher, LinuxCameraRect, LinuxCameraSampleFormat,
-    LinuxCameraShape, LinuxProcessedCameraFrame, LinuxProcessedCameraSource,
+    LinuxCameraShape, LinuxCameraSwitch, LinuxProcessedCameraFrame, LinuxProcessedCameraSource,
 };
 
 use crate::{
@@ -328,6 +328,8 @@ pub struct ActorHandle {
         >,
     >,
     microphone_switch: Option<crate::sources::MicrophoneSwitch>,
+    #[cfg(target_os = "linux")]
+    camera_switch: Option<LinuxCameraSwitch>,
     _recording_lock: crate::recovery::RecordingLockHolder,
 }
 
@@ -337,6 +339,13 @@ impl ActorHandle {
     /// microphone or its pipeline cannot swap one.
     pub fn microphone_switch(&self) -> Option<crate::sources::MicrophoneSwitch> {
         self.microphone_switch.clone()
+    }
+
+    /// Changes the camera drawn into the screen video while it records.
+    /// `None` when the recording draws no live camera.
+    #[cfg(target_os = "linux")]
+    pub fn linux_camera_switch(&self) -> Option<LinuxCameraSwitch> {
+        self.camera_switch.clone()
     }
 
     #[cfg(target_os = "linux")]
@@ -1355,6 +1364,8 @@ async fn build_instant_recording_actor(
         (None, None)
     };
 
+    #[cfg(target_os = "linux")]
+    let mut camera_switch = None;
     let (mut pipeline, video_info) = match inputs.capture_target {
         ScreenCaptureTarget::CameraOnly => {
             #[cfg(target_os = "linux")]
@@ -1546,6 +1557,14 @@ async fn build_instant_recording_actor(
                 } else {
                     (None, Timestamps::now())
                 };
+            #[cfg(target_os = "linux")]
+            let mut prepared_camera = prepared_camera;
+            #[cfg(target_os = "linux")]
+            {
+                camera_switch = prepared_camera
+                    .as_mut()
+                    .and_then(linux_camera::PreparedCamera::switch);
+            }
 
             let pipeline = create_pipeline(
                 content_dir.clone(),
@@ -1619,6 +1638,8 @@ async fn build_instant_recording_actor(
         health_rx,
         segment_rx: segment_rx.map(|rx| std::sync::Mutex::new(Some(rx))),
         microphone_switch,
+        #[cfg(target_os = "linux")]
+        camera_switch,
         _recording_lock: recording_lock.clone(),
     };
 
@@ -2169,6 +2190,7 @@ mod quiescence_tests {
                 health_rx: None,
                 segment_rx: None,
                 microphone_switch: None,
+                camera_switch: None,
                 _recording_lock: Default::default(),
                 lifecycle,
             },
@@ -2389,6 +2411,7 @@ mod quiescence_tests {
             health_rx: None,
             segment_rx: None,
             microphone_switch: None,
+            camera_switch: None,
             _recording_lock: Default::default(),
             lifecycle,
         };
