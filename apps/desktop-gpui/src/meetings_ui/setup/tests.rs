@@ -95,7 +95,11 @@ fn done_completes_setup_and_turns_notes_on(cx: &mut TestAppContext) {
     let settings = meetings.read_with(&mut cx, |m, _| m.settings().clone());
     assert!(settings.setup_completed);
     assert!(settings.enabled);
-    assert!(cx.update(|_, cx| crate::meetings_ui::MeetingWindows::get(cx).documents.is_some()));
+    assert!(cx.update(|_, cx| {
+        crate::meetings_ui::MeetingWindows::get(cx)
+            .documents
+            .is_some()
+    }));
 }
 
 #[gpui::test]
