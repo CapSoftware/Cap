@@ -66,6 +66,7 @@ export const getRequestAccessibleS3Endpoint = (
 
 const wrapS3Promise = <T>(
 	promise: Promise<T> | Effect.Effect<Promise<T>, Cause.UnknownException>,
+	operation?: "HeadObject",
 ): Effect.Effect<T, S3Error, never> =>
 	Effect.gen(function* () {
 		if (promise instanceof Promise) {
@@ -80,7 +81,19 @@ const wrapS3Promise = <T>(
 				Effect.tryPromise({
 					try: () => cbResult,
 					catch: (cause) => new S3Error({ cause }),
-				}).pipe(Effect.tapError(Effect.logError)),
+				}).pipe(
+					Effect.tapError((error) => {
+						const cause = error.cause;
+						if (
+							operation === "HeadObject" &&
+							cause instanceof S3.S3ServiceException &&
+							cause.$metadata.httpStatusCode === 404
+						) {
+							return Effect.logDebug(error);
+						}
+						return Effect.logError(error);
+					}),
+				),
 			),
 		);
 	}).pipe(
@@ -313,6 +326,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 						),
 					),
 				),
+				"HeadObject",
 			),
 		getObjectWithETag: (key: string) =>
 			wrapS3Promise(
