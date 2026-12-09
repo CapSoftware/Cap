@@ -107,9 +107,9 @@ const RESUMED_LINE: Duration = Duration::from_secs(20);
 /// stays in its ledger and is finished at the next launch.
 const QUIT_DRAIN: Duration = Duration::from_secs(10);
 const HEALTH_TICK: Duration = Duration::from_secs(1);
-/// A microphone picked while a note records moves that note to it (macOS;
-/// elsewhere from the next note).
-pub const MIC_FOLLOWS_SETTING: bool = cfg!(target_os = "macos");
+/// A microphone picked while a note records moves that note to it (macOS
+/// and Linux; on Windows from the next note).
+pub const MIC_FOLLOWS_SETTING: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 /// Whether picking `picked` again, when it is already what is set, is a new
 /// try at moving the note: a microphone picked by name may not have opened
@@ -1312,11 +1312,11 @@ impl Meetings {
         self.update_settings(|s| s.recording.microphone = picked, cx);
     }
 
-    /// macOS: the microphone was changed while a note records, and the note
-    /// moves to it now, the way it moves when its own microphone stops: the
-    /// feed opens the new input before it lets the old one go, and keeps the
-    /// old one if the new one doesn't open. Elsewhere the change applies from
-    /// the next note (the picker says so).
+    /// macOS and Linux: the microphone was changed while a note records, and
+    /// the note moves to it now, the way it moves when its own microphone
+    /// stops: the feed opens the new input before it lets the old one go, and
+    /// keeps the old one if the new one doesn't open. On Windows the change
+    /// applies from the next note (the picker says so).
     fn follow_mic_setting(&mut self, cx: &mut Context<Self>) {
         if !MIC_FOLLOWS_SETTING {
             return;

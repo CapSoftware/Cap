@@ -3172,7 +3172,11 @@ mod mic_menu_tests {
         assert_eq!(moves.len(), 2, "Automatic and the one input");
         assert_eq!(
             mic_entries(&current, &mics, !crate::meetings::MIC_FOLLOWS_SETTING).len(),
-            if cfg!(target_os = "macos") { 2 } else { 4 },
+            if cfg!(any(target_os = "macos", target_os = "linux")) {
+                2
+            } else {
+                4
+            },
             "this computer's picker while a note records"
         );
         let pick_moves_note = crate::meetings::pick_moves_note;
@@ -3192,6 +3196,24 @@ mod mic_menu_tests {
         assert!(!pick_retries(&other, &current), "another microphone");
         assert!(!pick_retries(&current, &Microphone::Auto));
         assert!(!pick_retries(&Microphone::Auto, &Microphone::Auto));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_pick_moves_the_note_that_records() {
+        assert!(crate::meetings::pick_moves_note(
+            crate::meetings::MIC_FOLLOWS_SETTING,
+            true
+        ));
+        let mics = ["Loopback".to_string(), "USB Microphone".to_string()];
+        let current = Microphone::Named(mics[0].clone());
+        let entries = mic_entries(&current, &mics, !crate::meetings::MIC_FOLLOWS_SETTING);
+        let next_note = tr::documents::panel::mic_next_note();
+        assert!(
+            entries.iter().all(|e| e.label != next_note),
+            "no \"Changes apply from the next note\" line while a note records"
+        );
+        assert_eq!(entries.len(), 3, "Automatic and the two inputs");
     }
 }
 
