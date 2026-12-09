@@ -206,16 +206,16 @@ pub fn begin_file_drag(
     })
 }
 
-/// X11 does not carry the card's image along with the pointer.
+/// Wayland carries the card's image along with the pointer; X11 does not.
 #[cfg(target_os = "linux")]
 pub fn begin_file_drag(
-    _window: &gpui::Window,
+    window: &gpui::Window,
     card: u64,
     file: &Path,
-    _image: &Path,
-    _size: (f64, f64),
+    image: &Path,
+    size: (f64, f64),
 ) -> bool {
-    crate::x11_drag::start(file, move |outcome| {
+    crate::wayland_drag::begin(window, file, Some((image, Some(size))), move |outcome| {
         let _ = drag_channel().0.send(DragEnded {
             card,
             dropped: outcome.dropped,
@@ -263,12 +263,12 @@ pub fn scroll_inverted() -> bool {
     }
 }
 
-/// Where a card can be dragged out: X11 has an XDND sender, the Wayland
-/// portal session does not.
+/// Where a card can be dragged out: X11 has an XDND sender, Wayland a
+/// data-device drag.
 pub fn drag_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
-        !cap_recording::screenshot::uses_wayland_portal()
+        true
     }
     #[cfg(not(target_os = "linux"))]
     {
