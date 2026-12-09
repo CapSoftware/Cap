@@ -394,7 +394,6 @@ impl Abandoned {
         self.0.iter().any(|thread| !thread.is_finished())
     }
 
-    /// Waits until `deadline` for the threads kept. Whether all of them ended.
     fn join(&mut self, deadline: Instant) -> bool {
         let mut ended = true;
         for thread in self.0.drain(..) {
@@ -411,7 +410,6 @@ impl Abandoned {
     }
 }
 
-/// Whether an engine thread left running by a dropped handle still runs.
 pub fn any_abandoned() -> bool {
     ABANDONED
         .lock()
@@ -419,8 +417,6 @@ pub fn any_abandoned() -> bool {
         .running()
 }
 
-/// Waits up to `timeout` for engine threads left running by a dropped
-/// handle. Whether all of them ended.
 pub fn join_abandoned(timeout: Duration) -> bool {
     let mut abandoned = std::mem::take(
         &mut *ABANDONED
