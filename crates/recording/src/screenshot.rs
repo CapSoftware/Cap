@@ -1721,6 +1721,7 @@ fn kwin_raw_to_rgb(
 
 #[cfg(target_os = "linux")]
 async fn take_wayland_portal_screenshot() -> anyhow::Result<RgbImage> {
+    let requested = whole_second(std::time::SystemTime::now());
     let screenshot = ashpd::desktop::screenshot::Screenshot::request()
         .interactive(false)
         .send()
@@ -1748,6 +1749,8 @@ async fn take_wayland_portal_screenshot() -> anyhow::Result<RgbImage> {
             "Wayland screenshot portal returned a non-regular file"
         ));
     }
+    let scheme = uri.scheme().to_string();
+    let host = uri.host_str().map(str::to_string);
 
     tokio::task::spawn_blocking(move || {
         use std::os::unix::fs::MetadataExt;
@@ -1765,15 +1768,83 @@ async fn take_wayland_portal_screenshot() -> anyhow::Result<RgbImage> {
             ));
         }
 
-        image::ImageReader::new(std::io::BufReader::new(file))
+        let image = image::ImageReader::new(std::io::BufReader::new(file))
             .with_guessed_format()
-            .context("Identify Wayland screenshot portal image format")?
-            .decode()
-            .map(DynamicImage::into_rgb8)
-            .context("Decode Wayland screenshot portal image")
+            .context("Identify Wayland screenshot portal image format")
+            .and_then(|reader| {
+                reader
+                    .decode()
+                    .map(DynamicImage::into_rgb8)
+                    .context("Decode Wayland screenshot portal image")
+            });
+        remove_portal_screenshot(
+            &scheme,
+            host.as_deref(),
+            &path,
+            (opened_metadata.dev(), opened_metadata.ino()),
+            requested,
+        );
+        image
     })
     .await
     .context("Wayland screenshot image task failed")?
+}
+
+/// `time` to the whole second below it: some file systems keep modification
+/// times no finer than that.
+#[cfg(target_os = "linux")]
+fn whole_second(time: std::time::SystemTime) -> std::time::SystemTime {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => std::time::UNIX_EPOCH + std::time::Duration::from_secs(since.as_secs()),
+        Err(_) => time,
+    }
+}
+
+/// Whether the file the screenshot portal returned for this request may be
+/// removed once read: it sits behind a local `file://` URI, it is still the
+/// regular file Cap opened (not a link or a directory), and it was written no
+/// earlier than the request.
+#[cfg(target_os = "linux")]
+fn portal_screenshot_removable(
+    scheme: &str,
+    host: Option<&str>,
+    path: &std::path::Path,
+    opened: (u64, u64),
+    requested: std::time::SystemTime,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    if !is_local_wayland_screenshot_uri(scheme, host) {
+        return false;
+    }
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    metadata.file_type().is_file()
+        && (metadata.dev(), metadata.ino()) == opened
+        && metadata
+            .modified()
+            .is_ok_and(|modified| modified >= requested)
+}
+
+/// Removes the portal's file for this request once Cap has read it. Anything
+/// [`portal_screenshot_removable`] refuses is left alone, and a removal that
+/// fails is only logged: the screenshot has already been read.
+#[cfg(target_os = "linux")]
+fn remove_portal_screenshot(
+    scheme: &str,
+    host: Option<&str>,
+    path: &std::path::Path,
+    opened: (u64, u64),
+    requested: std::time::SystemTime,
+) {
+    if !portal_screenshot_removable(scheme, host, path, opened, requested) {
+        tracing::debug!(path = %path.display(), "Left the screenshot portal's file in place");
+        return;
+    }
+    if let Err(error) = std::fs::remove_file(path) {
+        tracing::warn!(path = %path.display(), %error, "Could not remove the screenshot portal's file");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2774,6 +2845,127 @@ mod wayland_screenshot_tests {
         ScreenCaptureTarget::Area {
             screen: "0".parse().expect("valid display id"),
             bounds: LogicalBounds::new(LogicalPosition::new(x, y), LogicalSize::new(width, height)),
+        }
+    }
+
+    fn portal_file(dir: &std::path::Path, name: &str) -> (std::path::PathBuf, (u64, u64)) {
+        use std::os::unix::fs::MetadataExt;
+        let path = dir.join(name);
+        std::fs::write(&path, b"png").expect("write the portal file");
+        let metadata = std::fs::symlink_metadata(&path).expect("portal file metadata");
+        (path, (metadata.dev(), metadata.ino()))
+    }
+
+    /// A second before now: the file's time can trail the clock by a tick.
+    fn before_now() -> std::time::SystemTime {
+        whole_second(std::time::SystemTime::now()) - std::time::Duration::from_secs(1)
+    }
+
+    #[test]
+    fn the_portal_file_this_request_read_is_removed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requested = before_now();
+        let (path, opened) = portal_file(dir.path(), "Screenshot.png");
+        remove_portal_screenshot("file", None, &path, opened, requested);
+        assert!(!path.exists());
+
+        let (path, opened) = portal_file(dir.path(), "Screenshot-1.png");
+        remove_portal_screenshot("file", Some("localhost"), &path, opened, requested);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_portal_file_behind_a_uri_that_is_not_local_stays() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requested = before_now();
+        let (path, opened) = portal_file(dir.path(), "Screenshot.png");
+        for (scheme, host) in [("https", None), ("file", Some("remote"))] {
+            assert!(!portal_screenshot_removable(
+                scheme, host, &path, opened, requested
+            ));
+            remove_portal_screenshot(scheme, host, &path, opened, requested);
+            assert!(path.exists());
+        }
+    }
+
+    #[test]
+    fn a_link_at_the_portal_path_stays_and_so_does_its_target() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requested = before_now();
+        let (target, _) = portal_file(dir.path(), "kept.png");
+        let link = dir.path().join("Screenshot.png");
+        std::os::unix::fs::symlink(&target, &link).expect("make the link");
+        let metadata = std::fs::symlink_metadata(&link).expect("link metadata");
+        let opened = (metadata.dev(), metadata.ino());
+        assert!(!portal_screenshot_removable(
+            "file", None, &link, opened, requested
+        ));
+        remove_portal_screenshot("file", None, &link, opened, requested);
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn a_directory_at_the_portal_path_stays() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requested = before_now();
+        let path = dir.path().join("Screenshot.png");
+        std::fs::create_dir(&path).expect("make the directory");
+        let metadata = std::fs::symlink_metadata(&path).expect("directory metadata");
+        let opened = (metadata.dev(), metadata.ino());
+        assert!(!portal_screenshot_removable(
+            "file", None, &path, opened, requested
+        ));
+        remove_portal_screenshot("file", None, &path, opened, requested);
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn a_portal_file_older_than_the_request_stays() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (path, opened) = portal_file(dir.path(), "Screenshot.png");
+        let requested =
+            whole_second(std::time::SystemTime::now()) + std::time::Duration::from_secs(5);
+        assert!(!portal_screenshot_removable(
+            "file", None, &path, opened, requested
+        ));
+        remove_portal_screenshot("file", None, &path, opened, requested);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_different_file_now_at_the_portal_path_stays() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requested = before_now();
+        let (path, (dev, ino)) = portal_file(dir.path(), "Screenshot.png");
+        let opened = (dev, ino.wrapping_add(1));
+        assert!(!portal_screenshot_removable(
+            "file", None, &path, opened, requested
+        ));
+        remove_portal_screenshot("file", None, &path, opened, requested);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_removal_that_fails_is_not_an_error() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let requested = before_now();
+        let (path, opened) = portal_file(dir.path(), "Screenshot.png");
+        // Root removes it anyway, so the failing removal cannot be made there.
+        let root = std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
+            .expect("make the directory read-only");
+        assert!(portal_screenshot_removable(
+            "file", None, &path, opened, requested
+        ));
+        remove_portal_screenshot("file", None, &path, opened, requested);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("make the directory writable again");
+        if !root {
+            assert!(path.exists());
         }
     }
 
