@@ -151,23 +151,16 @@ fn open_window(step: Option<Step>, cx: &mut App) {
     use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, px, size};
     crate::app_windows::hide_main_for_meeting_window(cx);
     if let Some(handle) = MeetingWindows::get(cx).setup {
-        let native = handle
-            .update(cx, |view, window, cx| {
-                if let (Some(step), Ok(view)) = (step, view.downcast::<SetupWindow>()) {
-                    view.update(cx, |view, cx| view.go_to(step, window, cx));
-                }
-                window.activate_window();
-                crate::platform::native_window(window)
-            })
-            .ok()
-            .flatten();
-        cx.spawn(async move |_| {
-            if let Some(native) = &native {
-                crate::platform::show_native(native);
+        let open = handle.update(cx, |view, window, cx| {
+            if let (Some(step), Ok(view)) = (step, view.downcast::<SetupWindow>()) {
+                view.update(cx, |view, cx| view.go_to(step, window, cx));
             }
-        })
-        .detach();
-        return;
+        });
+        if open.is_ok() {
+            super::bring_to_front(handle, cx);
+            return;
+        }
+        MeetingWindows::get(cx).setup = None;
     }
     let (width, height) = window_size(cx);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
@@ -208,6 +201,8 @@ fn open_window(step: Option<Step>, cx: &mut App) {
         })
         .ok()
         .flatten();
+    #[cfg(target_os = "macos")]
+    super::bring_to_front(handle.into(), cx);
     cx.spawn(async move |cx| {
         if let Some(native) = &native {
             crate::platform::show_native(native);
