@@ -3172,6 +3172,163 @@ fn each_resume_of_a_meeting_without_kept_audio_gets_its_own_files() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_failed_pactl_start_leaves_detection_free_to_retry(cx: &mut gpui::TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "CAP_TEST_PACTL_EXEC_FAILURE";
+    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        for script in [
+            "#!/no-such-interpreter\n",
+            "exit 42\n",
+            "echo unexpected > \"$CAP_TEST_PACTL_MARKER\"\nexec /bin/sleep 1\n",
+            "echo unexpected > \"$CAP_TEST_PACTL_MARKER\"\n/bin/sleep 1\nexit $?\n",
+        ] {
+            let pactl = dir.path().join("pactl");
+            std::fs::write(&pactl, script).unwrap();
+            std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "meetings::tests::a_failed_pactl_start_leaves_detection_free_to_retry",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("CAP_TEST_PACTL_MARKER", dir.path().join("ran"))
+                .env("PATH", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{script:?}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                !dir.path().join("ran").exists(),
+                "pactl ran through a shell"
+            );
+        }
+        return;
+    }
+
+    cx.executor().allow_parking();
+    let meetings = cx.update(|cx| {
+        super::Meetings::install_for_tests(Default::default(), dir.path().join("calendar"), cx)
+    });
+    meetings.update(cx, |m, cx| {
+        m.start_watch(cx);
+        assert!(m.watch.is_some());
+    });
+    let started = Instant::now();
+    while meetings.read_with(cx, |m, _| m.watch.is_some())
+        && started.elapsed() < Duration::from_secs(5)
+    {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    meetings.read_with(cx, |m, _| {
+        assert!(m.watch.is_none(), "the failed watcher still blocks retry");
+        assert!(
+            m.watcher_error()
+                .is_some_and(|message| message.contains("pactl"))
+        );
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_lost_pactl_subscription_reports_an_error_until_detection_restarts(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    const MARKER: &str = "CAP_TEST_PACTL_SUBSCRIPTION";
+    let dir = tempfile::tempdir().unwrap();
+    let Some(marker) = std::env::var_os(MARKER) else {
+        let pactl = dir.path().join("pactl");
+        std::fs::write(
+            &pactl,
+            r#"#!/bin/sh
+if [ "$1" = subscribe ]; then
+    if [ -e "$CAP_TEST_PACTL_SUBSCRIPTION" ]; then exec /bin/sleep 10; fi
+    : > "$CAP_TEST_PACTL_SUBSCRIPTION"
+    exit 42
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "meetings::tests::a_lost_pactl_subscription_reports_an_error_until_detection_restarts",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(MARKER, dir.path().join("subscribed"))
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    cx.executor().allow_parking();
+    let settings = cap_meetings::settings::MeetingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let meetings = cx
+        .update(|cx| super::Meetings::install_for_tests(settings, dir.path().join("calendar"), cx));
+    let wait_for = |cx: &mut gpui::TestAppContext, ready: fn(&super::Meetings) -> bool| {
+        let started = Instant::now();
+        while !meetings.read_with(cx, |m, _| ready(m)) && started.elapsed() < Duration::from_secs(5)
+        {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    meetings.update(cx, |m, cx| {
+        m.calendar_active = true;
+        m.apply_lifecycle(cx);
+    });
+    wait_for(cx, |m| m.watcher_error().is_some());
+    meetings.update(cx, |m, cx| {
+        assert!(std::path::Path::new(&marker).exists());
+        assert!(m.latest_snapshot.as_ref().is_some_and(|s| s.attributed));
+        assert!(
+            m.watcher_error().is_some_and(|e| e.contains("pactl")),
+            "lost subscription went unreported"
+        );
+        m.update_settings(|s| s.notifications.sound = false, cx);
+        assert!(m.watch.is_some());
+        assert!(m.watcher_error().is_some());
+        assert!(m.prompts.is_empty());
+        assert_eq!(m.session.state(), super::SessionState::Idle);
+        m.update_settings(|s| s.notifications.detected = false, cx);
+        assert!(m.watch.is_none());
+        assert!(m.latest_snapshot.is_none());
+        m.update_settings(|s| s.notifications.detected = true, cx);
+    });
+    wait_for(cx, |m| m.latest_snapshot.is_some());
+    meetings.update(cx, |m, cx| {
+        assert!(m.watch.is_some());
+        assert!(m.watcher_error().is_none());
+        assert!(m.latest_snapshot.as_ref().is_some_and(|s| s.attributed));
+        assert!(m.prompts.is_empty());
+        assert_eq!(m.session.state(), super::SessionState::Idle);
+        m.update_settings(|s| s.notifications.detected = false, cx);
+    });
+}
+
 /// Accepting a meeting prompt whose start fails reports why to the caller,
 /// so the notes window can say so, through the real planner path. A failure
 /// left by an earlier (automatic) start never counts for a later accept.

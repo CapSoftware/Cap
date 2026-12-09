@@ -1812,6 +1812,22 @@ impl Meetings {
                             return;
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(watch) = &this.watch else {
+                            return;
+                        };
+                        let failure = watch._watcher.failure().map(ToString::to_string);
+                        if failure.is_some() {
+                            this.watch = None;
+                            this.latest_snapshot = None;
+                        }
+                        let error = failure
+                            .unwrap_or_else(|| "pactl subscribe ended unexpectedly".to_owned());
+                        tracing::warn!(%error, "meeting detection is unavailable");
+                        this.watch_error = Some(error);
+                        cx.notify();
+                    });
                 });
                 self.watch = Some(Watch {
                     _watcher: watcher,
