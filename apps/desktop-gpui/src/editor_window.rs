@@ -7425,13 +7425,29 @@ fn prepare_caption_trim(
         && let Some((_, mut prefix, suffix)) =
             caption_cut_parts(project, index, boundary, recording_durations)
     {
+        let (cut_start, cut_end) = match side {
+            edits::TrimSide::Start => (prefix.end, source.start),
+            edits::TrimSide::End => (source.end, suffix.start),
+        };
+        if cut_start >= cut_end
+            || project
+                .captions
+                .as_ref()?
+                .segments
+                .get(source_index)?
+                .words
+                .iter()
+                .any(|word| word.start < cut_start && word.end > cut_end)
+        {
+            return None;
+        }
         match side {
-            edits::TrimSide::Start if !prefix.words.is_empty() && prefix.end < source.start => {
+            edits::TrimSide::Start if !prefix.words.is_empty() => {
                 source.start = prefix.start;
                 prefix.words.append(&mut source.words);
                 source.words = prefix.words;
             }
-            edits::TrimSide::End if !suffix.words.is_empty() && suffix.start > source.end => {
+            edits::TrimSide::End if !suffix.words.is_empty() => {
                 source.end = suffix.end;
                 source.words.extend(suffix.words);
             }
@@ -17718,6 +17734,29 @@ mod tests {
                 serde_json::from_slice(&serde_json::to_vec(redone).unwrap()).unwrap();
             cap_project::synchronize_captions(&mut reopened, &[10.]);
             verify(&reopened);
+        }
+    }
+
+    #[test]
+    fn trimming_across_a_clip_boundary_cannot_duplicate_a_spoken_word() {
+        let mut project = project_with_spoken_caption();
+        let clips = &mut project.timeline.as_mut().unwrap().segments;
+        let mut second = clips[0].clone();
+        clips[0].end = 2.;
+        second.start = 2.;
+        clips.push(second);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.words[0].end = 3.;
+        source.end = 3.;
+        source.text = caption_text_from_words(&source.words);
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        assert_eq!(project.timeline.as_ref().unwrap().caption_segments.len(), 2);
+        for (side, index, at) in [
+            (edits::TrimSide::Start, 1, 2.25),
+            (edits::TrimSide::End, 0, 1.75),
+        ] {
+            assert!(prepare_caption_trim(&project, index, at, &[10.], side).is_none());
         }
     }
 
