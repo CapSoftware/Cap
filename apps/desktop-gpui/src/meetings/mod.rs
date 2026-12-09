@@ -137,8 +137,13 @@ const LID_TRIAL_LONGEST: Duration = Duration::from_millis(4_500);
 const LID_LOOKUP_BOUND: Duration = Duration::from_secs(3);
 const DISK_CHECK_EVERY: Duration = Duration::from_secs(30);
 const NO_TAP_CALLBACKS_AFTER: Duration = Duration::from_secs(3);
-const LOCAL_MODELS: [&str; 4] = ["best", "best-max", "medium", "small"];
-/// Cap Notes is tuned for one speech model and asks for that one.
+const LOCAL_MODELS: [&str; 5] = [
+    crate::transcription::NANO_MODEL,
+    "best",
+    "best-max",
+    "medium",
+    "small",
+];
 pub const NOTES_MODEL: &str = "best";
 /// Where that model cannot run (a Mac without Apple silicon) or cannot write
 /// the meeting's language, the model that can.
@@ -1087,8 +1092,23 @@ fn platform() -> Platform {
     }
 }
 
-/// The one speech model Cap Notes needs on this computer for `language`.
 pub fn notes_model(language: &Language) -> &'static str {
+    recommended_model(&language_code(language))
+}
+
+fn recommended_model(language: &str) -> &'static str {
+    if device::class() == device::Class::Capable && crate::transcription::nano_recommended(language)
+    {
+        return crate::transcription::NANO_MODEL;
+    }
+    notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    )
+}
+
+pub fn notes_fallback(language: &Language) -> &'static str {
     notes_model_for(
         device::class(),
         crate::transcription::supports_parakeet(),
@@ -1096,10 +1116,54 @@ pub fn notes_model(language: &Language) -> &'static str {
     )
 }
 
-/// The rule behind `notes_model`: Parakeet where it runs and writes the
-/// language, otherwise Whisper small, and on a slow computer Whisper base
-/// in place of small (an Intel Mac always: small falls minutes behind
-/// there).
+pub fn preferred_notes_model(settings: &MeetingSettings) -> &'static str {
+    preferred_model(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+    )
+}
+
+fn preferred_model(requested: &str, language: &str) -> &'static str {
+    LOCAL_MODELS
+        .into_iter()
+        .find(|&model| {
+            model == requested.trim()
+                && crate::transcription::model_supports_language(model, language)
+        })
+        .unwrap_or_else(|| recommended_model(language))
+}
+
+pub fn installed_notes_model(
+    settings: &MeetingSettings,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    installed_model_for(
+        &settings.transcription.local_model,
+        &language_code(&settings.transcription.language),
+        installed,
+    )
+}
+
+fn installed_model_for(
+    requested: &str,
+    language: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let preferred = preferred_model(requested, language);
+    let recommended = recommended_model(language);
+    let fallback = notes_model_for(
+        device::class(),
+        crate::transcription::supports_parakeet(),
+        language,
+    );
+    [preferred, recommended, fallback]
+        .into_iter()
+        .chain(LOCAL_MODELS)
+        .find(|model| {
+            crate::transcription::model_supports_language(model, language) && installed(model)
+        })
+}
+
 pub fn notes_model_for(class: device::Class, parakeet: bool, language: &str) -> &'static str {
     let parakeet = parakeet && crate::transcription::parakeet_writes(language);
     match class {
@@ -2425,35 +2489,16 @@ impl Meetings {
         cx.emit(MeetingEvent::LibraryChanged);
     }
 
-    /// The notes model first; then, so nobody is left without a transcript
-    /// while it downloads, any other model already on this computer.
     fn resolve_local_model(&self, language: &str) -> Option<LocalModel> {
-        let requested = self.settings.transcription.local_model.trim().to_string();
-        let mut candidates: Vec<String> =
-            vec![notes_model(&self.settings.transcription.language).to_string()];
-        if requested != cap_meetings::settings::DEFAULT_LOCAL_MODEL {
-            candidates.push(requested);
-        } else {
-            if let Some(saved) =
-                crate::store::store_section(crate::transcription::GPUI_STORE_SECTION)
-                    .get(crate::transcription::SELECTED_MODEL_KEY)
-                    .and_then(serde_json::Value::as_str)
-            {
-                candidates.push(saved.to_string());
-            }
-            candidates.extend(LOCAL_MODELS.iter().map(|m| m.to_string()));
-        }
-        candidates
-            .into_iter()
-            .filter(|m| {
-                crate::transcription::supports_parakeet()
-                    || !crate::transcription::is_parakeet_model(m)
-            })
-            .find(|m| crate::transcription::live_model_ready(m, language).is_ok())
-            .map(|model| LocalModel {
-                model,
-                language: language.to_string(),
-            })
+        installed_model_for(
+            &self.settings.transcription.local_model,
+            language,
+            crate::transcription::model_available,
+        )
+        .map(|model| LocalModel {
+            model: model.to_string(),
+            language: language.to_string(),
+        })
     }
 
     fn engine_plan(&mut self, cx: &mut Context<Self>) -> (EngineMode, Option<LocalModel>, bool) {

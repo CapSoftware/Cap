@@ -1,0 +1,342 @@
+use std::{
+    fs::{self, File},
+    path::Path,
+    sync::{
+        LazyLock, Mutex, PoisonError,
+        atomic::{AtomicI64, Ordering},
+    },
+};
+
+use cap_nano_metal::Model;
+use cap_project::CaptionWord;
+use sha2::{Digest, Sha256};
+
+use super::{NANO_MODEL, fetch, model_path, set_download_progress, supports_nano, tr};
+
+const RELEASE: &str = "https://github.com/CapSoftware/transcription-models/releases/download/cohere-transcribe-2.0-nano-metal-v1";
+const FILES: &[(&str, u64, &str)] = &[
+    (
+        "alignment.json",
+        599_106,
+        "8d9588869cf05c4244e33fd797fafb38677d30ff9fc18f27f50a805d228551f3",
+    ),
+    (
+        "index.json",
+        93_635,
+        "8712e74d15ca91873da5223fd8f28f6f89a6a97771228967f6c5cf290a41c108",
+    ),
+    (
+        "vocab.json",
+        170_589,
+        "71fdbd5e26b07d5310d59ab46e3dda6e2bc9f143e9ed21a4c47b14ab1604517e",
+    ),
+    (
+        "weights.bin",
+        484_884_480,
+        "2ec956dd080ab63b27a79a58c1a4847de706ec2bc6b44af43f3373fd75c0cf02",
+    ),
+];
+
+static CONTEXT: LazyLock<Mutex<Option<Result<Model, String>>>> = LazyLock::new(|| Mutex::new(None));
+
+fn file_len(path: &Path) -> Option<u64> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+}
+
+pub(super) fn installed(dir: &Path) -> bool {
+    FILES
+        .iter()
+        .all(|(name, size, _)| file_len(&dir.join(name)) == Some(*size))
+}
+
+fn verified(path: &Path, size: u64, expected: &str) -> bool {
+    if file_len(path) != Some(size) {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()) == expected
+}
+
+fn load(dir: &Path) -> Result<Model, String> {
+    for &(name, size, hash) in FILES {
+        if !verified(&dir.join(name), size, hash) {
+            return Err(format!("Failed to load Cohere Nano: invalid {name}"));
+        }
+    }
+    Model::load(dir).map_err(|error| format!("Failed to load Cohere Nano: {error}"))
+}
+
+fn with_model<T>(run: impl FnOnce(&mut Model) -> Result<T, String>) -> Result<T, String> {
+    let mut cached = CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
+    match cached.get_or_insert_with(|| {
+        load(&model_path(NANO_MODEL)).inspect_err(|error| {
+            let mut hub = super::hub();
+            hub.nano_load_failed = true;
+            if let Some(downloaded) = &mut hub.downloaded {
+                downloaded.remove(NANO_MODEL);
+            }
+            if !hub
+                .download
+                .as_ref()
+                .is_some_and(|d| d.state == super::DownloadState::Downloading)
+            {
+                hub.download = Some(super::ModelDownload {
+                    model: NANO_MODEL.to_string(),
+                    state: super::DownloadState::Failed,
+                    progress: 0.0,
+                    message: super::caption_generation_error_message(error),
+                });
+            }
+        })
+    }) {
+        Ok(model) => run(model),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+pub(super) fn preload() -> Result<(), String> {
+    with_model(|_| Ok(()))
+}
+
+pub(super) fn release() {
+    CONTEXT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+}
+
+pub(super) fn process(samples: &[f32], language: &str) -> Result<Vec<Vec<CaptionWord>>, String> {
+    let hint = (language != "auto").then_some(language);
+    let mut boosted;
+    let samples =
+        if samples.iter().all(|s| s.abs() < 0.001) && samples.iter().any(|s| s.abs() >= 0.00025) {
+            boosted = samples.to_vec();
+            super::normalize_audio_for_transcription(&mut boosted);
+            &boosted
+        } else {
+            samples
+        };
+    with_model(|model| {
+        let words = model.transcribe(samples, hint)?;
+        Ok(vec![
+            words
+                .into_iter()
+                .map(|word| CaptionWord {
+                    text: word.text,
+                    start: word.start,
+                    end: word.end,
+                })
+                .collect(),
+        ])
+    })
+}
+
+pub(super) async fn download() -> Result<(), String> {
+    if !supports_nano() {
+        return Err("Cohere Nano is unavailable on this computer".into());
+    }
+    let dir = model_path(NANO_MODEL);
+    let staging = dir.with_extension("downloading");
+    fs::create_dir_all(&staging).map_err(|e| format!("Failed to create model directory: {e}"))?;
+    let total: u64 = FILES.iter().map(|f| f.1).sum();
+    let resumable: u64 = FILES
+        .iter()
+        .filter_map(|&(name, size, _)| file_len(&staging.join(name)).filter(|&len| len <= size))
+        .sum();
+    if let Some(missing) = fetch::missing_space(&staging, total.saturating_sub(resumable)) {
+        return Err(tr::transcription::download::no_space(fetch::size_label(
+            missing,
+        )));
+    }
+    let bytes = AtomicI64::new(0);
+    for &(name, size, hash) in FILES {
+        let path = staging.join(name);
+        let received = |delta| {
+            let count = bytes.fetch_add(delta, Ordering::Relaxed) + delta;
+            let progress = 100.0 * count as f64 / total as f64;
+            set_download_progress(
+                NANO_MODEL,
+                progress,
+                tr::transcription::download::file_progress(name, format!("{progress:.0}")),
+            );
+        };
+        if verified(&path, size, hash) {
+            received(size as i64);
+            continue;
+        }
+        fetch::verified(
+            &format!("{RELEASE}/{name}"),
+            &path,
+            hash,
+            Some(size),
+            &received,
+        )
+        .await?;
+    }
+    for (name, content) in [
+        (
+            "NOTICE.txt",
+            include_str!("../../licenses/cohere-transcribe-2.0-nano/NOTICE.txt"),
+        ),
+        (
+            "LICENSE-Apache-2.0.txt",
+            include_str!("../../licenses/cohere-transcribe-2.0-nano/LICENSE-Apache-2.0.txt"),
+        ),
+    ] {
+        fs::write(staging.join(name), content)
+            .map_err(|e| format!("Failed to install {name}: {e}"))?;
+    }
+    let _guard = super::lock_transcription_worker_slot();
+    release();
+    install(&staging, &dir)?;
+    super::hub().nano_load_failed = false;
+    Ok(())
+}
+
+fn install(staging: &Path, dir: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if dir.exists() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let name =
+            |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string());
+        let (new, old) = (name(staging)?, name(dir)?);
+        if unsafe { libc::renamex_np(new.as_ptr(), old.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(format!(
+                "Failed to replace Cohere Nano: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if let Err(error) = fs::remove_dir_all(staging) {
+            tracing::warn!(%error, "Failed to clean up the previous Cohere Nano installation");
+        }
+        return Ok(());
+    }
+    fs::rename(staging, dir).map_err(|error| format!("Failed to install Cohere Nano: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_replacement_preserves_the_installed_model() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("model");
+        let staging = root.path().join("model.downloading");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("weights.bin"), b"old").unwrap();
+        assert!(install(&staging, &target).is_err());
+        assert_eq!(fs::read(target.join("weights.bin")).unwrap(), b"old");
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("weights.bin"), b"new").unwrap();
+        install(&staging, &target).unwrap();
+        assert_eq!(fs::read(target.join("weights.bin")).unwrap(), b"new");
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn incomplete_or_corrupt_nano_files_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!installed(dir.path()));
+        for &(name, size, _) in FILES {
+            File::create(dir.path().join(name))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+        }
+        assert!(installed(dir.path()));
+        assert!(load(dir.path()).is_err());
+        fs::remove_file(dir.path().join("vocab.json")).unwrap();
+        assert!(!installed(dir.path()));
+        assert_eq!(FILES.iter().map(|x| x.1).sum::<u64>(), 485_747_810);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    #[ignore = "Requires an empty temporary HOME, a Parakeet installation there and a 486 MB download"]
+    async fn nano_download_caption_and_parakeet_recovery() {
+        use crate::transcription::{
+            begin_download, model_available, preload_live_model, release_live_models,
+            run_model_delete, run_model_download, transcribe_samples_blocking, ui_snapshot,
+        };
+        use std::io::Write;
+
+        assert!(supports_nano());
+        let path = model_path(NANO_MODEL);
+        let home = std::env::var_os("CAP_NANO_TEST_HOME").unwrap();
+        assert!(path.starts_with(&home) && !path.exists());
+        assert!(model_available("best"));
+        let settings = cap_meetings::settings::MeetingSettings::default();
+        let selected = || crate::meetings::installed_notes_model(&settings, model_available);
+        assert_eq!(selected(), Some("best"));
+        assert!(begin_download(NANO_MODEL));
+        run_model_download(NANO_MODEL.to_string()).await;
+        let snapshot = ui_snapshot(Path::new(""));
+        assert!(
+            snapshot.downloaded.contains(NANO_MODEL),
+            "{:?}",
+            snapshot.download.map(|d| d.message)
+        );
+        assert_eq!(selected(), Some(NANO_MODEL));
+        assert!(path.join("NOTICE.txt").is_file());
+        assert!(path.join("LICENSE-Apache-2.0.txt").is_file());
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.ogg");
+        fs::write(
+            &clip,
+            include_bytes!("../../tests/data/transcription/audio/splice-00-af_heart.ogg"),
+        )
+        .unwrap();
+        let samples = super::super::fixture_tests::clip_samples(&clip);
+        preload_live_model(NANO_MODEL, "auto");
+        assert!(CONTEXT.lock().unwrap().as_ref().is_some_and(Result::is_ok));
+        let words = transcribe_samples_blocking(NANO_MODEL, "auto", &samples, &[]).unwrap();
+        assert!(words.len() >= 5);
+        assert!(words.iter().all(|word| word.end > word.start));
+        eprintln!("Nano returned {} timed words", words.len());
+        assert!(
+            transcribe_samples_blocking(NANO_MODEL, "auto", &[0.0; 16_000], &[])
+                .unwrap()
+                .is_empty()
+        );
+        release_live_models();
+        assert!(CONTEXT.lock().unwrap().is_none());
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path.join("index.json"))
+            .unwrap()
+            .write_all(b"X")
+            .unwrap();
+        let recovered = transcribe_samples_blocking(NANO_MODEL, "en", &samples, &[]).unwrap();
+        super::super::refresh_downloaded_models();
+        assert!(!ui_snapshot(Path::new("")).downloaded.contains(NANO_MODEL));
+        assert!(!model_available(NANO_MODEL));
+        assert_eq!(selected(), Some("best"));
+        let parakeet = transcribe_samples_blocking("best", "en", &samples, &[]).unwrap();
+        assert!(recovered.len() >= 5);
+        assert_eq!(
+            super::super::caption_text_from_words(&recovered),
+            super::super::caption_text_from_words(&parakeet)
+        );
+        eprintln!(
+            "After corruption, Parakeet recovered {} words",
+            recovered.len()
+        );
+        release_live_models();
+        assert!(begin_download(NANO_MODEL));
+        run_model_download(NANO_MODEL.to_string()).await;
+        assert_eq!(selected(), Some(NANO_MODEL));
+        preload().unwrap();
+        release_live_models();
+        run_model_delete(NANO_MODEL);
+        assert!(!path.exists());
+        assert_eq!(selected(), Some("best"));
+    }
+}
