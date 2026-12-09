@@ -3465,6 +3465,57 @@ impl RecoveryManager {
         })
     }
 
+    fn remap_audio_edits(
+        recording: &IncompleteRecording,
+        timeline_segments: &[TimelineSegment],
+        config: &mut ProjectConfiguration,
+    ) -> Result<(), RecoveryError> {
+        let recovered_index = |original| {
+            recording
+                .recoverable_segments
+                .iter()
+                .position(|segment| segment.index == original)
+        };
+        if let Some(saved) = &mut config.timeline {
+            for clip in &mut saved.segments {
+                let Some(index) = recovered_index(clip.recording_clip) else {
+                    return Err(RecoveryError::Validation(
+                        "Missing source for a saved audio clip".into(),
+                    ));
+                };
+                clip.recording_clip = index as u32;
+                clip.end = clip.end.min(timeline_segments[index].end);
+                if clip.start >= clip.end {
+                    return Err(RecoveryError::Validation(
+                        "Saved audio clip is outside the recording".into(),
+                    ));
+                }
+            }
+        }
+        let remap = |source: &mut u32| {
+            let Some(index) = recovered_index(*source) else {
+                return false;
+            };
+            *source = index as u32;
+            true
+        };
+        let had_offsets = !config.clips.is_empty();
+        config.clips.retain_mut(|clip| remap(&mut clip.index));
+        // An empty list triggers automatic alignment on open, changing the saved cut.
+        if had_offsets && config.clips.is_empty() {
+            config.clips.push(cap_project::ClipConfiguration::default());
+        }
+        config
+            .markers
+            .retain_mut(|marker| remap(&mut marker.recording_clip));
+        if let Some(captions) = &mut config.captions {
+            captions
+                .segments
+                .retain_mut(|caption| caption.recording_clip.as_mut().is_none_or(remap));
+        }
+        Ok(())
+    }
+
     fn create_project_config(
         recording: &IncompleteRecording,
         meta: &StudioRecordingMeta,
@@ -3519,7 +3570,12 @@ impl RecoveryManager {
         }
 
         let mut config = match ProjectConfiguration::load(&recording.project_path) {
-            Ok(config) => config,
+            Ok(mut config) => {
+                if recording.is_audio_only() {
+                    Self::remap_audio_edits(recording, &timeline_segments, &mut config)?;
+                }
+                config
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => ProjectConfiguration {
                 markers: Self::recovered_markers(recording, inner, &timeline_segments),
                 ..ProjectConfiguration::for_new_project()
@@ -3527,37 +3583,7 @@ impl RecoveryManager {
             Err(error) => return Err(error.into()),
         };
 
-        if recording.is_audio_only()
-            && let Some(saved) = &mut config.timeline
-        {
-            let recovered_index = |original| {
-                recording
-                    .recoverable_segments
-                    .iter()
-                    .position(|segment| segment.index == original)
-            };
-            for clip in &mut saved.segments {
-                let Some(index) = recovered_index(clip.recording_clip) else {
-                    return Err(RecoveryError::Validation(
-                        "Missing source for a saved audio clip".into(),
-                    ));
-                };
-                clip.recording_clip = index as u32;
-                clip.end = clip.end.min(timeline_segments[index].end);
-                if clip.start >= clip.end {
-                    return Err(RecoveryError::Validation(
-                        "Saved audio clip is outside the recording".into(),
-                    ));
-                }
-            }
-            config.clips.retain_mut(|clip| {
-                let Some(index) = recovered_index(clip.index) else {
-                    return false;
-                };
-                clip.index = index as u32;
-                true
-            });
-        } else {
+        if !recording.is_audio_only() || config.timeline.is_none() {
             config.timeline = Some(TimelineConfiguration {
                 segments: timeline_segments,
                 transitions: Vec::new(),
@@ -4171,7 +4197,7 @@ fn prepare_studio_source(
 }
 
 struct RecoveryLock {
-    _file: std::fs::File,
+    _file: Option<std::fs::File>,
     #[cfg(unix)]
     owner_pid: libc::pid_t,
     _recording: recording_lock::RecordingProbe,
@@ -4182,7 +4208,7 @@ impl RecoveryLock {
         let root = recovery_root(project)?;
         if completed_without_pending_recovery(&root)? {
             // Stop can save Complete before it finishes writing the edit. Keep both locks.
-            let lock = Self::lock(&root)?;
+            let lock = Self::lock(&root, true)?;
             if completed_without_pending_recovery(&root)? {
                 return Ok(lock);
             }
@@ -4212,7 +4238,7 @@ impl RecoveryLock {
         reconcile: impl FnOnce(&Path) -> Result<(), RecoveryError>,
     ) -> Result<Self, RecoveryError> {
         validate_recovery_paths(project)?;
-        let lock = Self::lock(project)?;
+        let lock = Self::lock(project, false)?;
         if let Err(error) = reconcile(project) {
             warn!(path = %project.display(), %error, "Interrupted recovery publication requires attention; all files retained");
             return Err(error);
@@ -4220,7 +4246,7 @@ impl RecoveryLock {
         Ok(lock)
     }
 
-    fn lock(project: &Path) -> Result<Self, RecoveryError> {
+    fn lock(project: &Path, settled: bool) -> Result<Self, RecoveryError> {
         let recording = recording_lock::probe(project)?;
         let path = project.join(".recovery.lock");
         let mut options = std::fs::OpenOptions::new();
@@ -4240,7 +4266,33 @@ impl RecoveryLock {
                 .share_mode(0)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
-        let file = options.open(&path)?;
+        let guard = |file| Self {
+            _file: file,
+            #[cfg(unix)]
+            owner_pid: unsafe { libc::getpid() },
+            _recording: recording,
+        };
+        let file = match options.open(&path) {
+            Err(error)
+                if settled
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+            {
+                match options.write(false).create(false).open(&path) {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        return Ok(guard(None));
+                    }
+                    result => result?,
+                }
+            }
+            result => result?,
+        };
         let metadata = file.metadata()?;
         reject_recovery_link(&metadata)?;
         #[cfg(windows)]
@@ -4263,12 +4315,7 @@ impl RecoveryLock {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        Ok(Self {
-            _file: file,
-            #[cfg(unix)]
-            owner_pid: unsafe { libc::getpid() },
-            _recording: recording,
-        })
+        Ok(guard(Some(file)))
     }
 }
 
@@ -4294,7 +4341,8 @@ impl Drop for RecoveryLock {
 
         // CLOEXEC still leaves a fork-to-exec window that can outlive this guard.
         if self.owner_pid == unsafe { libc::getpid() }
-            && unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) } != 0
+            && let Some(file) = &self._file
+            && unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } != 0
         {
             warn!(error = %std::io::Error::last_os_error(), "Failed to release recovery lock");
         }
@@ -4358,13 +4406,16 @@ fn completed_without_pending_recovery(project: &Path) -> Result<bool, RecoveryEr
     }
     for entry in std::fs::read_dir(project)? {
         let entry = entry?;
-        if !is_recovery_workspace(&entry.file_name()) {
-            continue;
-        }
-        if !project.join("content/segments").try_exists()? {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".recovery-")
+            && !project.join("content/segments").try_exists()?
+        {
             return Ok(false);
         }
-        if !entry.file_type()?.is_dir() || !entry.path().join("original-segments").try_exists()? {
+        if !is_recovery_workspace(&name)
+            || !entry.file_type()?.is_dir()
+            || !entry.path().join("original-segments").try_exists()?
+        {
             continue;
         }
         let Ok(original) =
@@ -9139,6 +9190,12 @@ mod sound_without_picture_tests {
 
     #[test]
     fn a_saved_audio_clip_follows_its_source_past_an_empty_segment() {
+        check_saved_audio_clip(Some(0.25), true);
+        check_saved_audio_clip(None, true);
+        check_saved_audio_clip(Some(0.25), false);
+    }
+
+    fn check_saved_audio_clip(mic_offset: Option<f32>, saved_timeline: bool) {
         let directory = tempfile::tempdir().unwrap();
         let project = directory.path();
         sound_only_segment(project, 0, None);
@@ -9165,20 +9222,56 @@ mod sound_without_picture_tests {
             }))
             .unwrap(),
         );
-        config.clips = serde_json::from_value(serde_json::json!([
-            {"index": 0}, {"index": 1, "offsets": {"mic": 0.25}}
-        ]))
-        .unwrap();
+        if !saved_timeline {
+            config.timeline = None;
+        }
+        config.captions = Some(cap_project::CaptionsData {
+            segments: [Some(0), Some(1), None]
+                .into_iter()
+                .map(|recording_clip| cap_project::CaptionSegment {
+                    recording_clip,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        config.clips = vec![cap_project::ClipConfiguration::default()];
+        if let Some(mic) = mic_offset {
+            config.clips.push(cap_project::ClipConfiguration {
+                index: 1,
+                offsets: cap_project::ClipOffsets {
+                    mic,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        config.markers = vec![
+            cap_project::TimelineMarker::new(0, 0.5),
+            cap_project::TimelineMarker::new(1, 1.5),
+        ];
         config.write(project).unwrap();
         let inspected = RecoveryManager::inspect_recording(project).unwrap();
         RecoveryManager::salvage(&inspected).unwrap();
         let saved = ProjectConfiguration::load(project).unwrap();
         let clip = &saved.timeline.unwrap().segments[0];
-        assert_eq!((clip.recording_clip, clip.start, clip.end), (0, 1.0, 2.0));
+        assert_eq!(clip.recording_clip, 0);
+        if saved_timeline {
+            assert_eq!((clip.start, clip.end), (1.0, 2.0));
+        }
+        let captions = saved.captions.unwrap().segments;
+        assert_eq!(captions.len(), 2);
+        assert_eq!(captions[0].recording_clip, Some(0));
+        assert_eq!(captions[1].recording_clip, None);
         assert_eq!(saved.clips.len(), 1);
         assert_eq!(
             (saved.clips[0].index, saved.clips[0].offsets.mic),
-            (0, 0.25)
+            (0, mic_offset.unwrap_or_default())
+        );
+        assert_eq!(saved.markers.len(), 1);
+        assert_eq!(
+            (saved.markers[0].recording_clip, saved.markers[0].time),
+            (0, 1.5)
         );
     }
 
@@ -10480,7 +10573,7 @@ mod transactional_recovery_tests {
     fn recovery_lock_release_does_not_wait_for_inherited_descriptor() {
         let dir = tempfile::tempdir().unwrap();
         let lock = RecoveryLock::acquire(dir.path()).unwrap();
-        let inherited = lock._file.try_clone().unwrap();
+        let inherited = lock._file.as_ref().unwrap().try_clone().unwrap();
         assert!(RecoveryLock::acquire(dir.path()).is_err());
         drop(lock);
         let reacquired = RecoveryLock::acquire(dir.path()).unwrap();
