@@ -63,6 +63,8 @@ pub use windows::follow::{CallOutputWatch, EndpointLoopback, FOLLOW_HELD, join_m
 pub use windows::reader::{ReaderFreeLoopback, running_reader};
 #[cfg(windows)]
 pub use windows::uia::probe_browser;
+#[cfg(target_os = "linux")]
+pub use linux::browser_probe::{accessibility_bus_enabled, probe_browser};
 
 /// Only macOS puts reading other apps behind a permission; elsewhere there is
 /// nothing to grant, so no hint asks for one.
@@ -71,7 +73,7 @@ pub fn accessibility_trusted() -> bool {
     true
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 pub fn probe_browser(_pid: u32) -> BrowserProbe {
     BrowserProbe::default()
 }

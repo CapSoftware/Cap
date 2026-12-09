@@ -1929,11 +1929,14 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-event-kit",
  "objc2-foundation 0.3.2",
+ "serde",
  "thiserror 2.0.20",
+ "tokio",
  "tracing",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.59.0",
+ "zbus",
 ]
 
 [[package]]
