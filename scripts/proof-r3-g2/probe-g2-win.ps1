@@ -216,13 +216,13 @@ $lines | Set-Content -Path $OutPath -Encoding UTF8
 '@ | Set-Content -Path $OcrScript -Encoding UTF8
 
 $Screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$SW = $Screen.Width
-$SH = $Screen.Height
+$ScrW = $Screen.Width
+$ScrH = $Screen.Height
 Write-Host "SCREEN=${SW}x${SH}"
 
 function Shot([string]$name) {
     $path = Join-Path $Out $name
-    Capture-Rect 0 0 $SW $SH $path
+    Capture-Rect 0 0 $ScrW $ScrH $path
     return $path
 }
 
@@ -302,12 +302,12 @@ function Camera-Opens([string]$logBase, [string]$prof) {
 }
 
 function Overlay-Up([int]$pidVal) {
-    return ([WinR4]::FindWindowByPid($pidVal, "", [int]($SW * 0.9), [int]($SH * 0.85), 0) -ne [IntPtr]::Zero)
+    return ([WinR4]::FindWindowByPid($pidVal, "", [int]($ScrW * 0.9), [int]($ScrH * 0.85), 0) -ne [IntPtr]::Zero)
 }
 
 function Wait-Overlay([int]$pidVal, [int]$timeoutMs) {
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($timer.ElapsedMilliseconds -lt $timeoutMs) {
         if (Overlay-Up $pidVal) { return $true }
         Start-Sleep -Milliseconds 150
     }
@@ -368,7 +368,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
         Start-Sleep -Milliseconds 4000
         $opens = Camera-Opens $logBase $prof
         Row $label "W1 camera OFF -> Quick Capture Studio" ($(if ($opens -eq 0) { "PASS 0 camera opens" } else { "FAIL $opens camera log lines" })) "overlay=$up camera_btn=$([bool]$bw.Camera) mic_btn=$([bool]$bw.Mic) still=w1-$label-studio-camera-off.png"
-        Mouse-Drag ([int]($SW * 0.30)) ([int]($SH * 0.30)) ([int]($SW * 0.62)) ([int]($SH * 0.62))
+        Mouse-Drag ([int]($ScrW * 0.30)) ([int]($ScrH * 0.30)) ([int]($ScrW * 0.62)) ([int]($ScrH * 0.62))
         Start-Sleep -Milliseconds 1500
         Shot "w1-$label-selection.png" | Out-Null
         [WinR4]::SendVk(0x1B, $false); Start-Sleep -Milliseconds 700
@@ -502,7 +502,7 @@ foreach ($entry in @(@("base", $BaseBin), @("head", $HeadBin))) {
                 [WinR4]::Click($bw3.Camera.X, ($bw3.Camera.Y - 14), 1)
                 Start-Sleep -Milliseconds 1200
                 $m3 = Has-Text (Ocr (Shot "w4b-$label-menu-open2.png")) "No camera"
-                Mouse-Drag ([int]($SW * 0.15)) ([int]($SH * 0.55)) ([int]($SW * 0.45)) ([int]($SH * 0.85))
+                Mouse-Drag ([int]($ScrW * 0.15)) ([int]($ScrH * 0.55)) ([int]($ScrW * 0.45)) ([int]($ScrH * 0.85))
                 Start-Sleep -Milliseconds 1200
                 $m4 = Has-Text (Ocr (Shot "w4b-$label-fresh-draw.png")) "No camera"
                 Row $label "W4c menu closes on a fresh draw" ($(if ($m3 -and -not $m4) { "PASS" } else { "FAIL" })) "menu_open=$m3 after_draw:menu_open=$m4"

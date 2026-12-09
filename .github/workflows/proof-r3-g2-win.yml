@@ -17,6 +17,7 @@ env:
 
 jobs:
   build-g2-win:
+    if: false
     runs-on: blacksmith-8vcpu-windows-2025
     timeout-minutes: 60
     env:
@@ -71,15 +72,15 @@ jobs:
           retention-days: 3
 
   run-g2-win:
-    needs: build-g2-win
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: g2-win-bins
-          path: ${{ runner.temp }}/g2-stage
+      - name: Download base and head binaries built in run 48188528967
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 48188528967 -n g2-win-bins -D "$env:RUNNER_TEMP\g2-stage"
       - name: Restore build paths and shaders on windows-2022
         shell: pwsh
         run: |
