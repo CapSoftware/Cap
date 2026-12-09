@@ -5019,11 +5019,16 @@ impl Meetings {
                     self.mark_active(cx);
                 }
             }
-            EngineEvent::Drained { doc_id } => self.on_drained(doc_id, cx),
+            EngineEvent::Drained { doc_id, wait } => self.on_drained(doc_id, wait, cx),
         }
     }
 
-    fn on_drained(&mut self, doc_id: String, cx: &mut Context<Self>) {
+    fn on_drained(
+        &mut self,
+        doc_id: String,
+        wait: Option<engine::RepairWait>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.finishing.iter().position(|f| f.doc_id == doc_id) else {
             return;
         };
@@ -5063,7 +5068,7 @@ impl Meetings {
                 tracing::info!(doc_id, added = chars - finishing.chars_before, "a repair added words after the notes were written");
                 persist::set_flag(&mut meta, persist::NOTES_STALE_KEY, true);
             }
-            match persist::after_drain(&mut meta, open, finishing.disk_failed) {
+            match persist::after_drain(&mut meta, open, finishing.disk_failed, wait) {
                 (true, _) => {
                     tracing::warn!(doc_id, gaps = finishing.open_gaps, "meeting audio left to repair at the next launch");
                 }
@@ -5165,7 +5170,7 @@ impl Meetings {
             && auth.signed_in()
             && auth.is_upgraded()
             && self.capabilities().is_none_or(|c| c.transcription);
-        let (mode, fallback) = match (cloud, local) {
+        let (mode, fallback) = match (cloud && !persist::waiting_for_reset(&meta), local) {
             (true, local) => (EngineMode::Cloud { language }, local),
             (false, Some(local)) => (EngineMode::Local(local), None),
             (false, None) if persist::repairable(transcript.gaps(), &persist::audio_parts(&library, &meta)).is_empty() => {

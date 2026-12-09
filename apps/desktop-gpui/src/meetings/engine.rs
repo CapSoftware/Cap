@@ -189,7 +189,14 @@ pub enum EngineEvent {
     },
     Drained {
         doc_id: String,
+        wait: Option<RepairWait>,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RepairWait {
+    SignIn,
+    DailyLimit(i64),
 }
 
 pub struct EngineConfig {
@@ -940,6 +947,7 @@ impl Worker {
         self.drained = true;
         let _ = self.config.events.send(EngineEvent::Drained {
             doc_id: self.config.doc_id.clone(),
+            wait: self.repair_wait(),
         });
     }
 
@@ -1821,6 +1829,23 @@ impl Worker {
         }
     }
 
+    fn repair_wait(&self) -> Option<RepairWait> {
+        let bridge = self.bridge.as_ref()?;
+        if self.local_model().is_some() {
+            return None;
+        }
+        if bridge.sign_in {
+            return Some(RepairWait::SignIn);
+        }
+        let left = bridge
+            .daily_until?
+            .saturating_duration_since(Instant::now());
+        let seconds = left.as_secs().saturating_add(1).min(86_400);
+        Some(RepairWait::DailyLimit(
+            chrono::Utc::now().timestamp() + seconds as i64,
+        ))
+    }
+
     /// The day's cloud audio is used up and its reset has not come yet.
     fn used_up(&self) -> bool {
         self.bridge
@@ -2183,7 +2208,7 @@ impl Worker {
     /// it, then by this computer's model; what neither can fill stays in the
     /// ledger for the next launch.
     fn repair_after_stop(&mut self) {
-        if self.gaps.is_empty() {
+        if self.gaps.is_empty() || (self.used_up() && self.local_model().is_none()) {
             return;
         }
         tracing::info!(gaps = self.gaps.len(), "repairing the meeting from its saved audio");
@@ -2381,7 +2406,7 @@ impl Worker {
 }
 
 /// The parts of [start, end) the spans leave open.
-fn uncovered(start: u64, end: u64, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
+pub(super) fn uncovered(start: u64, end: u64, spans: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let mut spans: Vec<(u64, u64)> = spans
         .iter()
         .filter(|(a, b)| *b > start && *a < end)

@@ -643,7 +643,7 @@ fn parts_under(meta: &DocMeta, key: &str, base: &Path) -> Vec<AudioPart> {
 
 /// What each track recorded after its last written line: the part a crash
 /// cut off before it was transcribed.
-fn tail_gaps(parts: &[AudioPart], transcript: &Transcript) -> Vec<Gap> {
+pub(super) fn tail_gaps(parts: &[AudioPart], transcript: &Transcript) -> Option<Vec<Gap>> {
     let mut gaps = Vec::new();
     for source in [Source::Mic, Source::System] {
         let Some(last) = parts
@@ -654,7 +654,11 @@ fn tail_gaps(parts: &[AudioPart], transcript: &Transcript) -> Vec<Gap> {
             continue;
         };
         let Some(duration_ms) = audio_file::probe_duration_ms(&last.path) else {
-            continue;
+            match fs::metadata(&last.path) {
+                Ok(file) if file.len() == 0 => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                _ => return None,
+            }
         };
         let written_ms = transcript
             .utterances()
@@ -663,30 +667,31 @@ fn tail_gaps(parts: &[AudioPart], transcript: &Transcript) -> Vec<Gap> {
             .map(|u| u.end_ms)
             .max()
             .map_or(0, |end| end + TAIL_MARGIN_MS);
-        let ledger_end = transcript
+        let start = timeline::ms_to_samples(written_ms).max(last.offset_samples);
+        let end = last
+            .offset_samples
+            .saturating_add(timeline::ms_to_samples(duration_ms));
+        let covered: Vec<_> = transcript
             .gaps()
             .iter()
             .filter(|g| g.source == source)
-            .map(|g| g.end_sample)
-            .max()
-            .unwrap_or(0);
-        let start = timeline::ms_to_samples(written_ms)
-            .max(last.offset_samples)
-            .max(ledger_end);
-        let end = last.offset_samples + timeline::ms_to_samples(duration_ms);
-        if end <= start || timeline::samples_to_ms(end - start) < TAIL_MIN_MS {
-            continue;
+            .map(|g| (g.start_sample, g.end_sample))
+            .collect();
+        for (start_sample, end_sample) in super::engine::uncovered(start, end, &covered) {
+            if timeline::samples_to_ms(end_sample - start_sample) < TAIL_MIN_MS {
+                continue;
+            }
+            gaps.push(Gap {
+                id: Gap::id_for(source, start_sample),
+                source,
+                start_sample,
+                end_sample,
+                segments: Vec::new(),
+                reason: super::engine::reason::TAIL.into(),
+            });
         }
-        gaps.push(Gap {
-            id: Gap::id_for(source, start),
-            source,
-            start_sample: start,
-            end_sample: end,
-            segments: Vec::new(),
-            reason: super::engine::reason::TAIL.into(),
-        });
     }
-    gaps
+    Some(gaps)
 }
 
 pub fn settle_and_sweep_at_launch(
@@ -870,12 +875,38 @@ pub fn mark_finishing(meta: &mut DocMeta) {
     set_flag(meta, REPAIR_KEY, true);
 }
 
-pub fn after_drain(meta: &mut DocMeta, open: bool, disk_failed: bool) -> (bool, bool) {
+const REPAIR_AFTER_KEY: &str = "repairAfter";
+
+pub fn waiting_for_reset(meta: &DocMeta) -> bool {
+    let now = Utc::now().timestamp();
+    meta.meeting
+        .as_ref()
+        .and_then(|m| m.extra.get(REPAIR_AFTER_KEY))
+        .and_then(serde_json::Value::as_i64)
+        .is_some_and(|until| until > now && until <= now + 86_400)
+}
+
+pub fn after_drain(
+    meta: &mut DocMeta,
+    open: bool,
+    disk_failed: bool,
+    wait: Option<super::engine::RepairWait>,
+) -> (bool, bool) {
     if disk_failed {
         mark_finishing(meta);
         return (true, false);
     }
     set_flag(meta, FINISH_KEY, false);
+    if let Some(meeting) = meta.meeting.as_mut() {
+        meeting.extra.remove(REPAIR_AFTER_KEY);
+        if open && let Some(wait) = wait {
+            if let super::engine::RepairWait::DailyLimit(until) = wait {
+                meeting.extra.insert(REPAIR_AFTER_KEY.into(), until.into());
+            }
+            set_flag(meta, REPAIR_KEY, true);
+            return (true, false);
+        }
+    }
     after_repair(meta, open)
 }
 
@@ -1005,7 +1036,9 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
             .duration_ms
             .max(stats.last_speech_end_ms.unwrap_or(0))
             .max(audio_ms);
-        let tail = tail_gaps(&audio_parts_with(library, &listed, root), &transcript);
+        let Some(tail) = tail_gaps(&audio_parts_with(library, &listed, root), &transcript) else {
+            continue;
+        };
 
         let opened = opened.lock();
         let _meta = cap_meetings::library::lock_meta();
@@ -1024,7 +1057,8 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
             continue;
         };
         meeting.duration_ms = meeting.duration_ms.max(duration_ms);
-        if meeting.ended_at.is_none() {
+        let interrupted_capture = meeting.ended_at.is_none();
+        if interrupted_capture {
             meeting.ended_at =
                 Some(started_at + Duration::milliseconds(meeting.duration_ms as i64));
             meeting.stop_reason = Some(StopReason::Error);
@@ -1046,7 +1080,9 @@ pub fn recover_unfinished_in(library: &Library, opened: &OpenedHere, root: &Path
         }
         set_flag(&mut meta, FINISH_KEY, false);
         set_flag(&mut meta, REPAIR_KEY, true);
-        set_flag(&mut meta, RECOVERED_KEY, true);
+        if interrupted_capture {
+            set_flag(&mut meta, RECOVERED_KEY, true);
+        }
         meta.updated_at = Utc::now();
         if library.save(&meta).is_ok() {
             recovered.push(meta.id.clone());

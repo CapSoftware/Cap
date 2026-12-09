@@ -478,6 +478,9 @@ fn a_used_up_day_without_a_model_keeps_the_audio_for_later() {
         "the clip waits in the ledger"
     );
     assert_eq!(ran.transcript.gaps().len(), 1, "the audio is kept for after the reset");
+    assert!(matches!(ran.events.last(), Some(EngineEvent::Drained {
+        wait: Some(RepairWait::DailyLimit(until)), ..
+    }) if *until > chrono::Utc::now().timestamp()));
 }
 
 #[test]
@@ -1369,6 +1372,45 @@ fn drain_reports_a_failed_final_append_and_a_successful_retry() {
         assert_eq!(saved.gaps().is_empty(), recovers);
         assert_eq!(saved.stats().total_chars > 0, recovers);
     }
+}
+
+#[test]
+fn recovery_repairs_the_first_reply_and_a_later_missed_segment() {
+    let mut b = bench(tail_gap(48_000, 16_000), Vec::new());
+    let path = b._dir.path().join("others.ogg");
+    let samples: Vec<f32> = (0..64_000)
+        .map(|i| {
+            if (8_000..16_000).contains(&i) || i >= 48_000 {
+                0.3 * (i as f32 * 0.37).sin()
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut writer = crate::meetings::audio_file::OpusOggWriter::create(&path).unwrap();
+    writer.write(&samples).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    b.worker.config.audio.push(AudioPart {
+        source: Source::System,
+        path,
+        offset_samples: 0,
+    });
+    let (saved, _) = Transcript::load_jsonl(&b.path).unwrap();
+    let missing = crate::meetings::persist::tail_gaps(&b.worker.config.audio, &saved).unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        (missing[0].start_sample, missing[0].end_sample),
+        (0, 48_000)
+    );
+    b.worker.gaps.extend(missing);
+    b.worker.finishing = true;
+    b.worker.hooks.local = Some(words_at_end(&["reply"], 0.4));
+    b.worker.repair_after_stop();
+    let (result, _) = Transcript::load_jsonl(&b.path).unwrap();
+    assert!(result.gaps().is_empty());
+    assert!(result.utterances().iter().any(|u| u.start_ms < 1_500));
+    assert!(result.utterances().iter().any(|u| u.start_ms >= 3_000));
 }
 
 #[test]
