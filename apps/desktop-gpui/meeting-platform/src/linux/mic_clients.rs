@@ -2,7 +2,10 @@ use std::{
     collections::HashSet,
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
     time::Duration,
 };
@@ -146,51 +149,95 @@ fn die_with_parent(command: &mut Command) {
 
 pub struct Watcher {
     child: Arc<Mutex<Option<Child>>>,
+    stopped: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Whether `name` is an executable on PATH, found without starting anything.
+fn on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            std::fs::metadata(dir.join(name))
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+    })
 }
 
 impl Watcher {
     pub fn spawn(updates: flume::Sender<MicSnapshot>) -> Result<Self, WatchError> {
-        let mut command = Command::new("pactl");
-        command
-            .arg("subscribe")
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        die_with_parent(&mut command);
-        let mut subscription = command
-            .spawn()
-            .map_err(|error| WatchError::Unsupported(format!("pactl is not available: {error}")))?;
-        let stdout = subscription
-            .stdout
-            .take()
-            .ok_or_else(|| WatchError::Start("pactl produced no output stream".into()))?;
-        let child = Arc::new(Mutex::new(Some(subscription)));
+        // The child is started on the watcher's own thread: its fork copies the page tables,
+        // which the caller (the app's main thread) should not wait for.
+        if !on_path("pactl") {
+            return Err(WatchError::Unsupported(format!(
+                "pactl is not available: {}",
+                std::io::Error::from(std::io::ErrorKind::NotFound)
+            )));
+        }
+        let child = Arc::new(Mutex::new(None));
+        let stopped = Arc::new(AtomicBool::new(false));
 
         let thread = std::thread::Builder::new()
             .name("cap-mic-activity".into())
-            .spawn(move || {
-                let mut last = None;
-                let publish = |last: &mut Option<MicSnapshot>| {
-                    let snapshot = snapshot_now();
-                    if last.as_ref() != Some(&snapshot) {
-                        *last = Some(snapshot.clone());
-                        return updates.send(snapshot).is_ok();
+            .spawn({
+                let (child, stopped) = (child.clone(), stopped.clone());
+                move || {
+                    let mut command = Command::new("pactl");
+                    command
+                        .arg("subscribe")
+                        .env("LC_ALL", "C")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::null());
+                    // This thread lives as long as the child: it reads the child's output until it ends.
+                    die_with_parent(&mut command);
+                    let mut subscription = match command.spawn() {
+                        Ok(subscription) => subscription,
+                        Err(error) => {
+                            tracing::warn!(%error, "meeting detection could not start pactl");
+                            return;
+                        }
+                    };
+                    let Some(stdout) = subscription.stdout.take() else {
+                        let _ = subscription.kill();
+                        let _ = subscription.wait();
+                        return;
+                    };
+                    {
+                        let Ok(mut slot) = child.lock() else {
+                            let _ = subscription.kill();
+                            let _ = subscription.wait();
+                            return;
+                        };
+                        // Checked under the lock Drop takes, so a watcher dropped meanwhile leaves nothing behind.
+                        if stopped.load(Ordering::Acquire) {
+                            let _ = subscription.kill();
+                            let _ = subscription.wait();
+                            return;
+                        }
+                        *slot = Some(subscription);
                     }
-                    true
-                };
-                if !publish(&mut last) {
-                    return;
-                }
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else { break };
-                    if !line.contains("source-output") && !line.contains("on source #") {
-                        continue;
-                    }
-                    std::thread::sleep(COALESCE);
+                    let mut last = None;
+                    let publish = |last: &mut Option<MicSnapshot>| {
+                        let snapshot = snapshot_now();
+                        if last.as_ref() != Some(&snapshot) {
+                            *last = Some(snapshot.clone());
+                            return updates.send(snapshot).is_ok();
+                        }
+                        true
+                    };
                     if !publish(&mut last) {
-                        break;
+                        return;
+                    }
+                    for line in BufReader::new(stdout).lines() {
+                        let Ok(line) = line else { break };
+                        if !line.contains("source-output") && !line.contains("on source #") {
+                            continue;
+                        }
+                        std::thread::sleep(COALESCE);
+                        if !publish(&mut last) {
+                            break;
+                        }
                     }
                 }
             })
@@ -198,6 +245,7 @@ impl Watcher {
 
         Ok(Self {
             child,
+            stopped,
             thread: Some(thread),
         })
     }
@@ -205,6 +253,7 @@ impl Watcher {
 
 impl Drop for Watcher {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
         if let Ok(mut child) = self.child.lock()
             && let Some(mut child) = child.take()
         {
