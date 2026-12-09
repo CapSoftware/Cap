@@ -6913,7 +6913,9 @@ mod tests {
                 .expect("an accepted stop marks the recording's cut");
             let seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1);
-            let segment_cut = seen[0].as_ref().expect("the resumed segment is built under a cut");
+            let segment_cut = seen[0]
+                .as_ref()
+                .expect("the resumed segment is built under a cut");
             assert_eq!(segment_cut.instant(), Some(request));
             // A refused second terminal action reads the cached report and
             // never marks again.
