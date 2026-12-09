@@ -211,11 +211,7 @@ fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
     Ok(metadata)
 }
 
-fn local_output(project: &Path) -> Result<PathBuf, String> {
-    let content = project.join("content");
-    let metadata = content
-        .symlink_metadata()
-        .map_err(|error| error.to_string())?;
+fn local_directory(metadata: &std::fs::Metadata) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -226,11 +222,39 @@ fn local_output(project: &Path) -> Result<PathBuf, String> {
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err("Recording content must be a local directory".into());
     }
+    Ok(())
+}
+
+fn local_output(project: &Path) -> Result<PathBuf, String> {
+    let content = project.join("content");
+    local_directory(
+        &content
+            .symlink_metadata()
+            .map_err(|error| error.to_string())?,
+    )?;
     let output = content.join("output.mp4");
     if regular_file(&output)?.len() == 0 {
         return Err("The saved recording is empty".into());
     }
     Ok(output)
+}
+
+fn ensure_resume_thumbnail(project: &Path) -> Result<(), String> {
+    let directory = project.join("screenshots");
+    match directory.symlink_metadata() {
+        Ok(metadata) => local_directory(&metadata)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let thumbnail = crate::library::bundle_thumbnail_path(project);
+    match thumbnail.symlink_metadata() {
+        Ok(_) if regular_file(&thumbnail)?.len() > 0 => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    crate::library::create_screenshot(&local_output(project)?, &thumbnail, None)
+        .map_err(|error| format!("Could not restore the recording thumbnail: {error}"))
 }
 
 pub(crate) fn read_state(project: &Path) -> Result<Option<UploadState>, String> {
@@ -1189,6 +1213,18 @@ impl Manager<LiveBackend> {
             };
             Ok::<_, String>((video, segment_rx))
         })();
+        // Stop saves Complete before writing display.jpg. Repair a quit in that gap
+        // before replaying any media, and keep ownership until the write finishes.
+        let (ownership, prepared) = if matches!(prepared, Ok((_, Some(_)))) {
+            tokio::task::spawn_blocking(move || {
+                let result = ensure_resume_thumbnail(ownership.project_path()).and(prepared);
+                (ownership, result)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+        } else {
+            (ownership, prepared)
+        };
         let (video, segment_rx) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {

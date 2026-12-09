@@ -347,6 +347,70 @@ fn last_success(mock: &MockCap, method: &str, fragment: &str) -> Duration {
         .unwrap_or_else(|| panic!("no successful {method} {fragment}:\n{}", mock.timeline()))
 }
 
+#[test]
+fn quit_after_saving_the_video_before_the_thumbnail_resumes_once() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_quit_before_thumbnail");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, video, audio) = saved_instant_project(&scratch.0, &mock.url);
+        std::fs::remove_dir_all(project.join("screenshots")).unwrap();
+        let mut state = read_state(&project).unwrap().unwrap();
+        state.phase = UploadPhase::Recording;
+        write_state(&project, &state).unwrap();
+
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        launch(&manager, &project).await;
+        settle(&manager).await;
+        assert_verified(&mock, &project, &video, &audio);
+        image::open(crate::library::bundle_thumbnail_path(&project)).unwrap();
+        assert_eq!(mock.count("PUT", "screenshot/"), 1);
+        assert_eq!(mock.confirmations().len(), 1);
+        for event in video.iter().chain(&audio) {
+            assert_eq!(mock.count("PUT", &segment_subpath(event)), 1);
+        }
+    });
+}
+
+#[test]
+fn failed_thumbnail_repair_stays_local_without_replaying_segments() {
+    let _shared_client = crate::auth::SHARED_API_CLIENT_TEST_LOCK.blocking_lock();
+    let scratch = Scratch::new("queue_thumbnail_repair_failure");
+    virtual_time(async {
+        let mock = MockCap::start(Vec::new()).await;
+        scratch.sign_in(&mock.url);
+        let (project, _, _) = saved_instant_project(&scratch.0, &mock.url);
+        std::fs::remove_file(crate::library::bundle_thumbnail_path(&project)).unwrap();
+        std::fs::write(project.join("content/output.mp4"), b"unreadable video").unwrap();
+        let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+        let ownership = UploadLock::acquire(&project).unwrap();
+        let state = read_state(&project).unwrap().unwrap();
+        let error = manager
+            .resume(project.clone(), state, ownership)
+            .await
+            .unwrap_err();
+        assert!(error.contains("restore the recording thumbnail"), "{error}");
+        assert_eq!(mock.stats().media_bytes, 0);
+        assert!(mock.confirmations().is_empty());
+        assert!(project.join("content/output.mp4").is_file());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn thumbnail_repair_refuses_a_linked_screenshot_directory() {
+    let scratch = Scratch::new("queue_thumbnail_link");
+    let (project, _, _) = saved_instant_project(&scratch.0, "https://example.invalid");
+    let original = project.join("screenshots");
+    let external = scratch.0.join("outside");
+    std::fs::remove_dir_all(&original).unwrap();
+    std::fs::create_dir(&external).unwrap();
+    std::os::unix::fs::symlink(&external, &original).unwrap();
+    assert!(ensure_resume_thumbnail(&project).is_err());
+    assert!(!external.join("display.jpg").exists());
+}
+
 /// A slow thumbnail no longer holds back the final manifest that makes the
 /// recording playable in full; the completion signal still waits for both.
 #[test]
