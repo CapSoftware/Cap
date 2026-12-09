@@ -5554,7 +5554,9 @@ mod die_with_parent_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let died = gone(sleeper);
-        unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+        if !died {
+            unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+        }
         assert!(died, "the child outlived its parent");
     }
 }

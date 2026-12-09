@@ -569,6 +569,8 @@ mod platform {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
+            // Spawned on cap-meeting-monitor or cap-meeting-sink-watch, which both run until the
+            // meeting stops, so the helper's thread rule holds.
             die_with_parent(&mut command);
             let mut events = command.spawn().map_err(|e| e.to_string())?;
             let stdout = events.stdout.take();
@@ -735,7 +737,9 @@ mod platform {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let died = gone(sleeper);
-            unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+            if !died {
+                unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+            }
             assert!(died, "the child outlived its parent");
         }
     }
