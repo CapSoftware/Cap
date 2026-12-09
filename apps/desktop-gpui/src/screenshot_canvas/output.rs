@@ -1629,9 +1629,8 @@ fn write_temp_png(
     Ok(path)
 }
 
-/// Writes into a private per-user folder. The file keeps the capture's
-/// name, and a newer file for the same capture and purpose replaces the
-/// one before it.
+/// A newer file for the same capture and purpose replaces the one before, so
+/// the small runtime folder holds one file per capture.
 #[cfg(target_os = "linux")]
 fn write_temp_png(
     image: &RgbaImage,

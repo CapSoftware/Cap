@@ -1,7 +1,3 @@
-//! A folder only this user can read, for the images Cap hands to other apps:
-//! a drag, a print, a clipboard copy. It is `$XDG_RUNTIME_DIR/cap`, or
-//! `so.cap.desktop/temp` in the cache folder when that is missing or unusable.
-
 use std::{
     fs::{DirBuilder, File, OpenOptions},
     io,
@@ -10,7 +6,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// What the launch sweep leaves alone.
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub fn root() -> io::Result<PathBuf> {
@@ -36,7 +31,8 @@ fn root_from(runtime: Option<PathBuf>, cache: Option<PathBuf>) -> io::Result<Pat
         let made = DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&parent);
+            .create(&parent)
+            .and_then(|()| close_to_others(&parent));
         match made.and_then(|()| private_dir(&parent.join("temp"))) {
             Ok(dir) => return Ok(dir),
             Err(error) => last = error,
@@ -45,24 +41,16 @@ fn root_from(runtime: Option<PathBuf>, cache: Option<PathBuf>) -> io::Result<Pat
     Err(last)
 }
 
-/// A folder made the same way inside [`root`].
 pub fn subdir(name: &str) -> io::Result<PathBuf> {
     private_dir(&root()?.join(name))
 }
 
-/// Makes `path` with mode 0700, or takes the one there. Refuses a link, a
-/// folder another user owns or one others can open, and a parent others can
-/// write to.
 fn private_dir(path: &Path) -> io::Result<PathBuf> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent folder"))?;
     let parent_meta = std::fs::metadata(parent)?;
-    let group_writes = parent_meta.mode() & 0o020 != 0 && parent_meta.gid() != egid();
-    if !(parent_meta.uid() == euid() || parent_meta.uid() == 0)
-        || parent_meta.mode() & 0o002 != 0
-        || group_writes
-    {
+    if !(parent_meta.uid() == euid() || parent_meta.uid() == 0) || parent_meta.mode() & 0o022 != 0 {
         return Err(refused(parent));
     }
     match DirBuilder::new().mode(0o700).create(path) {
@@ -97,12 +85,20 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn egid() -> u32 {
-    unsafe { libc::getegid() }
+/// Cap's own folder in the cache folder may have been made group-writable by
+/// a umask of 002 (other code creates it too).
+fn close_to_others(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if meta.is_dir() && meta.uid() == euid() && meta.mode() & 0o022 != 0 {
+        let mode = meta.mode() & 0o7777 & !0o022;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
 }
 
-/// A new file named `name`, in a new 0700 folder with a random name under
-/// [`root`]. The file has the usual mode, so a copy a drop makes does too.
+/// The file keeps the usual mode: a drop copies it into the person's own
+/// folder with that mode, and the 0700 folders already keep it private.
 pub fn create_file(name: &str) -> io::Result<(PathBuf, File)> {
     create_file_in(&root()?, name)
 }
@@ -138,7 +134,6 @@ fn open_new(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Removes a file from [`create_file`] and its folder.
 pub fn remove(path: &Path) {
     let _ = std::fs::remove_file(path);
     if let Some(dir) = path.parent() {
@@ -146,7 +141,6 @@ pub fn remove(path: &Path) {
     }
 }
 
-/// Removes what an earlier run left that is more than a day old. Blocking.
 pub fn sweep() {
     match root() {
         Ok(root) => sweep_in(&root, KEEP, SystemTime::now()),
@@ -276,10 +270,24 @@ mod tests {
 
     #[test]
     fn a_parent_others_can_write_to_is_refused() {
-        let shared = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
-        assert!(private_dir(&shared.path().join("cap")).is_err());
-        assert!(!shared.path().join("cap").exists());
+        for mode in [0o1777, 0o770, 0o2775] {
+            let shared = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(private_dir(&shared.path().join("cap")).is_err(), "{mode:o}");
+            assert!(!shared.path().join("cap").exists());
+        }
+    }
+
+    #[test]
+    fn the_cache_fallback_closes_its_own_group_writable_folder() {
+        let cache = private_tempdir();
+        let own = cache.path().join("so.cap.desktop");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let root = root_from(None, Some(cache.path().into())).unwrap();
+        assert_eq!(root, own.join("temp"));
+        assert_eq!(mode(&own), 0o755);
+        assert_eq!(mode(&root), 0o700);
     }
 
     #[test]
