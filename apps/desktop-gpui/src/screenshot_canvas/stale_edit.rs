@@ -434,13 +434,29 @@ fn lost_project(bundle: &Path) -> bool {
     })
 }
 
+fn needs_saved_project(edited: &Path) -> bool {
+    let Some(drawn_from) = head_text(edited, DRAWN_FROM) else {
+        return false;
+    };
+    ![
+        crate::screenshot_output::capture_config(),
+        ProjectConfiguration::default(),
+    ]
+    .iter()
+    .any(|config| {
+        config
+            .to_file_json()
+            .is_ok_and(|json| super::output::digest(json.as_bytes()) == drawn_from)
+    })
+}
+
 /// The project did not read, or was read again after it was lost and no edit
 /// has been saved since: what it held is not on screen.
 pub fn project_lost(bundle: &Path, loaded: &std::io::Result<ProjectConfiguration>) -> bool {
-    loaded
-        .as_ref()
-        .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
-        || (lost_project(bundle) && !marked_by_any_version(&super::output::edited_path(bundle)))
+    let edited = super::output::edited_path(bundle);
+    loaded.as_ref().is_err_and(|error| {
+        error.kind() != std::io::ErrorKind::NotFound || needs_saved_project(&edited)
+    }) || (lost_project(bundle) && !marked_by_any_version(&edited))
 }
 
 /// The capture's edit, when it can be handed out and covers a redaction of

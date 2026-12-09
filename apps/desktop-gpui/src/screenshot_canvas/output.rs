@@ -107,6 +107,7 @@ pub(crate) fn pin_hook(cx: &App) -> Option<PinHook> {
 
 #[derive(Default)]
 pub struct OutputState {
+    pub(crate) project_unavailable: bool,
     pub(crate) prompt_open: bool,
     pub(crate) busy: bool,
     pub(crate) copy_succeeded: bool,
@@ -686,6 +687,11 @@ impl ScreenshotEditorWindow {
         if self.canvas.output.busy || (self.exporting && !during_export) {
             return;
         }
+        if self.project_unavailable() && !self.canvas.output.writing {
+            self.toast_error(tr::screenshot_editor::project_lost(), window, cx);
+            failed(self, window, cx);
+            return;
+        }
         let Some(export_tx) = self.export_tx.clone() else {
             return;
         };
@@ -755,7 +761,7 @@ impl ScreenshotEditorWindow {
             return;
         }
         let mut in_place = std::mem::take(&mut self.canvas.output.queued_in_place);
-        if !in_place.is_empty() && super::stale_edit::needs_editor_save(&self.bundle) {
+        if !in_place.is_empty() && self.requires_editor_save() {
             for done in in_place.drain(..) {
                 let _ = done.send(false);
             }
@@ -789,11 +795,12 @@ impl ScreenshotEditorWindow {
         });
     }
 
+    fn requires_editor_save(&self) -> bool {
+        self.project_unavailable() || super::stale_edit::needs_editor_save(&self.bundle)
+    }
+
     pub(crate) fn edits_on_disk(&self) -> bool {
-        if self.canvas.reloading
-            || self.write_pending()
-            || super::stale_edit::needs_editor_save(&self.bundle)
-        {
+        if self.canvas.reloading || self.write_pending() || self.requires_editor_save() {
             return false;
         }
         if edited_image(&self.bundle).is_none() {
@@ -820,7 +827,7 @@ impl ScreenshotEditorWindow {
         if self.edits_on_disk() {
             let _ = done.send(true);
         } else if self.export_tx.is_some()
-            && !super::stale_edit::needs_editor_save(&self.bundle)
+            && !self.requires_editor_save()
             && (self.canvas.reloading || self.write_pending() || self.canvas_source_loaded())
         {
             let output = &mut self.canvas.output;
@@ -871,6 +878,21 @@ impl ScreenshotEditorWindow {
         )
     }
 
+    fn prepare_edit_write(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.canvas_source_loaded()
+            || (self.project_unavailable()
+                && !(self.canvas.output.closing && self.canvas_has_changes()))
+        {
+            return false;
+        }
+        if self.canvas.output.retry_canvas || self.requires_editor_save() {
+            self.finish_annotation_history_edit(window, cx);
+            return self.pending_save().borrow_mut().save_now(&self.project);
+        }
+        self.commit_open_edits(window, cx);
+        !self.project_unavailable()
+    }
+
     /// Writes the edit into the bundle as Done does (the card is told) and
     /// then runs `then` with its path. `hide` hides the window meanwhile, for
     /// callers that close it.
@@ -894,7 +916,7 @@ impl ScreenshotEditorWindow {
             self.canvas.output.queued_writes.push((hide, Box::new(then)));
             return;
         }
-        if !self.canvas_source_loaded() {
+        if !self.prepare_edit_write(window, cx) {
             if hide && let Some(native) = super::window::fade_handle(window) {
                 native.set(1.);
             }
@@ -902,7 +924,6 @@ impl ScreenshotEditorWindow {
             self.toast_error(tr::screenshot_canvas::save::failed(), window, cx);
             return;
         }
-        self.commit_open_edits(window, cx);
         let bundle = self.bundle.clone();
         let canvas = self.canvas.info.as_ref().map(|info| &info.edit);
         let edit = edit_key(&self.project, canvas);
@@ -921,6 +942,7 @@ impl ScreenshotEditorWindow {
                     this.canvas.output.writing = false;
                     match written {
                         Ok(path) => {
+                            this.canvas.output.project_unavailable = false;
                             this.canvas.output.failed_edit = None;
                             this.canvas.output.retry_canvas = false;
                             this.written_edit = edit;
@@ -1581,6 +1603,13 @@ impl ScreenshotEditorWindow {
             return;
         }
         if self.can_save_edits_now() {
+            if self.project_unavailable() {
+                if let Some(native) = super::window::fade_handle(window) {
+                    native.set(1.);
+                }
+                self.toast_error(tr::screenshot_editor::project_lost(), window, cx);
+                return;
+            }
             self.save_and_close(window, cx);
         } else {
             self.close_editor(window, cx);

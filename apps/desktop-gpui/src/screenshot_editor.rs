@@ -116,6 +116,7 @@ pub struct LoadedSource {
     pub meta: RecordingMeta,
     pub studio_meta: StudioRecordingMeta,
     pub project_lost: bool,
+    pub(crate) project_missing: bool,
 }
 
 /// The bundle's source PNG: `original.png`, or the first PNG the directory
@@ -169,8 +170,10 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
     };
     let loaded = ProjectConfiguration::load(bundle);
     let project_lost = crate::screenshot_canvas::stale_edit::project_lost(bundle, &loaded);
+    let missing = loaded.is_err() && !project_lost;
     let mut config = loaded.unwrap_or_default();
-    crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
+    let adopted = !project_lost
+        && crate::screenshot_canvas::window_shot::adopt_bare_window(bundle, &mut config);
     crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
     let image = crate::screenshot_canvas::apply_canvas(
         bundle,
@@ -187,6 +190,7 @@ pub fn load_source_with_inset(bundle: &Path, inset: Option<u32>) -> Result<Loade
         meta,
         studio_meta,
         project_lost,
+        project_missing: missing && !adopted,
     })
 }
 
@@ -492,6 +496,7 @@ async fn render_export_png(
 /// `EditorWindow` and this window has no reason to share its cell.
 #[derive(Default)]
 pub struct PendingConfigSave {
+    pub(crate) project_missing: bool,
     pub(crate) path: Option<PathBuf>,
     config: Option<ProjectConfiguration>,
 }
@@ -506,17 +511,33 @@ impl PendingConfigSave {
     /// Writes `config` now; `false` when it is not on disk.
     pub(crate) fn save_now(&mut self, config: &ProjectConfiguration) -> bool {
         self.config = Some(config.clone());
-        self.flush();
+        self.write();
         self.config.is_none()
     }
 
+    fn project_appeared(&self) -> bool {
+        self.project_missing
+            && self.path.as_ref().is_some_and(|path| {
+                path.join("project-config.json")
+                    .try_exists()
+                    .unwrap_or(true)
+            })
+    }
+
     pub fn flush(&mut self) {
+        if !self.project_appeared() {
+            self.write();
+        }
+    }
+
+    fn write(&mut self) {
         let (Some(path), Some(config)) = (self.path.as_ref(), self.config.as_ref()) else {
             return;
         };
         match config.write(path) {
             Ok(()) => {
                 self.config = None;
+                self.project_missing = false;
                 tracing::debug!(path = %path.display(), "screenshot config written");
             }
             Err(error) => {
@@ -1352,7 +1373,14 @@ impl ScreenshotEditorWindow {
         });
     }
 
+    pub(crate) fn project_unavailable(&self) -> bool {
+        self.canvas.output.project_unavailable || self.pending_save.borrow().project_appeared()
+    }
+
     pub(crate) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_unavailable() {
+            return;
+        }
         self.pending_save.borrow_mut().config = Some(self.project.clone());
         let pending = self.pending_save.clone();
         self.save_task = Some(cx.spawn_in(window, async move |_, cx| {
@@ -2226,6 +2254,11 @@ impl ScreenshotEditorWindow {
         cx: &mut Context<Self>,
     ) {
         if self.exporting {
+            return;
+        }
+        if self.project_unavailable() {
+            self.toast_error(tr::screenshot_editor::project_lost(), window, cx);
+            self.canvas_export_settled(window, cx);
             return;
         }
         let Some(export_tx) = self.export_tx.clone() else {
@@ -4850,6 +4883,8 @@ pub(crate) async fn run_renderer(
             if restart {
                 view.renderer_restarted(loaded, window, cx);
             } else {
+                view.canvas.output.project_unavailable = project_lost;
+                view.pending_save.borrow_mut().project_missing = source.project_missing;
                 view.set_loaded(loaded, window, cx);
                 if project_lost {
                     view.show_notice(tr::screenshot_editor::project_lost(), cx);
@@ -5302,6 +5337,7 @@ mod tests {
         let mut pending = PendingConfigSave {
             path: Some(root.path().to_path_buf()),
             config: Some(edited.clone()),
+            project_missing: false,
         };
         let backup = root.path().join("saved-config.json");
         std::fs::rename(&config_path, &backup).unwrap();
@@ -5489,6 +5525,7 @@ mod tests {
             meta,
             studio_meta,
             project_lost: false,
+            project_missing: false,
         }
     }
 
