@@ -842,7 +842,9 @@ fn copy_bundle_now(bundle: PathBuf, copy: u64, cx: &mut App) -> Task<Result<(), 
         if !clipboard::is_latest(copy) {
             return Task::ready(Ok(()));
         }
-        return crate::platform::copy_image_to_clipboard(png, cx);
+        return crate::platform::copy_image_to_clipboard_while(png, cx, move || {
+            clipboard::is_latest(copy)
+        });
     }
     // A capture's own 8-bit RGB PNG is byte for byte what encoding its pixels
     // as a PNG file writes (the same encoder and compression rule), so it is
