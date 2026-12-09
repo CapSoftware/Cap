@@ -2158,13 +2158,12 @@ impl SegmentUi<'_> {
             .chain(self.group)
             .any(|selection| {
                 selection.track == row.kind
-                    && model
-                        .segments_for(row)
-                        .iter()
-                        .enumerate()
-                        .any(|(index, segment)| {
-                            segment.lane == row.lane && selection.indices.contains(&index)
-                        })
+                    && selection.indices.iter().any(|&index| {
+                        model
+                            .segments_for(row)
+                            .get(index)
+                            .is_some_and(|segment| segment.lane == row.lane)
+                    })
             })
     }
 }
@@ -2576,16 +2575,16 @@ pub fn render_segment_glows(
             .enumerate()
             .filter(|(_, segment)| segment.lane == row.lane)
         {
-            let selected = ui.is_selected(row.kind, index);
-            if !selected && !ui.is_hovered(row.kind, row.lane, index) {
-                continue;
-            }
             let end = visible_ends
                 .get(index)
                 .copied()
                 .flatten()
                 .unwrap_or(segment.end);
             if !view.transform.segment_visible(segment.start, end) {
+                continue;
+            }
+            let selected = ui.is_selected(row.kind, index);
+            if !selected && !ui.is_hovered(row.kind, row.lane, index) {
                 continue;
             }
             let left =

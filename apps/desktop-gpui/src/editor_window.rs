@@ -10909,7 +10909,7 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
         let hit = edits::hit_test(
-            self.timeline.segments(kind),
+            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
             lane,
             x,
             self.view.transform.position,
@@ -10921,6 +10921,15 @@ impl EditorWindow {
             self.open_timeline_menu(event.position, window, cx);
             return;
         };
+        if self
+            .range
+            .group
+            .iter()
+            .any(|selection| selection.contains(kind, index))
+        {
+            self.open_timeline_menu(event.position, window, cx);
+            return;
+        }
         let already_selected = self
             .selection
             .as_ref()
@@ -18753,6 +18762,45 @@ mod tests {
                 assert!(editor.selection.is_none());
                 assert!(editor.range.group.is_empty());
                 assert_eq!(editor.timeline_range(), Some((1., 3.)));
+            });
+        }
+
+        #[gpui::test]
+        fn right_click_keeps_a_marquee_group_only_when_it_hits_a_member(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            let (x, _) = x_of(&editor, cx, 2.);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.timeline.zoom.push(timeline::Segment {
+                    start: 1.,
+                    end: 3.,
+                    lane: 0,
+                    detail: timeline::SegmentDetail::Zoom {
+                        amount: 1.5,
+                        automatic: false,
+                    },
+                });
+                let group = vec![
+                    Selection::single(TrackKind::Zoom, 0),
+                    Selection::single(TrackKind::Text, 0),
+                ];
+                editor.range.group = group.clone();
+                let event = MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: point(px(x), px(100.)),
+                    ..Default::default()
+                };
+                editor.track_context_menu(TrackKind::Zoom, 0, &event, window, cx);
+                assert_eq!(editor.range.group, group);
+                assert!(editor.selection.is_none());
+
+                editor.track_context_menu(TrackKind::Clip, 0, &event, window, cx);
+                assert!(editor.range.group.is_empty());
+                assert_eq!(
+                    editor.selection,
+                    Some(Selection::single(TrackKind::Clip, 0))
+                );
             });
         }
 

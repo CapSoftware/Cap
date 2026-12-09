@@ -241,8 +241,9 @@ impl EditorWindow {
         let had_group = !self.range.group.is_empty();
         if effects_only {
             self.range.clear();
+            let secs_per_pixel = self.secs_per_pixel(window.viewport_size().width.into());
             let group = rows
-                .map(|rows| self.segments_in(&rows, start, end))
+                .map(|rows| Self::segments_in(&self.timeline, &rows, start, end, secs_per_pixel))
                 .unwrap_or_default();
             self.range.group = group;
             self.range.marquee = anchor_y.map(|anchor_y| Marquee {
@@ -312,16 +313,31 @@ impl EditorWindow {
             .collect()
     }
 
-    fn segments_in(&self, rows: &[TrackRow], start: f64, end: f64) -> Vec<Selection> {
+    fn segments_in(
+        model: &TimelineModel,
+        rows: &[TrackRow],
+        start: f64,
+        end: f64,
+        secs_per_pixel: f64,
+    ) -> Vec<Selection> {
         let mut group: Vec<Selection> = Vec::new();
         for row in rows {
-            let indices = self
-                .timeline
-                .segments(row.kind)
+            let segments = model.segments(row.kind);
+            let visible_ends = if row.kind == TrackKind::Keyboard {
+                timeline::keyboard_visible_ends(segments, secs_per_pixel)
+            } else {
+                Vec::new()
+            };
+            let indices = segments
                 .iter()
                 .enumerate()
-                .filter(|(_, segment)| {
-                    segment.lane == row.lane && segment.start < end && segment.end > start
+                .filter(|(index, segment)| {
+                    let visible_end = visible_ends
+                        .get(*index)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(segment.end);
+                    segment.lane == row.lane && segment.start < end && visible_end > start
                 })
                 .map(|(index, _)| index);
             for index in indices {
@@ -1186,6 +1202,32 @@ fn range_refusal(reason: RangeCut) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marquee_only_picks_the_visible_part_of_a_key_press() {
+        let key = |start, end| timeline::Segment {
+            start,
+            end,
+            lane: 0,
+            detail: timeline::SegmentDetail::Keyboard {
+                text: "A".into(),
+                typed: true,
+                keys: Arc::from([]),
+            },
+        };
+        let model = TimelineModel {
+            keyboard: vec![key(0., 5.), key(1., 6.)],
+            ..Default::default()
+        };
+        let rows = [TrackRow {
+            kind: TrackKind::Keyboard,
+            lane: 0,
+        }];
+        assert_eq!(
+            EditorWindow::segments_in(&model, &rows, 2., 3., 0.01),
+            vec![Selection::single(TrackKind::Keyboard, 1)]
+        );
+    }
 
     #[test]
     fn one_mark_runs_to_the_other_end_of_the_timeline() {

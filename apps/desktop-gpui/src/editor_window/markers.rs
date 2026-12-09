@@ -253,7 +253,7 @@ impl EditorWindow {
     }
 
     fn select_marker(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if id.is_some() && self.selection.is_some() {
+        if id.is_some() && (self.selection.is_some() || !self.range.group.is_empty()) {
             self.set_selection(None, cx);
         }
         self.markers.selected = id;
