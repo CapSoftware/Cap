@@ -1,8 +1,10 @@
 mod account;
+mod activity;
 mod agent_auth;
 mod agent_client;
 mod agents;
 mod analytics;
+mod asset;
 mod atomic;
 mod automation;
 mod caps;
@@ -11,8 +13,10 @@ mod credentials;
 mod developer_media;
 mod developers;
 mod doctor;
+mod edit;
 mod export;
 mod file_identity;
+mod frame;
 mod guide;
 mod jobs;
 mod library;
@@ -144,11 +148,19 @@ ENVIRONMENT
 TYPICAL AGENT WORKFLOW
   cap doctor --json                          # verify permissions & capture readiness
   cap targets --json                         # discover screens/windows/cameras/mics
-  cap record start --screen <id> --json --detach  # start in background -> {recordingId, pid, path}
+  cap record start --window <id> --window-only --detach --no-automations --json
   cap record stop --id <recordingId> --json  # finalize the .cap recording
   cap project validate <path.cap> --json     # confirm the recording is complete
+  cap project inspect <path.cap> --json
+  cap project effects --track zoomSegments --json
+  cap project edit <path.cap> --changes-file edits.json --if-revision <revision> --json
+  cap project frame <path.cap> --time 0 --output preview.png --json
+  cap project frame <path.cap> --samples 9 --output overview.png --json
   cap export <path.cap> --output out.mp4 --json
-  cap upload out.mp4 --json                   # get a shareable link (needs CAP_API_KEY)";
+  cap upload out.mp4 --json
+
+LOCAL MCP
+  cap mcp serve --studio   Enable local capture, editing and export for a trusted client.";
 
 #[derive(Parser)]
 #[command(
@@ -198,7 +210,7 @@ enum Commands {
     Export(Export),
     /// Render an export preview frame
     ExportPreview(ExportPreview),
-    /// Inspect or validate a '.cap' project
+    #[command(about = "Inspect, edit, preview or validate a .cap project")]
     Project(ProjectArgs),
     /// Start a recording or list available capture targets and devices
     Record(RecordArgs),
@@ -257,7 +269,12 @@ impl Commands {
         // avoidance on Windows.
         matches!(
             self,
-            Self::Export(_) | Self::ExportPreview(_) | Self::Selftest(_)
+            Self::Export(_)
+                | Self::ExportPreview(_)
+                | Self::Selftest(_)
+                | Self::Project(ProjectArgs {
+                    command: ProjectCommands::Frame(_)
+                })
         )
     }
 }
@@ -361,6 +378,18 @@ struct ProjectArgs {
 
 #[derive(Subcommand)]
 enum ProjectCommands {
+    #[command(about = "Find recorded clicks and positions on the edited timeline")]
+    Activity(activity::ActivityArgs),
+    #[command(about = "Copy a local image or audio asset into a Studio project")]
+    Asset(asset::AssetArgs),
+    #[command(about = "Discover editable properties, timeline tracks and example changes")]
+    Effects(edit::EffectsArgs),
+    #[command(about = "Preview or apply changes to a Studio project")]
+    Edit(edit::EditArgs),
+    #[command(about = "Restore the configuration from before the last project edit")]
+    Undo(edit::UndoArgs),
+    #[command(about = "Render an exact timeline frame or a contact sheet as a PNG")]
+    Frame(frame::FrameArgs),
     /// Print project metadata and editor configuration
     Inspect(ProjectTarget),
     /// Verify a project's metadata and expected media files exist
@@ -697,7 +726,7 @@ async fn run(cli: Cli) -> Result<(), CliFailure> {
         Commands::Export(e) => e.run(json).await,
         Commands::ExportPreview(e) => e.run().await,
         Commands::Selftest(args) => args.run(json).await,
-        Commands::Project(args) => args.run(json),
+        Commands::Project(args) => args.run(json).await,
         Commands::Record(RecordArgs { command, args }) => match command {
             Some(RecordCommands::Start(args)) => args.run(json).await,
             Some(RecordCommands::Stop(args)) => args.run(json).await,
@@ -838,8 +867,14 @@ impl TargetsArgs {
 }
 
 impl ProjectArgs {
-    fn run(self, json: bool) -> Result<(), String> {
+    async fn run(self, json: bool) -> Result<(), String> {
         match self.command {
+            ProjectCommands::Activity(args) => args.run(json),
+            ProjectCommands::Asset(args) => args.run(json),
+            ProjectCommands::Effects(args) => args.run(json),
+            ProjectCommands::Edit(args) => args.run(json),
+            ProjectCommands::Undo(args) => args.run(json),
+            ProjectCommands::Frame(args) => args.run(json).await,
             // validate emits its own structured report (incl. JSON errors), so it is not wrapped.
             ProjectCommands::Validate(args) => {
                 project::validate(args.project_path, resolve_format(json, args.format))

@@ -60,6 +60,11 @@ struct InstallArgs {
     target: AgentTarget,
     #[arg(long, value_enum)]
     component: AgentComponent,
+    #[arg(
+        long,
+        help = "Enable local screen, device and Studio project access for this trusted MCP client"
+    )]
+    studio: bool,
     #[arg(long)]
     dry_run: bool,
     #[arg(long)]
@@ -189,11 +194,19 @@ fn print_changes(changes: &[PlannedChange]) -> Result<(), String> {
     Ok(())
 }
 
-fn mcp_value() -> Value {
-    json!({ "command": "cap", "args": ["mcp", "serve"] })
+fn mcp_args(studio: bool) -> Vec<&'static str> {
+    let mut args = vec!["mcp", "serve"];
+    if studio {
+        args.push("--studio");
+    }
+    args
 }
 
-fn merge_json_mcp(existing: Option<&[u8]>) -> Result<Vec<u8>, String> {
+fn mcp_value(studio: bool) -> Value {
+    json!({ "command": "cap", "args": mcp_args(studio) })
+}
+
+fn merge_json_mcp(existing: Option<&[u8]>, studio: bool) -> Result<(Vec<u8>, bool), String> {
     let mut document = match existing {
         Some(bytes) => serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string())?,
         None => json!({}),
@@ -206,16 +219,21 @@ fn merge_json_mcp(existing: Option<&[u8]>) -> Result<Vec<u8>, String> {
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or_else(|| "mcpServers must be a JSON object".to_string())?;
-    if let Some(current) = servers.get("cap")
-        && current != &mcp_value()
-    {
-        return Err("An incompatible MCP server named 'cap' already exists".to_string());
-    }
-    servers.insert("cap".to_string(), mcp_value());
-    serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())
+    let studio = match servers.get("cap") {
+        Some(current) if current == &mcp_value(true) => true,
+        Some(current) if current != &mcp_value(false) => {
+            return Err("An incompatible MCP server named 'cap' already exists".to_string());
+        }
+        _ => studio,
+    };
+    servers.insert("cap".to_string(), mcp_value(studio));
+    Ok((
+        serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?,
+        studio,
+    ))
 }
 
-fn merge_codex_mcp(existing: Option<&str>) -> Result<Vec<u8>, String> {
+fn merge_codex_mcp(existing: Option<&str>, mut studio: bool) -> Result<(Vec<u8>, bool), String> {
     let mut document = existing
         .unwrap_or_default()
         .parse::<DocumentMut>()
@@ -229,22 +247,31 @@ fn merge_codex_mcp(existing: Option<&str>) -> Result<Vec<u8>, String> {
     if let Some(current) = servers.get("cap") {
         let command = current.get("command").and_then(Item::as_str);
         let args = current.get("args").and_then(Item::as_array);
+        let current_args = args.and_then(|args| {
+            args.iter()
+                .map(toml_edit::Value::as_str)
+                .collect::<Option<Vec<_>>>()
+        });
         let compatible = command == Some("cap")
-            && args.is_some_and(|args| {
-                args.len() == 2
-                    && args.get(0).and_then(toml_edit::Value::as_str) == Some("mcp")
-                    && args.get(1).and_then(toml_edit::Value::as_str) == Some("serve")
-            });
+            && match current_args.as_deref() {
+                Some(["mcp", "serve"]) => true,
+                Some(["mcp", "serve", "--studio"]) => {
+                    studio = true;
+                    true
+                }
+                _ => false,
+            };
         if !compatible {
             return Err("An incompatible MCP server named 'cap' already exists".to_string());
         }
     }
     servers["cap"]["command"] = value("cap");
     let mut args = Array::new();
-    args.push("mcp");
-    args.push("serve");
+    for arg in mcp_args(studio) {
+        args.push(arg);
+    }
     servers["cap"]["args"] = value(args);
-    Ok(document.to_string().into_bytes())
+    Ok((document.to_string().into_bytes(), studio))
 }
 
 fn confirm() -> Result<(), String> {
@@ -272,6 +299,9 @@ impl InstallArgs {
     }
 
     fn plan(&self) -> Result<Vec<PlannedChange>, String> {
+        if self.studio && !self.includes_mcp() {
+            return Err("--studio requires --component mcp or all".to_string());
+        }
         let mut changes = Vec::new();
         if self.includes_skill() {
             let path = skill_path(self.target)?;
@@ -327,15 +357,15 @@ impl InstallArgs {
         if self.includes_mcp() {
             let path = mcp_path(self.target)?;
             let expected = read_optional(&path)?;
-            let merged = if matches!(self.target, AgentTarget::Codex) {
+            let (merged, studio) = if matches!(self.target, AgentTarget::Codex) {
                 let text = expected
                     .as_deref()
                     .map(std::str::from_utf8)
                     .transpose()
                     .map_err(|error| error.to_string())?;
-                merge_codex_mcp(text)?
+                merge_codex_mcp(text, self.studio)?
             } else {
-                merge_json_mcp(expected.as_deref())?
+                merge_json_mcp(expected.as_deref(), self.studio)?
             };
             let unchanged = expected.as_deref() == Some(merged.as_slice());
             changes.push(PlannedChange {
@@ -348,7 +378,7 @@ impl InstallArgs {
                     "create"
                 },
                 path,
-                value: json!({ "name": "cap", "command": "cap", "args": ["mcp", "serve"] }),
+                value: json!({ "name": "cap", "command": "cap", "args": mcp_args(studio) }),
                 expected,
                 content: (!unchanged).then_some(merged),
             });
@@ -441,30 +471,49 @@ mod tests {
 
     #[test]
     fn json_merge_preserves_unrelated_servers() {
-        let merged = merge_json_mcp(Some(
-            br#"{"mcpServers":{"other":{"command":"other"}},"setting":true}"#,
-        ))
+        let (merged, _) = merge_json_mcp(
+            Some(br#"{"mcpServers":{"other":{"command":"other"}},"setting":true}"#),
+            false,
+        )
         .unwrap();
         let value: Value = serde_json::from_slice(&merged).unwrap();
         assert_eq!(value["setting"], true);
         assert_eq!(value["mcpServers"]["other"]["command"], "other");
-        assert_eq!(value["mcpServers"]["cap"], mcp_value());
+        assert_eq!(value["mcpServers"]["cap"], mcp_value(false));
     }
 
     #[test]
     fn codex_merge_rejects_conflicting_cap_server() {
-        let error = merge_codex_mcp(Some(
-            "[mcp_servers.cap]\ncommand = \"different\"\nargs = []\n",
-        ))
+        let error = merge_codex_mcp(
+            Some("[mcp_servers.cap]\ncommand = \"different\"\nargs = []\n"),
+            false,
+        )
         .unwrap_err();
         assert!(error.contains("incompatible"));
+    }
+
+    #[test]
+    fn studio_requires_opt_in_and_survives_agent_updates() {
+        let (cloud, enabled) = merge_json_mcp(None, false).unwrap();
+        assert!(!enabled);
+        let (studio, enabled) = merge_json_mcp(Some(&cloud), true).unwrap();
+        assert!(enabled);
+        assert_eq!(merge_json_mcp(Some(&studio), false).unwrap().0, studio);
+        let (cloud, enabled) = merge_codex_mcp(None, false).unwrap();
+        assert!(!enabled);
+        let (studio, enabled) =
+            merge_codex_mcp(Some(std::str::from_utf8(&cloud).unwrap()), true).unwrap();
+        assert!(enabled);
+        let text = std::str::from_utf8(&studio).unwrap();
+        assert!(text.contains("--studio"));
+        assert_eq!(merge_codex_mcp(Some(text), false).unwrap().0, studio);
     }
 
     #[test]
     fn codex_merge_is_stable() {
         let original = "[mcp_servers.cap]\ncommand = \"cap\"\nargs = [\"mcp\", \"serve\"]\n";
         assert_eq!(
-            merge_codex_mcp(Some(original)).unwrap(),
+            merge_codex_mcp(Some(original), false).unwrap().0,
             original.as_bytes()
         );
     }

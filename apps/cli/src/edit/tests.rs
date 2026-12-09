@@ -1,0 +1,183 @@
+use super::*;
+
+fn project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("recording-meta.json"),
+        json!({"pretty_name":"Editing","display":{"path":"content/display.mp4","fps":30}})
+            .to_string(),
+    )
+    .unwrap();
+    dir
+}
+
+fn config() -> ProjectConfiguration {
+    serde_json::from_value(json!({
+        "timeline":{
+            "segments":[{"recordingSegment":0,"start":0,"end":8,"timescale":1}],
+            "zoomSegments":[]
+        },
+        "textSizeVersion":1,"textAnimVersion":1
+    }))
+    .unwrap()
+}
+
+fn change(config: &ProjectConfiguration, changes: Value) -> ProjectConfiguration {
+    prepare(config, changes, &[8.0], &[8.0]).unwrap()
+}
+
+#[test]
+fn every_effect_example_round_trips_through_the_project_model() {
+    let catalog = effects::catalog(None).unwrap();
+    let entries = catalog["entries"].as_array().unwrap();
+    for track in effects::TIMELINE_TRACKS {
+        assert!(entries.iter().any(|item| item["name"] == *track), "{track}");
+    }
+    for item in entries {
+        let name = item["name"].as_str().unwrap();
+        assert_eq!(
+            effects::catalog(Some(name)).unwrap()["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let edited = prepare(&config(), item["example"].clone(), &[8.0], &[8.0])
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let round_trip = decode(&json!(edited)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(json!(round_trip), json!(edited), "{name}");
+    }
+    assert!(effects::catalog(Some("unknown")).is_err());
+}
+
+#[test]
+fn cuts_speeds_and_caption_projection_use_the_same_clocks_as_export() {
+    let edited = change(
+        &config(),
+        json!({
+            "set":{"timeline":{"segments":[
+                {"start":0,"end":1,"timescale":1},
+                {"start":3,"end":7,"timescale":2}
+            ]}},
+            "append":{
+                "captionSegments":[{"id":"test","start":4,"end":6,"text":"Now"}],
+                "markers":[{"id":"beat","recordingSegment":0,"time":5}],
+                "textSegments":[{"start":1,"end":2,"content":"Intro","layout":"fullscreen"}]
+            }
+        }),
+    );
+    let timeline = edited.timeline.unwrap();
+    assert_eq!(timeline.duration(), 4.0);
+    assert_eq!(timeline.output_time_for_source(0, 5.0), Some(3.0));
+    assert_eq!(timeline.caption_segments.len(), 1);
+    assert_eq!(timeline.caption_segments[0].start, 2.5);
+    assert_eq!(timeline.caption_segments[0].end, 3.5);
+}
+
+#[test]
+fn sparse_changes_preserve_other_settings_and_untouched_track_items() {
+    let before = change(
+        &config(),
+        json!({
+            "set":{"camera":{"mirror":true},"cursor":{"hideWhenIdle":true}},
+            "append":{"textSegments":[
+                {"start":1,"end":2,"content":"First"},
+                {"start":2,"end":3,"content":"Second","fontSize":55},
+                {"start":3,"end":4,"content":"Third"}
+            ]}
+        }),
+    );
+    let after = change(
+        &before,
+        json!({
+            "set":{"cursor":{"type":"tahoe","motionBlur":0.25},"background":{"source":{"type":"gradient","from":[1,2,3],"to":[4,5,6]}}},
+            "update":{"textSegments":[{"index":1,"set":{"content":"Edited"}}]},
+            "remove":{"textSegments":[0,2]},
+            "append":{"textSegments":[{"start":4,"end":6,"content":"End"}]}
+        }),
+    );
+    assert!(after.camera.mirror && after.cursor.hide_when_idle);
+    assert_eq!(after.screen_motion_blur, 0.25);
+    let text = &after.timeline.unwrap().text_segments;
+    assert_eq!(text.len(), 2);
+    assert_eq!(text[0].content, "Edited");
+    assert_eq!(text[0].font_size, 55.0);
+    assert_eq!(text[1].content, "End");
+}
+
+#[test]
+fn invalid_edits_cannot_silently_disappear_or_damage_the_timeline() {
+    for bad in [
+        json!({}),
+        json!({"settings":{"cursor":{"hide":true}}}),
+        json!({"set":{"cursor":{"hied":true}}}),
+        json!({"set":{"background":{"source":{"type":"color","colour":[1,2,3]}}}}),
+        json!({"set":{"background":{"crop":{"position":{"x":0,"y":0},"size":{"x":0,"y":4}}}}}),
+        json!({"append":{"zoomSegments":[{"start":1,"end":3,"amount":1.5,"mode":"missing"}]}}),
+        json!({"append":{"maskSegments":[{"start":2,"end":1}]}}),
+        json!({"append":{"textSegments":[{"start":0,"end":20}]}}),
+        json!({"append":{"markers":[{"time":1}]}}),
+        json!({"append":{"transitions":[{"type":"typo","segmentIndex":1,"duration":0.25}]}}),
+        json!({"update":{"segments":[{"index":0,"set":{"recordingSegment":1}}]}}),
+        json!({"update":{"segments":[{"index":0,"set":{"timescale":0}}]}}),
+        json!({"update":{"segments":[{"index":0,"set":{"end":9}}]}}),
+        json!({"remove":{"segments":[0]}}),
+        json!({"remove":{"shapeSegments":[1]}}),
+        json!({"append":{"mistake":[]}}),
+        json!({"set":{"captions":false},"append":{"captionSegments":[{}]}}),
+    ] {
+        assert!(
+            prepare(&config(), bad.clone(), &[8.0], &[8.0]).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn staged_edits_preserve_original_bytes_and_refuse_stale_writes_and_undo() {
+    let dir = project();
+    let project = dir.path();
+    let original = "{ \"background\": { \"padding\": 7 } }\n";
+    fs::write(project.join(CONFIG), original).unwrap();
+    let rev = revision(project).unwrap();
+    let meta = load_meta(project).unwrap();
+    assert_eq!(
+        meta.try_project_config_read_only()
+            .unwrap()
+            .background
+            .padding,
+        7.0
+    );
+    assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), original);
+    let snapshot = Snapshot::read(project, Some(&rev)).unwrap();
+    let stale = Snapshot::read(project, Some(&rev)).unwrap();
+    let edited = serde_json::to_string(&config()).unwrap();
+    let next = snapshot.with_config(Some(&edited));
+    snapshot.save(project, &edited, next.clone()).unwrap();
+    assert_eq!(revision(project).unwrap(), next);
+    assert!(stale.save(project, "{}", String::new()).is_err());
+    assert!(undo(project, Some(&rev), false).is_err());
+    undo(project, Some(&next), true).unwrap();
+    assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), edited);
+    fs::write(project.join(CONFIG), "{}").unwrap();
+    assert!(undo(project, None, false).is_err());
+    fs::write(project.join(CONFIG), &edited).unwrap();
+    undo(project, Some(&next), false).unwrap();
+    assert_eq!(fs::read_to_string(project.join(CONFIG)).unwrap(), original);
+    assert_eq!(revision(project).unwrap(), rev);
+}
+
+#[test]
+fn first_edit_undo_restores_an_absent_config_and_edit_locks_are_exclusive() {
+    let dir = project();
+    let project = dir.path();
+    let guard = lock(project).unwrap();
+    assert!(lock(project).is_err());
+    drop(guard);
+    let snapshot = Snapshot::read(project, None).unwrap();
+    let next = snapshot.with_config(Some("{}"));
+    snapshot.save(project, "{}", next).unwrap();
+    undo(project, None, false).unwrap();
+    assert!(!project.join(CONFIG).exists());
+    assert!(undo(project, None, false).is_err());
+}

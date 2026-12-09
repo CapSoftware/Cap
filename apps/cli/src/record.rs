@@ -4,7 +4,7 @@ use cap_project::{
     StudioRecordingStatus,
 };
 use cap_recording::{
-    CameraFeed, DoneFut, MicrophoneFeed, PipelineStoppedByUser,
+    CameraFeed, CursorCaptureMode, DoneFut, MicrophoneFeed, PipelineStoppedByUser,
     feeds::{camera, microphone},
     instant_recording,
     recovery::RecoveryManager,
@@ -18,11 +18,10 @@ use cap_utils::disk_space::{
 use clap::{Args, ValueEnum};
 use futures::FutureExt;
 use kameo::Actor as _;
-use scap_targets::{DisplayId, WindowId};
 use serde::Serialize;
 use std::{
     env::current_dir,
-    io::IsTerminal,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -38,6 +37,7 @@ use uuid::Uuid;
 use crate::{
     OutputFormat, resolve_format,
     session::{self, Session, SessionStatus, StopReason},
+    targets::{CaptureTargetArgs, check_window_only_support},
     write_json, write_json_line,
 };
 
@@ -47,7 +47,26 @@ use crate::{
 #[derive(Args, Clone)]
 pub struct RecordParams {
     #[command(flatten)]
-    target: RecordTargets,
+    target: CaptureTargetArgs,
+    #[arg(
+        long,
+        requires = "window",
+        conflicts_with_all = ["screen", "camera_only"],
+        help = "Follow just the selected window, even when covered, without capturing cursor or keyboard. Keep it open and unminimized. Without this flag macOS and Windows record the visible screen region"
+    )]
+    window_only: bool,
+    #[arg(
+        long,
+        group = "target",
+        requires = "camera",
+        conflicts_with_all = ["system_audio", "area"],
+        help = "Use the camera as the video source without capturing a screen"
+    )]
+    camera_only: bool,
+    #[arg(long, help = "Do not record keyboard events in Studio mode")]
+    no_keyboard: bool,
+    #[arg(long, help = "Skip the desktop's recording-finished automation rules")]
+    no_automations: bool,
     /// Recording mode to use
     #[arg(long, value_enum, default_value_t = RecordMode::Studio)]
     mode: RecordMode,
@@ -90,10 +109,15 @@ pub struct RecordParams {
 impl RecordParams {
     fn validate(&self) -> Result<(), String> {
         if self.duration.is_some_and(|duration| {
-            // `> u64::MAX` would panic in `Duration::from_secs_f64` (used by `wait_for_stop`).
-            !duration.is_finite() || duration <= 0.0 || duration > u64::MAX as f64
+            !Duration::try_from_secs_f64(duration).is_ok_and(|d| !d.is_zero())
         }) {
             return Err("Duration must be a positive, finite number of seconds".to_string());
+        }
+        if self.window_only {
+            if self.mode == RecordMode::Instant && self.camera.is_some() {
+                return Err("Use --mode studio to combine --window-only with --camera".to_string());
+            }
+            check_window_only_support()?;
         }
         if self.fps == Some(0) {
             return Err("--fps must be greater than 0".to_string());
@@ -114,14 +138,16 @@ impl RecordParams {
     }
 
     fn to_cli_args(&self) -> Vec<String> {
-        let mut args = Vec::new();
-        if let Some(id) = &self.target.screen {
-            args.push("--screen".to_string());
-            args.push(id.to_string());
-        }
-        if let Some(id) = &self.target.window {
-            args.push("--window".to_string());
-            args.push(id.to_string());
+        let mut args = self.target.to_cli_args();
+        for (enabled, flag) in [
+            (self.window_only, "--window-only"),
+            (self.camera_only, "--camera-only"),
+            (self.no_keyboard, "--no-keyboard"),
+            (self.no_automations, "--no-automations"),
+        ] {
+            if enabled {
+                args.push(flag.to_string());
+            }
         }
         args.push("--mode".to_string());
         args.push(self.mode.to_string());
@@ -157,6 +183,21 @@ impl RecordParams {
             args.push(duration.to_string());
         }
         args
+    }
+
+    fn cursor_mode(&self) -> CursorCaptureMode {
+        if self.window_only || self.camera_only {
+            CursorCaptureMode::Hidden
+        } else {
+            CursorCaptureMode::TargetOnly
+        }
+    }
+
+    fn studio_defaults(&self) -> cap_recording::RecordingDefaults {
+        let mut defaults = cap_recording::RecordingDefaults::default();
+        defaults.capture_keyboard_events &= !self.window_only && !self.no_keyboard;
+        defaults.custom_cursor_capture &= !self.window_only;
+        defaults
     }
 }
 
@@ -449,7 +490,7 @@ pub struct SessionRunArgs {
 #[derive(Args)]
 pub struct RecordStopArgs {
     /// recordingId returned by `cap record start --detach`
-    #[arg(long)]
+    #[arg(long, conflicts_with = "path")]
     id: Option<String>,
     /// The '.cap' project path of the recording to stop (alternative to --id)
     #[arg(long)]
@@ -519,14 +560,18 @@ async fn run_foreground(params: RecordParams, format: OutputFormat) -> Result<()
             path: &path_display,
         },
     ) {
-        if let Ok(completed) = actor.stop().await {
-            let _ = finalize_completed(completed).await;
-        }
-        return Err(error);
+        return Err(actor.stop_after_start_failure(error).await);
     }
 
-    if params.duration.is_none() && interactive && format == OutputFormat::Text {
-        println!("Press Enter to stop (or send SIGINT/SIGTERM)");
+    if params.duration.is_none()
+        && interactive
+        && format == OutputFormat::Text
+        && let Err(error) = writeln!(
+            std::io::stdout(),
+            "Press Enter to stop (or send SIGINT/SIGTERM)"
+        )
+    {
+        return Err(actor.stop_after_start_failure(error.to_string()).await);
     }
 
     let storage = watch_storage(path.clone(), params.mode, |low, storage| {
@@ -549,11 +594,13 @@ async fn run_foreground(params: RecordParams, format: OutputFormat) -> Result<()
                 return Err(early_stop_message(StopReason::CaptureFailed, &path));
             }
         };
-    crate::automation::run_recording_finished(
-        completed.project_path(),
-        automation_mode(params.mode),
-    )
-    .await;
+    if !params.no_automations {
+        crate::automation::run_recording_finished(
+            completed.project_path(),
+            automation_mode(params.mode),
+        )
+        .await;
+    }
     emit_stopped(format, &completed, stop_reason)?;
     match stop_reason {
         Some(reason) => Err(early_stop_message(reason, completed.project_path())),
@@ -586,6 +633,7 @@ async fn run_detached(params: RecordParams, format: OutputFormat) -> Result<(), 
     // Validate before spawning so target errors do not surface only in the worker log.
     resolve_target(&params)?;
     ensure_storage_to_start(&path)?;
+    drop(check_devices(&params)?);
 
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate the cap executable: {e}"))?;
@@ -647,12 +695,11 @@ async fn run_detached(params: RecordParams, format: OutputFormat) -> Result<(), 
     ) {
         // The worker is already recording in its own process group. If we cannot hand the caller the
         // recordingId it could never stop it, so tear the recording down rather than leak an orphan.
-        let _ = session::request_stop(&recording_id);
-        if session::process_alive(pid) {
-            session::terminate(pid);
-        }
+        session::request_stop(&recording_id).map_err(|stop_error| {
+            format!("{error}. Could not stop background recording {recording_id}: {stop_error}")
+        })?;
         return Err(format!(
-            "{error}; background recording {recording_id} was stopped because its start event could not be delivered"
+            "{error}. Requested stop for background recording {recording_id} because its start event could not be delivered"
         ));
     }
 
@@ -744,6 +791,8 @@ impl SessionRunArgs {
 }
 
 async fn session_worker(params: RecordParams, recording_id: &str) -> Result<(), String> {
+    params.validate()?;
+    let stop_path = session::stop_file(recording_id)?;
     let target = resolve_target(&params)?;
     let path = params
         .path
@@ -765,9 +814,10 @@ async fn session_worker(params: RecordParams, recording_id: &str) -> Result<(), 
         stop_reason: None,
         storage_low,
     };
-    session::write_session(&recording_session(false))?;
+    if let Err(error) = session::write_session(&recording_session(false)) {
+        return Err(actor.stop_after_start_failure(error).await);
+    }
 
-    let stop_path = session::stop_file(recording_id)?;
     let storage = watch_storage(path.clone(), params.mode, |low, _| {
         if let Err(error) = session::write_session(&recording_session(low)) {
             tracing::warn!(%error, "Could not record the storage warning in the session");
@@ -791,11 +841,13 @@ async fn session_worker(params: RecordParams, recording_id: &str) -> Result<(), 
                 });
             }
         };
-    crate::automation::run_recording_finished(
-        completed.project_path(),
-        automation_mode(params.mode),
-    )
-    .await;
+    if !params.no_automations {
+        crate::automation::run_recording_finished(
+            completed.project_path(),
+            automation_mode(params.mode),
+        )
+        .await;
+    }
     let recording_meta_exists = completed
         .project_path()
         .join("recording-meta.json")
@@ -886,11 +938,8 @@ impl RecordStopArgs {
             }
 
             if Instant::now() >= deadline {
-                if session::process_alive(current.pid) {
-                    session::terminate(current.pid);
-                }
                 return Err(format!(
-                    "timed out after {}s waiting for recording '{id}' to stop",
+                    "timed out after {}s waiting for recording '{id}' to stop. The stop request remains pending. Retry `cap record stop --id {id}` to check finalization",
                     self.timeout
                 ));
             }
@@ -1097,6 +1146,17 @@ enum ActorHandle {
 }
 
 impl ActorHandle {
+    async fn stop_after_start_failure(self, error: String) -> String {
+        match self.stop_and_finalize().await {
+            Ok(_) => error,
+            Err(stop_error) => format!("{error}. Failed to finalize the recording: {stop_error}"),
+        }
+    }
+
+    async fn stop_and_finalize(&self) -> Result<CompletedRecording, String> {
+        finalize_completed(self.stop().await?).await
+    }
+
     fn done_fut(&self) -> DoneFut {
         match self {
             Self::Studio(actor) => actor.done_fut(),
@@ -1218,46 +1278,75 @@ impl CompletedRecording {
     }
 }
 
+fn camera_input_id(
+    device_id: &str,
+    cameras: impl Iterator<Item = cap_camera::CameraInfo>,
+) -> Result<camera::DeviceOrModelID, String> {
+    let mut available = Vec::new();
+    for info in cameras {
+        if info.device_id() == device_id {
+            return Ok(camera::DeviceOrModelID::DeviceID(device_id.to_string()));
+        }
+        available.push(info.device_id().to_string());
+    }
+    Err(format!(
+        "Camera with id '{device_id}' not found. Available device ids: {available:?} \
+         (see `cap targets cameras`)"
+    ))
+}
+
+fn check_devices(params: &RecordParams) -> Result<Option<(&str, camera::DeviceOrModelID)>, String> {
+    let camera_recorded =
+        !(cfg!(target_os = "macos") && params.mode == RecordMode::Instant && !params.camera_only);
+    let camera = params
+        .camera
+        .as_deref()
+        .filter(|_| camera_recorded)
+        .map(|id| camera_input_id(id, cap_camera::list_cameras()).map(|input| (id, input)))
+        .transpose()?;
+    if let Some(mic_name) = params.mic.as_deref() {
+        let available = MicrophoneFeed::list();
+        if !available.contains_key(mic_name) {
+            let names: Vec<&str> = available.keys().map(String::as_str).collect();
+            return Err(format!(
+                "Microphone '{mic_name}' not found. Available: {names:?} (see `cap targets mics`)"
+            ));
+        }
+    }
+    Ok(camera)
+}
+
 async fn start_recording(
     params: &RecordParams,
     target: ScreenCaptureTarget,
     path: PathBuf,
 ) -> Result<ActorHandle, String> {
+    let camera = check_devices(params)?;
     #[cfg(target_os = "macos")]
     let target_for_shareable_content = target.clone();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let camera_only_target = matches!(target, ScreenCaptureTarget::CameraOnly);
     let mut studio_builder = studio_recording::Actor::builder(path.clone(), target.clone())
-        .with_system_audio(params.system_audio);
+        .with_system_audio(params.system_audio)
+        .with_window_only(params.window_only)
+        .with_cursor_mode(params.cursor_mode());
     let mut instant_builder = instant_recording::Actor::builder(path.clone(), target)
-        .with_system_audio(params.system_audio);
+        .with_system_audio(params.system_audio)
+        .with_window_only(params.window_only)
+        .with_cursor_mode(params.cursor_mode());
     let mut camera_active = false;
-    let camera_recorded =
-        !(cfg!(target_os = "macos") && params.mode == RecordMode::Instant && !camera_only_target);
 
     // Feeds must be locked and attached before build(); the lock keeps the device open for the whole
     // recording, so the feed actor handle itself does not need to be retained.
     // macOS Instant recordings capture only the screen (the desktop app's camera bubble is part of
     // the screen), so a camera opened here would run for the whole recording without being recorded.
-    if params.camera.is_some() && !camera_recorded {
+    if params.camera.is_some() && camera.is_none() {
         eprintln!(
             "warning: --camera is ignored for Instant recordings on macOS; the camera is only recorded in Studio mode"
         );
     }
 
-    if let Some(device_id) = params.camera.as_deref().filter(|_| camera_recorded) {
-        let info = cap_camera::list_cameras()
-            .find(|c| c.device_id() == device_id)
-            .ok_or_else(|| {
-                let available: Vec<String> = cap_camera::list_cameras()
-                    .map(|c| c.device_id().to_string())
-                    .collect();
-                format!(
-                    "Camera with id '{device_id}' not found. Available device ids: {available:?} \
-                     (see `cap targets cameras`)"
-                )
-            })?;
-        let id = camera::DeviceOrModelID::from_info(&info);
-
+    if let Some((device_id, id)) = camera {
         let camera_feed = CameraFeed::spawn(CameraFeed::default());
         camera_feed
             .ask(camera::SetInput { id, settings: None })
@@ -1269,6 +1358,11 @@ async fn start_recording(
             .ask(camera::Lock)
             .await
             .map_err(|e| format!("Failed to lock camera feed: {e}"))?;
+        if lock.camera_info().device_id() != device_id {
+            return Err(format!(
+                "Camera '{device_id}' no longer matches the connected device. Select it again with `cap targets cameras`"
+            ));
+        }
         let lock = Arc::new(lock);
         studio_builder = studio_builder.with_camera_feed(lock.clone());
         instant_builder = instant_builder.with_camera_feed(lock);
@@ -1276,18 +1370,6 @@ async fn start_recording(
     }
 
     if let Some(mic_name) = params.mic.as_deref() {
-        // Listed devices keep their inputs open (on Linux the sound card itself),
-        // so the list goes before the microphone is opened.
-        {
-            let available = MicrophoneFeed::list();
-            if !available.contains_key(mic_name) {
-                let names: Vec<&str> = available.keys().map(String::as_str).collect();
-                return Err(format!(
-                    "Microphone '{mic_name}' not found. Available: {names:?} (see `cap targets mics`)"
-                ));
-            }
-        }
-
         let (error_tx, _error_rx) = flume::bounded(16);
         let mic_feed = MicrophoneFeed::spawn(MicrophoneFeed::new(error_tx));
         mic_feed
@@ -1310,6 +1392,12 @@ async fn start_recording(
         instant_builder = instant_builder.with_mic_feed(lock);
     }
 
+    #[cfg(target_os = "macos")]
+    let shareable_content = if camera_only_target {
+        None
+    } else {
+        Some(acquire_shareable_content_for_target(&target_for_shareable_content).await?)
+    };
     let upload_lock = prepare_recording_project(
         &path,
         params.mode,
@@ -1318,7 +1406,8 @@ async fn start_recording(
 
     match params.mode {
         RecordMode::Studio => {
-            let builder = cap_recording::RecordingDefaults::default()
+            let builder = params
+                .studio_defaults()
                 .apply_to_studio_builder(studio_builder, camera_active, params.fps)
                 .with_video_encoder(params.video_encoder.into())
                 .with_video_bitrate(params.video_bitrate.map(video_bitrate_bps));
@@ -1326,9 +1415,7 @@ async fn start_recording(
             builder
                 .build(
                     #[cfg(target_os = "macos")]
-                    Some(
-                        acquire_shareable_content_for_target(&target_for_shareable_content).await?,
-                    ),
+                    shareable_content,
                 )
                 .await
                 .map(ActorHandle::Studio)
@@ -1339,7 +1426,7 @@ async fn start_recording(
                 .ok_or_else(|| "Instant recording project ownership is unavailable".to_string())?;
             let mut builder = instant_builder;
             #[cfg(target_os = "linux")]
-            if camera_active {
+            if camera_active && !camera_only_target {
                 builder = builder.with_linux_camera_composition();
             }
             builder = builder.with_max_output_size(
@@ -1357,9 +1444,7 @@ async fn start_recording(
             let actor = builder
                 .build(
                     #[cfg(target_os = "macos")]
-                    Some(
-                        acquire_shareable_content_for_target(&target_for_shareable_content).await?,
-                    ),
+                    shareable_content,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1476,7 +1561,7 @@ async fn finalize(
                     }
                 }
             },
-            async { finalize_completed(actor.stop().await?).await },
+            actor.stop_and_finalize(),
         )
         .await
     })
@@ -1540,6 +1625,18 @@ async fn finalize_instant_output(
     let project_path = recording.project_path.clone();
     let output_path = project_path.join("content/output.mp4");
     let audio_dir = project_path.join("content/audio");
+    if matches!(recording.display_source, ScreenCaptureTarget::CameraOnly) {
+        tokio::task::spawn_blocking(move || {
+            cap_recording::recovery::RecoveryManager::validate_instant_output(
+                &project_path,
+                audio_dir.is_dir(),
+            )
+        })
+        .await
+        .map_err(|e| format!("Camera recording validation task failed: {e}"))?
+        .map_err(|e| format!("Could not validate camera recording: {e}"))?;
+        return Ok(());
+    }
     if std::fs::metadata(&output_path)
         .map(|metadata| metadata.len() > 0)
         .unwrap_or(false)
@@ -1711,35 +1808,10 @@ fn resolve_path(params: &RecordParams, recording_id: &str) -> Result<PathBuf, St
 }
 
 fn resolve_target(params: &RecordParams) -> Result<ScreenCaptureTarget, String> {
-    match (&params.target.screen, &params.target.window) {
-        (Some(id), _) => cap_recording::screen_capture::list_displays()
-            .into_iter()
-            .find(|s| &s.0.id == id)
-            .map(|(s, _)| ScreenCaptureTarget::Display { id: s.id })
-            .ok_or_else(|| {
-                let available: Vec<String> = cap_recording::screen_capture::list_displays()
-                    .into_iter()
-                    .map(|(s, _)| s.id.to_string())
-                    .collect();
-                format!(
-                    "Screen with id '{id}' not found. Available screen ids: {available:?} \
-                     (see `cap targets screens`)"
-                )
-            }),
-        (_, Some(id)) => cap_recording::screen_capture::list_windows()
-            .into_iter()
-            .find(|s| &s.0.id == id)
-            .map(|(s, _)| ScreenCaptureTarget::Window { id: s.id })
-            .ok_or_else(|| {
-                format!(
-                    "Window with id '{id}' not found. Run `cap targets windows` to list window ids"
-                )
-            }),
-        _ => Err(
-            "No target specified; pass --screen <id> or --window <id> (see `cap targets`)"
-                .to_string(),
-        ),
+    if params.camera_only {
+        return Ok(ScreenCaptureTarget::CameraOnly);
     }
+    params.target.resolve()
 }
 
 /// Block until the recording should stop: the duration elapses, the user presses Enter (interactive
@@ -1788,16 +1860,6 @@ async fn wait_for_stop(duration: Option<f64>, interactive: bool, stop_file: Opti
     }
 }
 
-#[derive(Args, Clone)]
-struct RecordTargets {
-    /// ID of the screen to capture
-    #[arg(long, group = "target")]
-    screen: Option<DisplayId>,
-    /// ID of the window to capture
-    #[arg(long, group = "target")]
-    window: Option<WindowId>,
-}
-
 // `rename_all` only renames the variant tags (started/stopped/error); `rename_all_fields` is what
 // camelCases the fields inside each variant (recordingId, recordingMetaExists) — without it they leak
 // as snake_case and break the camelCase contract the rest of the CLI and the docs promise.
@@ -1836,58 +1898,221 @@ enum RecordEvent<'a> {
 
 fn emit_record_event(format: OutputFormat, event: &RecordEvent<'_>) -> Result<(), String> {
     match format {
-        OutputFormat::Text => {
-            match event {
-                RecordEvent::Started {
-                    recording_id,
-                    pid,
-                    path,
-                } => println!("Recording started: {path} (id {recording_id}, pid {pid})"),
-                RecordEvent::Stopped {
-                    path,
-                    recording_meta_exists,
-                    screen_frames,
-                    ..
-                } => {
-                    println!("Recording stopped: {path}");
-                    if !recording_meta_exists {
-                        println!("warning: recording-meta.json was not written");
-                    }
-                    if let Some(frames) = screen_frames {
-                        println!(
-                            "Screen frames: {} written, {} lost of {} on screen ({:.2}%)",
-                            frames.written,
-                            frames.lost(),
-                            frames.displayed,
-                            frames.lost_pct()
-                        );
-                    }
-                }
-                RecordEvent::Storage {
-                    status,
-                    available_bytes,
-                    ..
-                } => {
-                    if *status == "low" {
-                        println!(
-                            "warning: the drive is almost full ({} MB free); the recording will stop by itself before it runs out",
-                            mib(*available_bytes)
-                        );
-                    } else {
-                        println!("Drive space recovered ({} MB free)", mib(*available_bytes));
-                    }
-                }
-                RecordEvent::Error { error, .. } => println!("Recording error: {error}"),
-            }
-            Ok(())
-        }
+        OutputFormat::Text => write_record_text(&mut std::io::stdout().lock(), event)
+            .map_err(|error| format!("Could not deliver recording status: {error}")),
         OutputFormat::Json => write_json_line(event),
     }
+}
+
+fn write_record_text(out: &mut impl Write, event: &RecordEvent<'_>) -> std::io::Result<()> {
+    match event {
+        RecordEvent::Started {
+            recording_id,
+            pid,
+            path,
+        } => writeln!(
+            out,
+            "Recording started: {path} (id {recording_id}, pid {pid})"
+        )?,
+        RecordEvent::Stopped {
+            path,
+            recording_meta_exists,
+            screen_frames,
+            ..
+        } => {
+            writeln!(out, "Recording stopped: {path}")?;
+            if !recording_meta_exists {
+                writeln!(out, "warning: recording-meta.json was not written")?;
+            }
+            if let Some(frames) = screen_frames {
+                writeln!(
+                    out,
+                    "Screen frames: {} written, {} lost of {} on screen ({:.2}%)",
+                    frames.written,
+                    frames.lost(),
+                    frames.displayed,
+                    frames.lost_pct()
+                )?;
+            }
+        }
+        RecordEvent::Storage {
+            status,
+            available_bytes,
+            ..
+        } => {
+            if *status == "low" {
+                writeln!(
+                    out,
+                    "warning: the drive is almost full ({} MB free); the recording will stop by itself before it runs out",
+                    mib(*available_bytes)
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Drive space recovered ({} MB free)",
+                    mib(*available_bytes)
+                )?;
+            }
+        }
+        RecordEvent::Error { error, .. } => writeln!(out, "Recording error: {error}")?,
+    }
+    out.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn undelivered_text_start_returns_an_error_for_recorder_cleanup() {
+        let event = RecordEvent::Started {
+            recording_id: "id",
+            pid: 42,
+            path: "test.cap",
+        };
+        let mut closed = &mut [][..];
+        assert!(write_record_text(&mut closed, &event).is_err());
+        let mut output = Vec::new();
+        write_record_text(&mut output, &event).unwrap();
+        assert_eq!(output, b"Recording started: test.cap (id id, pid 42)\n");
+    }
+
+    fn record_params(args: &[&str]) -> Result<RecordParams, clap::Error> {
+        let cli = crate::Cli::try_parse_from(
+            ["cap", "record", "start"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )?;
+        let Some(crate::Commands::Record(crate::RecordArgs {
+            command: Some(crate::RecordCommands::Start(start)),
+            ..
+        })) = cli.command
+        else {
+            panic!("expected record start")
+        };
+        Ok(start.params)
+    }
+
+    #[test]
+    fn camera_selection_never_substitutes_a_matching_model() {
+        let cameras = ["first", "second"].map(|device_id| {
+            serde_json::from_value::<cap_camera::CameraInfo>(serde_json::json!({
+                "device_id": device_id,
+                "model_id": "1234:5678",
+                "display_name": "Same camera model",
+            }))
+            .unwrap()
+        });
+        assert_eq!(
+            camera_input_id("second", cameras.clone().into_iter()).unwrap(),
+            camera::DeviceOrModelID::DeviceID("second".into())
+        );
+        assert!(camera_input_id("1234:5678", cameras.into_iter()).is_err());
+    }
+
+    #[test]
+    fn detached_worker_keeps_exact_target_and_capture_policy() {
+        for args in [
+            &["--window", "21", "--window-only", "--no-automations"][..],
+            &["--screen", "3", "--area", "10,20,1280,720", "--no-keyboard"],
+            &[
+                "--camera-only",
+                "--camera",
+                "camera",
+                "--mic",
+                "mic",
+                "--mode",
+                "instant",
+            ],
+        ] {
+            let params = record_params(args).unwrap();
+            let worker_args = params.to_cli_args();
+            let cli = crate::Cli::try_parse_from(
+                ["cap", "record", "__session-run", "--session-id", "test"]
+                    .into_iter()
+                    .chain(worker_args.iter().map(String::as_str)),
+            )
+            .unwrap();
+            let Some(crate::Commands::Record(crate::RecordArgs {
+                command: Some(crate::RecordCommands::SessionRun(worker)),
+                ..
+            })) = cli.command
+            else {
+                panic!("expected detached worker")
+            };
+            for &arg in args {
+                assert!(worker_args.iter().any(|value| value == arg), "{arg}");
+            }
+            assert_eq!(worker.params.to_cli_args(), worker_args);
+        }
+    }
+
+    #[test]
+    fn window_only_disables_global_input_events_and_rejects_camera_fallback() {
+        let window = record_params(&["--window", "11", "--window-only"]).unwrap();
+        assert_eq!(window.cursor_mode(), CursorCaptureMode::Hidden);
+        let defaults = window.studio_defaults();
+        assert!(!defaults.capture_keyboard_events);
+        assert!(!defaults.custom_cursor_capture);
+        let screen = record_params(&["--screen", "3", "--no-keyboard"]).unwrap();
+        assert_eq!(screen.cursor_mode(), CursorCaptureMode::TargetOnly);
+        let area = record_params(&["--screen", "3", "--area", "4,5,200,100"]).unwrap();
+        assert_eq!(area.cursor_mode(), CursorCaptureMode::TargetOnly);
+        let defaults = screen.studio_defaults();
+        assert!(!defaults.capture_keyboard_events);
+        assert_eq!(
+            defaults.custom_cursor_capture,
+            cap_recording::DEFAULT_CUSTOM_CURSOR_CAPTURE
+        );
+        let instant = record_params(&[
+            "--mode",
+            "instant",
+            "--window",
+            "11",
+            "--window-only",
+            "--camera",
+            "camera",
+        ])
+        .unwrap();
+        assert!(instant.validate().unwrap_err().contains("--mode studio"));
+    }
+
+    #[test]
+    fn camera_only_never_resolves_a_display_or_window() {
+        let params = record_params(&["--camera-only", "--camera", "device"]).unwrap();
+        assert!(matches!(
+            resolve_target(&params).unwrap(),
+            ScreenCaptureTarget::CameraOnly
+        ));
+    }
+
+    #[test]
+    fn incompatible_targets_fail_before_device_access() {
+        for args in [
+            &["--window-only"][..],
+            &["--screen", "1", "--window-only"],
+            &["--area", "0,0,1280,720"],
+            &["--window", "1", "--area", "0,0,1280,720"],
+            &["--window", "1", "--screen", "2"],
+            &["--camera-only"],
+            &["--camera-only", "--camera", "device", "--system-audio"],
+            &["--camera-only", "--camera", "device", "--screen", "1"],
+            &["--camera-only", "--camera", "device", "--window", "1"],
+            &["--camera-only", "--camera", "device", "--area", "0,0,8,8"],
+            &["--camera-only", "--camera", "device", "--window-only"],
+        ] {
+            assert!(record_params(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn unrepresentable_capture_durations_fail_before_capture() {
+        for duration in ["18446744073709551616", "0.0000000001"] {
+            let params = record_params(&["--screen", "1", "--duration", duration]).unwrap();
+            assert!(params.validate().is_err());
+        }
+    }
 
     #[test]
     fn screen_stop_warning_names_the_time_on_the_recording() {
@@ -1930,10 +2155,11 @@ mod tests {
 
     fn studio_params(mode: RecordMode, video_bitrate: Option<f64>) -> RecordParams {
         RecordParams {
-            target: RecordTargets {
-                screen: None,
-                window: None,
-            },
+            target: CaptureTargetArgs::default(),
+            window_only: false,
+            camera_only: false,
+            no_keyboard: false,
+            no_automations: false,
             mode,
             camera: None,
             mic: None,
@@ -1988,10 +2214,11 @@ mod tests {
             .path()
             .join(std::ffi::OsString::from_vec(b"capture-\xff.cap".to_vec()));
         let params = RecordParams {
-            target: RecordTargets {
-                screen: None,
-                window: None,
-            },
+            target: CaptureTargetArgs::default(),
+            window_only: false,
+            camera_only: false,
+            no_keyboard: false,
+            no_automations: false,
             mode: RecordMode::Studio,
             camera: None,
             mic: None,
@@ -2023,10 +2250,11 @@ mod tests {
         for mode in [RecordMode::Studio, RecordMode::Instant] {
             let path = root.path().join(format!("{mode}.cap"));
             let params = RecordParams {
-                target: RecordTargets {
-                    screen: None,
-                    window: None,
-                },
+                target: CaptureTargetArgs::default(),
+                window_only: false,
+                camera_only: false,
+                no_keyboard: false,
+                no_automations: false,
                 mode,
                 camera: None,
                 mic: Some(format!("missing-microphone-{}", Uuid::new_v4())),

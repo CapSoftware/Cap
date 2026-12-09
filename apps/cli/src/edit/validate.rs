@@ -1,0 +1,228 @@
+use std::collections::HashSet;
+
+use cap_project::{BackgroundSource, ClipTransitionType, ProjectConfiguration, ZoomMode};
+use serde_json::{Value, json};
+
+use super::effects::TIMELINE_TRACKS;
+
+fn keys(input: &Value, output: &Value, path: &str) -> Result<(), String> {
+    if let Some(fields) = input.as_object() {
+        for (name, value) in fields {
+            let next = format!("{path}.{name}");
+            keys(
+                value,
+                output
+                    .get(name)
+                    .ok_or_else(|| format!("Unknown field {next}"))?,
+                &next,
+            )?;
+        }
+    } else if let Some(items) = input.as_array() {
+        for (index, value) in items.iter().enumerate() {
+            keys(value, &output[index], &format!("{path}[{index}]"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn tagged_fields(document: &Value, config: &ProjectConfiguration) -> Result<(), String> {
+    if let Some(source) = document.pointer("/background/source") {
+        keys(
+            source,
+            &json!(config.background.source),
+            "background.source",
+        )?;
+    }
+    if let Some(timeline) = &config.timeline {
+        for (index, style) in timeline.style_segments.iter().enumerate() {
+            if let Some(background) = &style.overrides.background {
+                let source = &document["timeline"]["styleSegments"][index]["overrides"]["background"]
+                    ["source"];
+                keys(
+                    source,
+                    &json!(background.source),
+                    &format!("styleSegments[{index}].overrides.background.source"),
+                )?;
+            }
+        }
+    }
+    if let Some(markers) = document.get("markers") {
+        let entries = markers.as_array().ok_or("markers must be an array")?;
+        if entries.len() != config.markers.len() {
+            return Err("Invalid marker. Supply id, recordingSegment and time".into());
+        }
+        for (i, entry) in entries.iter().enumerate() {
+            if let Some(unknown) = entry.as_object().and_then(|fields| {
+                fields.keys().find(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "id" | "recordingSegment" | "time" | "label" | "color"
+                    )
+                })
+            }) {
+                return Err(format!("Unknown field markers[{i}].{unknown}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_source(source: &BackgroundSource) -> Result<(), String> {
+    let color = |value: &[u16; 3]| value.iter().all(|channel| *channel <= 255);
+    match source {
+        BackgroundSource::Color { value, .. } if !color(value) => {
+            Err("RGB channels must be 0 to 255".into())
+        }
+        BackgroundSource::Gradient { from, to, .. } if !color(from) || !color(to) => {
+            Err("RGB channels must be 0 to 255".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn check(
+    document: &Value,
+    config: &ProjectConfiguration,
+    durations: &[f64],
+) -> Result<(), String> {
+    let timeline = config
+        .timeline
+        .as_ref()
+        .ok_or("A Studio timeline is required")?;
+    if timeline.segments.is_empty() {
+        return Err("The timeline must contain at least one clip".into());
+    }
+    check_source(&config.background.source)?;
+    if let Some(crop) = &config.background.crop
+        && (crop.size.x == 0 || crop.size.y == 0)
+    {
+        return Err("Crop width and height must be positive".into());
+    }
+    if !(0.0..=1.0).contains(&config.cursor.motion_blur) {
+        return Err("motionBlur must be between 0 and 1".into());
+    }
+    for (index, clip) in timeline.segments.iter().enumerate() {
+        let duration = durations.get(clip.recording_clip as usize).ok_or_else(|| {
+            format!(
+                "segments[{index}] references missing recordingSegment {}",
+                clip.recording_clip
+            )
+        })?;
+        let speed = document["timeline"]["segments"][index]["timescale"]
+            .as_f64()
+            .unwrap_or_default();
+        if !(0.25..=8.0).contains(&speed) {
+            return Err(format!(
+                "segments[{index}].timescale must be between 0.25 and 8"
+            ));
+        }
+        if clip.volume.is_some_and(|v| !(0.0..=2.0).contains(&v)) {
+            return Err(format!("segments[{index}].volume must be between 0 and 2"));
+        }
+        if !(0.0 <= clip.start && clip.start < clip.end && clip.end <= duration + 0.001) {
+            return Err(format!(
+                "segments[{index}] must satisfy 0 <= start < end <= source duration ({duration}s)"
+            ));
+        }
+    }
+    if let Some(transitions) = document["timeline"]["transitions"].as_array() {
+        if transitions.len() != timeline.transitions.len() {
+            return Err("Use one transition per segmentIndex".into());
+        }
+        for (index, entry) in transitions.iter().enumerate() {
+            for key in ["type", "effect"] {
+                if let Some(value) = entry.get(key)
+                    && value
+                        .as_str()
+                        .and_then(ClipTransitionType::from_wire_name)
+                        .is_none()
+                {
+                    return Err(format!(
+                        "Unknown transitions[{index}].{key}. See project effects --track transitions"
+                    ));
+                }
+            }
+        }
+    }
+    for transition in &timeline.transitions {
+        let index = transition.segment_index;
+        if timeline
+            .effective_transition(index as usize)
+            .is_none_or(|actual| (actual.duration - transition.duration).abs() > 1e-9)
+        {
+            return Err(format!(
+                "Invalid transition at segmentIndex {index}. Use a boundary between two clips and at most half the shorter clip's duration"
+            ));
+        }
+    }
+    let duration = timeline.duration();
+    if !duration.is_finite() || duration <= 0.0 || duration > f64::from(u32::MAX) / 60.0 {
+        return Err("Timeline has an invalid duration".into());
+    }
+    for &name in TIMELINE_TRACKS {
+        if matches!(name, "segments" | "transitions" | "captionSegments") {
+            continue;
+        }
+        let Some(items) = document["timeline"][name].as_array() else {
+            continue;
+        };
+        for (index, item) in items.iter().enumerate() {
+            let start = item["start"].as_f64().unwrap_or_default();
+            let end = item["end"].as_f64().unwrap_or_default();
+            if !(0.0 <= start && start < end && end <= duration + 0.001) {
+                return Err(format!(
+                    "{name}[{index}] must satisfy 0 <= start < end <= output duration ({duration}s)"
+                ));
+            }
+        }
+    }
+    for (i, zoom) in timeline.zoom_segments.iter().enumerate() {
+        if zoom.amount <= 0.0
+            || matches!(zoom.mode, ZoomMode::Manual { x, y } if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y))
+        {
+            return Err(format!(
+                "zoomSegments[{i}] needs a positive amount and normalized coordinates"
+            ));
+        }
+    }
+    for (i, mask) in timeline.mask_segments.iter().enumerate() {
+        if mask.size.x <= 0.0 || mask.size.y <= 0.0 || !(0.0..=1.0).contains(&mask.opacity) {
+            return Err(format!(
+                "maskSegments[{i}] requires positive size and opacity from 0 to 1"
+            ));
+        }
+    }
+    let mut ids = HashSet::new();
+    for (index, marker) in config.markers.iter().enumerate() {
+        if marker.id.is_empty()
+            || !ids.insert(&marker.id)
+            || document["markers"][index]["time"]
+                .as_f64()
+                .is_none_or(|time| time < 0.0)
+            || durations
+                .get(marker.recording_clip as usize)
+                .is_none_or(|duration| marker.time > *duration)
+        {
+            return Err(format!(
+                "markers[{index}] requires a unique id and a valid source time"
+            ));
+        }
+    }
+    if let Some(captions) = &config.captions {
+        let mut ids = HashSet::new();
+        let source_duration = durations.iter().sum::<f64>() as f32;
+        for (i, caption) in captions.segments.iter().enumerate() {
+            if caption.id.is_empty()
+                || !ids.insert(&caption.id)
+                || !(0.0 <= caption.start
+                    && caption.start < caption.end
+                    && caption.end <= source_duration + 0.001)
+            {
+                return Err(format!(
+                    "captions.segments[{i}] requires a unique id and a valid source range"
+                ));
+            }
+        }
+    }
+    Ok(())
+}

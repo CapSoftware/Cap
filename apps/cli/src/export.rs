@@ -78,9 +78,8 @@ pub struct Export {
     /// Full export settings as JSON, e.g. {"format":"Mp4","fps":60,"resolution_base":{"x":1920,"y":1080},"compression":"Maximum","custom_bpp":null} (mutually exclusive with the flags above)
     #[arg(long)]
     settings_json: Option<String>,
-    /// Decode source video with FFmpeg instead of the platform hardware decoder
-    #[arg(long)]
-    force_ffmpeg_decoder: bool,
+    #[command(flatten)]
+    input: ExportInput,
     /// Stream newline-delimited JSON progress events to stdout ({"type":"Progress","rendered_count":N,"total_frames":N}; also emits a terminal {"type":"Error","error":"..."} on failure). Implied by --json
     #[arg(long)]
     progress_json: bool,
@@ -93,6 +92,20 @@ pub struct Export {
     /// Microphone.wav and System audio.wav. Takes --fps (default 60); one project at a time
     #[arg(long, value_name = "TRACKS")]
     tracks: Option<String>,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+struct ExportInput {
+    #[arg(
+        long,
+        help = "Decode source video with FFmpeg instead of the platform hardware decoder"
+    )]
+    force_ffmpeg_decoder: bool,
+    #[arg(
+        long,
+        help = "Require a finished recording and skip all recording recovery and repair"
+    )]
+    no_recovery: bool,
 }
 
 #[derive(Default)]
@@ -218,7 +231,109 @@ fn default_fps(format: ExportFormat) -> u32 {
     }
 }
 
-fn parse_resolution(value: &str) -> Result<XY<u32>, String> {
+fn resource_dirs(executable: Option<&Path>, resources: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = resources.into_iter().collect();
+    if let Some(parent) = executable.and_then(Path::parent) {
+        if parent.file_name().is_some_and(|name| name == "MacOS")
+            && let Some(contents) = parent.parent()
+        {
+            dirs.push(contents.join("Resources"));
+        }
+        if parent.file_name().is_some_and(|name| name == "bin")
+            && let Some(prefix) = parent.parent()
+        {
+            dirs.push(prefix.join("lib/Cap"));
+            dirs.push(prefix.join("lib/cap"));
+        }
+        dirs.push(parent.join("resources"));
+        dirs.push(parent.to_path_buf());
+    }
+    dirs
+}
+
+fn bundled_assets(subdir: &str) -> Vec<PathBuf> {
+    let executable = std::env::current_exe().ok();
+    #[cfg(not(windows))]
+    let executable = executable.map(|path| path.canonicalize().unwrap_or(path));
+    let mut roots = resource_dirs(
+        executable.as_deref(),
+        std::env::var_os("CAP_GPUI_RESOURCES_DIR").map(PathBuf::from),
+    );
+    if subdir == "backgrounds" {
+        roots.push(PathBuf::from("/Applications/Cap.app/Contents/Resources"));
+    }
+    if let Some(apps) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+        roots.push(apps.join("desktop-gpui"));
+    }
+    let mut dirs: Vec<_> = roots
+        .into_iter()
+        .map(|root| root.join("assets").join(subdir))
+        .collect();
+    if subdir == "backgrounds"
+        && let Some(dir) = std::env::var_os("CAP_GPUI_WALLPAPERS_DIR")
+    {
+        dirs.insert(0, PathBuf::from(dir));
+    }
+    dirs.into_iter()
+        .filter(|path| path.is_dir())
+        .filter_map(|path| std::path::absolute(path).ok())
+        .collect()
+}
+
+fn asset_files(directory: &Path, extension: &'static str) -> impl Iterator<Item = PathBuf> + use<> {
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(move |path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        })
+}
+
+pub(crate) fn music_tracks() -> Vec<PathBuf> {
+    let mut tracks = std::collections::BTreeMap::new();
+    for directory in bundled_assets("music") {
+        for path in asset_files(&directory, "mp3") {
+            if let Some(name) = path.file_name() {
+                tracks.entry(name.to_owned()).or_insert(path);
+            }
+        }
+    }
+    tracks.into_values().collect()
+}
+
+pub(crate) fn wallpapers() -> Vec<PathBuf> {
+    let Some(directory) = bundled_assets("backgrounds").into_iter().next() else {
+        return Vec::new();
+    };
+    wallpaper_files(&directory)
+}
+
+fn wallpaper_files(directory: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .flat_map(|theme| asset_files(&theme.path(), "jpg"))
+        .filter(|path| {
+            path.file_stem()
+                .is_some_and(|stem| !stem.to_string_lossy().ends_with("-thumbnail"))
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+pub(crate) fn studio_render_config(meta: &RecordingMeta) -> Result<ProjectConfiguration, String> {
+    meta.try_project_config_read_only()
+        .map_err(|error| format!("Failed to read project config: {error}"))
+}
+
+pub(crate) fn parse_resolution(value: &str) -> Result<XY<u32>, String> {
     let (w, h) = value
         .split_once(['x', 'X'])
         .ok_or_else(|| format!("Invalid resolution '{value}', expected WIDTHxHEIGHT"))?;
@@ -409,7 +524,7 @@ impl Export {
             resolution: self.resolution.clone(),
             quality: self.quality,
             optimize_filesize: self.optimize_filesize,
-            force_ffmpeg_decoder: self.force_ffmpeg_decoder,
+            force_ffmpeg_decoder: self.input.force_ffmpeg_decoder,
         };
 
         match &self.settings_json {
@@ -472,7 +587,7 @@ impl Export {
                 &projects[0],
                 output,
                 settings,
-                self.force_ffmpeg_decoder,
+                self.input,
                 progress_json,
                 completion_json,
                 stdout,
@@ -523,7 +638,7 @@ impl Export {
                 project,
                 Some(destination.clone()),
                 settings,
-                self.force_ffmpeg_decoder,
+                self.input,
                 progress_json,
                 completion_json,
                 stdout,
@@ -574,20 +689,33 @@ impl Export {
         project_path: &Path,
         output: Option<PathBuf>,
         settings: CliExportSettings,
-        force_ffmpeg_decoder: bool,
+        input: ExportInput,
         progress_json: bool,
         completion_json: bool,
         stdout: &Arc<Mutex<std::io::Stdout>>,
     ) -> Result<(), String> {
-        ensure_remuxed(project_path.to_path_buf()).await?;
+        if !input.no_recovery {
+            ensure_remuxed(project_path.to_path_buf()).await?;
+        }
         let meta = RecordingMeta::load_for_project(project_path)
             .map_err(|e| format!("Failed to load recording meta: {e}"))?;
 
+        if input.no_recovery
+            && meta.studio_meta().is_some_and(|studio| {
+                !matches!(
+                    studio.status(),
+                    cap_project::StudioRecordingStatus::Complete
+                )
+            })
+        {
+            return Err("Finish or recover the Studio recording before exporting".into());
+        }
         if matches!(&meta.inner, RecordingMetaInner::Instant(_)) {
             return export_instant_project(
                 project_path.to_path_buf(),
                 output,
                 &settings,
+                input.no_recovery,
                 progress_json,
                 completion_json,
                 stdout,
@@ -595,19 +723,24 @@ impl Export {
             .await;
         }
 
-        let force_ffmpeg_decoder = force_ffmpeg_decoder || settings.force_ffmpeg_decoder();
+        let force_ffmpeg_decoder = input.force_ffmpeg_decoder || settings.force_ffmpeg_decoder();
+        let config = if input.no_recovery {
+            studio_render_config(&meta)?
+        } else {
+            export_project_config(project_path, &meta)
+        };
+        let config = if settings.cursor_only() {
+            make_cursor_only_project(config)
+        } else {
+            config
+        };
         let mut builder = ExporterBase::builder(project_path.to_path_buf())
+            .with_config(config)
             .with_force_ffmpeg_decoder(force_ffmpeg_decoder);
 
         if let Some(output_path) = output {
             builder = builder.with_output_path(output_path);
         }
-
-        builder = builder.with_config(if settings.cursor_only() {
-            make_cursor_only_project(meta.project_config())
-        } else {
-            export_project_config(project_path, &meta)
-        });
 
         let exporter = settings.prepare(builder).await?;
         let total_frames = exporter.total_frames(settings.fps());
@@ -736,7 +869,7 @@ impl Export {
             cap_export::tracks::TrackExportSettings {
                 tracks: selection,
                 fps,
-                force_ffmpeg_decoder: self.force_ffmpeg_decoder,
+                force_ffmpeg_decoder: self.input.force_ffmpeg_decoder,
             },
             output.clone(),
             Arc::new(AtomicBool::new(false)),
@@ -1076,7 +1209,7 @@ fn completed_instant_output(project_path: &Path) -> Result<Option<PathBuf>, Stri
     }
 }
 
-fn instant_input_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+pub(crate) fn instant_input_metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
     let metadata = match path.symlink_metadata() {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1161,6 +1294,7 @@ async fn export_instant_project(
     project_path: PathBuf,
     output: Option<PathBuf>,
     settings: &CliExportSettings,
+    no_recovery: bool,
     progress_json: bool,
     completion_json: bool,
     stdout: &Arc<Mutex<std::io::Stdout>>,
@@ -1172,7 +1306,14 @@ async fn export_instant_project(
         );
     }
 
-    let source_path = prepare_instant_output(project_path).await?;
+    let source_path = if no_recovery {
+        tokio::task::spawn_blocking(move || completed_instant_output(&project_path))
+            .await
+            .map_err(|error| error.to_string())??
+            .ok_or("Finish or recover the Instant recording before exporting")?
+    } else {
+        prepare_instant_output(project_path).await?
+    };
     let output_path = output.unwrap_or_else(|| source_path.clone());
 
     if progress_json {
@@ -1298,8 +1439,11 @@ impl ExportPreview {
         let settings =
             serde_json::from_str::<cap_export::preview::ExportPreviewSettings>(&self.settings_json)
                 .map_err(|e| format!("Invalid preview settings JSON: {e}"))?;
-        let result = cap_export::preview::render_preview(
+        let meta = RecordingMeta::load_for_project(&self.project_path)
+            .map_err(|error| format!("Failed to load recording metadata: {error}"))?;
+        let result = cap_export::preview::render_preview_with_config(
             self.project_path,
+            studio_render_config(&meta)?,
             self.frame_time,
             settings,
             self.force_ffmpeg_decoder,
@@ -1355,6 +1499,64 @@ mod tests {
                 .unwrap_err()
                 .contains("Unknown track 'cursor'")
         );
+    }
+
+    #[test]
+    fn render_config_uses_missing_defaults_and_legacy_captions_without_writing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        std::fs::write(
+            path.join("recording-meta.json"),
+            br#"{"pretty_name":"Test","segments":[{"display":{"path":"display.mp4","fps":30}}]}"#,
+        )
+        .unwrap();
+        let meta = RecordingMeta::load_for_project(path).unwrap();
+        let config = path.join("project-config.json");
+        let defaults = studio_render_config(&meta).unwrap();
+        assert_eq!(
+            serde_json::to_value(defaults).unwrap(),
+            serde_json::to_value(ProjectConfiguration::for_new_project()).unwrap()
+        );
+        assert!(!config.exists());
+        let legacy = br#"{"background":{"padding":13}}"#;
+        std::fs::write(&config, legacy).unwrap();
+        std::fs::write(
+            path.join("captions.json"),
+            serde_json::to_vec(&cap_project::CaptionsData::default()).unwrap(),
+        )
+        .unwrap();
+        let loaded = studio_render_config(&meta).unwrap();
+        assert_eq!(loaded.background.padding, 13.0);
+        assert!(loaded.captions.is_some());
+        assert_eq!(std::fs::read(&config).unwrap(), legacy);
+        std::fs::write(&config, b"broken").unwrap();
+        assert!(studio_render_config(&meta).is_err());
+    }
+
+    #[test]
+    fn assets_resolve_from_desktop_packages_and_ignore_wallpaper_thumbnails() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for (executable, expected) in [
+            (
+                "Cap.app/Contents/MacOS/cap-cli",
+                "Cap.app/Contents/Resources",
+            ),
+            ("usr/bin/cap-cli", "usr/lib/Cap"),
+            ("usr/bin/cap-cli", "usr/lib/cap"),
+            ("Cap/cap-cli.exe", "Cap"),
+            ("Cap/cap-cli.exe", "Cap/resources"),
+        ] {
+            let dirs = resource_dirs(Some(&root.join(executable)), Some(root.join("override")));
+            assert_eq!(dirs.first(), Some(&root.join("override")));
+            assert!(dirs.contains(&root.join(expected)));
+        }
+        let theme = root.join("macOS");
+        std::fs::create_dir(&theme).unwrap();
+        for file in ["tahoe.jpg", "tahoe-thumbnail.jpg", "hidden.txt"] {
+            std::fs::write(theme.join(file), []).unwrap();
+        }
+        assert_eq!(wallpaper_files(root), vec![theme.join("tahoe.jpg")]);
     }
 
     fn playable_instant_project() -> tempfile::TempDir {
@@ -1804,7 +2006,7 @@ mod tests {
             project.path(),
             Some(destination.clone()),
             settings_from_flags(&ExportFlags::default()).unwrap(),
-            false,
+            ExportInput::default(),
             false,
             false,
             &Arc::new(Mutex::new(stdout())),
@@ -1814,6 +2016,67 @@ mod tests {
         assert!(exported.is_err(), "the export must still refuse");
         assert!(!destination.exists());
         assert!(kept(project.path()) == failed);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter"]
+    fn instant_frame_reads_the_completed_movie() {
+        run_render_test(check_instant_frames);
+    }
+
+    fn run_render_test<F: Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(crate::TOKIO_WORKER_THREAD_STACK_SIZE)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(test());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn check_instant_frames() {
+        use clap::Parser;
+
+        let project = playable_instant_project();
+        let source = project.path().join("content/output.mp4");
+        let before = std::fs::read(&source).unwrap();
+        let metadata = project.path().join("recording-meta.json");
+        let original_meta = std::fs::read(&metadata).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let mut levels = Vec::new();
+        for index in ["0", "27"] {
+            let path = output.path().join(format!("frame-{index}.png"));
+            let command = crate::Cli::try_parse_from([
+                "cap",
+                "project",
+                "frame",
+                project.path().to_str().unwrap(),
+                "--frame",
+                index,
+                "--fps",
+                "30",
+                "--resolution",
+                "32x32",
+                "--force-ffmpeg-decoder",
+                "--output",
+                path.to_str().unwrap(),
+            ])
+            .unwrap();
+            crate::run(command).await.map_err(|e| e.describe()).unwrap();
+            let png = image::open(path).unwrap().into_rgba8();
+            assert_eq!(png.dimensions(), (32, 32));
+            levels.push(png.get_pixel(16, 16)[0]);
+        }
+        assert!(levels[1] > levels[0], "{levels:?}");
+        assert_eq!(std::fs::read(source).unwrap(), before);
+        assert_eq!(std::fs::read(metadata).unwrap(), original_meta);
+        assert!(!project.path().join("project-config.json").exists());
+        assert!(!project.path().join("output").exists());
     }
 
     #[tokio::test]
@@ -1828,7 +2091,7 @@ mod tests {
             project.path(),
             Some(destination.clone()),
             settings_from_flags(&ExportFlags::default()).unwrap(),
-            false,
+            ExportInput::default(),
             false,
             false,
             &Arc::new(Mutex::new(stdout())),
@@ -1917,9 +2180,51 @@ mod tests {
         project
     }
 
-    #[tokio::test]
+    #[test]
     #[ignore = "requires ffmpeg and a wgpu adapter"]
-    async fn studio_mp4_streams_and_existing_destinations_keep_eager_preparation() {
+    fn studio_mov_preserves_the_last_frame_interval() {
+        run_render_test(|| async {
+            let project = playable_studio_project();
+            let output = project.path().join("timeline.mov");
+            let settings = settings_from_flags(&ExportFlags {
+                format: Some(ExportFormat::Mov),
+                resolution: Some("64x64".into()),
+                fps: Some(30),
+                ..Default::default()
+            })
+            .unwrap();
+            let prepared = settings
+                .prepare(
+                    ExporterBase::builder(project.path().to_path_buf())
+                        .with_force_ffmpeg_decoder(true)
+                        .with_output_path(output.clone()),
+                )
+                .await
+                .unwrap();
+            prepared.export(|_| true).await.unwrap();
+            let mut file = ffmpeg::format::input(&output).unwrap();
+            let mut count = 0;
+            for (stream, packet) in file.packets() {
+                let scale = f64::from(stream.time_base());
+                let time = packet.pts().unwrap() as f64 * scale;
+                let expected = f64::from(count) / 30.0;
+                assert!(
+                    (time - expected).abs() < 0.00001,
+                    "frame {count} at {time}s"
+                );
+                count += 1;
+            }
+            assert_eq!(count, 30);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires ffmpeg and a wgpu adapter"]
+    fn studio_mp4_streams_and_existing_destinations_keep_eager_preparation() {
+        run_render_test(check_studio_mp4_preparation);
+    }
+
+    async fn check_studio_mp4_preparation() {
         let project = playable_studio_project();
         let output = project.path().join("render.mp4");
         let settings = settings_from_flags(&ExportFlags {
@@ -1958,9 +2263,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     #[ignore = "requires ffmpeg, ffprobe and a wgpu adapter"]
-    async fn studio_mp4_rejects_damaged_audio_after_the_selected_video() {
+    fn studio_mp4_rejects_damaged_audio_after_the_selected_video() {
+        run_render_test(check_damaged_studio_audio);
+    }
+
+    async fn check_damaged_studio_audio() {
         let project = playable_studio_project();
         let audio = project.path().join("mic.m4a");
         let packets = std::process::Command::new("ffprobe")

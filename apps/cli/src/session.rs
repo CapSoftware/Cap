@@ -59,16 +59,27 @@ pub fn sessions_dir() -> Result<PathBuf, String> {
         .map(|home| home.join(".cap").join("sessions"))
 }
 
+fn session_path(id: &str, extension: &str) -> Result<PathBuf, String> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err("Invalid recording id".to_string());
+    }
+    Ok(sessions_dir()?.join(format!("{id}.{extension}")))
+}
+
 pub fn session_file(id: &str) -> Result<PathBuf, String> {
-    Ok(sessions_dir()?.join(format!("{id}.json")))
+    session_path(id, "json")
 }
 
 pub fn stop_file(id: &str) -> Result<PathBuf, String> {
-    Ok(sessions_dir()?.join(format!("{id}.stop")))
+    session_path(id, "stop")
 }
 
 pub fn log_file(id: &str) -> Result<PathBuf, String> {
-    Ok(sessions_dir()?.join(format!("{id}.log")))
+    session_path(id, "log")
 }
 
 pub fn write_session(session: &Session) -> Result<(), String> {
@@ -88,7 +99,12 @@ pub fn read_session(id: &str) -> Result<Session, String> {
         std::io::ErrorKind::NotFound => format!("No recording session found with id '{id}'"),
         _ => format!("Could not read session file: {e}"),
     })?;
-    serde_json::from_slice(&body).map_err(|e| format!("Corrupt session file for '{id}': {e}"))
+    let session: Session = serde_json::from_slice(&body)
+        .map_err(|e| format!("Corrupt session file for '{id}': {e}"))?;
+    if session.recording_id != id {
+        return Err(format!("Session file does not match recording id '{id}'"));
+    }
+    Ok(session)
 }
 
 pub fn list_sessions() -> Result<Vec<Session>, String> {
@@ -103,7 +119,7 @@ pub fn list_sessions() -> Result<Vec<Session>, String> {
             if path.extension()?.to_str()? != "json" {
                 return None;
             }
-            serde_json::from_slice(&std::fs::read(&path).ok()?).ok()
+            read_session(path.file_stem()?.to_str()?).ok()
         })
         .collect();
     sessions.sort_by(|a, b| b.started_at.cmp(&a.started_at));
@@ -180,14 +196,28 @@ pub fn process_alive(_pid: u32) -> bool {
     true
 }
 
-/// Best-effort prompt stop on unix (the worker also polls the stop file, which is the cross-platform
-/// path). No-op elsewhere.
-#[cfg(unix)]
-pub fn terminate(pid: u32) {
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_files_stay_inside_sessions_directory() {
+        for id in [
+            "",
+            "..",
+            "../sibling",
+            "/absolute",
+            r"..\sibling",
+            "C:foo",
+            "one/two",
+        ] {
+            assert!(session_file(id).is_err());
+            assert!(stop_file(id).is_err());
+            assert!(log_file(id).is_err());
+        }
+        assert_eq!(
+            session_file("ab12_cd-34").unwrap(),
+            sessions_dir().unwrap().join("ab12_cd-34.json")
+        );
     }
 }
-
-#[cfg(not(unix))]
-pub fn terminate(_pid: u32) {}

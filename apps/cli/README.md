@@ -59,21 +59,84 @@ is taken from `CAP_SERVER_URL`, else Cap Desktop's configured server, else `http
 | `CAP_NO_MODIFY_PATH`        | `desktop install-cli`               | Set to skip editing shell profiles / user PATH.                                       |
 | `CAP_DESKTOP_FORCE_INSTALL` | `install-cli.sh`, `install-cli.ps1` | Force the installer script to replace Cap Desktop before linking the CLI.             |
 
-## Typical agent workflow
+## Record and edit with a local agent
+
+Give a trusted agent access to capture, local projects and export with `cap mcp serve --studio`.
+To add that option through the installer, use `--studio` on both the preview and install commands.
+Existing cloud connections keep their current permissions. Studio runs without a Cap login and uses
+the operating system's device permissions. Remove `--studio` from the MCP server arguments and restart
+the client to revoke local access.
+
+| Task                                | Local MCP tools                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| Check permissions and find a target | `studio_doctor`, `studio_targets`, `studio_screenshot`                    |
+| Record and finalize                 | `studio_record_start`, `studio_record_status`, `studio_record_stop`       |
+| Find a project and plan cuts        | `studio_projects`, `studio_validate`, `studio_inspect`, `studio_activity` |
+| Discover effects and edit           | `studio_effects`, `studio_asset`, `studio_edit`, `studio_undo`            |
+| Check frames, render and share      | `studio_frame`, `studio_export`, `studio_export_status`, `studio_upload`  |
+
+MCP uses absolute paths. Frame and screenshot calls return PNG images directly. Window recordings
+use isolated capture and omit keyboard and cursor events. Screen recordings can include the cursor.
+MCP skips desktop automations and sets a 600-second recording limit unless you set `duration_seconds`.
+Collect the result with `studio_record_stop` even after the time limit. Exports that take more than
+ten seconds return a running job. Use its `exportId` with `studio_export_status` on the same connection
+until it returns `Completed`. Upload requires separate confirmation of the finished MP4.
+
+### Record a covered window
 
 ```sh
-cap doctor --json                          # verify permissions & capture readiness (exits 0; read `ok`/`captureReady`)
-cap targets --json                         # discover screens/windows/cameras/mics (ids feed the next steps)
-cap record start --screen <id> --json --detach  # start in the background -> {"type":"started","recordingId","pid","path"}
-# ... the agent performs whatever it needs to capture ...
-cap record stop --id <recordingId> --json  # finalize -> {"type":"stopped","path","recordingMetaExists":true}
-cap project validate <path.cap> --json     # confirm the recording is complete before exporting
-cap export <path.cap> --output out.mp4 --json
-cap upload out.mp4 --json                   # -> {"type":"uploaded","id","link"} (auto-auth via Cap Desktop)
+cap doctor --json
+cap targets windows --json
+cap record start --window "$WINDOW_ID" --window-only --detach --duration 120 --no-automations --path demo.cap --json
+cap record stop --id "$RECORDING_ID" --json
+cap project validate demo.cap --json
 ```
 
-`cap upload <path.cap> --export --json` will export a project to its default output and upload it in one
-step.
+Check `captureReady`, choose a window with `supportsWindowOnly`, then use its `id`. Keep the window
+open and unminimized. Wait for `started` before the first action. Stop using the returned
+`recordingId`. Check `recordingMetaExists` and `valid`. The recorder can run detached on any target.
+For a window behind other apps, `--window-only` selects the isolated capture path. Wayland cannot
+guarantee unattended window selection by ID. macOS trims eight points from each edge of normal-sized
+isolated windows to remove rounded corners. Read the recorded dimensions from `project inspect`.
+
+To record a region, pass `--screen "$SCREEN_ID" --area 80,100,1280,720`. Values are x, y, width and
+height in logical units from the top left of that screen. Use `--camera-only --camera "$DEVICE_ID"`
+for a camera recording. Microphone and system audio are opt-in. System audio can include other apps.
+
+### Edit and inspect a frame
+
+```sh
+cap project inspect demo.cap --json
+cap project activity demo.cap --json
+cap project frame demo.cap --samples 9 --fps 30 --output overview.png --json
+cap project effects --track zoomSegments --json
+```
+
+Use the revision returned by `inspect` to guard against concurrent changes. Close the desktop editor
+before editing the project. The example below needs at least three seconds of footage.
+
+```sh
+changes='{"set":{"background":{"padding":8}},"append":{"zoomSegments":[{"start":1,"end":3,"amount":1.5,"mode":{"manual":{"x":0.65,"y":0.4}}}]}}'
+cap project edit demo.cap --changes-json "$changes" --if-revision "$REVISION" --dry-run --json
+cap project edit demo.cap --changes-json "$changes" --if-revision "$REVISION" --json
+cap project frame demo.cap --frame 60 --fps 30 --resolution 1920x1080 --output check.png --json
+cap export demo.cap --no-recovery --fps 30 --resolution 1920x1080 --output final.mp4 --json
+```
+
+Use `--stdin` or `--changes-file edits.json` for longer edits. Cap applies `set`, `update`, `remove`,
+then `append`. Objects merge and arrays replace. Use `set.timeline.segments` for cuts, clip order
+and speed. Clips use source seconds. Output effects keep their timestamps after cuts. Adjust them
+in the same edit. `cap project undo demo.cap --if-revision "$SAVED_REVISION" --json` restores the
+previous configuration. It leaves imported assets in place.
+
+Run `cap project effects --json` for examples and pass `--track` for details. Use
+`cap project asset demo.cap logo.png --json` to copy an image or audio file into the project.
+Use the returned path in a track. `project frame` accepts a zero-based frame index or `--time` in
+seconds. Skim the whole edit with `--samples 9` or check a cut with `--frames 28,29,30,31`.
+Both return a contact sheet of 2 to 16 frames. The JSON lists each tile's timing from left to right,
+top to bottom. The optional `--source` view exposes footage before cuts and redactions. Studio projects
+support editing. Completed Instant recordings support frame access and MP4 copying without render
+options. MCP always skips recording repair. Use `--no-recovery` for the same behavior in the CLI.
 
 On macOS, a foreground Studio `cap record start --duration <seconds> --json` without a camera also reports
 `screenFrames` in its `stopped` event: frames shown on screen while recording (`displayed`), delivered by screen capture, handed to the
@@ -119,6 +182,6 @@ engine), it runs the same rules automatically after `cap screenshot`, a `cap rec
 `cap upload` — e.g. "on screenshot, save a copy to `~/Shots` and POST a webhook". Clipboard, OCR,
 notification, and open-editor actions are desktop-only and are skipped on the CLI; everything else
 (save, export, upload, run command, webhook, reveal, apply preset, delete) runs. Inspect the active
-rules with `cap automations list --json`.
+rules with `cap automations list --json`. Pass `--no-automations` to skip them on a recording or screenshot.
 
 Run `cap --help` or `cap <command> --help` for full flag documentation.

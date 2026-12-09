@@ -1,0 +1,550 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingStatus};
+use cap_rendering::ProjectRecordingsMeta;
+use clap::{ArgGroup, Args};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{OutputFormat, finish_json, resolve_format, write_json};
+
+pub(crate) mod effects;
+#[cfg(test)]
+mod tests;
+mod validate;
+
+const CONFIG: &str = "project-config.json";
+const UNDO: &str = ".project-edit-undo.json";
+
+#[derive(Args)]
+pub struct EffectsArgs {
+    #[arg(
+        long,
+        help = "Show one entry, such as zoomSegments, background or cursor"
+    )]
+    track: Option<String>,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+    format: OutputFormat,
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("input").required(true).args(["changes_json", "changes_file", "stdin"])))]
+pub struct EditArgs {
+    #[command(flatten)]
+    target: UndoArgs,
+    #[arg(
+        long,
+        help = "Changes object with set, update, remove or append. See project effects"
+    )]
+    changes_json: Option<String>,
+    #[arg(long, help = "Read changes from a JSON file or - for stdin")]
+    changes_file: Option<PathBuf>,
+    #[arg(long, help = "Read changes as JSON from stdin")]
+    stdin: bool,
+}
+
+#[derive(Args)]
+pub struct UndoArgs {
+    project_path: PathBuf,
+    #[arg(
+        long,
+        help = "Require the revision returned by project inspect or a prior edit"
+    )]
+    if_revision: Option<String>,
+    #[arg(
+        long,
+        help = "Validate and preview the result without changing the project"
+    )]
+    dry_run: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+    format: OutputFormat,
+}
+
+impl EffectsArgs {
+    pub fn run(self, json: bool) -> Result<(), String> {
+        finish_json(
+            resolve_format(json, self.format),
+            effects::catalog(self.track.as_deref()).and_then(|result| write_json(&result)),
+        )
+    }
+}
+
+impl EditArgs {
+    fn read_changes(&self) -> Result<Value, String> {
+        let mut input = String::new();
+        let text = if let Some(text) = &self.changes_json {
+            text
+        } else {
+            if let Some(path) = &self.changes_file
+                && path != Path::new("-")
+            {
+                input =
+                    fs::read_to_string(path).map_err(|e| format!("Cannot read changes: {e}"))?;
+            } else {
+                io::stdin()
+                    .read_to_string(&mut input)
+                    .map_err(|e| e.to_string())?;
+            }
+            &input
+        };
+        serde_json::from_str(text).map_err(|e| format!("Invalid changes JSON: {e}"))
+    }
+
+    pub fn run(self, json: bool) -> Result<(), String> {
+        let target = &self.target;
+        let result = self.read_changes().and_then(|changes| {
+            apply(
+                &target.project_path,
+                changes,
+                target.if_revision.as_deref(),
+                target.dry_run,
+            )
+        });
+        finish_json(
+            resolve_format(json, target.format),
+            result.and_then(|value| write_json(&value)),
+        )
+    }
+}
+
+impl UndoArgs {
+    pub fn run(self, json: bool) -> Result<(), String> {
+        let result = undo(
+            &self.project_path,
+            self.if_revision.as_deref(),
+            self.dry_run,
+        );
+        finish_json(
+            resolve_format(json, self.format),
+            result.and_then(|value| write_json(&value)),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    index: usize,
+    set: Map<String, Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Changes {
+    set: Map<String, Value>,
+    update: BTreeMap<String, Vec<Update>>,
+    remove: BTreeMap<String, Vec<usize>>,
+    append: BTreeMap<String, Vec<Value>>,
+}
+
+fn merge(target: &mut Value, fields: Map<String, Value>) {
+    if !target.is_object() {
+        *target = json!({});
+    }
+    for (name, value) in fields {
+        if name == "source"
+            && value
+                .get("type")
+                .is_some_and(|kind| target[&name].get("type") != Some(kind))
+        {
+            target[&name] = Value::Null;
+        }
+        match value {
+            Value::Object(fields) => merge(&mut target[&name], fields),
+            _ => target[&name] = value,
+        }
+    }
+}
+
+fn track_mut<'a>(document: &'a mut Value, name: &str) -> Result<&'a mut Vec<Value>, String> {
+    let value = match name {
+        "markers" | "clips" | "annotations" => &mut document[name],
+        "captionSegments" => {
+            if document["captions"].is_null() {
+                document["captions"] =
+                    json!({"segments":[], "settings":{"enabled":true}, "sourceTimed":true});
+            }
+            if !document["captions"].is_object() {
+                return Err("captions must be an object".into());
+            }
+            &mut document["captions"]["segments"]
+        }
+        name if effects::TIMELINE_TRACKS.contains(&name) => &mut document["timeline"][name],
+        _ => return Err(format!("Unknown track '{name}'. See project effects")),
+    };
+    if value.is_null() {
+        *value = json!([]);
+    }
+    value
+        .as_array_mut()
+        .ok_or_else(|| format!("{name} must be an array"))
+}
+
+fn patch(document: &mut Value, mut changes: Changes) -> Result<(), String> {
+    if changes.set.is_empty()
+        && changes.update.is_empty()
+        && changes.remove.is_empty()
+        && changes.append.is_empty()
+    {
+        return Err("Expected a non-empty set, update, remove or append".into());
+    }
+    for name in [
+        "hiddenTextSegments",
+        "textSizeVersion",
+        "textAnimVersion",
+        "overlayOrderWithShapes",
+    ] {
+        if changes.set.contains_key(name) {
+            return Err(format!("{name} is managed by Cap"));
+        }
+    }
+    if let Some(timeline) = changes.set.get("timeline") {
+        if !timeline.is_object() {
+            return Err("set.timeline must be an object".into());
+        }
+        if timeline.get("captionSegments").is_some() {
+            return Err("Use set.captions.segments for source captions. Cap derives timeline.captionSegments on export".into());
+        }
+    }
+    if let Some(cursor) = changes.set.get_mut("cursor").and_then(Value::as_object_mut) {
+        let physics = ["tension", "mass", "friction"];
+        if physics.iter().any(|key| cursor.contains_key(*key)) {
+            cursor.entry("animationStyle").or_insert(json!("custom"));
+        } else if let Some(style) = cursor.get("animationStyle")
+            && let Ok(style) =
+                serde_json::from_value::<cap_project::CursorAnimationStyle>(style.clone())
+            && let Some(preset) = style.preset()
+        {
+            cursor.insert("tension".into(), json!(preset.tension));
+            cursor.insert("mass".into(), json!(preset.mass));
+            cursor.insert("friction".into(), json!(preset.friction));
+        }
+    }
+    let screen = changes.set.get("screenMotionBlur");
+    let cursor = changes.set.get("cursor").and_then(|v| v.get("motionBlur"));
+    if let Some(blur) = screen.or(cursor) {
+        if screen.is_some()
+            && cursor.is_some()
+            && screen.and_then(Value::as_f64) != cursor.and_then(Value::as_f64)
+        {
+            return Err("screenMotionBlur and cursor.motionBlur share one control".into());
+        }
+        document["screenMotionBlur"] = blur.clone();
+        document["cursor"]["motionBlur"] = blur.clone();
+    }
+    if changes.set.contains_key("overlayOrder") {
+        document["overlayOrderWithShapes"] = json!([]);
+    }
+    if changes.set.get("captions").is_some_and(Value::is_object) && document["captions"].is_null() {
+        document["captions"] =
+            json!({"segments":[], "settings":{"enabled":true}, "sourceTimed":true});
+    }
+    merge(document, changes.set);
+    for (name, edits) in changes.update {
+        let track = track_mut(document, &name)?;
+        for edit in edits {
+            let item = track
+                .get_mut(edit.index)
+                .ok_or_else(|| format!("{name}[{}] does not exist", edit.index))?;
+            if name == "transitions"
+                && edit.set.contains_key("type")
+                && let Some(fields) = item.as_object_mut()
+            {
+                fields.remove("effect");
+            }
+            merge(item, edit.set);
+        }
+    }
+    for (name, mut indices) in changes.remove {
+        let track = track_mut(document, &name)?;
+        indices.sort_unstable();
+        indices.dedup();
+        for index in indices.into_iter().rev() {
+            if index >= track.len() {
+                return Err(format!("{name}[{index}] does not exist"));
+            }
+            track.remove(index);
+        }
+    }
+    for (name, items) in changes.append {
+        track_mut(document, &name)?.extend(items);
+    }
+    Ok(())
+}
+
+fn decode(document: &Value) -> Result<ProjectConfiguration, String> {
+    let mut unknown = Vec::new();
+    let mut collect = |path: serde_ignored::Path<'_>| unknown.push(path.to_string());
+    let deserializer = serde_ignored::Deserializer::new(document, &mut collect);
+    let config: ProjectConfiguration = serde_path_to_error::deserialize(deserializer)
+        .map_err(|e| format!("Invalid project configuration at {e}"))?;
+    if !unknown.is_empty() {
+        return Err(format!("Unknown project fields: {}", unknown.join(", ")));
+    }
+    config.validate().map_err(|e| e.to_string())?;
+    validate::tagged_fields(document, &config)?;
+    Ok(config)
+}
+
+fn prepare(
+    config: &ProjectConfiguration,
+    changes: Value,
+    durations: &[f64],
+    display_durations: &[f64],
+) -> Result<ProjectConfiguration, String> {
+    let changes: Changes =
+        serde_path_to_error::deserialize(changes).map_err(|e| format!("Invalid changes at {e}"))?;
+    let mut document = json!(config);
+    patch(&mut document, changes)?;
+    let mut edited = decode(&document)?;
+    validate::check(&document, &edited, durations)?;
+    edited.set_overlay_order(edited.overlay_order().to_vec());
+    cap_project::synchronize_captions(&mut edited, display_durations);
+    Ok(edited)
+}
+
+pub(crate) fn load_meta(project: &Path) -> Result<RecordingMeta, String> {
+    let meta = RecordingMeta::load_for_project(project)
+        .map_err(|e| format!("Failed to load recording meta: {e}"))?;
+    let studio = meta
+        .studio_meta()
+        .ok_or("Editing requires a Studio recording")?;
+    if !matches!(studio.status(), StudioRecordingStatus::Complete) {
+        return Err("Editing requires a completed Studio recording".into());
+    }
+    Ok(meta)
+}
+
+pub(crate) fn apply(
+    project: &Path,
+    changes: Value,
+    if_revision: Option<&str>,
+    dry_run: bool,
+) -> Result<Value, String> {
+    let snapshot = Snapshot::read(project, if_revision)?;
+    let meta = load_meta(project)?;
+    let recordings = ProjectRecordingsMeta::new(
+        &meta.project_path,
+        meta.studio_meta().ok_or("Missing Studio metadata")?,
+    )?;
+    let durations = recordings
+        .segments
+        .iter()
+        .map(cap_rendering::SegmentRecordings::duration)
+        .collect::<Vec<_>>();
+    let display_durations = recordings
+        .segments
+        .iter()
+        .map(|s| s.display.duration)
+        .collect::<Vec<_>>();
+    let mut config = meta
+        .try_project_config_read_only()
+        .map_err(|e| format!("Cannot load project configuration: {e}"))?;
+    if let Some(raw) = &snapshot.config {
+        let original = serde_json::from_str(raw)
+            .map_err(|e| format!("Cannot read project configuration: {e}"))?;
+        decode(&original)
+            .map_err(|e| format!("Refusing to replace an unsupported configuration. {e}"))?;
+    }
+    cap_export::synthesize_default_timeline(&mut config, &recordings);
+    cap_project::synchronize_captions(&mut config, &display_durations);
+    let mut edited = prepare(&config, changes, &durations, &display_durations)?;
+    crate::asset::validate_changes(project, &config, &mut edited)?;
+    let changed = json!(config) != json!(edited);
+    let next = serde_json::to_string_pretty(&edited).map_err(|e| e.to_string())?;
+    serde_json::from_str::<ProjectConfiguration>(&next)
+        .map_err(|e| format!("The edited project cannot be reopened. Check numeric ranges: {e}"))?;
+    let next_revision = if changed {
+        snapshot.with_config(Some(&next))
+    } else {
+        snapshot.revision.clone()
+    };
+    let mut result = json!({
+        "projectPath": project, "dryRun": dry_run, "changed": changed,
+        "previousRevision": snapshot.revision,
+        "revision": if dry_run { &snapshot.revision } else { &next_revision },
+        "durationSeconds": edited.timeline.as_ref().map(|timeline| timeline.duration())
+    });
+    if dry_run || !changed {
+        Snapshot::read(project, Some(&snapshot.revision))?;
+    }
+    if dry_run {
+        result["config"] = json!(edited);
+        result["proposedRevision"] = json!(next_revision);
+    } else if changed {
+        snapshot.save(project, &next, next_revision)?;
+    }
+    Ok(result)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Backup {
+    after_revision: String,
+    previous_config: Option<String>,
+}
+
+struct Snapshot {
+    config: Option<String>,
+    context: Sha256,
+    revision: String,
+}
+
+pub fn revision(project: &Path) -> Result<String, String> {
+    Ok(Snapshot::read(project, None)?.revision)
+}
+
+fn read_file(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            Err(format!("Expected a regular file at {}", path.display()))
+        }
+        Ok(_) => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|e| format!("Cannot read {}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot check {}: {e}", path.display())),
+    }
+}
+
+impl Snapshot {
+    fn read(project: &Path, expected: Option<&str>) -> Result<Self, String> {
+        let mut context = Sha256::new();
+        for name in ["recording-meta.json", "captions.json"] {
+            let contents = read_file(&project.join(name))?;
+            context.update(Sha256::digest(contents.as_deref().unwrap_or_default()));
+        }
+        let config = read_file(&project.join(CONFIG))?;
+        let mut snapshot = Self {
+            config,
+            context,
+            revision: String::new(),
+        };
+        snapshot.revision = snapshot.with_config(snapshot.config.as_deref());
+        if expected.is_some_and(|expected| expected != snapshot.revision) {
+            return Err(
+                "Project changed since the requested revision. Run project inspect again".into(),
+            );
+        }
+        Ok(snapshot)
+    }
+
+    fn with_config(&self, config: Option<&str>) -> String {
+        format!(
+            "{:x}",
+            self.context
+                .clone()
+                .chain_update(config.unwrap_or_default())
+                .finalize()
+        )
+    }
+
+    fn save(self, project: &Path, next: &str, after_revision: String) -> Result<(), String> {
+        let _lock = lock(project)?;
+        Self::read(project, Some(&self.revision))?;
+        let backup = Backup {
+            after_revision,
+            previous_config: self.config,
+        };
+        let contents = serde_json::to_vec(&backup).map_err(|e| e.to_string())?;
+        let pending = stage(project, next.as_bytes())?;
+        let path = project.join(UNDO);
+        if let Some(raw) = read_file(&path)? {
+            serde_json::from_str::<Backup>(&raw)
+                .map_err(|e| format!("Refusing to replace an unrecognized undo file: {e}"))?;
+        }
+        persist(stage(project, &contents)?, &path)?;
+        Self::read(project, Some(&self.revision))?;
+        persist(pending, &project.join(CONFIG))
+    }
+}
+
+#[cfg(unix)]
+pub fn lock(project: &Path) -> Result<fs::File, String> {
+    use std::os::fd::AsRawFd;
+
+    let file = fs::File::open(project).map_err(|e| e.to_string())?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(format!(
+            "Cannot acquire project edit lock: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub fn lock(project: &Path) -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
+        .open(project.join(".project-edit.lock"))
+        .map_err(|e| format!("Cannot acquire project edit lock: {e}"))
+}
+
+fn stage(project: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+    let mut file = tempfile::NamedTempFile::new_in(project).map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|e| format!("Cannot stage edit: {e}"))?;
+    Ok(file)
+}
+
+fn persist(file: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+    file.persist(path)
+        .map_err(|e| format!("Cannot commit {}: {e}", path.display()))?;
+    Ok(())
+}
+
+pub(crate) fn undo(
+    project: &Path,
+    if_revision: Option<&str>,
+    dry_run: bool,
+) -> Result<Value, String> {
+    let snapshot = Snapshot::read(project, if_revision)?;
+    load_meta(project)?;
+    let raw = read_file(&project.join(UNDO))?.ok_or("No CLI edit to undo")?;
+    let backup: Backup =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid undo file: {e}"))?;
+    if backup.after_revision != snapshot.revision {
+        return Err("Cannot undo because the project changed after the last CLI edit".into());
+    }
+    if let Some(previous) = &backup.previous_config {
+        let config: ProjectConfiguration = serde_json::from_str(previous)
+            .map_err(|e| format!("Invalid undo configuration: {e}"))?;
+        config.validate().map_err(|e| e.to_string())?;
+    }
+    let next = snapshot.with_config(backup.previous_config.as_deref());
+    if !dry_run {
+        let _lock = lock(project)?;
+        let pending = backup
+            .previous_config
+            .as_ref()
+            .map(|previous| stage(project, previous.as_bytes()))
+            .transpose()?;
+        Snapshot::read(project, Some(&snapshot.revision))?;
+        let path = project.join(CONFIG);
+        if let Some(file) = pending {
+            persist(file, &path)?;
+        } else {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Cannot restore the original absence of {CONFIG}: {e}"))?;
+        }
+    }
+    Ok(json!({
+        "projectPath":project, "dryRun":dry_run, "previousRevision":snapshot.revision,
+        "revision":if dry_run { &snapshot.revision } else { &next },
+        "proposedRevision":next
+    }))
+}

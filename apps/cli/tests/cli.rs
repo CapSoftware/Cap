@@ -1009,6 +1009,18 @@ fn guide_json_is_parseable_and_self_describing() {
     assert!(json["env"].is_array());
     assert!(json["outputConvention"].is_object());
     let commands = serde_json::to_string(&json["commands"]).unwrap();
+    for name in [
+        "project edit",
+        "project undo",
+        "project frame",
+        "project effects",
+        "project asset",
+        "project activity",
+        "--studio",
+        "--window-only",
+    ] {
+        assert!(commands.contains(name), "{name}");
+    }
     assert!(commands.contains("caps unlock"));
     assert!(commands.contains("caps comments|reactions|update|sharing"));
     assert!(commands.contains("caps import loom"));
@@ -1315,6 +1327,11 @@ fn mcp_stdout_is_protocol_only_and_exposes_expected_tools() {
             .find(|tool| tool["name"] == name)
             .unwrap_or_else(|| panic!("missing MCP tool {name}"))
     };
+    assert!(
+        tool_list
+            .iter()
+            .all(|tool| !tool["name"].as_str().unwrap().starts_with("studio_"))
+    );
     assert_eq!(tool("caps_list")["annotations"]["idempotentHint"], true);
     assert_eq!(
         tool("caps_import_loom")["annotations"]["idempotentHint"],
@@ -1382,6 +1399,259 @@ fn mcp_stdout_is_protocol_only_and_exposes_expected_tools() {
     assert!(!serialized.contains("access_key_id"));
     assert!(!serialized.contains("secret_access_key"));
     assert!(!serialized.contains("image_data"));
+}
+
+#[test]
+fn trusted_mcp_edits_locally_without_cloud_auth_or_automations() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project with spaces.cap");
+    write_single_segment_meta(&project);
+    let display = project.join("content/display.mp4");
+    write_test_media(&display);
+    let original = std::fs::read(&display).unwrap();
+    let mut child = cap()
+        .args(["mcp", "serve", "--studio"])
+        .env("CAP_AGENT_TOKEN", "synthetic")
+        .env("CAP_SERVER_URL", "invalid")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (lines, responses) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if lines.send(line.unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    let response = || {
+        let line = responses.recv_timeout(Duration::from_secs(15)).unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(value["error"].is_null(), "{value}");
+        value["result"].clone()
+    };
+    writeln!(stdin, "{}", serde_json::json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"cap-local-test","version":"1"}}
+    })).unwrap();
+    assert_eq!(response()["serverInfo"]["name"], "cap");
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+    )
+    .unwrap();
+    let tools = response();
+    let list = tools["tools"].as_array().unwrap();
+    for name in [
+        "studio_doctor",
+        "studio_targets",
+        "studio_screenshot",
+        "studio_record_start",
+        "studio_record_status",
+        "studio_record_stop",
+        "studio_projects",
+        "studio_validate",
+        "studio_inspect",
+        "studio_activity",
+        "studio_effects",
+        "studio_edit",
+        "studio_undo",
+        "studio_asset",
+        "studio_export",
+        "studio_export_status",
+        "studio_frame",
+    ] {
+        let tool = list
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+    let mut id = 2;
+    let mut call = |name: &str, arguments: Value, expect_error: bool| {
+        id += 1;
+        writeln!(stdin, "{}", serde_json::json!({
+            "jsonrpc":"2.0","method":"tools/call","id":id,"params":{"name":name,"arguments":arguments}
+        })).unwrap();
+        let result = response();
+        assert_eq!(
+            result["isError"].as_bool().unwrap_or(false),
+            expect_error,
+            "{name}: {result}"
+        );
+        result["structuredContent"].clone()
+    };
+    let target = serde_json::json!({"project": project});
+    let projects = call(
+        "studio_projects",
+        serde_json::json!({"directory": root.path()}),
+        false,
+    );
+    assert_eq!(projects["projects"][0]["path"], target["project"]);
+    assert_eq!(
+        call("studio_validate", target.clone(), false)["valid"],
+        true
+    );
+    let old = call("studio_inspect", target.clone(), false);
+    assert_eq!(old["sources"][0]["width"], 32);
+    assert_eq!(
+        call("studio_activity", target.clone(), false)["clicks"],
+        serde_json::json!([])
+    );
+    let example = call(
+        "studio_effects",
+        serde_json::json!({"track":"zoomSegments"}),
+        false,
+    );
+    let mut request = serde_json::json!({
+        "project":project, "if_revision":old["revision"], "dry_run":true, "changes":example["entries"][0]["example"]
+    });
+    request["changes"]["append"]["zoomSegments"][0]["end"] = serde_json::json!(0.5);
+    let preview = call("studio_edit", request.clone(), false);
+    assert!(!project.join("project-config.json").exists());
+    request["dry_run"] = Value::Bool(false);
+    let actual = call("studio_edit", request.clone(), false);
+    assert_eq!(actual["revision"], preview["proposedRevision"]);
+    assert_ne!(actual["revision"], old["revision"]);
+    call("studio_edit", request, true);
+    let after = call("studio_inspect", target.clone(), false);
+    assert_eq!(after["config"]["timeline"]["zoomSegments"][0]["end"], 0.5);
+    let undo = call(
+        "studio_undo",
+        serde_json::json!({"project":project,"if_revision":actual["revision"]}),
+        false,
+    );
+    assert_eq!(undo["revision"], old["revision"]);
+    assert!(!project.join("project-config.json").exists());
+    call(
+        "studio_export",
+        serde_json::json!({"project":project,"output":display}),
+        true,
+    );
+    assert_eq!(std::fs::read(&display).unwrap(), original);
+    call(
+        "studio_frame",
+        serde_json::json!({"project":project,"time":0.2,"frame":6}),
+        true,
+    );
+    call(
+        "studio_export_status",
+        serde_json::json!({"export_id":"unknown"}),
+        true,
+    );
+    let refusal = call(
+        "studio_upload",
+        serde_json::json!({"file":display,"confirmed":false}),
+        true,
+    );
+    assert_eq!(refusal["code"], "APPROVAL_REQUIRED");
+    let unfinished = root.path().join("active.cap");
+    std::fs::create_dir(&unfinished).unwrap();
+    let metadata = unfinished.join("recording-meta.json");
+    let in_progress = serde_json::json!({
+        "pretty_name":"Active",
+        "segments":[],
+        "status":{"status":"InProgress"}
+    })
+    .to_string();
+    std::fs::write(&metadata, &in_progress).unwrap();
+    let destination = root.path().join("active.mp4");
+    let rejected = call(
+        "studio_export",
+        serde_json::json!({"project":unfinished,"output":destination}),
+        true,
+    );
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Finish or recover")
+    );
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read_to_string(metadata).unwrap(), in_progress);
+    assert_eq!(std::fs::read_dir(unfinished).unwrap().count(), 1);
+    call(
+        "studio_record_start",
+        serde_json::json!({"project":project,"window":"1","screen":"2"}),
+        true,
+    );
+    call(
+        "studio_record_stop",
+        serde_json::json!({"recording_id":"../escape"}),
+        true,
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+}
+
+#[test]
+fn project_edit_cli_handles_stdin_and_rejects_silent_typos() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("synthetic.cap");
+    write_single_segment_meta(&project);
+    write_test_media(&project.join("content/display.mp4"));
+    let mut child = cap()
+        .args(["project", "edit"])
+        .arg(&project)
+        .args(["--stdin", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"set":{"background":{"padding":8}}}"#)
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", stdout(&output));
+    let saved = parse_json(&output);
+    let path = project.to_str().unwrap();
+    let typo = run(&[
+        "project",
+        "edit",
+        path,
+        "--changes-json",
+        r#"{"set":{"background":{"paddding":2}}}"#,
+        "--json",
+    ]);
+    assert!(!typo.status.success());
+    assert!(
+        parse_json(&typo)["error"]
+            .as_str()
+            .unwrap()
+            .contains("paddding")
+    );
+    let inspected = parse_json(&run(&["project", "inspect", path, "--json"]));
+    assert_eq!(inspected["revision"], saved["revision"]);
+    assert_eq!(
+        inspected["config"]["background"]["padding"].as_f64(),
+        Some(8.0)
+    );
+    let undo = run(&[
+        "project",
+        "undo",
+        path,
+        "--if-revision",
+        saved["revision"].as_str().unwrap(),
+        "--json",
+    ]);
+    assert!(undo.status.success());
+    assert!(!project.join("project-config.json").exists());
 }
 
 #[test]
