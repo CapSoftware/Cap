@@ -256,6 +256,37 @@ fn the_menu_matches_the_reference_layout() {
     assert_eq!(MenuAction::from_id(2000 + 20), Some(MenuAction::Opacity(20)));
 }
 
+/// Ctrl+W leaves pins open on Linux, so the menu does not offer it there;
+/// the other keys keep their Ctrl.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_the_menu_does_not_offer_ctrl_w() {
+    use crate::linux_menu::Entry;
+    let rows = menu_rows(state(false, PinSettings::default()));
+    let entries = linux_menu_entries(&rows);
+    let keys_of = |action: MenuAction| {
+        rows.iter()
+            .zip(&entries)
+            .find_map(|(row, entry)| match (row, entry) {
+                (MenuRow::Item { id, .. }, Entry::Item { keys, .. })
+                    if MenuAction::from_id(*id) == Some(action) =>
+                {
+                    Some(keys.clone())
+                }
+                _ => None,
+            })
+            .expect("the menu has the row")
+    };
+    assert_eq!(keys_of(MenuAction::Close), None);
+    assert_eq!(keys_of(MenuAction::Copy), Some("Ctrl+C".into()));
+    assert_eq!(keys_of(MenuAction::Save), Some("Ctrl+S".into()));
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item { keys: Some(keys), .. } if keys.as_ref() == "Ctrl+W"))
+    );
+}
+
 #[test]
 fn the_menu_shows_the_keys() {
     let key = |action: MenuAction| {

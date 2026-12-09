@@ -1,5 +1,5 @@
 //! The card's keys (⌘C, ⌘S, ⌘E, ⌘U, ⌥⌘U, ⌘W and Space; Ctrl on Windows
-//! and Linux) work only while the pointer is over a card. The card never takes
+//! and Linux, which has no Ctrl+W) work only while the pointer is over a card. The card never takes
 //! the keyboard, so the keys are held as system shortcuts for exactly that
 //! long: registered when the pointer enters a card, released when it leaves.
 //! The app the person is typing in gets them back the moment it does.
@@ -75,6 +75,7 @@ impl Key {
             (Self::Annotate, _) => &["ctrl", "E"],
             (Self::Upload, _) => &["ctrl", "U"],
             (Self::LinkOptions, _) => &["ctrl", "alt", "U"],
+            (Self::Close, _) if cfg!(target_os = "linux") => &[],
             (Self::Close, _) => &["ctrl", "W"],
             (Self::QuickLook, _) => &["Space"],
         }
@@ -82,6 +83,13 @@ impl Key {
 
     pub fn from_id(id: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|key| key.hotkey().id() == id)
+    }
+
+    /// Whether the card holds this key while the pointer is over it. On
+    /// Linux the card leaves Ctrl+W alone: it is the close key of the app
+    /// being typed in, which holding it would take away.
+    pub fn held(self) -> bool {
+        !(cfg!(target_os = "linux") && self == Self::Close)
     }
 }
 
@@ -101,7 +109,11 @@ impl HoverKeys {
         if self.is_held() {
             return;
         }
-        let keys: Vec<HotKey> = Key::ALL.iter().map(|key| key.hotkey()).collect();
+        let keys: Vec<HotKey> = Key::ALL
+            .iter()
+            .filter(|key| key.held())
+            .map(|key| key.hotkey())
+            .collect();
         self.held = crate::hotkeys::hold(&keys, cx);
         if self.held.len() < keys.len() {
             tracing::debug!(
@@ -152,7 +164,17 @@ mod tests {
         for key in Key::ALL {
             let modifiers = key.hotkey().mods;
             assert_eq!(modifiers.is_empty(), key == Key::QuickLook, "{key:?}");
-            assert!(!key.chips().is_empty());
+            assert_eq!(key.chips().is_empty(), !key.held(), "{key:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_card_leaves_ctrl_w_alone() {
+        assert!(Key::Close.chips().is_empty());
+        assert!(!Key::Close.held());
+        for key in Key::ALL.into_iter().filter(|key| *key != Key::Close) {
+            assert!(key.held(), "{key:?}");
         }
     }
 
