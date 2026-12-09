@@ -88,15 +88,17 @@ impl GifExportSettings {
             self.resolution_base,
         );
 
-        // Ensure the output path has .gif extension
         let mut gif_output_path = base.output_path.clone();
-        if gif_output_path.extension() != Some(std::ffi::OsStr::new("gif")) {
+        let temporary_output = if let Some(path) = &base.reserved_encoder_path {
+            crate::check_reserved_path(path).map_err(|error| error.to_string())?;
+            None
+        } else {
             gif_output_path.set_extension("gif");
-        }
-
-        if let Some(parent) = gif_output_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
+            if let Some(parent) = gif_output_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            prepare_new_output(&gif_output_path)?
+        };
 
         trace!(
             "Creating GIF encoder at path '{}'",
@@ -112,11 +114,13 @@ impl GifExportSettings {
             })
             .unwrap_or_default();
 
-        let temporary_output = prepare_new_output(&gif_output_path)?;
-        let mut gif_encoder = cap_enc_gif::GifEncoderWrapper::new_with_quality(
-            temporary_output
-                .as_ref()
-                .map_or(gif_output_path.as_path(), AsRef::as_ref),
+        let encoder_path = base
+            .reserved_encoder_path
+            .as_deref()
+            .or_else(|| temporary_output.as_ref().map(AsRef::as_ref))
+            .unwrap_or(&gif_output_path);
+        let gif_encoder = cap_enc_gif::GifEncoderWrapper::new_with_quality(
+            encoder_path,
             output_size.0,
             output_size.1,
             fps,
@@ -125,7 +129,10 @@ impl GifExportSettings {
         .map_err(|e| format!("Failed to create GIF encoder: {e}"))?;
 
         let sample_timing = base.sample_timing.clone();
+        let reserved_encoder_path = base.reserved_encoder_path.clone();
         let encoder_thread = tokio::task::spawn_blocking(move || {
+            let _reserved_encoder_guard = reserved_encoder_path;
+            let mut gif_encoder = gif_encoder;
             let mut frame_count = 0;
 
             while let Some((frame, _frame_number)) = video_rx.blocking_recv() {

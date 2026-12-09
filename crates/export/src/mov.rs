@@ -73,15 +73,19 @@ impl MovExportSettings {
         );
 
         let mut mov_output_path = base.output_path.clone();
-        if mov_output_path.extension() != Some(std::ffi::OsStr::new("mov")) {
+        let reserved_encoder_path = base.reserved_encoder_path.clone();
+        let temporary_output = if reserved_encoder_path.is_some() {
+            None
+        } else {
             mov_output_path.set_extension("mov");
-        }
-
-        if let Some(parent) = mov_output_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let temporary_output = Arc::new(temporary_export_output(&mov_output_path)?);
-        let encoder_output_path = temporary_output.to_path_buf();
+            if let Some(parent) = mov_output_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            Some(Arc::new(temporary_export_output(&mov_output_path)?))
+        };
+        let encoder_output_path = temporary_output
+            .as_ref()
+            .map_or_else(|| mov_output_path.clone(), |output| output.to_path_buf());
         let encoder_temporary_output = temporary_output.clone();
 
         let video_info =
@@ -90,9 +94,14 @@ impl MovExportSettings {
         let sample_timing = base.sample_timing.clone();
         let encoder_thread = tokio::task::spawn_blocking(move || {
             let _temporary_output_guard = encoder_temporary_output;
-            let mut mov_encoder = MOVFile::init(encoder_output_path, |output| {
-                ProResEncoder::builder(video_info).build(output)
-            })
+            if let Some(path) = &reserved_encoder_path {
+                crate::check_reserved_path(path)?;
+            }
+            let mut mov_encoder = MOVFile::init_with_reserved_path(
+                encoder_output_path,
+                reserved_encoder_path.as_deref(),
+                |output| ProResEncoder::builder(video_info).build(output),
+            )
             .map_err(|e| ExportError::Other(format!("Failed to create MOV encoder: {e}")))?;
 
             let mut reusable_frame = ffmpeg::frame::Video::new(
@@ -170,10 +179,12 @@ impl MovExportSettings {
         let (encoder_result, render_result) = tokio::join!(encoder_thread, render_video_task);
         encoder_result?;
         render_result?;
-        Arc::try_unwrap(temporary_output)
-            .map_err(|_| "Export output is still in use".to_string())?
-            .persist_replace(&mov_output_path)
-            .map_err(|error| error.to_string())?;
+        if let Some(temporary_output) = temporary_output {
+            Arc::try_unwrap(temporary_output)
+                .map_err(|_| "Export output is still in use".to_string())?
+                .persist_replace(&mov_output_path)
+                .map_err(|error| error.to_string())?;
+        }
 
         Ok(mov_output_path)
     }

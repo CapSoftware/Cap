@@ -220,6 +220,12 @@ impl Mp4ExportSettings {
         options: turbo::TurboOptions,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
+        if base.0.reserved_encoder_path.is_some() {
+            if options.strict {
+                return Err("Turbo export requires its own temporary output".into());
+            }
+            return self.export_prepared(base, on_progress).await;
+        }
         let _export_activity = cap_rendering::ExportActivity::begin();
         let mut base = base.0;
         let on_progress = Arc::new(Mutex::new(on_progress));
@@ -312,7 +318,9 @@ impl Mp4ExportSettings {
     ) -> Result<PathBuf, String> {
         // `MP4File` writes to an `.mp4` path whatever extension it is given, so
         // the path returned to the caller has to carry it too.
-        base.output_path.set_extension("mp4");
+        if base.reserved_encoder_path.is_none() {
+            base.output_path.set_extension("mp4");
+        }
         info!("Exporting mp4 with settings: {:?}", &self);
         info!("Expected to render {} frames", base.total_frames(self.fps));
 
@@ -485,6 +493,7 @@ impl Mp4ExportSettings {
             });
             (task, abort, failure)
         });
+        let reserved_encoder_path = base.reserved_encoder_path.clone();
         let encoder_output_path = temporary_output
             .as_ref()
             .map(|path| path.to_path_buf())
@@ -547,9 +556,13 @@ impl Mp4ExportSettings {
             // Faststart: shared links play this file straight from the CDN,
             // and a moov box at the end costs every viewer a seek to the end
             // of the file before the first frame.
-            let mut encoder = MP4File::init(
+            if let Some(path) = &reserved_encoder_path {
+                crate::check_reserved_path(path).map_err(|error| error.to_string())?;
+            }
+            let mut encoder = MP4File::init_with_reserved_path(
                 "output",
                 encoder_output_path.clone(),
+                reserved_encoder_path.as_deref(),
                 true,
                 |o| {
                     #[cfg(target_os = "macos")]
