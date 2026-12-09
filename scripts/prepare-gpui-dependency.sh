@@ -19,6 +19,7 @@ patch_paths=(
 	"apps/desktop-gpui/patches/zed-warp-atlas.patch"
 	"apps/desktop-gpui/patches/zed-x11-geometry.patch"
 	"apps/desktop-gpui/patches/zed-wayland-placement.patch"
+	"apps/desktop-gpui/patches/zed-atlas-removed-texture.patch"
 	"apps/desktop-gpui/patches/zed-wayland-unmap.patch"
 )
 patch_files=("${patch_paths[@]/#/$repo_root/}")
