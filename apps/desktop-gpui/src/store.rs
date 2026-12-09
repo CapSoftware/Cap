@@ -391,8 +391,13 @@ fn read_store_with(
 ) -> Option<Map<String, Value>> {
     let session = auth_session(path);
     let store = read();
-    if let Some(session) = session {
+    if let Some(session) = &session {
         session.observe(store.as_ref());
+    }
+    if let Some(current) = auth_session(path)
+        && session.is_none_or(|before| !before.active.ptr_eq(&current.active))
+    {
+        current.observe(read_store_file(path).as_ref());
     }
     store
 }
@@ -2760,6 +2765,25 @@ mod tests {
             let _ = std::fs::remove_file(&self.path);
             TEST_TAURI_STORE_PATH.with(|current| *current.borrow_mut() = None);
         }
+    }
+
+    #[test]
+    fn a_delayed_store_read_checks_a_session_started_before_the_file_was_read() {
+        let store = TempStore::new("overlapping-read", None);
+        assert!(set_auth(Some(serde_json::json!({
+            "user_id": "first", "secret": {"api_key":"stub"}
+        }))));
+        let original = std::fs::read(&store.path).unwrap();
+        let mut active = None;
+        let logged_out = read_store_with(&store.path, || {
+            active = Some(watch_auth_session());
+            std::fs::write(&store.path, b"{}").unwrap();
+            read_store_file(&store.path)
+        })
+        .unwrap();
+        assert!(logged_out.is_empty());
+        std::fs::write(&store.path, original).unwrap();
+        assert!(!active.unwrap().load(Ordering::Acquire));
     }
 
     #[test]

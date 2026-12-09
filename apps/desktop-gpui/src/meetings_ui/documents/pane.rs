@@ -750,7 +750,6 @@ impl Pane {
                 self.new_note_edits = Some(self.notes_save.edits);
             }
             StoreEvent::MetaChanged(id) if Some(id) == self.doc_id().as_ref() => {
-                self.new_note_edits = None;
                 self.refresh_meta(window, cx)
             }
             StoreEvent::Listed => {
@@ -771,6 +770,9 @@ impl Pane {
         let Some(mut meta) = self.store.read(cx).get(&id).cloned() else {
             return;
         };
+        if self.new_note_edits.is_some() && self.doc.as_ref() != Some(&meta) {
+            self.new_note_edits = None;
+        }
         let had_enhanced = self
             .doc
             .as_ref()
@@ -2559,12 +2561,16 @@ impl Pane {
                         settings.session_config().min_transcript_chars as u64,
                     )
                 };
-                let heard = self
+                let ready = self
                     .library(cx)
                     .and_then(|library| library.load(&id).ok())
+                    .filter(|meta| !meta.is_trashed())
                     .and_then(|meta| meta.meeting)
-                    .map_or(0, |meeting| meeting.transcript_chars);
-                if notes_follow_stop(self.access, auto, self.has_enhanced(), heard >= min_chars) {
+                    .is_some_and(|meeting| {
+                        meeting.transcript_chars >= min_chars
+                            && meetings.read(cx).can_summarize_automatically(&meeting)
+                    });
+                if notes_follow_stop(self.access, auto, self.has_enhanced(), ready) {
                     // Straight into the notes being written: no offer to
                     // write them, no transcript dump, and the panel that
                     // showed live captions steps aside.

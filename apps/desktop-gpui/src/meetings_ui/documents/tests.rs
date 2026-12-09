@@ -612,6 +612,43 @@ fn opening_a_note_loads_its_body(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn automatic_notes_require_an_untouched_note_after_a_list_refresh(cx: &mut TestAppContext) {
+    let (f, cx) = fixture(cx);
+    let other = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    let id = f.store.read_with(cx, |s, _| s.open.clone().unwrap());
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+
+    let mut changed = f.library.load(&other).unwrap();
+    changed.title = "Renamed".into();
+    f.library.save(&changed).unwrap();
+    f.store.update(cx, |s, cx| s.refresh(cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    f.store.read_with(cx, |s, _| {
+        assert_eq!(s.get(&other).unwrap().title, "Renamed");
+    });
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+
+    for title in ["First draft", ""] {
+        f.store.update(cx, |s, cx| s.rename(&id, title, None, cx));
+        cx.run_until_parked();
+        assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    }
+    f.store
+        .update(cx, |s, cx| s.create(DocKind::Note, None, cx));
+    cx.run_until_parked();
+    assert!(f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+    f.store.update(cx, |s, cx| s.open(Some(other), cx));
+    cx.run_until_parked();
+    assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));
+}
+
+#[gpui::test]
 fn automatic_notes_require_a_new_plain_note_with_no_queued_edits(cx: &mut TestAppContext) {
     let (f, cx) = fixture(cx);
     assert!(!f.pane.read_with(cx, |pane, cx| pane.new_plain_note(cx)));

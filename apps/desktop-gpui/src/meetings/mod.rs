@@ -6883,6 +6883,16 @@ impl Meetings {
         self.start_auto_notes(doc_id, cx);
     }
 
+    pub(crate) fn can_summarize_automatically(&self, meeting: &MeetingDetails) -> bool {
+        cloud::RepairAccess::for_summary(
+            meeting,
+            &crate::store::auth_snapshot(),
+            &self.auto_notes_enabled,
+            false,
+        )
+        .is_some()
+    }
+
     fn start_auto_notes(&mut self, doc_id: String, cx: &mut Context<Self>) {
         self.auto_notes_for(doc_id, cx);
     }
