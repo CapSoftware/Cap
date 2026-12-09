@@ -36,6 +36,30 @@ pub fn config_get(project_path: PathBuf) -> Result<(), String> {
     crate::write_json(&config)
 }
 
+pub(crate) fn lock_failed_studio(
+    meta: &RecordingMeta,
+) -> Result<Option<cap_recording::recovery::RecordingLock>, String> {
+    if meta
+        .studio_meta()
+        .is_some_and(|studio| matches!(studio.status(), StudioRecordingStatus::Failed { .. }))
+    {
+        let lock = cap_recording::recovery::RecordingLock::acquire(&meta.project_path)
+            .map_err(|error| {
+                let busy = error.kind() == std::io::ErrorKind::WouldBlock
+                    || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)));
+                if busy {
+                    "Cannot lock this recording. Wait for the other recording or recovery to finish and try again.".to_string()
+                } else if matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
+                    "Cannot lock this recording in its current folder. Copy it to a folder you can write to and try again.".to_string()
+                } else {
+                    format!("Cannot lock this recording: {error}")
+                }
+            })?;
+        return Ok(Some(lock));
+    }
+    Ok(None)
+}
+
 pub fn config_set(
     project_path: PathBuf,
     settings_json: &str,
@@ -43,8 +67,9 @@ pub fn config_set(
 ) -> Result<(), String> {
     let config: cap_project::ProjectConfiguration = serde_json::from_str(settings_json)
         .map_err(|e| format!("Invalid project config JSON: {e}"))?;
-    RecordingMeta::load_for_project(&project_path)
+    let meta = RecordingMeta::load_for_project(&project_path)
         .map_err(|e| format!("Failed to load recording meta: {e}"))?;
+    let _ownership = lock_failed_studio(&meta)?;
     // write() validates internally before its atomic temp-file-then-rename.
     config
         .write(&project_path)

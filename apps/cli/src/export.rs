@@ -816,14 +816,147 @@ fn parse_tracks(
     Ok(tracks)
 }
 
-/// Remux a recording left as fragments (status `NeedsRemux`) into a progressive `display.mp4` before
-/// export, reusing the shared `RecoveryManager`. A graceful `cap record` stop already remuxes in
-/// `finalize`, so this only fires for recordings interrupted before that (e.g. a killed worker);
-/// without it the exporter fails trying to open a fragment directory as a video. No-op for recordings
-/// that are already progressive.
+const RECOVERY_REFUSED: &str = "Cannot export this failed recording because recovery may change the saved timeline. Keep the original project and recover a copy.";
+
+fn recovery_config(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_file() => {}
+        _ => return Err(RECOVERY_REFUSED.into()),
+    }
+    // ProjectConfiguration::load may migrate the original in place, even on failure.
+    let bytes = std::fs::read(path).map_err(|_| RECOVERY_REFUSED)?;
+    let config: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| RECOVERY_REFUSED)?;
+    if !config.is_object() {
+        return Err(RECOVERY_REFUSED.into());
+    }
+    let parsed: ProjectConfiguration =
+        serde_json::from_slice(&bytes).map_err(|_| RECOVERY_REFUSED)?;
+    parsed.validate().map_err(|_| RECOVERY_REFUSED)?;
+    Ok(Some(config))
+}
+
+fn check_recovery_timeline(meta: &RecordingMeta) -> Result<(), String> {
+    let project = &meta.project_path;
+    let config = recovery_config(&project.join("project-config.json"))?;
+
+    // Inspection can roll back an interrupted publication, replacing the saved
+    // config or changing Failed to NeedsRemux before the next export attempt.
+    for entry in std::fs::read_dir(project).map_err(|_| RECOVERY_REFUSED)? {
+        let entry = entry.map_err(|_| RECOVERY_REFUSED)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == ".recovery-publication.json" {
+            return Err(RECOVERY_REFUSED.into());
+        }
+        if name.starts_with(".recovery-")
+            && entry
+                .path()
+                .join("original-segments")
+                .try_exists()
+                .map_err(|_| RECOVERY_REFUSED)?
+            && (config.is_some()
+                || recovery_config(&entry.path().join("original-project-config.json"))?.is_some())
+        {
+            return Err(RECOVERY_REFUSED.into());
+        }
+    }
+
+    let Some(timeline) = config
+        .as_ref()
+        .and_then(|config| config.get("timeline"))
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(());
+    };
+    let Some(cap_project::StudioRecordingMeta::MultipleSegments { inner }) = meta.studio_meta()
+    else {
+        return Err(RECOVERY_REFUSED.into());
+    };
+    let tracks = timeline.as_object().ok_or(RECOVERY_REFUSED)?;
+    let clips = timeline["segments"].as_array().ok_or(RECOVERY_REFUSED)?;
+    if inner.audio_only
+        || clips.is_empty()
+        || clips.len() != inner.segments.len()
+        || tracks
+            .iter()
+            .any(|(key, value)| key != "segments" && !value.as_array().is_some_and(Vec::is_empty))
+    {
+        return Err(RECOVERY_REFUSED.into());
+    }
+
+    let segments = project.join("content/segments");
+    let mut count = 0;
+    for entry in std::fs::read_dir(&segments).map_err(|_| RECOVERY_REFUSED)? {
+        let kind = entry
+            .and_then(|entry| entry.file_type())
+            .map_err(|_| RECOVERY_REFUSED)?;
+        if kind.is_dir() {
+            count += 1;
+        }
+    }
+    if count != clips.len() {
+        return Err(RECOVERY_REFUSED.into());
+    }
+    for (index, (clip, segment)) in clips.iter().zip(&inner.segments).enumerate() {
+        let fields = clip.as_object().ok_or(RECOVERY_REFUSED)?;
+        let end = clip["end"].as_f64().ok_or(RECOVERY_REFUSED)?;
+        if fields.iter().any(|(key, value)| {
+            !matches!(
+                key.as_str(),
+                "recordingSegment" | "start" | "end" | "timescale"
+            ) && !value.is_null()
+        }) || fields
+            .get("recordingSegment")
+            .map_or(Some(0), serde_json::Value::as_u64)
+            != Some(index as u64)
+            || clip["start"].as_f64() != Some(0.0)
+            || clip["timescale"].as_f64() != Some(1.0)
+        {
+            return Err(RECOVERY_REFUSED.into());
+        }
+
+        // A remux or a regenerated audio-only placeholder can change the span.
+        // Only a matching progressive display proves where recovery will end.
+        let folder = segments.join(format!("segment-{index}"));
+        let display = folder.join("display.mp4");
+        if display != meta.path(&segment.display.path)
+            || !display
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_file())
+            || folder
+                .join("display")
+                .try_exists()
+                .map_err(|_| RECOVERY_REFUSED)?
+        {
+            return Err(RECOVERY_REFUSED.into());
+        }
+        let duration = cap_enc_ffmpeg::remux::get_media_duration(&display)
+            .ok_or(RECOVERY_REFUSED)?
+            .as_secs_f64();
+        // A recorder can include one nominal frame beyond the last timestamp.
+        // Never extend a shorter saved clip, even by part of a frame.
+        if end < duration
+            || end > duration + 1.0 / f64::from(segment.display.fps.max(1)) + 1e-6
+            || cap_enc_ffmpeg::remux::probe_video_seek_points(&display, 8).is_err()
+        {
+            return Err(RECOVERY_REFUSED.into());
+        }
+    }
+    Ok(())
+}
+
 async fn ensure_remuxed(project_path: PathBuf) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        crate::record::salvage_failed_studio(&project_path)?;
+        let _ownership = if let Ok(meta) = RecordingMeta::load_for_project(&project_path)
+            && let Some(lock) = crate::project::lock_failed_studio(&meta)?
+        {
+            check_recovery_timeline(&meta)?;
+            crate::record::salvage_failed_studio(&project_path)?;
+            Some(lock)
+        } else {
+            None
+        };
         cap_recording::recovery::RecoveryManager::remux_if_needed(&project_path)
             .map_err(|e| format!("Failed to remux recording before export: {e}"))
     })
@@ -1291,6 +1424,282 @@ mod tests {
         .save_for_project()
         .unwrap();
         project
+    }
+
+    fn failed_studio_project() -> tempfile::TempDir {
+        let project = playable_instant_project();
+        let path = project.path();
+        let segment = path.join("content/segments/segment-0");
+        std::fs::create_dir_all(&segment).unwrap();
+        std::fs::rename(path.join("content/output.mp4"), segment.join("display.mp4")).unwrap();
+        let meta = serde_json::json!({
+            "pretty_name": "Failed Studio",
+            "status": {"status": "Failed", "error": "Capture stopped"},
+            "segments": [{"display": {"path": "content/segments/segment-0/display.mp4", "fps": 30}}]
+        });
+        std::fs::write(path.join("recording-meta.json"), meta.to_string()).unwrap();
+        project
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_checks_the_saved_timeline_before_recovery() {
+        let project = failed_studio_project();
+        let path = project.path();
+        let meta = std::fs::read(path.join("recording-meta.json")).unwrap();
+        let config = path.join("project-config.json");
+        for timeline in [
+            serde_json::json!({"segments": [{"start": 0.0, "end": 0.5, "timescale": 1.0}], "zoomSegments": []}),
+            serde_json::json!({"segments": [{"start": 0.0, "end": 0.964, "timescale": 1.0}], "zoomSegments": []}),
+            serde_json::json!({"segments": [{"start": 0.0, "end": 1.0, "timescale": 1.0, "volume": 0.0}], "zoomSegments": []}),
+            serde_json::json!({
+                "segments": [{"start": 0.0, "end": 1.0, "timescale": 1.0}],
+                "zoomSegments": [],
+                "captionSegments": [{"id": "a", "start": 0.0, "end": 0.5, "text": "Hello"}]
+            }),
+        ] {
+            crate::project::config_set(
+                path.to_path_buf(),
+                &serde_json::json!({"timeline": timeline}).to_string(),
+                crate::OutputFormat::Text,
+            )
+            .unwrap();
+            let saved = std::fs::read_to_string(&config).unwrap();
+            for _ in 0..2 {
+                let error = ensure_remuxed(path.to_path_buf()).await.unwrap_err();
+                assert!(error.contains("timeline"), "{error}");
+                assert_eq!(std::fs::read_to_string(&config).unwrap(), saved);
+                assert_eq!(
+                    std::fs::read(path.join("recording-meta.json")).unwrap(),
+                    meta
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_keeps_an_unreadable_config() {
+        let project = failed_studio_project();
+        let config = project.path().join("project-config.json");
+        for saved in ["{", "[]"] {
+            std::fs::write(&config, saved).unwrap();
+            let error = export_project_default(project.path().to_path_buf())
+                .await
+                .unwrap_err();
+            assert!(error.contains("timeline"), "{error}");
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), saved);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_recovers_without_a_config() {
+        let project = failed_studio_project();
+        let path = project.path();
+        ensure_remuxed(path.to_path_buf()).await.unwrap();
+        let meta = RecordingMeta::load_for_project(path).unwrap();
+        assert!(matches!(
+            meta.studio_meta().unwrap().status(),
+            cap_project::StudioRecordingStatus::Complete
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_recovers_the_full_recording() {
+        let project = failed_studio_project();
+        let path = project.path();
+        let config = serde_json::json!({
+            "timeline": {"segments": [{"recordingSegment": 0, "start": 0.0, "end": 1.0, "timescale": 1.0}], "zoomSegments": []}
+        });
+        std::fs::write(path.join("project-config.json"), config.to_string()).unwrap();
+        ensure_remuxed(path.to_path_buf()).await.unwrap();
+        let meta = RecordingMeta::load_for_project(path).unwrap();
+        assert!(matches!(
+            meta.studio_meta().unwrap().status(),
+            cap_project::StudioRecordingStatus::Complete
+        ));
+    }
+
+    fn saved_cut(path: &Path) {
+        crate::project::config_set(
+            path.to_path_buf(),
+            r#"{"timeline":{"segments":[{"start":0.0,"end":0.5,"timescale":1.0}],"zoomSegments":[]}}"#,
+            crate::OutputFormat::Text,
+        ).unwrap();
+    }
+
+    #[test]
+    fn failed_studio_export_excludes_concurrent_config_writes() {
+        let project = failed_studio_project();
+        let path = project.path();
+        let lock = cap_recording::recovery::RecordingLock::acquire(path).unwrap();
+        let result =
+            crate::project::config_set(path.to_path_buf(), "{}", crate::OutputFormat::Text);
+        assert!(result.is_err());
+        assert!(!path.join("project-config.json").exists());
+        drop(lock);
+        saved_cut(path);
+    }
+
+    #[test]
+    fn failed_studio_export_reports_an_invalid_lock_directory() {
+        let parent = tempfile::tempdir().unwrap();
+        let project = parent.path().join("recording.cap");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(parent.path().join(".recording-locks"), b"file").unwrap();
+        std::fs::write(
+            project.join("recording-meta.json"),
+            r#"{"pretty_name":"Studio","status":{"status":"Failed","error":"Stopped"},"segments":[]}"#,
+        ).unwrap();
+
+        let error = crate::project::config_set(project.clone(), "{}", crate::OutputFormat::Text)
+            .unwrap_err();
+        assert!(
+            error.contains("Recording lock directory is not a directory"),
+            "{error}"
+        );
+        assert!(!project.join("project-config.json").exists());
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_checks_before_restoring_a_backup() {
+        for staged_config in [false, true] {
+            let project = failed_studio_project();
+            let path = project.path();
+            let workspace = path.join(format!(".recovery-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(workspace.join("staged")).unwrap();
+            let meta = std::fs::read(path.join("recording-meta.json")).unwrap();
+            let mut original: serde_json::Value = serde_json::from_slice(&meta).unwrap();
+            original["status"] = serde_json::json!({"status":"NeedsRemux"});
+            std::fs::write(
+                workspace.join("original-recording-meta.json"),
+                original.to_string(),
+            )
+            .unwrap();
+            std::fs::write(workspace.join("original-project-config.json"), "{}").unwrap();
+            if staged_config {
+                std::fs::write(workspace.join("staged/project-config.json"), "{}").unwrap();
+            }
+            let backup = workspace.join("original-segments");
+            std::fs::rename(path.join("content/segments"), &backup).unwrap();
+            let display = backup.join("segment-0/display.mp4");
+            let video = std::fs::read(&display).unwrap();
+            saved_cut(path);
+            let config = std::fs::read(path.join("project-config.json")).unwrap();
+            for _ in 0..2 {
+                let error = ensure_remuxed(path.to_path_buf()).await.unwrap_err();
+                assert!(error.contains("timeline"), "{error}");
+                assert_eq!(
+                    std::fs::read(path.join("recording-meta.json")).unwrap(),
+                    meta
+                );
+                assert_eq!(
+                    std::fs::read(path.join("project-config.json")).unwrap(),
+                    config
+                );
+                assert_eq!(std::fs::read(&display).unwrap(), video);
+                assert!(!path.join("content/segments").exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_does_not_rely_on_an_audio_placeholder() {
+        let project = failed_studio_project();
+        let path = project.path();
+        let audio = failed_recording_with_sound_only();
+        let mic = "content/segments/segment-0/audio-input.ogg";
+        std::fs::copy(audio.path().join(mic), path.join(mic)).unwrap();
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path.join("recording-meta.json")).unwrap())
+                .unwrap();
+        meta["audioOnly"] = true.into();
+        meta["segments"][0]["mic"] = serde_json::json!({"path":mic});
+        std::fs::write(path.join("recording-meta.json"), meta.to_string()).unwrap();
+        assert!(
+            RecordingMeta::load_for_project(path)
+                .unwrap()
+                .studio_meta()
+                .unwrap()
+                .is_audio_only()
+        );
+        let config = r#"{"timeline":{"segments":[{"start":0.0,"end":1.0,"timescale":1.0}],"zoomSegments":[]}}"#;
+        std::fs::write(path.join("project-config.json"), config).unwrap();
+        let display = path.join("content/segments/segment-0/display.mp4");
+        let video = std::fs::read(&display).unwrap();
+        for _ in 0..2 {
+            let error = ensure_remuxed(path.to_path_buf()).await.unwrap_err();
+            assert!(error.contains("timeline"), "{error}");
+            assert_eq!(std::fs::read(&display).unwrap(), video);
+            assert_eq!(
+                std::fs::read_to_string(path.join("project-config.json")).unwrap(),
+                config
+            );
+            assert_eq!(
+                std::fs::read_to_string(path.join("recording-meta.json")).unwrap(),
+                meta.to_string()
+            );
+        }
+    }
+
+    fn check_export_refusal(args: &[&str]) {
+        use clap::Parser;
+        let project = failed_studio_project();
+        saved_cut(project.path());
+        let exports = tempfile::tempdir().unwrap();
+        let mut command = vec![
+            std::ffi::OsString::from("cap"),
+            "export".into(),
+            project.path().as_os_str().to_owned(),
+        ];
+        command.extend(args.iter().map(std::ffi::OsString::from));
+        command.extend([
+            "--output".into(),
+            exports.path().join("out").into_os_string(),
+        ]);
+        let Some(crate::Commands::Export(export)) =
+            crate::Cli::try_parse_from(command).unwrap().command
+        else {
+            unreachable!()
+        };
+        let error = std::thread::Builder::new()
+            .stack_size(crate::TOKIO_WORKER_THREAD_STACK_SIZE)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(export.run(false))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("timeline"), "{error}");
+    }
+
+    #[test]
+    fn failed_studio_export_single() {
+        check_export_refusal(&[]);
+    }
+
+    #[test]
+    fn failed_studio_export_batch() {
+        let temp = tempfile::tempdir().unwrap();
+        check_export_refusal(&[temp.path().join("missing.cap").to_str().unwrap()]);
+    }
+
+    #[test]
+    fn failed_studio_export_tracks() {
+        check_export_refusal(&["--tracks", "screen"]);
+    }
+
+    #[tokio::test]
+    async fn failed_studio_export_for_upload() {
+        let project = failed_studio_project();
+        saved_cut(project.path());
+        let error = export_project_default(project.path().to_path_buf())
+            .await
+            .unwrap_err();
+        assert!(error.contains("timeline"), "{error}");
     }
 
     /// A Studio recording whose capture failed and that kept only its
