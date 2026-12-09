@@ -1457,6 +1457,15 @@ pub enum GlideDirection {
     Down,
 }
 
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoomTransition {
+    #[serde(default = "ZoomSegment::default_transition_speed")]
+    pub speed: f32,
+    #[serde(default)]
+    pub instant: bool,
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoomSegment {
@@ -1475,6 +1484,8 @@ pub struct ZoomSegment {
         skip_serializing_if = "ZoomSegment::is_default_transition_speed"
     )]
     pub transition_speed: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_transition: Option<ZoomTransition>,
     #[serde(default = "ZoomSegment::default_edge_snap_ratio")]
     pub edge_snap_ratio: f64,
 }
@@ -1491,13 +1502,28 @@ impl ZoomSegment {
         *speed == Self::default_transition_speed()
     }
 
-    pub fn transition_speed(&self) -> f32 {
-        if self.transition_speed.is_finite() && self.transition_speed > 0.0 {
-            self.transition_speed
-                .clamp(Self::MIN_TRANSITION_SPEED, Self::MAX_TRANSITION_SPEED)
+    fn bounded_transition_speed(speed: f32) -> f32 {
+        if speed.is_finite() && speed > 0.0 {
+            speed.clamp(Self::MIN_TRANSITION_SPEED, Self::MAX_TRANSITION_SPEED)
         } else {
             Self::default_transition_speed()
         }
+    }
+
+    pub fn transition_speed(&self) -> f32 {
+        Self::bounded_transition_speed(self.transition_speed)
+    }
+
+    pub fn end_transition_speed(&self) -> f32 {
+        Self::bounded_transition_speed(
+            self.end_transition
+                .map_or(self.transition_speed, |end| end.speed),
+        )
+    }
+
+    pub fn end_instant_animation(&self) -> bool {
+        self.end_transition
+            .map_or(self.instant_animation, |end| end.instant)
     }
 
     fn default_glide_speed() -> f64 {
@@ -6680,6 +6706,48 @@ mod tests {
             segment.transition_speed(),
             ZoomSegment::MAX_TRANSITION_SPEED
         );
+    }
+
+    #[test]
+    fn zoom_end_transition_inherits_until_separated_and_round_trips() {
+        let mut segment: ZoomSegment = serde_json::from_value(serde_json::json!({
+            "start": 0.0, "end": 5.0, "amount": 2.0, "mode": "auto",
+            "transitionSpeed": 0.75, "instantAnimation": true
+        }))
+        .unwrap();
+        assert!(segment.end_transition.is_none());
+        assert_eq!(segment.end_transition_speed(), 0.75);
+        assert!(segment.end_instant_animation());
+        assert!(
+            serde_json::to_value(&segment)
+                .unwrap()
+                .get("endTransition")
+                .is_none()
+        );
+
+        segment.end_transition = Some(ZoomTransition {
+            speed: 1.5,
+            instant: false,
+        });
+        let saved = serde_json::to_value(&segment).unwrap();
+        assert_eq!(saved["endTransition"]["speed"], 1.5);
+        let mut reopened: ZoomSegment = serde_json::from_value(saved).unwrap();
+        assert_eq!(reopened, segment);
+        assert_eq!(reopened.transition_speed(), 0.75);
+        assert!(reopened.instant_animation);
+        assert_eq!(reopened.end_transition_speed(), 1.5);
+        assert!(!reopened.end_instant_animation());
+
+        for (speed, expected) in [(0.0, 1.0), (f32::NAN, 1.0), (0.1, 0.25), (5.0, 3.0)] {
+            reopened.end_transition = Some(ZoomTransition {
+                speed,
+                instant: true,
+            });
+            assert_eq!(reopened.end_transition_speed(), expected);
+            assert!(reopened.end_instant_animation());
+        }
+        reopened.end_transition = None;
+        assert_eq!(reopened.end_transition_speed(), reopened.transition_speed());
     }
 
     #[test]
