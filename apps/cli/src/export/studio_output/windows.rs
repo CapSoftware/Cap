@@ -1,3 +1,6 @@
+mod private;
+mod streams;
+
 use std::{
     fs::File,
     io,
@@ -12,18 +15,19 @@ use std::{
 };
 
 use ::windows::{
+    Wdk::Storage::FileSystem::NtSetSecurityObject,
     Win32::{
         Foundation::{HANDLE, HLOCAL, LocalFree},
         Security::{
             ACL, ACL_REVISION, AddAccessAllowedAceEx,
-            Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo},
+            Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
             CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GROUP_SECURITY_INFORMATION,
             GetSecurityDescriptorControl, GetTokenInformation, InitializeAcl,
             InitializeSecurityDescriptor, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
-            SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
-            SetSecurityDescriptorControl, SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER,
-            TokenUser,
+            PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
+            SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+            SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
+            TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
         Storage::FileSystem::{
             CreateDirectoryW, DELETE, FILE_ALL_ACCESS, FILE_ATTRIBUTE_ENCRYPTED,
@@ -31,7 +35,7 @@ use ::windows::{
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
             FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
             FILE_STANDARD_INFO, FILE_WRITE_DATA, FileDispositionInfo, FileIdInfo, FileRenameInfo,
-            FileStandardInfo, GetFileInformationByHandleEx, READ_CONTROL,
+            FileStandardInfo, GetFileInformationByHandleEx, READ_CONTROL, ReOpenFile,
             SetFileInformationByHandle, WRITE_DAC,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
@@ -51,7 +55,7 @@ fn handle(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
 }
 
-fn private_directory(path: &Path) -> io::Result<()> {
+fn with_current_user(operation: impl FnOnce(PSID) -> io::Result<()>) -> io::Result<()> {
     #[repr(C)]
     struct User {
         token: TOKEN_USER,
@@ -63,12 +67,6 @@ fn private_directory(path: &Path) -> io::Result<()> {
     };
     let mut token = HANDLE::default();
     let mut needed = 0;
-    let mut acl_storage = [0u32; 32];
-    let acl = acl_storage.as_mut_ptr().cast::<ACL>();
-    let mut descriptor = SECURITY_DESCRIPTOR::default();
-    let security = PSECURITY_DESCRIPTOR(ptr::from_mut(&mut descriptor).cast());
-    // Install the protected DACL during creation, before a shared output folder
-    // could grant other users access to the render.
     unsafe {
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
         let _token = OwnedHandle::from_raw_handle(token.0);
@@ -79,15 +77,28 @@ fn private_directory(path: &Path) -> io::Result<()> {
             size_of::<User>() as u32,
             &mut needed,
         )?;
+    }
+    operation(user.token.User.Sid)
+}
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    let mut acl_storage = [0u32; 32];
+    let acl = acl_storage.as_mut_ptr().cast::<ACL>();
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let security = PSECURITY_DESCRIPTOR(ptr::from_mut(&mut descriptor).cast());
+    // Install the protected DACL during creation, before a shared output folder
+    // could grant other users access to the render.
+    with_current_user(|sid| unsafe {
         InitializeAcl(acl, size_of_val(&acl_storage) as u32, ACL_REVISION)?;
         AddAccessAllowedAceEx(
             acl,
             ACL_REVISION,
             OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
             FILE_ALL_ACCESS.0,
-            user.token.User.Sid,
+            sid,
         )?;
         InitializeSecurityDescriptor(security, 1)?;
+        SetSecurityDescriptorOwner(security, Some(sid), false)?;
         SetSecurityDescriptorDacl(security, true, Some(acl), false)?;
         SetSecurityDescriptorControl(security, SE_DACL_PROTECTED, SE_DACL_PROTECTED)?;
         let attributes = SECURITY_ATTRIBUTES {
@@ -96,8 +107,8 @@ fn private_directory(path: &Path) -> io::Result<()> {
             ..Default::default()
         };
         CreateDirectoryW(&HSTRING::from(path), Some(&attributes))?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn id(file: &File) -> io::Result<FILE_ID_INFO> {
@@ -157,19 +168,20 @@ fn take_for_delete(path: &Path, expected: &File, copy_acl: bool) -> io::Result<F
     Ok(file)
 }
 
-fn delete(file: &File) {
+fn delete(file: &File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-    let _ = unsafe {
+    unsafe {
         SetFileInformationByHandle(
             handle(file),
             FileDispositionInfo,
             ptr::from_ref(&info).cast(),
             size_of_val(&info) as u32,
-        )
-    };
+        )?;
+    }
+    Ok(())
 }
 
-fn rename(file: &File, target: &Path, replace: bool) -> io::Result<()> {
+fn rename_exclusive(file: &File, target: &Path) -> io::Result<()> {
     let name = std::path::absolute(target)?
         .as_os_str()
         .encode_wide()
@@ -183,7 +195,7 @@ fn rename(file: &File, target: &Path, replace: bool) -> io::Result<()> {
     let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
-        (*info).Anonymous.ReplaceIfExists = replace;
+        (*info).Anonymous.ReplaceIfExists = false;
         (*info).FileNameLength = bytes as u32;
         ptr::copy_nonoverlapping(
             name.as_ptr(),
@@ -202,6 +214,7 @@ struct Access {
     group: PSID,
     dacl: *mut ACL,
     protected: bool,
+    inherited: bool,
 }
 
 impl Drop for Access {
@@ -236,6 +249,7 @@ impl Access {
             }
             GetSecurityDescriptorControl(access.descriptor, &mut control, &mut revision)?;
         }
+        access.inherited = control & SE_DACL_AUTO_INHERITED.0 != 0;
         access.protected = control & SE_DACL_PROTECTED.0 != 0;
         Ok(access)
     }
@@ -252,7 +266,10 @@ impl Access {
     }
 
     fn matches(&self, other: &Self) -> bool {
-        self.same_owner(other) && self.protected == other.protected && self.acl() == other.acl()
+        self.same_owner(other)
+            && self.protected == other.protected
+            && self.inherited == other.inherited
+            && self.acl() == other.acl()
     }
 
     fn apply(&self, file: &File) -> io::Result<()> {
@@ -265,49 +282,120 @@ impl Access {
                 "Cannot preserve the existing file owner and group",
             ));
         }
-        let mut flags = DACL_SECURITY_INFORMATION;
-        if self.protected {
-            flags |= PROTECTED_DACL_SECURITY_INFORMATION;
-        }
+        // SetSecurityInfo can recompute the inherited entries from the private
+        // staging folder. Apply the original DACL directly and verify it by handle.
         unsafe {
-            SetSecurityInfo(
-                handle(file),
-                SE_FILE_OBJECT,
-                flags,
-                None,
-                None,
-                Some(self.dacl),
-                None,
-            )
-            .ok()?;
+            if self.inherited {
+                SetSecurityDescriptorControl(
+                    self.descriptor,
+                    SE_DACL_AUTO_INHERIT_REQ,
+                    SE_DACL_AUTO_INHERIT_REQ,
+                )?;
+            }
+            NtSetSecurityObject(handle(file), DACL_SECURITY_INFORMATION.0, self.descriptor).ok()?;
         }
-        if !self.matches(&Self::read(file)?) {
-            return Err(io::Error::other(
-                "Cannot preserve the existing file's access permissions",
-            ));
+        let applied = Self::read(file)?;
+        if !self.matches(&applied) {
+            return Err(io::Error::other(format!(
+                "Cannot preserve the existing file's access permissions (owner and group match: {}, protection matches: {}, inheritance matches: {}, ACL matches: {})",
+                self.same_owner(&applied),
+                self.protected == applied.protected,
+                self.inherited == applied.inherited,
+                self.acl() == applied.acl()
+            )));
         }
         Ok(())
     }
 }
 
-fn copy_permissions(path: &Path, expected: FILE_ID_INFO, replacement: &File) -> io::Result<()> {
-    let original = File::options()
-        .access_mode(READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0 | FILE_WRITE_DATA.0)
-        .share_mode(FILE_SHARE_READ.0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)?;
-    check_type(&original, false)?;
-    if id(&original)? != expected {
-        return Err(io::Error::other(
-            "Export destination changed during rendering",
-        ));
+struct Original {
+    witness: File,
+    size: u64,
+    modified: u64,
+}
+
+impl Original {
+    fn observe(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        // A duplicate would keep the writer open and conflict with the exclusive handoff.
+        let witness = unsafe {
+            let reopened = ReOpenFile(
+                handle(file),
+                FILE_READ_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+            )?;
+            File::from_raw_handle(reopened.0)
+        };
+        Ok(Self {
+            witness,
+            size: metadata.len(),
+            modified: metadata.last_write_time(),
+        })
     }
-    if original.metadata()?.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED.0 != 0 {
-        return Err(io::Error::other(
-            "Cannot safely replace an encrypted export",
-        ));
+
+    fn pin(&self, path: &Path, replacement: &File) -> io::Result<File> {
+        let original = File::options()
+            .access_mode((DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_WRITE_DATA).0)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)?;
+        check_type(&original, false)?;
+        let metadata = original.metadata()?;
+        if id(&original)? != id(&self.witness)?
+            || metadata.len() != self.size
+            || metadata.last_write_time() != self.modified
+            || metadata.permissions().readonly()
+        {
+            return Err(io::Error::other(
+                "Export destination changed during rendering",
+            ));
+        }
+        if metadata.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED.0 != 0 {
+            return Err(io::Error::other(
+                "Cannot safely replace an encrypted export",
+            ));
+        }
+        streams::check(&original, replacement)?;
+        Access::read(&original)?.apply(replacement)?;
+        Ok(original)
     }
-    Access::read(&original)?.apply(replacement)
+
+    fn replace(
+        &self,
+        destination: &Path,
+        replacement: &File,
+        publish: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let destination = std::path::absolute(destination)?;
+        let original = self.pin(&destination, replacement)?;
+        // A crash between renames must leave a discoverable original outside staging.
+        let name = destination
+            .file_name()
+            .ok_or_else(changed)?
+            .to_string_lossy();
+        let prefix: String = name.chars().take(96).collect();
+        let backup =
+            destination.with_file_name(format!(".cap-original-{}-{prefix}.bak", Uuid::new_v4()));
+        rename_exclusive(&original, &backup)?;
+        if let Err(error) = publish(replacement, &destination) {
+            if let Err(restore) = rename_exclusive(&original, &destination) {
+                return Err(io::Error::other(format!(
+                    "{error}. Could not restore the original ({restore}). Original retained at {}",
+                    backup.display()
+                )));
+            }
+            return Err(error);
+        }
+        if let Err(error) = streams::check(&original, replacement).and_then(|()| delete(&original))
+        {
+            eprintln!(
+                "Export saved. Could not remove the original at {}: {error}",
+                backup.display()
+            );
+        }
+        Ok(())
+    }
 }
 
 struct Directory {
@@ -318,7 +406,7 @@ struct Directory {
 impl Drop for Directory {
     fn drop(&mut self) {
         if self.owner {
-            delete(&self.file);
+            let _ = delete(&self.file);
         }
     }
 }
@@ -328,22 +416,32 @@ pub(super) struct Stage {
     pin: Option<File>,
     witness: File,
     directory: Directory,
-    original: Option<FILE_ID_INFO>,
+    original: Option<Original>,
 }
 
 impl Stage {
     pub(super) fn create(parent: &Path, extension: &str) -> io::Result<Self> {
+        Self::create_with(parent, extension, |_| {})
+    }
+
+    fn create_with(
+        parent: &Path,
+        extension: &str,
+        after_creation: impl FnOnce(&Path),
+    ) -> io::Result<Self> {
         if extension.is_empty() || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(changed());
         }
         let root = std::path::absolute(parent)?.join(format!(".cap-export-{}", Uuid::new_v4()));
         private_directory(&root)?;
+        after_creation(&root);
         let file = File::options()
-            .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0)
+            .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0 | READ_CONTROL.0)
             .share_mode(PIN_SHARE)
             .custom_flags(OPEN_DIRECTORY)
             .open(&root)?;
         check_type(&file, true)?;
+        private::verify(&file)?;
         let directory = Directory { file, owner: true };
         let path = root.join(format!("render.{extension}"));
         Self::pin(path, directory)
@@ -439,20 +537,30 @@ impl Stage {
     }
 
     pub(super) fn expect_original(&mut self, file: &File) -> io::Result<()> {
-        self.original = Some(id(file)?);
+        self.original = Some(Original::observe(file)?);
         Ok(())
     }
 
     fn discard_render(&self) {
         if let Ok(file) = take_for_delete(&self.path, &self.witness, false) {
-            delete(&file);
+            let _ = delete(&file);
         }
     }
 
-    pub(super) fn publish(mut self, destination: &Path, replace: bool) -> io::Result<()> {
+    pub(super) fn publish(self, destination: &Path, replace: bool) -> io::Result<()> {
+        self.publish_with(destination, replace, rename_exclusive)
+    }
+
+    fn publish_with(
+        mut self,
+        destination: &Path,
+        replace: bool,
+        publish: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         if !self.directory.owner || self.validate()? == 0 || self.original.is_some() != replace {
             return Err(changed());
         }
+        self.pin.as_ref().ok_or_else(changed)?.sync_all()?;
         // Keep a share-delete witness across the handoff. FFmpeg opens its
         // output without sharing DELETE, so the render pin cannot request it.
         drop(self.pin.take());
@@ -461,16 +569,12 @@ impl Stage {
                 self.discard_render();
             }
         })?;
-        // ReplaceFileW reopens the render by name without sharing. Keep the
-        // verified handle instead, including for cleanup after any DACL change.
-        let result = self
-            .original
-            .map_or(Ok(()), |original| {
-                copy_permissions(destination, original, &file)
-            })
-            .and_then(|()| rename(&file, destination, replace));
+        let result = match &self.original {
+            Some(original) => original.replace(destination, &file, publish),
+            None => publish(&file, destination),
+        };
         if result.is_err() {
-            delete(&file);
+            let _ = delete(&file);
         }
         result
     }
@@ -489,6 +593,9 @@ impl Drop for Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::windows::Win32::Security::{
+        Authorization::SetSecurityInfo, PROTECTED_DACL_SECURITY_INFORMATION,
+    };
     use std::{fs, io::Write};
 
     #[test]
@@ -545,6 +652,111 @@ mod tests {
         assert!(!render.exists());
     }
 
+    fn existing(root: &Path) -> (Stage, PathBuf) {
+        let output = root.join("final.mp4");
+        fs::write(&output, b"original").unwrap();
+        let mut stage = Stage::create(root, "mp4").unwrap();
+        stage
+            .expect_original(&File::open(&output).unwrap())
+            .unwrap();
+        fs::write(stage.path(), b"replacement").unwrap();
+        (stage, output)
+    }
+
+    fn backup(root: &Path) -> PathBuf {
+        let mut backups = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".cap-original-")
+            });
+        let path = backups.next().unwrap();
+        assert!(backups.next().is_none());
+        assert!(path.to_string_lossy().ends_with("-final.mp4.bak"));
+        path
+    }
+
+    #[test]
+    fn original_cannot_be_swapped_after_copying_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let (stage, output) = existing(root.path());
+        let replacement = File::options()
+            .access_mode((READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES).0)
+            .open(stage.path())
+            .unwrap();
+        let pin = stage
+            .original
+            .as_ref()
+            .unwrap()
+            .pin(&output, &replacement)
+            .unwrap();
+        assert!(fs::rename(&output, root.path().join("moved")).is_err());
+        drop(pin);
+        assert_eq!(fs::read(output).unwrap(), b"original");
+    }
+
+    #[test]
+    fn concurrent_arrival_after_permissions_keeps_both_files_and_reports_recovery_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (stage, output) = existing(root.path());
+        let render = stage.path().to_owned();
+        let error = stage
+            .publish_with(&output, true, |file, path| {
+                File::create_new(path)?.write_all(b"unrelated")?;
+                rename_exclusive(file, path)
+            })
+            .unwrap_err();
+        let saved = backup(root.path());
+        assert!(
+            error.to_string().contains(&saved.display().to_string()),
+            "{error}"
+        );
+        assert_eq!(fs::read(&output).unwrap(), b"unrelated");
+        assert_eq!(fs::read(saved).unwrap(), b"original");
+        assert!(!render.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn interrupted_publish_restores_the_original_without_leaving_a_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let (stage, output) = existing(root.path());
+        let error = stage
+            .publish_with(&output, true, |_, path| {
+                assert!(!path.exists());
+                assert!(backup(root.path()).is_file());
+                Err(io::Error::other("simulated failure"))
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "simulated failure");
+        assert_eq!(fs::read(output).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn unwinding_between_renames_cannot_delete_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let (stage, output) = existing(root.path());
+        let interrupted = std::panic::catch_unwind(|| {
+            stage.publish_with(&output, true, |_, _| panic!("interrupted"))
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(fs::read(backup(root.path())).unwrap(), b"original");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn late_write_to_the_same_destination_is_preserved() {
+        let root = tempfile::tempdir().unwrap();
+        let (stage, output) = existing(root.path());
+        fs::write(&output, b"changed during handoff").unwrap();
+        assert!(stage.publish(&output, true).is_err());
+        assert_eq!(fs::read(output).unwrap(), b"changed during handoff");
+    }
+
     #[test]
     fn replacements_preserve_inherited_and_protected_access() {
         for protected in [false, true] {
@@ -592,6 +804,7 @@ mod tests {
             let after = Access::read(&File::open(&output).unwrap()).unwrap();
             assert!(before.matches(&after));
             assert_eq!(fs::read(output).unwrap(), b"replacement");
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         }
     }
 }
